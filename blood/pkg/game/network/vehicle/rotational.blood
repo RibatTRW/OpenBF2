@@ -1,0 +1,203 @@
+/// RotationalBundleNetworkable: rotation, speed and excess input, with client prediction.
+namespace game.network.vehicle
+
+pub fn rot_new(mut w: game.World, id: game.objects.ObjectId) {
+    w.network.vehicle.rotationals.push(RotationalEntry {
+        id, records: Vec.filled(4, RotationalRecord {})
+    })
+}
+
+priv fn rot_at(w: game.World, id: game.objects.ObjectId) -> u64 {
+    for i in 0..w.network.vehicle.rotationals.len() {
+        if w.network.vehicle.rotationals[i].id == id { return i }
+    }
+    game.stop("a rotational bundle networkable was used before it was made")
+    0
+}
+
+/// RotationalBundleNetworkable::init, without the send-side local mask.
+pub fn rot_init(mut w: game.World, id: game.objects.ObjectId) {
+    let i = rot_at(w, id)
+    let b = w.network.vehicle.rotationals[i]
+    b.force_full = true
+    b.count = 0
+    b.head = 0
+    b.tail = 0
+    b.prev = 0
+    b.next = 0
+    for k in 0..4 { b.records[k] = RotationalRecord {} }
+    let r = b.records[0]
+    r.rotation = [b.current_rotation.x, b.current_rotation.y, b.current_rotation.z]
+    r.speed = [b.current_rotational_speed.x, b.current_rotational_speed.y, b.current_rotational_speed.z]
+    r.excess_input = b.excess_input.z
+    b.records[0] = r
+}
+
+/// RotationalBundleNetworkable::setNetUpdate.
+pub fn rot_read(mut w: game.World, id: game.objects.ObjectId, mut bits: net.BitStream, update_time: f32, ghost_active: bool, precision: i32) {
+    let i = rot_at(w, id)
+    let b = w.network.vehicle.rotationals[i]
+    let full = ghost_active
+    if b.force_full { b.force_full = false; full = true }
+    if full { b.count = 0 }
+    if b.count == 0 {
+        b.next = 0; b.prev = 0; b.head = 0; b.tail = 0; b.count = 1
+    } else {
+        if b.count == 4 {
+            b.count = 3
+            b.tail = (b.tail + 1) & 3
+        }
+        b.prev = b.head
+        b.next = (b.head + 1) & 3
+        b.head = b.next
+        b.count += 1
+    }
+    if b.prev != b.next { b.records[b.next.to_u64()] = b.records[b.prev.to_u64()] }
+    let r = b.records[b.next.to_u64()]
+    r.time = update_time
+    let mask = bits.take(7)
+    let width: u32 = if precision == 3 { 16 } else { 12 }
+    if mask & 0x01 != 0 { r.rotation[0] = game.network.rest.read_unit_channel(mut bits, width) * 180.0 }
+    if mask & 0x02 != 0 { r.rotation[1] = game.network.rest.read_unit_channel(mut bits, width) * 180.0 }
+    if mask & 0x04 != 0 { r.rotation[2] = game.network.rest.read_unit_channel(mut bits, width) * 180.0 }
+    let sx = game.network.rest.abs_f32(b.max_speed.x) * 16.0
+    let sy = game.network.rest.abs_f32(b.max_speed.y) * 16.0
+    let sz = game.network.rest.abs_f32(b.max_speed.z) * 16.0
+    if mask & 0x08 != 0 { r.speed[0] = game.network.rest.read_unit_channel(mut bits, width) * sx }
+    if mask & 0x10 != 0 { r.speed[1] = game.network.rest.read_unit_channel(mut bits, width) * sy }
+    if mask & 0x20 != 0 { r.speed[2] = game.network.rest.read_unit_channel(mut bits, width) * sz }
+    if mask & 0x40 != 0 {
+        let q = bits.take(16)
+        let t = (q.to_f64() / 65535.0).to_f32()
+        let f = t.to_f64() + t.to_f64() - 1.0
+        let z: f64 = if game.network.rest.abs_f64(f) <= 3.0518044e-05 { 0.0 } else { f }
+        r.excess_input = (z * 41.0).to_f32()
+    }
+    if game.network.rest.abs_f64(r.rotation[0].to_f64()) <= 0.001 { r.rotation[0] = 0.0 }
+    if game.network.rest.abs_f64(r.rotation[1].to_f64()) <= 0.001 { r.rotation[1] = 0.0 }
+    if game.network.rest.abs_f64(r.rotation[2].to_f64()) <= 0.001 { r.rotation[2] = 0.0 }
+    if game.network.rest.abs_f64(r.speed[0].to_f64()) <= 0.001 { r.speed[0] = 0.0 }
+    if game.network.rest.abs_f64(r.speed[1].to_f64()) <= 0.001 { r.speed[1] = 0.0 }
+    if game.network.rest.abs_f64(r.speed[2].to_f64()) <= 0.001 { r.speed[2] = 0.0 }
+    if game.network.rest.abs_f64(r.excess_input.to_f64()) <= 0.001 { r.excess_input = 0.0 }
+    b.records[b.next.to_u64()] = r
+    if full {
+        b.current_rotational_speed = game.Vec3 { x: r.speed[0], y: r.speed[1], z: r.speed[2] }
+        b.current_rotation = game.Vec3 { x: r.rotation[0], y: r.rotation[1], z: r.rotation[2] }
+        b.forward_axis = game.Vec3 { x: r.tail[0], y: r.tail[1], z: r.tail[2] }
+        if mask & 0x40 != 0 { b.excess_input.z = r.excess_input }
+        b.set_state_calls += 1
+    }
+}
+
+/// RotationalBundleNetworkable::predict.
+pub fn rot_predict(mut w: game.World, id: game.objects.ObjectId, now: f32, mode: i32, interp: u32, extrap: u32) {
+    let i = rot_at(w, id)
+    let b = w.network.vehicle.rotationals[i]
+    b.next = b.head
+    if b.force_full { return }
+    let rec = b.records[b.next.to_u64()]
+    if mode != 1 {
+        if mode == 0 {
+            b.current_rotational_speed = game.Vec3 { x: rec.speed[0], y: rec.speed[1], z: rec.speed[2] }
+            b.current_rotation = game.Vec3 { x: rec.rotation[0], y: rec.rotation[1], z: rec.rotation[2] }
+            b.set_state_calls += 1
+        }
+        return
+    }
+    let count = b.count
+    let predict_time = now - interp.to_f32()
+    let last_span: f32 = if count > 1 { b.records[b.next.to_u64()].time - b.records[((b.tail + count - 1) & 3).to_u64()].time } else { 0.0 }
+    let newest = b.records[b.next.to_u64()].time
+    if predict_time <= newest {
+        let mut_lo: i32 = 0
+        let mut_hi: i32 = 0
+        let mut_found = false
+        if count > 1 {
+            let idx0 = b.tail
+            if !(b.records[idx0.to_u64()].time > predict_time) {
+                let lo = idx0
+                let hi = idx0
+                mut_lo = lo
+                mut_hi = hi
+                for step in 1..count {
+                    let idx = (b.tail + step) & 3
+                    mut_hi = idx
+                    if b.records[idx.to_u64()].time >= predict_time { mut_found = true; break }
+                    mut_lo = idx
+                }
+            }
+        }
+        if mut_found {
+            let lo = mut_lo
+            let hi = mut_hi
+            let t0 = b.records[lo.to_u64()].time
+            let span = b.records[hi.to_u64()].time - t0
+            if span > 0.0 && span < 500.0 {
+                let frac: f32 = if 1.0 >= span { 1.0 } else { (predict_time - t0) / span }
+                let s0: [f32; 3] = [b.records[lo.to_u64()].speed[0], b.records[lo.to_u64()].speed[1], b.records[lo.to_u64()].speed[2]]
+                let s1: [f32; 3] = [b.records[hi.to_u64()].speed[0], b.records[hi.to_u64()].speed[1], b.records[hi.to_u64()].speed[2]]
+                for axis in 0..3u64 {
+                    if game.network.rest.abs_f32(s1[axis] - s0[axis]) > 180.0 {
+                        if s0[axis] < 0.0 { s0[axis] = s0[axis] + 360.0 }
+                        if s1[axis] < 0.0 { s1[axis] = s1[axis] + 360.0 }
+                    }
+                }
+                let r0: [f32; 3] = [b.records[lo.to_u64()].rotation[0], b.records[lo.to_u64()].rotation[1], b.records[lo.to_u64()].rotation[2]]
+                let r1: [f32; 3] = [b.records[hi.to_u64()].rotation[0], b.records[hi.to_u64()].rotation[1], b.records[hi.to_u64()].rotation[2]]
+                for axis in 0..3u64 {
+                    if game.network.rest.abs_f32(r1[axis] - r0[axis]) > 180.0 {
+                        if r0[axis] < 0.0 { r0[axis] = r0[axis] + 360.0 }
+                        if r1[axis] < 0.0 { r1[axis] = r1[axis] + 360.0 }
+                    }
+                }
+                b.current_rotational_speed = game.Vec3 {
+                    x: s0[0] + (s1[0] - s0[0]) * frac
+                    y: s0[1] + (s1[1] - s0[1]) * frac
+                    z: s0[2] + (s1[2] - s0[2]) * frac
+                }
+                b.current_rotation = game.Vec3 {
+                    x: r0[0] + (r1[0] - r0[0]) * frac
+                    y: r0[1] + (r1[1] - r0[1]) * frac
+                    z: r0[2] + (r1[2] - r0[2]) * frac
+                }
+                b.set_state_calls += 1
+                return
+            }
+        }
+    } else {
+        let over = predict_time - newest
+        let max_extrap = extrap.to_f32()
+        if max_extrap >= over {
+            let span: f32 = if last_span == 0.0 { max_extrap } else { last_span }
+            let frac = over / span
+            let last = b.records[b.next.to_u64()]
+            if count <= 1 {
+                b.current_rotation = game.Vec3 {
+                    x: last.speed[0] * frac + last.rotation[0]
+                    y: last.speed[1] * frac + last.rotation[1]
+                    z: last.speed[2] * frac + last.rotation[2]
+                }
+                b.set_state_calls += 1
+                return
+            }
+            let prev = b.records[((b.tail + count - 1) & 3).to_u64()]
+            b.current_rotational_speed = game.Vec3 {
+                x: (last.speed[0] - prev.speed[0]) * frac + last.speed[0]
+                y: (last.speed[1] - prev.speed[1]) * frac + last.speed[1]
+                z: (last.speed[2] - prev.speed[2]) * frac + last.speed[2]
+            }
+            b.current_rotation = game.Vec3 {
+                x: (last.rotation[0] - prev.rotation[0]) * frac + last.rotation[0]
+                y: (last.rotation[1] - prev.rotation[1]) * frac + last.rotation[1]
+                z: (last.rotation[2] - prev.rotation[2]) * frac + last.rotation[2]
+            }
+            b.set_state_calls += 1
+            return
+        }
+    }
+    let last = b.records[b.next.to_u64()]
+    b.current_rotational_speed = game.Vec3 { x: last.speed[0], y: last.speed[1], z: last.speed[2] }
+    b.current_rotation = game.Vec3 { x: last.rotation[0], y: last.rotation[1], z: last.rotation[2] }
+    b.set_state_calls += 1
+}

@@ -1,0 +1,86 @@
+/// Reading helpers the users of the wire share, after BitStream's packed numbers and the small signed fields.
+namespace game.network.rest
+
+pub fn abs_f32(v: f32) -> f32 { if v < 0.0 { 0.0 - v } else { v } }
+pub fn abs_f64(v: f64) -> f64 { if v < 0.0 { 0.0 - v } else { v } }
+
+/// A sign bit then `width` magnitude bits.
+pub fn read_signed(mut s: net.BitStream, width: u32) -> i32 {
+    let sign = s.take(1)
+    let magnitude = s.take(width).to_i32()
+    if sign == 1 { 0 - magnitude } else { magnitude }
+}
+
+/// The engine's 16-bit and 12-bit values in [-1, 1], with the one-quantum dead zone at zero.
+pub fn read_unit16(mut s: net.BitStream) -> f32 {
+    let q = s.take(16)
+    let t = (q.to_f64() / 65535.0).to_f32()
+    let f = t.to_f64() + t.to_f64() - 1.0
+    if abs_f64(f) <= 3.0518044e-05 { return 0.0 }
+    f.to_f32()
+}
+
+pub fn read_unit12(mut s: net.BitStream) -> f32 {
+    let q = s.take(12)
+    let t = (q.to_f64() / 4095.0).to_f32()
+    let f = t.to_f64() + t.to_f64() - 1.0
+    if abs_f64(f) <= 0.00048840052 { return 0.0 }
+    f.to_f32()
+}
+
+/// A channel of `width` bits in [-1, 1], the rotational bundle's form.
+pub fn read_unit_channel(mut s: net.BitStream, width: u32) -> f32 {
+    if width == 32 { return s.take_f32() }
+    let max = (1u32 << width) - 1u32
+    let q = s.take(width)
+    let t = q.to_f32() / max.to_f32()
+    let f = t.to_f64() + t.to_f64() - 1.0
+    if (2.0 / max.to_f64()) >= abs_f64(f) { return 0.0 }
+    f.to_f32()
+}
+
+/// One component of a unit quaternion: the same ratio as decodePEComponent with its single store.
+priv fn quat_component(mut s: net.BitStream, bits: u32) -> f32 {
+    let max = (1u32 << bits) - 1u32
+    let q = s.take(bits)
+    let t = (q.to_f64() / max.to_f64()).to_f32()
+    t + t - 1.0
+}
+
+/// readUnitQuaternion(nbits): W, X, Y, Z, then normalized; a degenerate turn is the identity.
+pub fn read_quat(mut s: net.BitStream, bits: u32) -> [f32; 4] {
+    let w = quat_component(mut s, bits)
+    let x = quat_component(mut s, bits)
+    let y = quat_component(mut s, bits)
+    let z = quat_component(mut s, bits)
+    let sum = ((x * x + y * y) + z * z) + w * w
+    let length = std.f32.sqrt(sum)
+    if length < 1.1920928955078125e-07 { return [0.0, 0.0, 0.0, 1.0] }
+    let reciprocal = 1.0f32 / length
+    [x * reciprocal, y * reciprocal, z * reciprocal, w * reciprocal]
+}
+
+pub fn to_vec(v: net.Vec3) -> game.Vec3 { game.Vec3 { x: v.x, y: v.y, z: v.z } }
+pub fn from_vec(v: game.Vec3) -> net.Vec3 { net.Vec3 { x: v.x, y: v.y, z: v.z } }
+
+/// readCompressedVector with the given reference and scale.
+pub fn read_vector(mut s: net.BitStream, origin: game.Vec3, scale: f32) -> game.Vec3 {
+    to_vec(s.read_vector(from_vec(origin), scale, .Normal))
+}
+
+/// readHighCompressedVector: always measured from `origin`.
+pub fn read_high_vector(mut s: net.BitStream, origin: game.Vec3, scale: f32) -> game.Vec3 {
+    to_vec(s.read_vector(from_vec(origin), scale, .High))
+}
+
+/// How many bits hold 0..upper inclusive, as the x86 shift loop counts them.
+@overflow(wrap)
+pub fn bits_hold(upper: u32) -> u32 {
+    if upper == 0xFFFF_FFFF { return 0 }
+    let bits: u32 = 0
+    bits = 1
+    while upper + 1 > (1u32 << (bits & 31)) - 1 { bits += 1 }
+    bits
+}
+
+pub fn fbits(v: f32) -> u32 { std.f32.to_bits(v) }

@@ -1,0 +1,89 @@
+/// PlayerControlObjectNetworkable: seated weapons and ducking, or a length-prefixed occupant update.
+namespace game.network.vehicle
+
+pub fn seat_new(mut w: game.World, id: game.objects.ObjectId) {
+    w.network.vehicle.seats.push(SeatEntry {
+        id, records: Vec.filled(4, SeatRecord {})
+    })
+}
+
+priv fn seat_at(w: game.World, id: game.objects.ObjectId) -> u64 {
+    for i in 0..w.network.vehicle.seats.len() {
+        if w.network.vehicle.seats[i].id == id { return i }
+    }
+    game.stop("a seat networkable was used before it was made")
+    0
+}
+
+/// PlayerControlObjectNetworkable::init: zeroed records, only the headers written in retail.
+pub fn seat_init(mut w: game.World, id: game.objects.ObjectId) {
+    let i = seat_at(w, id)
+    let s = w.network.vehicle.seats[i]
+    s.force_full = true
+    s.count = 0
+    s.head = 0
+    s.tail = 0
+    s.prev = 0
+    s.next = 0
+    for k in 0..4 { s.records[k] = SeatRecord {} }
+}
+
+/// PlayerControlObjectNetworkable::setNetUpdate.
+pub fn seat_read(mut w: game.World, id: game.objects.ObjectId, mut bits: net.BitStream, update_time: f32, ghost_active: bool, precision: i32, origin: game.Vec3) {
+    let i = seat_at(w, id)
+    let s = w.network.vehicle.seats[i]
+    if s.has_cameras {
+        let full = ghost_active
+        if s.force_full { s.force_full = false; full = true }
+        if full { s.count = 0 }
+        if s.count == 0 {
+            s.next = 0; s.prev = 0; s.head = 0; s.tail = 0; s.count = 1
+        } else {
+            if s.count == 4 {
+                s.count = 3
+                s.tail = (s.tail + 1) & 3
+            }
+            s.prev = s.head
+            s.next = (s.head + 1) & 3
+            s.head = s.next
+            s.count += 1
+        }
+        if s.prev != s.next { s.records[s.next.to_u64()] = s.records[s.prev.to_u64()] }
+        let r = s.records[s.next.to_u64()]
+        r.time = update_time
+        let mask = bits.take(4)
+        for slot in 0..3u64 {
+            if mask & (1u32 << slot.to_u32()) != 0 {
+                r.weapon_index[slot] = bits.take(4).to_i32() - 1
+            }
+        }
+        if mask & 0x08 != 0 { r.is_ducking = bits.take(1) == 1 }
+        s.records[s.next.to_u64()] = r
+        if precision == 3 || s.occupying_player {
+            for slot in 0..3u64 {
+                if mask & (1u32 << slot.to_u32()) != 0 && r.weapon_index[slot] != -1 {
+                    let index = r.weapon_index[slot]
+                    if slot < s.weapon_lists.len() {
+                        let list = s.weapon_lists[slot]
+                        if index >= 0 && index.to_u64() < list.len() {
+                            s.active_weapon[slot] = list[index.to_u64()]
+                        }
+                    }
+                }
+            }
+            if mask & 0x08 != 0 { s.is_ducking = r.is_ducking }
+        }
+        return
+    }
+    let length = bits.take(11)
+    if length != 0 {
+        if s.child_soldier_active {
+            let occ = s.occupant
+            if occ is .Some(o) && s.occupant_kind == 1 {
+                game.network.rest.item_read(mut w, o, mut bits, update_time, ghost_active, origin)
+            }
+        } else {
+            let _ = bits.skip(length)
+        }
+    }
+}
