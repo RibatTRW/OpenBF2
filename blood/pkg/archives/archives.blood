@@ -18,8 +18,8 @@ pub struct Mount {
     pub zip: ZipArchive
 }
 
-/// One mod's mounted archives plus its loose files. Later mounts win over earlier ones; within a
-/// mount point the archives are searched newest first, and archives are searched before loose files.
+/// One mod's mounted archives plus its loose files. FileManager searches the first archive mounted
+/// at a matching mount key first, and archives before loose files.
 pub struct Archives {
     pub root: str
     pub mounts: Vec<Mount>
@@ -177,6 +177,11 @@ pub fn Archives.mount(mut a: Archives, archive_rel: str, mount_path: str) -> () 
         .Some(p) => p,
         .None => fail Error.NotFound { path: archive_rel.clone() },
     }
+    // FileManager::mountArchive refuses an archive already mounted at any mount point.
+    let actual_low = lower_ascii(actual)
+    for i in 0..a.mounts.len() {
+        if lower_ascii(a.mounts[i].zip.path) == actual_low { return }
+    }
     let zip = zip_open(actual)?
     a.mounts.push(Mount { key: mount_key(mount_path), zip })
 }
@@ -211,7 +216,9 @@ pub fn mount_level(mut a: Archives, level_path: str, client: bool) -> () needs {
     }
 }
 
-/// Finds the archive entry for a normalized game path, newest mount first.
+/// Finds the archive entry for a normalized game path the way FileManager does: findArchives
+/// returns the first mount key in sorted order that prefixes the path, then scans that mount
+/// point's archives in mount order (oldest first) and takes the first archive holding the entry.
 fn find_entry(a: Archives, path_lower: str) -> Option<(u64, str)> {
     let have_key = false
     let best_key: str = ""
@@ -226,19 +233,16 @@ fn find_entry(a: Archives, path_lower: str) -> Option<(u64, str)> {
     }
     if !have_key { return .None }
     let stripped = path_lower[best_key.len() .. path_lower.len()].clone()
-    let result: Option<(u64, str)> = .None
     for i in 0..a.mounts.len() {
-        let idx = a.mounts.len() - 1 - i
-        if a.mounts[idx].key == best_key && a.mounts[idx].zip.index.contains(stripped) {
-            result = .Some((idx, stripped.clone()))
-            break
+        if a.mounts[i].key == best_key && a.mounts[i].zip.index.contains(stripped) {
+            return .Some((i, stripped.clone()))
         }
     }
-    result
+    .None
 }
 
-/// Reads a file by its game path: mounted archives before loose files, later mounts winning,
-/// names in any letter case.
+/// Reads a file by its game path: mounted archives before loose files, first mounted archive
+/// winning within a mount point, names in any letter case.
 pub fn Archives.read(a: Archives, path: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
     let p = norm_path(path)
     if find_entry(a, p) is .Some(hit) {

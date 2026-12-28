@@ -149,7 +149,7 @@ test "cut-off archive and corrupted entry bytes give errors, not traps" {
     }
 }
 
-test "later mounts win and .con scripts choose archives" {
+test "first mounted archive wins and .con scripts choose archives" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("archives")?
         defer std.test.TempDir.close_quiet(move t)
@@ -162,11 +162,32 @@ test "later mounts win and .con scripts choose archives" {
         std.sys.write_text(std.path.join(t.path(), "clientarchives.con"), "if v_low == 1\n  fileManager.mountArchive missing.zip Objects\nelse\n  fileManager.mountArchive b.zip Extra\nendIf\n")?
         let root = t.path().clone()
         let m = open(root)?
-        // later mount wins, and path letters are free
-        assert m.read("Objects/P/X.TXT")? == std.bytes.of_str("from second")
+        // FileManager scans a mount point oldest first, and path letters are free
+        assert m.read("Objects/P/X.TXT")? == std.bytes.of_str("from first")
         assert m.read("objects/only_a.txt")? == std.bytes.of_str("A")
-        // b.zip is also mounted under Extra: a second mount of the same archive is allowed here
-        assert m.read("extra/p/x.txt")? == std.bytes.of_str("from second")
+        // FileManager::mountArchive refuses to mount the same archive a second time
+        let second = try { m.read("extra/p/x.txt")?; false } catch { Error.NotFound { .. } => true, _ => false }
+        assert second
+    }
+}
+
+test "findArchives picks the first sorted mount key and never tries another" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("archives")?
+        defer std.test.TempDir.close_quiet(move t)
+        let outer = build_zip([ZipSpec { name: "sub/x.txt", data: std.bytes.of_str("outer"), deflated: false }])
+        let inner = build_zip([ZipSpec { name: "x.txt", data: std.bytes.of_str("inner"), deflated: false },
+                               ZipSpec { name: "only.txt", data: std.bytes.of_str("only"), deflated: false }])
+        std.sys.Fs.write(std.path.join(t.path(), "outer.zip"), outer)?
+        std.sys.Fs.write(std.path.join(t.path(), "inner.zip"), inner)?
+        std.sys.write_text(std.path.join(t.path(), "serverarchives.con"), "fileManager.mountArchive outer.zip Common\nfileManager.mountArchive inner.zip Common/Sub\n")?
+        std.sys.write_text(std.path.join(t.path(), "clientarchives.con"), "")?
+        let m = open(t.path().clone())?
+        // "common/" sorts before "common/sub/", so findArchives selects only common/ archives.
+        assert m.read("Common/Sub/x.txt")? == std.bytes.of_str("outer")
+        // The inner archive's only.txt is invisible: only the common/ vector is searched.
+        let missed = try { m.read("common/sub/only.txt")?; false } catch { Error.NotFound { .. } => true, _ => false }
+        assert missed
     }
 }
 

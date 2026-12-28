@@ -2,9 +2,25 @@
 
 `archives` mounts the zips that a mod's `serverarchives.con` and `clientarchives.con` list, plus a
 level's archives in `GameLogic::load` order, and reads files by game path the way
-`FileManager` does: archives before loose files, letter case ignored, later mounts winning. It is
-pure Blood; inflate comes from `std.compress.deflate`, so packages using it need no C library or
-FFI grant.
+`FileManager` does: archives before loose files, letter case ignored, archives searched in
+`FileManager::mountArchive` / `findArchives` / `open` order. It is pure Blood; inflate comes from
+`std.compress.deflate`, so packages using it need no C library or FFI grant.
+
+## Lookup order (traced from Code/BF2/IO/File/FileManager.cpp)
+
+- `mountArchive` keys archives by `getFixPath(getLowerCase(mountPath), '/')` and appends them to
+  that key's vector (line 505, `push_back`); mounting an archive whose resolved path is already
+  mounted at any key is refused. Our `mount` matches both. `GameLogic::load` mounts level
+  `server.zip`, runs `ServerArchives.con`, then (client) `client.zip` and `ClientArchives.con`;
+  `mount_level` follows that order.
+- Lookup derives the directory from the path and calls `findArchives(dir)`. That scans the
+  sorted archive map (`std::map` with `NoCaseStringCompare`) and returns the first key that is a
+  prefix of the directory. For that key, `open`/`fileExists`/`readFile`/`getFileInfo` walk the
+  archive vector front to back, so the first-mounted archive holding the entry wins.
+- If no archive in that vector holds the file, lookup falls back to loose files along the
+  search path; it does not try another mount key. Archives therefore always shadow loose files.
+- Within one zip, `ZipArchive::readEntries` inserts lowercase names into a map with insert,
+  so the first duplicate entry in the central directory wins.
 
 ## API
 
@@ -35,12 +51,13 @@ PATH=<blood toolchain>:$PATH blood/pkg/archives/check.sh [game/pr-gaza2]
 or set `BF2_BLOOD_DATA` to the `game/pr-gaza2` folder. The check:
 
 1. runs the unit tests (`archives_tests.blood`): stored and deflated entries, mixed case, first
-   duplicate wins, later mount wins, `.con` if/else, DDS BC1 with mip levels and 565, TGA
+   duplicate wins, first mounted archive wins and double mounts are refused, `.con` if/else,
+   DDS BC1 with mip levels and 565, TGA
    bottom-up and RLE, cut-off archives and pictures rejected as errors;
 2. builds `archives.main` outside the repository;
 3. runs `oracle.py`, an independent Python reference using `zipfile` and its own DDS/TGA
-   readers, over the PR gaza_2 view (mod archives + level archives + loose files, later mounts
-   winning, archives before loose);
+   readers, over the PR gaza_2 view (mod archives + level archives + loose files, using the
+   FileManager order above, archives before loose);
 4. compares every file's size and SHA-256 with the Blood manifest;
 5. derives the `.dds`/`.tga` set used by gaza_2 (level archives' pictures plus paths referenced
    in the gaza_2 level scripts and meshes that resolve through the mounted view) and compares
@@ -56,14 +73,22 @@ The checker program is built with `blood build archives.main -o <tmp>/check` and
 Run on 2026-12-28 against Project Reality's Gaza data (`game/pr-gaza2/mods/pr`, PR source checkout
 with `mods/pr` mounted, `Levels/gaza_2`):
 
-- mounted archives: 24 (serverarchives.con + clientarchives.con, then gaza_2 server.zip,
+- mounted archives: 25 (serverarchives.con + clientarchives.con, then gaza_2 server.zip,
   objects_server.zip, client.zip, objects_client.zip and their archive scripts)
-- visible files: 83,428 (18,540,776,749 bytes); every size and SHA-256 equals the Python oracle
+- visible files: 83,428 (18,543,804,060 bytes); every size and SHA-256 equals the Python oracle
+- duplicate paths across archives: 1,065 paths appear in more than one archive; 457 of those
+  differ in content. On all 457 the winner changes under the C++ order: the previous "later
+  mount wins" picked `content/menu_client.zip`, the C++ first-mounted order picks
+  `content/bf2menu_client.zip` (which is byte-identical to the base game's `Menu_client.zip`:
+  all 2,279 entries match). Examples:
+  - `menu/external/flashmenu/endofround.swf`: `menu_client.zip` 890,034 bytes -> `bf2menu_client.zip` 766,402 bytes
+  - `menu/external/flashmenu/images/components/arrowdown.png`: same size, different bytes/name
+  - `menu/external/flashmenu/images/credits/1.png`: 36,128 bytes -> 32,896 bytes
 - pictures used by gaza_2: 133, all `.dds` (0 `.tga` in that set):
   - bc1 (DXT1): 95
   - bc3 (DXT5): 16
   - uncompressed RGBA8: 22
   - bc2 (DXT3): 0 in this set
-- unit tests: 5 passed (`archives_tests.blood`)
+- unit tests: 6 passed (`archives_tests.blood`)
 - damaged archives (`levels/gaza_2/objects_client.zip`): truncated and corrupted copies both
   return `Error.BadZip`; the intact archive reads cleanly.

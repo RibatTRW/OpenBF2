@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Independent reference for pkg/archives: walks the mounted view the way
-FileManager::mountArchive / GameLogic::load order does (later mounts winning), reads every file
-with Python's zipfile or the filesystem, and decodes .dds/.tga headers and pixels.
+FileManager::mountArchive, FileManager::findArchives / open / fileExists and GameLogic::load
+do (mount-key map sorted, oldest archive in the mount vector first, archives before loose
+files), reads every file with Python's zipfile or the filesystem, and decodes .dds/.tga
+headers and pixels. The order is transcribed from Code/BF2/IO/File/FileManager.cpp, not
+from the Blood package.
 
 Subcommands:
   manifest MOD_ROOT EXPECTED_TSV TEXTURE_PATHS_TXT TEXTURE_EXPECTED_TSV SUMMARY_JSON
@@ -60,43 +63,79 @@ def loose_resolve(root: str, rel_lower: str):
 class Mounts:
     def __init__(self, root: str):
         self.root = root
-        self.mounts = []  # (key, archive_abs_path, zipfile.ZipFile, first_names)
+        self.mounts = []  # (key, archive_abs_path, zipfile.ZipFile); append order is mount order
+        self._index = {}
 
     def mount(self, archive_rel: str, mount_path: str):
         actual = loose_resolve(self.root, norm_path(archive_rel))
         if actual is None:
             raise RuntimeError("archive missing: " + archive_rel)
+        # FileManager::mountArchive refuses an archive already mounted at any mount point.
+        for _k, have, _zf in self.mounts:
+            if lower_ascii(have) == lower_ascii(actual):
+                return None
         zf = zipfile.ZipFile(actual)
         self.mounts.append((mount_key(mount_path), actual, zf))
         return zf
 
+    def index_for(self, zf):
+        idx = self._index.get(id(zf))
+        if idx is None:
+            idx = {}
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                name = lower_ascii(info.filename)
+                if not name or name[-1] in "\\/":
+                    continue
+                if name not in idx:  # ZipArchive::readEntries: first duplicate wins
+                    idx[name] = info
+            self._index[id(zf)] = idx
+        return idx
+
+    def archive_lookup(self, game_path: str):
+        """FileManager::open read path: findArchives picks the first sorted mount key that
+        prefixes the path, then the archive vector is scanned in mount order (oldest first)."""
+        p = norm_path(game_path)
+        keys = sorted({key for key, _a, _zf in self.mounts if p.startswith(key)})
+        if not keys:
+            return None
+        key = keys[0]
+        stripped = p[len(key):]
+        for mkey, archive, zf in self.mounts:
+            if mkey != key:
+                continue
+            info = self.index_for(zf).get(stripped)
+            if info is not None:
+                return archive, info
+        return None
+
+    def read_bytes(self, game_path: str):
+        hit = self.archive_lookup(game_path)
+        if hit is not None:
+            archive, info = hit
+            with zipfile.ZipFile(archive) as zf:
+                return zf.read(info)
+        p = norm_path(game_path)
+        loose = loose_resolve(self.root, p)
+        if loose is None:
+            raise FileNotFoundError(game_path)
+        with open(loose, "rb") as f:
+            return f.read()
+
     def exists(self, game_path: str) -> bool:
         p = norm_path(game_path)
-        for key, _a, zf in reversed(self.mounts):
-            if p.startswith(key):
-                stripped = p[len(key):]
-                for info in zf.infolist():
-                    if not info.is_dir() and lower_ascii(info.filename) == stripped:
-                        return True
+        if self.archive_lookup(p) is not None:
+            return True
         return loose_resolve(self.root, p) is not None
 
 
 def run_script(m: Mounts, script_path: str):
-    actual = None
-    # Archives read first, like FileManager::open: look for the script inside mounted archives,
-    # then loose on disk.
-    for key, _a, zf in reversed(m.mounts):
-        if script_path.startswith(key):
-            stripped = script_path[len(key):]
-            for info in zf.infolist():
-                if lower_ascii(info.filename) == stripped and not info.is_dir():
-                    actual = zf.read(info).decode("utf-8", "replace")
-    if actual is None:
-        loose = loose_resolve(m.root, script_path)
-        if loose is None:
-            raise RuntimeError("script missing: " + script_path)
-        with open(loose, "rb") as f:
-            actual = f.read().decode("utf-8", "replace")
+    try:
+        # FileManager opens the script through the same archives-then-loose lookup.
+        actual = m.read_bytes(script_path).decode("utf-8", "replace")
+    except FileNotFoundError:
+        raise RuntimeError("script missing: " + script_path)
     variables = {}
     conds = []  # [parent_active, taken]
     for raw in actual.splitlines():
@@ -161,17 +200,17 @@ def build_view(root: str):
     m = open_mod(root)
     mount_level(m, "Levels/gaza_2")
     view = {}
-    for key, archive, zf in m.mounts:
-        seen = set()
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            name_lower = lower_ascii(info.filename)
-            if name_lower in seen:
-                continue  # first duplicate inside one archive wins
-            seen.add(name_lower)
-            view[key + name_lower] = ("zip", archive, info.filename)
-    # loose files fill only paths not already provided by an archive
+    candidates = set()
+    for key, _archive, zf in m.mounts:
+        for name in m.index_for(zf):
+            candidates.add(key + name)
+    # Resolve every archive-provided path through FileManager's directory/key rule.
+    for p in candidates:
+        hit = m.archive_lookup(p)
+        if hit is not None:
+            archive, info = hit
+            view[p] = ("zip", archive, info.filename)
+    # Loose files fill paths the archives did not answer.
     for dirpath, _dirnames, filenames in os.walk(root):
         rel = os.path.relpath(dirpath, root).replace(os.sep, "/")
         prefix = "" if rel == "." else rel.lower() + "/"
