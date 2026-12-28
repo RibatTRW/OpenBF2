@@ -1,0 +1,214 @@
+/// Vectors and matrices with the C++ engine's evaluation order kept, so a result can be compared bit for bit.
+///
+/// Everything is binary32, as in the engine's client build. Two squared-length orders exist in the engine
+/// (z, y, x and x, y, z); each caller names the one its C++ counterpart uses.
+namespace walk
+
+/// The smallest step from 1.0 in binary32, the engine's general tolerance.
+pub const FLT_EPSILON: f32 = 0.00000011920929
+
+@derive(Copy) pub struct V3 {
+    x: f32
+    y: f32
+    z: f32
+}
+
+/// Right, up, forward and translation rows, 16 values, as the engine stores them.
+@derive(Copy) pub struct M4 { m: [f32; 16] }
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x: x, y: y, z: z } }
+
+pub fn v3_zero() -> V3 { V3 { x: 0.0, y: 0.0, z: 0.0 } }
+
+pub fn add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+pub fn sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+pub fn scale(a: V3, s: f32) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+
+pub fn dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+pub fn len2_zyx(a: V3) -> f32 { a.z * a.z + a.y * a.y + a.x * a.x }
+
+pub fn len2_xyz(a: V3) -> f32 { a.x * a.x + a.y * a.y + a.z * a.z }
+
+pub fn is_zero(a: V3) -> bool { a.x == 0.0 && a.y == 0.0 && a.z == 0.0 }
+
+pub fn abs(x: f32) -> f32 { if x < 0.0 { -x } else if x == 0.0 { 0.0 } else { x } }
+
+pub fn axis_of(v: V3, axis: u64) -> f32 {
+    if axis == 0 { v.x } else if axis == 1 { v.y } else { v.z }
+}
+
+/// The value, or zero when its size is below `limit`.
+pub fn snap(x: f32, limit: f32) -> f32 { if abs(x) < limit { 0.0 } else { x } }
+
+pub fn snap3(v: V3, limit: f32) -> V3 {
+    V3 { x: snap(v.x, limit), y: snap(v.y, limit), z: snap(v.z, limit) }
+}
+
+/// The engine's common normalise: a vector already within one epsilon of unit length keeps its bits,
+/// and a degenerate one becomes zero.
+pub fn normalize(v: V3) -> V3 {
+    let sq = len2_zyx(v)
+    if abs(sq - 1.0) >= FLT_EPSILON {
+        if abs(sq) >= FLT_EPSILON {
+            let inv = 1.0 / std.f32.sqrt(sq)
+            return scale(v, inv)
+        }
+        return v3_zero()
+    }
+    v
+}
+
+pub fn m4_identity() -> M4 {
+    M4 { m: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+}
+
+/// The rotation part applied to a direction, in the engine's per-row addition order.
+pub fn rotate(t: M4, v: V3) -> V3 {
+    let m = t.m
+    V3 {
+        x: m[4] * v.y + m[0] * v.x + m[8] * v.z
+        y: m[9] * v.z + m[5] * v.y + m[1] * v.x
+        z: v.z * m[10] + v.y * m[6] + v.x * m[2]
+    }
+}
+
+/// `rotate`, with the translation added last.
+pub fn transform(t: M4, v: V3) -> V3 {
+    let r = rotate(t, v)
+    V3 { x: r.x + t.m[12], y: r.y + t.m[13], z: r.z + t.m[14] }
+}
+
+pub fn translation(t: M4) -> V3 { V3 { x: t.m[12], y: t.m[13], z: t.m[14] } }
+
+pub fn with_translation(t: M4, p: V3) -> M4 {
+    let m = t.m
+    m[12] = p.x
+    m[13] = p.y
+    m[14] = p.z
+    M4 { m: m }
+}
+
+pub fn row(t: M4, i: u64) -> V3 { V3 { x: t.m[i * 4], y: t.m[i * 4 + 1], z: t.m[i * 4 + 2] } }
+
+const DEG_TO_RAD: f32 = 0.017453292
+
+/// Sine and cosine of an angle in degrees: binary64 functions rounded once, as the engine's client does.
+pub fn sin_cos_deg(degrees: f32) -> (f32, f32) {
+    let r = (degrees * DEG_TO_RAD).to_f64()
+    (std.f64.sin(r).to_f32(), std.f64.cos(r).to_f32())
+}
+
+pub fn yaw_matrix(degrees: f32) -> M4 {
+    let (s, c) = sin_cos_deg(degrees)
+    let m = m4_identity().m
+    m[0] = c
+    m[2] = -s
+    m[8] = s
+    m[10] = c
+    M4 { m: m }
+}
+
+pub fn pitch_matrix(degrees: f32) -> M4 {
+    let (s, c) = sin_cos_deg(degrees)
+    let m = m4_identity().m
+    m[5] = c
+    m[6] = s
+    m[9] = -s
+    m[10] = c
+    M4 { m: m }
+}
+
+const LEFT_TO_RIGHT: [[u64; 3]; 12] = [
+    [0, 1, 2], [1, 0, 2], [0, 2, 1],
+    [2, 1, 0], [2, 1, 0], [0, 2, 1],
+    [2, 1, 0], [2, 1, 0], [0, 2, 1],
+    [2, 1, 0], [2, 1, 0], [0, 2, 1]
+]
+
+/// `left` in the frame of `right`. Each cell adds its three products in the engine's own order.
+pub fn mult(left: M4, right: M4) -> M4 {
+    let out = m4_identity().m
+    for column in 0u64..3 {
+        for r in 0u64..4 {
+            let o = LEFT_TO_RIGHT[r * 3 + column]
+            let v = left.m[r * 4 + o[0]] * right.m[o[0] * 4 + column]
+            v = v + left.m[r * 4 + o[1]] * right.m[o[1] * 4 + column]
+            v = v + left.m[r * 4 + o[2]] * right.m[o[2] * 4 + column]
+            if r == 3 { v = v + right.m[12 + column] }
+            out[r * 4 + column] = v
+        }
+    }
+    M4 { m: out }
+}
+
+/// The rotation part of `left` times `right`, whose third column the engine adds in another order.
+pub fn rot_mult(left: M4, right: M4) -> M4 {
+    let out = m4_identity().m
+    for column in 0u64..3 {
+        for r in 0u64..3 {
+            let o = if column != 2 { LEFT_TO_RIGHT[r * 3 + column] } else if r == 0 { [0u64, 1, 2] } else { [2u64, 1, 0] }
+            let v = left.m[r * 4 + o[0]] * right.m[o[0] * 4 + column]
+            v = v + left.m[r * 4 + o[1]] * right.m[o[1] * 4 + column]
+            v = v + left.m[r * 4 + o[2]] * right.m[o[2] * 4 + column]
+            out[r * 4 + column] = v
+        }
+    }
+    M4 { m: out }
+}
+
+/// The inverse of a rotation with a translation.
+pub fn inverse(t: M4) -> M4 {
+    let s = t.m
+    let m = m4_identity().m
+    m[0] = s[0]
+    m[1] = s[4]
+    m[2] = s[8]
+    m[4] = s[1]
+    m[5] = s[5]
+    m[6] = s[9]
+    m[8] = s[2]
+    m[9] = s[6]
+    m[10] = s[10]
+    m[12] = -((s[12] * m[0] + m[4] * s[13]) + s[14] * m[8])
+    m[13] = -((s[14] * m[9] + m[5] * s[13]) + s[12] * m[1])
+    m[14] = -((s[14] * m[10] + s[13] * m[6]) + s[12] * m[2])
+    M4 { m: m }
+}
+
+priv fn unit_or_zero(v: V3) -> Option<V3> {
+    let sq = len2_xyz(v)
+    if abs(sq - 1.0) < FLT_EPSILON { return .Some(v) }
+    if abs(sq) < FLT_EPSILON { return .None }
+    .Some(scale(v, 1.0 / std.f32.sqrt(sq)))
+}
+
+priv fn cross(a: V3, b: V3) -> V3 {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+/// The transform stood upright: its facing stays, its up row becomes (0, 1, 0). A facing straight up or
+/// down has no level frame; the engine leaves such a frame half built, and here it is returned unchanged.
+pub fn levelled(t: M4) -> M4 {
+    let .Some(up) = unit_or_zero(v3(0.0, 1.0, 0.0)) else { return t }
+    let .Some(ahead) = unit_or_zero(row(t, 2)) else { return t }
+    let .Some(right) = unit_or_zero(cross(up, ahead)) else { return t }
+    let .Some(front) = unit_or_zero(cross(right, up)) else { return t }
+    let .Some(top) = unit_or_zero(cross(front, right)) else { return t }
+    let a = snap3(right, FLT_EPSILON)
+    let b = snap3(top, FLT_EPSILON)
+    let c = snap3(front, FLT_EPSILON)
+    let m = t.m
+    m[0] = a.x
+    m[1] = a.y
+    m[2] = a.z
+    m[4] = b.x
+    m[5] = b.y
+    m[6] = b.z
+    m[8] = c.x
+    m[9] = c.y
+    m[10] = c.z
+    M4 { m: m }
+}

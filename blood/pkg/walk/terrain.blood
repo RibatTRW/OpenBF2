@@ -1,0 +1,66 @@
+/// Height, slope and surface of one square heightmap, after Heightmap.cpp's single-precision path.
+namespace walk
+
+/// `size` samples each way, centred on the world's origin. Samples are 16 bits wide.
+pub struct Field {
+    size: u64
+    step: f32
+    rise: f32
+    heights: Vec<u16>
+    surfaces: Vec<u8>
+}
+
+/// The engine never stores a sample above this one.
+const TOP: u16 = 0xFF00
+
+pub fn read_field(size: u64, step: f32, rise: f32, heights: [u8], surfaces: [u8]) -> Field fails { BadMesh } {
+    let count = size * size
+    if heights.len() != count * 2 { fail BadMesh { why: "height data has the wrong size", at: heights.len() } }
+    if surfaces.len() != count { fail BadMesh { why: "surface data has the wrong size", at: surfaces.len() } }
+    let out: Vec<u16> = Vec.with_capacity(count)
+    for i in 0..count {
+        let v = heights[2 * i].to_u16() + heights[2 * i + 1].to_u16() * 256
+        out.push(if v > TOP { TOP } else { v })
+    }
+    Field { size: size, step: step, rise: rise, heights: out, surfaces: surfaces.to_vec() }
+}
+
+/// The ground at (x, z). Outside the map it is flat at height zero, as in the engine.
+pub fn ground_at(f: Field, x: f32, z: f32) -> Ground {
+    let half = f.size / 2
+    let inv = 1.0 / f.step
+    let gx = x * inv
+    let gz = z * inv
+    let cx = std.f32.floor(gx)
+    let cz = std.f32.floor(gz)
+    let limit = half.to_f32()
+    if !(cx >= -limit && cz >= -limit && cx < limit && cz < limit) {
+        return Ground { height: 0.0, normal: v3(0.0, 1.0, 0.0), material: 0 }
+    }
+    let ix = (cx + limit).to_u64()
+    let iz = (cz + limit).to_u64()
+    let at = ix + iz * f.size
+    let fx = gx - cx
+    let fz = gz - cz
+    let h10 = f.heights[at + 1].to_f32()
+    let h01 = f.heights[at + f.size].to_f32()
+    let s = inv * f.rise
+    // Each cell is two triangles that share the diagonal from (1, 0) to (0, 1).
+    let near = fx <= 0.0 || fz <= 0.0 || fz + fx < 1.0
+    let corner = if near { f.heights[at].to_f32() } else { f.heights[at + f.size + 1].to_f32() }
+    let dx = if near { h10 - corner } else { h01 - corner }
+    let dz = if near { h01 - corner } else { h10 - corner }
+    let height = if !near {
+        (1.0 - fx) * dx + corner + (1.0 - fz) * dz
+    } else if fx <= 0.0 {
+        if fz <= 0.0 { corner } else { fz * dz + corner }
+    } else if fz <= 0.0 {
+        fx * dx + corner
+    } else {
+        fz * dz + fx * dx + corner
+    }
+    let n = if near { v3(-(dx * s), 1.0, -(dz * s)) } else { v3(dx * s, 1.0, dz * s) }
+    let nn = n.y * n.y + n.x * n.x + n.z * n.z
+    if abs(nn - 1.0) >= FLT_EPSILON { n = scale(n, 1.0 / std.f32.sqrt(nn)) }
+    Ground { height: height * f.rise, normal: n, material: f.surfaces[at].to_i64() }
+}

@@ -1,0 +1,408 @@
+/// A soldier under a player's control: looking, walking, sprinting, changing pose, jumping and falling,
+/// after Soldier.cpp and SprintState in PlayerControlObject.cpp. One `step` is one server tick.
+namespace walk
+
+/// What a player holds down for one tick. Axes run from -1 to 1; `look_*` are raw mouse axes.
+@derive(Copy) pub struct Input {
+    forward: f32
+    strafe: f32
+    look_x: f32
+    look_y: f32
+    jump: bool
+    sprint: bool
+    crouch: bool
+    prone: bool
+}
+
+/// The numbers a soldier's template sets.
+pub struct Kind {
+    mass: f32
+    drag: f32
+    gravity: f32
+    /// Seconds from full stamina to none while sprinting, and back.
+    sprint_time: f32
+    recover_time: f32
+    /// The stamina a sprint needs to start.
+    sprint_limit: f32
+    jump_cost: f32
+    /// Eye positions standing, crouched, prone and swimming.
+    eyes: [V3; 4]
+}
+
+pub struct Soldier {
+    kind: Kind
+    body: Body
+    pose: Pose
+    wanted_pose: Pose
+    /// The body's yaw in degrees.
+    facing: f32
+    /// The eyes' angle to the side of the body and downwards, in degrees.
+    look_side: f32
+    tilt: f32
+    turn_left: f32
+    eye: M4
+    forward: f32
+    strafe: f32
+    /// Index into SPEEDS.
+    pace: u64
+    pace_time: f32
+    pace_length: f32
+    pace_from: f32
+    air_block: f32
+    air_steer: f32
+    no_prone: f32
+    no_jump: f32
+    getting_down: f32
+    getting_up: f32
+    no_recover: f32
+    prone_held: bool
+    crouch_held: bool
+    swimming: bool
+    falling: bool
+    stamina: f32
+    sprinting: bool
+    wants_sprint: bool
+    sprint_held: bool
+    /// Whether the soldier holds an item. Only then does a long fall force the standing pose.
+    armed: bool
+    /// Set while the soldier holds a ladder.
+    climb: Option<Climb>
+}
+
+const CRAWL: u64 = 0
+const CROUCHED: u64 = 1
+const RUN: u64 = 3
+const SPRINT: u64 = 4
+const SWIM: u64 = 5
+const FAST_SWIM: u64 = 6
+/// Metres per second: crawl, crouch, walk, run, sprint, swim, fast swim.
+const SPEEDS: [f32; 7] = [0.8, 2.0, 1.5, 3.9, 7.0, 2.0999999, 3.6450002]
+/// Seconds to go from one pace (row) to another (column). The last two rows repeat the sprint row's
+/// numbers in order, because the engine registers them under the sprint row's names.
+const BLEND: [[f32; 7]; 7] = [
+    [0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+    [0.5, 0.0, 0.25, 0.25, 0.25, 0.5, 0.5],
+    [0.5, 0.25, 0.0, 0.25, 0.25, 0.5, 0.5],
+    [0.5, 0.25, 0.25, 0.0, 0.25, 0.5, 0.5],
+    [0.5, 0.25, 0.25, 0.25, 0.0, 0.5, 0.5],
+    [0.5, 0.25, 0.25, 0.25, 0.5, 0.0, 0.5],
+    [0.5, 0.25, 0.25, 0.25, 0.5, 0.5, 0.0]
+]
+const SIDE_LIMIT: f32 = 40.0
+const TILT_LIMIT: f32 = 85.0
+
+/// A standing soldier at `at`, one metre above the feet, facing `yaw` degrees.
+pub fn new_soldier(move kind: Kind, at: V3, yaw: f32) -> Soldier {
+    let place = with_translation(yaw_matrix(yaw), at)
+    Soldier {
+        kind: kind
+        body: new_body(place, kind.mass, kind.drag, kind.gravity)
+        pose: .Stand, wanted_pose: .Stand
+        facing: yaw, look_side: 0.0, tilt: 0.0, turn_left: 0.0
+        eye: with_translation(m4_identity(), kind.eyes[0])
+        forward: 0.0, strafe: 0.0
+        pace: RUN, pace_time: 0.0, pace_length: 0.0, pace_from: 0.0
+        air_block: -1.0, air_steer: -1.0
+        no_prone: 0.0, no_jump: 0.0, getting_down: 0.0, getting_up: 0.0, no_recover: 0.0
+        prone_held: false, crouch_held: false, swimming: false, falling: false
+        stamina: 1.0, sprinting: false, wants_sprint: false, sprint_held: false, armed: true
+        climb: .None
+    }
+}
+
+/// An axis squared with its sign kept, so small movements of a stick stay small.
+priv fn shape(v: f32) -> f32 {
+    let x = if v < -1.0 { -1.0 } else if v > 1.0 { 1.0 } else { v }
+    let sign: f32 = if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 }
+    snap(sign * (x * x), 0.001)
+}
+
+priv fn flat(x: f32, z: f32) -> V3 {
+    let sq = x * x + z * z
+    if abs(sq - 1.0) < FLT_EPSILON { return v3(x, 0.0, z) }
+    if abs(sq) < FLT_EPSILON { return v3_zero() }
+    let inv = 1.0 / std.f32.sqrt(sq)
+    v3(x * inv, 0.0, z * inv)
+}
+
+priv fn clamp(v: f32, limit: f32) -> f32 { if v < -limit { -limit } else if v > limit { limit } else { v } }
+
+priv fn pose_index(p: Pose) -> u64 {
+    match p {
+        .Stand => 0
+        .Crouch => 1
+        .Prone => 2
+        .Swim => 3
+    }
+}
+
+priv fn update_pace(mut s: Soldier) {
+    s.pace = match s.pose {
+        .Stand => if s.sprinting { SPRINT } else { RUN }
+        .Crouch => CROUCHED
+        .Prone => CRAWL
+        .Swim => if s.sprinting { FAST_SWIM } else { SWIM }
+    }
+}
+
+priv fn change_pose(mut s: Soldier) {
+    let from = s.pace
+    s.pace_time = 0.0
+    s.pace_from = SPEEDS[from]
+    s.pose = s.wanted_pose
+    update_pace(mut s)
+    s.pace_length = BLEND[from][s.pace]
+}
+
+/// Moves the eyes to the pose's height by half the distance left, and turns them.
+priv fn update_eye(mut s: Soldier) {
+    s.look_side = clamp(s.look_side, SIDE_LIMIT)
+    s.tilt = clamp(s.tilt, TILT_LIMIT)
+    let turned = rot_mult(pitch_matrix(s.tilt), yaw_matrix(s.look_side))
+    let here = translation(s.eye)
+    let goal = s.kind.eyes[pose_index(s.pose)]
+    s.eye = with_translation(turned, add(here, scale(sub(goal, here), 0.5)))
+}
+
+/// The camera's world transform.
+pub fn eye_of(s: Soldier) -> M4 { mult(s.eye, s.body.at) }
+
+priv fn steer(mut s: Soldier, in_air: bool, forward: f32, ahead: V3, strafe: f32, side: V3, dt: f32) {
+    let sideways = if s.sprinting || s.swimming { 0.0 } else { strafe }
+    let speed = SPEEDS[s.pace]
+    if s.pace_length > s.pace_time {
+        let from = s.pace_from
+        s.pace_time += dt
+        speed = (speed - from) * s.pace_time / s.pace_length + from
+    }
+    let steering = in_air && s.air_block < 0.0 && s.air_steer > 0.0
+    let air_speed: f32 = 0.0
+    if steering {
+        air_speed = s.air_steer * 0.5 * 2.0
+        speed = air_speed
+    }
+    s.forward = snap(s.forward + 0.2 * (forward - s.forward), 0.001)
+    s.strafe = snap(s.strafe + 0.2 * (sideways - s.strafe), 0.001)
+    let dir = add(scale(ahead, s.forward), scale(side, s.strafe))
+    let size = std.f32.sqrt(s.forward * s.forward + s.strafe * s.strafe)
+    if size > 1.0 { dir = scale(dir, 1.0 / size) }
+    if !in_air {
+        s.body.surface_speed = scale(dir, speed)
+        return
+    }
+    if !steering { return }
+    let was = s.body.speed
+    let was_flat = std.f32.sqrt(was.x * was.x + was.z * was.z)
+    add_speed(mut s.body, v3(dir.x * speed, 0.0, dir.z * speed))
+    let now = s.body.speed
+    let now_flat = std.f32.sqrt(now.x * now.x + now.z * now.z)
+    // Steering in the air turns a jump and never speeds it up.
+    if was_flat > air_speed && now_flat > was_flat {
+        let k = was_flat / now_flat
+        set_speed(mut s.body, v3(now.x * k, was.y, now.z * k))
+    }
+}
+
+priv fn jump(mut s: Soldier, ahead: V3, side: V3) {
+    s.no_prone = 1.0
+    s.no_recover = 1.0
+    s.air_steer = 2.0
+    if s.body.feet.y < 0.80000001 { s.air_block = 0.5 }
+    let v = s.body.speed
+    let along = dot(v, ahead) * 0.98
+    let across = dot(v, side) * 0.98
+    let up = add(scale(ahead, along), scale(side, across))
+    let size = std.f32.sqrt(len2_xyz(up))
+    let most = SPEEDS[s.pace] * 0.98
+    if size > most { up = scale(up, most / size) }
+    up.y = 6.0
+    s.body.extra = v3_zero()
+    s.body.push = snap3(up, 0.000001)
+    set_speed(mut s.body, up)
+    let left = s.stamina - s.kind.jump_cost
+    s.stamina = if left <= 0.0 { 0.0 } else { left }
+}
+
+priv fn can_go_prone(world: World, s: Soldier) -> bool {
+    world.water <= RADIUS + s.body.at.m[13] - 1.1 && s.no_prone <= 0.0 && s.getting_up <= 0.0
+}
+
+priv fn get_up_timers(mut s: Soldier) {
+    s.no_jump = 1.0
+    s.getting_up = 1.0
+}
+
+/// Prone switches on a press; crouch lasts while it is held.
+priv fn choose_pose(world: World, mut s: Soldier, prone: bool, crouch: bool) {
+    if s.swimming || s.falling { return }
+    if prone {
+        if s.prone_held { return }
+        let from = s.pose
+        let wanted: Pose = if from == .Prone || from == .Swim { .Stand } else { from }
+        if (from != .Prone || s.getting_down > 0.0) && can_go_prone(world, s) { wanted = .Prone }
+        s.wanted_pose = wanted
+        if from == .Prone && wanted == .Stand { get_up_timers(mut s) }
+        if from == .Stand && wanted == .Prone { s.getting_down = 1.0 }
+        s.prone_held = true
+        return
+    }
+    s.prone_held = false
+    if crouch {
+        if !s.crouch_held {
+            s.crouch_held = true
+            s.wanted_pose = .Crouch
+        }
+        if s.pose == .Prone && s.wanted_pose == .Crouch { get_up_timers(mut s) }
+        return
+    }
+    s.crouch_held = false
+    if s.pose == .Crouch { s.wanted_pose = .Stand }
+}
+
+/// Turns the eyes and the body for this tick.
+priv fn look(mut s: Soldier, input: Input, forward: f32) {
+    s.tilt += snap(input.look_y * 5.0, 0.001)
+    let yaw = snap(input.look_x * 5.0, 0.001)
+    let turn = yaw
+    if abs(forward) > 0.01 {
+        if s.look_side != 0.0 { s.turn_left = s.look_side }
+    } else {
+        // Standing still, only the eyes turn until they reach the side limit.
+        s.look_side += yaw
+        if s.look_side >= SIDE_LIMIT || s.look_side <= -SIDE_LIMIT { s.turn_left = s.look_side } else { turn = 0.0 }
+    }
+    if abs(s.turn_left) > 0.0 {
+        let step: f32 = if s.turn_left > 0.0 {
+            if s.turn_left < 4.0 { s.turn_left } else { 4.0 }
+        } else if -4.0 < s.turn_left { s.turn_left } else { -4.0 }
+        s.turn_left -= step
+        s.look_side -= step
+        turn += step
+    }
+    s.facing += turn
+    while s.facing >= 360.0 { s.facing -= 360.0 }
+    while s.facing <= -360.0 { s.facing += 360.0 }
+    update_eye(mut s)
+}
+
+priv fn use_input(world: World, mut s: Soldier, input: Input, dt: f32) {
+    if s.air_block > 0.0 {
+        s.air_block -= dt
+        if s.air_block <= 0.0 { s.air_block = -1.0 }
+    }
+    if s.air_steer > 0.0 {
+        s.air_steer -= dt
+        if s.air_steer <= 0.0 { s.air_steer = -1.0 }
+    }
+    let forward = shape(input.forward)
+    let strafe = shape(input.strafe)
+    if s.body.met_wire {
+        forward /= 3.0
+        s.body.met_wire = false
+    }
+    let wants_jump = input.jump && s.no_jump <= 0.0 && !s.swimming
+    let can_jump = wants_jump && s.pose == .Stand
+    look(mut s, input, forward)
+    s.swimming = s.body.floating
+    if s.swimming && s.pose != .Swim {
+        s.wanted_pose = .Swim
+        change_pose(mut s)
+    } else if !s.swimming && (s.pose == .Swim || s.wanted_pose == .Swim) {
+        s.wanted_pose = .Stand
+        change_pose(mut s)
+    }
+    let eye = eye_of(s)
+    let ahead = flat(eye.m[8], eye.m[10])
+    let side = flat(eye.m[0], eye.m[2])
+    update_pace(mut s)
+    if s.body.grounded && can_jump { jump(mut s, ahead, side) }
+    if s.body.grounded || s.swimming {
+        steer(mut s, false, forward, ahead, strafe, side, dt)
+    } else if s.falling {
+        let down = row(eye, 2)
+        if down.y > 0.0 { down = flat(down.x, down.z) }
+        add_push(mut s.body, scale(down, 15.0))
+    } else {
+        steer(mut s, true, forward, ahead, strafe, side, dt)
+    }
+    // A jump press while prone gets the soldier up to a crouch.
+    let rise = wants_jump && s.pose == .Prone && s.getting_down <= 0.0
+    if rise { s.no_jump = 1.0 }
+    choose_pose(world, mut s, input.prone, input.crouch || rise)
+    s.body.at = with_translation(yaw_matrix(s.facing), translation(s.body.at))
+}
+
+priv fn update_stamina(mut s: Soldier, dt: f32) {
+    let k = s.kind
+    let blocked = FLT_EPSILON >= k.sprint_time || s.pose == .Prone || s.pose == .Crouch
+    if s.sprinting {
+        let left = s.stamina - 1.0 * dt / k.sprint_time
+        s.stamina = if 0.0 > left { 0.0 } else { left }
+        if !s.wants_sprint || !(s.stamina > 0.0) || blocked { s.sprinting = false }
+    } else {
+        if !(k.recover_time > 0.0) {
+            s.stamina = 1.0
+        } else if !(s.no_recover > 0.0) {
+            let more = s.stamina + dt / k.recover_time
+            s.stamina = if 1.0 < more { 1.0 } else { more }
+        }
+        if s.wants_sprint && !(s.stamina < k.sprint_limit) && !blocked { s.sprinting = true }
+    }
+    s.wants_sprint = false
+}
+
+/// The object update between input and motion: stamina, standing upright, and noticing a long fall.
+priv fn update_self(world: World, mut s: Soldier, dt: f32) {
+    update_stamina(mut s, dt)
+    s.body.at = levelled(s.body.at)
+    let falls = s.body.speed.y < -10.0
+    if falls != s.falling {
+        s.falling = falls
+        if s.armed {
+            s.wanted_pose = .Stand
+            change_pose(mut s)
+        }
+    }
+    if s.pose == .Prone && !can_go_prone(world, s) && (s.wanted_pose == .Prone || s.wanted_pose == .Swim) {
+        s.wanted_pose = .Stand
+    }
+    s.body.at = levelled(s.body.at)
+    forget_contacts(mut s.body)
+}
+
+priv fn count_down(t: f32, dt: f32) -> f32 { if t > 0.0 { t - dt } else { t } }
+
+/// One tick: input, stamina, motion, contacts. `ground` answers for the terrain at (x, z).
+pub fn step(world: World, ground: (f32, f32) -> Ground, mut s: Soldier, input: Input, dt: f32) {
+    // Once a sprint has ended, the key has to be let go before it starts another.
+    let sprint = input.sprint && input.forward > 0.0
+    s.wants_sprint = sprint && (!s.sprint_held || s.sprinting)
+    s.sprint_held = sprint
+    if s.climb is .Some(c) {
+        climb_ladder(world, ground, mut s, c, input, dt)
+        return
+    }
+    use_input(world, mut s, input, dt)
+    update_self(world, mut s, dt)
+    move_body(mut s.body, world.gravity, dt)
+    let near = solids_in_reach(world, s.body, dt)
+    if s.wanted_pose != s.pose && pose_fits(world, near, s.pose, s.wanted_pose, s.body) { change_pose(mut s) }
+    if !mount_ladder(world, ground, near, mut s) {
+        find_contacts(world, ground, near, s.pose, mut s.body)
+        settle(world, ground, s.pose, mut s.body)
+        rub(mut s.body, world.gravity)
+    }
+    s.body.before = translation(s.body.at)
+    s.no_prone = count_down(s.no_prone, dt)
+    s.no_jump = count_down(s.no_jump, dt)
+    s.getting_down = count_down(s.getting_down, dt)
+    s.getting_up = count_down(s.getting_up, dt)
+    s.no_recover = count_down(s.no_recover, dt)
+}
+
+/// Looking around on a ladder turns only the eyes.
+pub fn look_on_ladder(mut s: Soldier, input: Input) {
+    s.tilt += snap(input.look_y * 5.0, 0.001)
+    s.look_side += snap(input.look_x * 5.0, 0.001)
+    update_eye(mut s)
+}

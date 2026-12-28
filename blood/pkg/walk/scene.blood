@@ -1,0 +1,117 @@
+/// Reads the check's scene files: a heightmap, meshes, placed objects, a start and recorded input.
+/// `check/make_scenes.py` writes them; the C++ program in `check/` reads the same ones.
+namespace walk
+
+/// `ticks` ticks of the same input.
+@derive(Copy) pub struct Run { ticks: u64, input: Input }
+
+pub struct Scene {
+    field: Field
+    world: World
+    start: V3
+    yaw: f32
+    eyes: [V3; 4]
+    runs: Vec<Run>
+}
+
+/// Gives each face the surface number its object template maps it to.
+pub fn map_surfaces(mut layer: Layer, map: [i64]) {
+    if map.is_empty() { return }
+    for i in 0..layer.faces.len() {
+        let m = layer.faces[i].material
+        layer.faces[i].material = if m < map.len() { map[m].to_u64() } else { 0 }
+    }
+}
+
+priv fn number(words: [str], i: u64) -> f32 fails { std.Malformed, BadMesh } {
+    if i >= words.len() { fail BadMesh { why: "scene line is too short", at: i } }
+    std.num.parse_f32(words[i])?
+}
+
+priv fn whole(words: [str], i: u64) -> i64 fails { std.Malformed, std.Overflow, BadMesh } {
+    if i >= words.len() { fail BadMesh { why: "scene line is too short", at: i } }
+    std.num.parse_i64(words[i])?
+}
+
+/// The layer of a mesh file that soldiers collide with, or none when it has no such layer.
+pub fn soldier_layer(mesh: Mesh) -> Option<Layer> {
+    if mesh.parts.len() == 0 || mesh.parts[0].len() <= mesh.whole { return .None }
+    let own = mesh.parts[0][mesh.whole]
+    let at = own.remap[SOLDIER_LAYER]
+    if at < 0 { .None } else { .Some(own.layers[at.to_u64()].clone()) }
+}
+
+priv fn first_radius(mesh: Mesh) -> f32 {
+    if mesh.parts.len() > 0 {
+        for i in mesh.whole..mesh.parts[0].len() {
+            let g = mesh.parts[0][i]
+            if g.layers.len() > 0 { return g.layers[0].radius }
+        }
+    }
+    0.0
+}
+
+pub fn read_scene(path: str) -> Scene needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow, BadMesh } {
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read(path)?)
+    let field = Field { size: 0, step: 1.0, rise: 0.0, heights: [], surfaces: [] }
+    let world = World { layers: [], solids: [], materials: [], gravity: -14.73, water: -10000.0 }
+    let reaches: Vec<f32> = []
+    let layer_of: Vec<i64> = []
+    let start = v3_zero()
+    let yaw: f32 = 0.0
+    let eyes = [v3_zero(), v3_zero(), v3_zero(), v3_zero()]
+    let runs: Vec<Run> = []
+    for line in text.lines() {
+        let w = line.trim().split(" ")
+        if w[0] == "field" {
+            let size = whole(w, 3)?.to_u64()
+            field = read_field(size, number(w, 4)?, number(w, 5)?, std.sys.Fs.read(w[1])?, std.sys.Fs.read(w[2])?)?
+        } else if w[0] == "water" {
+            world.water = number(w, 1)?
+        } else if w[0] == "material" {
+            world.materials.push(Material {
+                id: whole(w, 1)?, friction: number(w, 2)?, elasticity: number(w, 3)?
+                resistance: number(w, 4)?, barbed: whole(w, 5)? != 0
+            })
+        } else if w[0] == "mesh" {
+            let mesh = read_mesh(std.sys.Fs.read(w[1])?)?
+            let map: Vec<i64> = []
+            for i in 2..w.len() { map.push(whole(w, i)?) }
+            if soldier_layer(mesh) is .Some(l) {
+                map_surfaces(mut l, map)
+                layer_of.push(world.layers.len().to_i64())
+                world.layers.push(l)
+            } else {
+                layer_of.push(-1)
+            }
+            reaches.push(first_radius(mesh))
+        } else if w[0] == "solid" {
+            let m = m4_identity()
+            for i in 0u64..16 { m.m[i] = number(w, 3 + i)? }
+            let mesh = whole(w, 1)?.to_u64()
+            // A mesh without a layer for soldiers never stops one.
+            if layer_of[mesh] < 0 { continue }
+            world.solids.push(Solid {
+                layer: layer_of[mesh].to_u64(), placed: Placed { to_world: m, to_object: inverse(m) }
+                reach: reaches[mesh], ladder: whole(w, 2)? != 0
+            })
+        } else if w[0] == "eye" {
+            eyes[whole(w, 1)?.to_u64()] = v3(0.0, number(w, 2)?, 0.0)
+        } else if w[0] == "start" {
+            start = v3(number(w, 1)?, number(w, 2)?, number(w, 3)?)
+            yaw = number(w, 4)?
+        } else if w[0] == "run" {
+            let keys = whole(w, 6)?
+            runs.push(Run {
+                ticks: whole(w, 1)?.to_u64()
+                input: Input {
+                    forward: number(w, 2)?, strafe: number(w, 3)?, look_x: number(w, 4)?, look_y: number(w, 5)?
+                    jump: keys % 2 >= 1, sprint: keys % 4 >= 2, crouch: keys % 8 >= 4, prone: keys % 16 >= 8
+                }
+            })
+        } else if w[0] != "" && w[0] != "#" {
+            fail BadMesh { why: "unknown scene line", at: runs.len() }
+        }
+    }
+    Scene { field: field, world: world, start: start, yaw: yaw, eyes: eyes, runs: runs }
+}

@@ -1,0 +1,42 @@
+/// A path that needs no game files. `check/run.sh` compares the paths over gaza_2.
+namespace walk
+
+/// Input for some ticks and where the C++ engine's soldier is after them.
+@derive(Copy) priv struct Leg { ticks: u64, input: Input, place: V3, pose: Pose }
+
+// The task asks that the same recorded input gives the same path as the C++ engine. The places are what
+// check/engine.cpp printed for the same ground, materials, start and input.
+test "a soldier walks, sprints, jumps, turns, crouches and crawls on level ground as in the C++ engine" {
+    let still = Input {
+        forward: 0.0, strafe: 0.0, look_x: 0.0, look_y: 0.0
+        jump: false, sprint: false, crouch: false, prone: false
+    }
+    let ahead = Input { forward: 1.0, ..still }
+    let legs = [
+        Leg { ticks: 30, input: ahead, place: v3(1.49670064, 21.0, 2.59236145), pose: .Stand }
+        Leg { ticks: 40, input: Input { sprint: true, ..ahead }, place: v3(5.95839834, 21.0, 10.3202467), pose: .Stand }
+        Leg { ticks: 2, input: Input { jump: true, ..ahead }, place: v3(6.18972874, 21.397625, 10.7209225), pose: .Stand }
+        Leg { ticks: 18, input: Input { strafe: 0.5, look_x: 0.4, ..ahead }, place: v3(8.99103355, 21.9732876, 13.161622), pose: .Stand }
+        Leg { ticks: 30, input: Input { strafe: 0.5, look_x: 0.4, ..ahead }, place: v3(12.9682713, 21.0, 12.4474659), pose: .Stand }
+        Leg { ticks: 30, input: Input { crouch: true, ..ahead }, place: v3(14.7697239, 21.0, 10.9679108), pose: .Crouch }
+        Leg { ticks: 2, input: Input { prone: true, ..still }, place: v3(14.8711634, 21.0, 10.8942108), pose: .Prone }
+        Leg { ticks: 48, input: ahead, place: v3(16.0536613, 21.0, 10.0350742), pose: .Prone }
+    ]
+    let world = World {
+        layers: [], solids: [], gravity: -14.73, water: 17.5
+        materials: [
+            Material { id: 0, friction: 0.75, elasticity: 0.0, resistance: 0.02, barbed: false }
+            Material { id: OWN_MATERIAL, friction: 1.2, elasticity: 0.0, resistance: 0.01, barbed: false }
+        ]
+    }
+    let level = Ground { height: 20.0, normal: v3(0.0, 1.0, 0.0), material: 0 }
+    let eyes = [v3(0.0, 0.47, 0.0), v3(0.0, -0.05, 0.0), v3(0.0, -0.63, 0.0), v3(0.0, 0.3, 0.0)]
+    let s = new_soldier(move soldier_kind(eyes), v3(0.0, 21.02, 0.0), 30.0)
+    s.armed = false
+    for leg in legs {
+        for _ in 0..leg.ticks { step(world, |_, _| level, mut s, leg.input, TICK) }
+        let place = translation(s.body.at)
+        assert place.x == leg.place.x && place.y == leg.place.y && place.z == leg.place.z
+        assert s.pose == leg.pose
+    }
+}

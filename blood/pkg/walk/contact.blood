@@ -1,0 +1,433 @@
+/// Sphere against triangle tests and the per-object sphere query, after GeomUtil.cpp and
+/// CollisionMeshTemplate::getDistanceToSphere. The order of every sum is the engine's.
+namespace walk
+
+/// One touch between a sphere and a face, in world space once `sphere_hits` returns it.
+@derive(Copy) pub struct Hit {
+    position: V3
+    normal: V3
+    /// Signed depth along the normal, negative inside.
+    depth: f32
+    /// The way back along the movement, negative.
+    back: f32
+    material: u64
+}
+
+/// The two axes a face is flattened to, by its normal's dominant component, then the third.
+priv fn flat_axes(n: V3) -> (u64, u64, u64) {
+    if abs(n.y) >= 0.7 { (0, 2, 1) } else if abs(n.z) <= 0.3 { (1, 2, 0) } else { (0, 1, 2) }
+}
+
+@derive(Copy) pub struct FaceCross { at: V3, depth: f32, back: f32 }
+
+/// Where a segment crosses a triangle from its front, or none.
+pub fn segment_face(v0: V3, v1: V3, v2: V3, normal: V3, p0: V3, p1: V3, two_sided: bool) -> Option<FaceCross> {
+    let d = sub(p1, p0)
+    if is_zero(d) { return .None }
+    let end = dot(sub(p1, v0), normal)
+    if end > 0.0 { return .None }
+    let start = dot(sub(p0, v0), normal)
+    if start < 0.0 { return .None }
+    let facing = dot(d, normal)
+    if !two_sided && facing >= 0.0 { return .None }
+    let t = start / -facing
+    let (i0, i1, i2) = flat_axes(normal)
+    let h0 = t * axis_of(d, i0) + axis_of(p0, i0)
+    let h1 = t * axis_of(d, i1) + axis_of(p0, i1)
+    let e = FLT_EPSILON
+    let c1 = (axis_of(v1, i1) - axis_of(v0, i1)) * (h0 - axis_of(v0, i0)) - (axis_of(v1, i0) - axis_of(v0, i0)) * (h1 - axis_of(v0, i1))
+    let c2 = (h0 - axis_of(v1, i0)) * (axis_of(v2, i1) - axis_of(v1, i1)) - (h1 - axis_of(v1, i1)) * (axis_of(v2, i0) - axis_of(v1, i0))
+    if c1 < -e && c2 > e { return .None }
+    if c1 > e && c2 < -e { return .None }
+    let c3 = (h0 - axis_of(v2, i0)) * (axis_of(v0, i1) - axis_of(v2, i1)) - (h1 - axis_of(v2, i1)) * (axis_of(v0, i0) - axis_of(v2, i0))
+    // The second and third sides are never compared with each other; the engine lets such a point through.
+    if c1 < -e && c3 > e { return .None }
+    if c1 > e && c3 < -e { return .None }
+    let h2 = t * axis_of(d, i2) + axis_of(p0, i2)
+    let at = if i2 == 1 { v3(h0, h2, h1) } else if i2 == 0 { v3(h2, h0, h1) } else { v3(h0, h1, h2) }
+    .Some(FaceCross { at: at, depth: end, back: std.f32.sqrt(len2_zyx(d)) * (t - 1.0) })
+}
+
+/// The moving sphere against a face pushed out by the radius.
+pub fn swept_face(v0: V3, v1: V3, v2: V3, normal: V3, start: V3, end: V3, radius: f32) -> Option<FaceCross> {
+    let shift = scale(normal, radius)
+    if len2_zyx(sub(end, start)) < FLT_EPSILON { return .None }
+    let .Some(c) = segment_face(add(v0, shift), add(v1, shift), add(v2, shift), normal, start, end, false) else { return .None }
+    .Some(FaceCross { at: sub(c.at, shift), ..c })
+}
+
+/// One bit per edge (third to first, first to second, second to third) that the point is inside of.
+priv fn edge_mask(v: [V3; 3], normal: V3, point: V3) -> u32 {
+    let (a0, a1, _) = flat_axes(normal)
+    let centre = scale(add(add(v[0], v[1]), v[2]), 1.0 / 3.0)
+    let mask: u32 = 0
+    let from: [u64; 3] = [2, 0, 1]
+    let bits: [u32; 3] = [1, 2, 4]
+    for edge in 0u64..3 {
+        let s = v[from[edge]]
+        let t = v[edge]
+        let px = axis_of(point, a0) - axis_of(s, a0)
+        let py = axis_of(point, a1) - axis_of(s, a1)
+        let ex = axis_of(t, a0) - axis_of(s, a0)
+        let ey = axis_of(t, a1) - axis_of(s, a1)
+        if px * ey - py * ex >= 0.0 { mask |= bits[edge] }
+    }
+    let cx = axis_of(centre, a0) - axis_of(v[1], a0)
+    let cy = axis_of(centre, a1) - axis_of(v[1], a1)
+    let ox = axis_of(v[2], a0) - axis_of(v[1], a0)
+    let oy = axis_of(v[2], a1) - axis_of(v[1], a1)
+    if cx * oy - cy * ox < 0.0 { mask ^= 7 }
+    mask
+}
+
+@derive(Copy) pub struct Touch { at: V3, normal: V3, depth: f32 }
+
+@derive(Copy) priv enum LineTouch { On(Touch), PastStart, PastEnd, Miss }
+
+priv fn sphere_line(centre: V3, radius: f32, a: V3, b: V3) -> LineTouch {
+    let line = sub(b, a)
+    let length = std.f32.sqrt(len2_zyx(line))
+    if length <= 0.0 { return .Miss }
+    let along = dot(sub(centre, a), line) / length
+    if along < 0.0 { return .PastStart }
+    if along > length { return .PastEnd }
+    let at = add(a, scale(line, along / length))
+    let n = sub(centre, at)
+    let sq = len2_zyx(n)
+    if sq > radius * radius { return .Miss }
+    let size = std.f32.sqrt(sq)
+    .On(Touch { at: at, normal: scale(n, 1.0 / size), depth: size - radius })
+}
+
+priv fn sphere_point(centre: V3, radius: f32, p: V3) -> Option<Touch> {
+    let n = sub(centre, p)
+    let sq = len2_zyx(n)
+    if sq > radius * radius { return .None }
+    let size = std.f32.sqrt(sq)
+    .Some(Touch { at: p, normal: scale(n, 1.0 / size), depth: size - radius })
+}
+
+/// A standing sphere against a triangle: its face, then its edges, then one remembered corner.
+pub fn sphere_face(v: [V3; 3], normal: V3, centre: V3, radius: f32) -> Option<Touch> {
+    let plane = dot(sub(centre, v[0]), normal)
+    if abs(plane) > radius { return .None }
+    let flat = sub(centre, scale(normal, plane))
+    let mask = edge_mask(v, normal, flat)
+    if mask == 7 { return .Some(Touch { at: flat, normal: normal, depth: plane - radius }) }
+    let corner: Option<u64> = .None
+    let previous: u64 = 2
+    let bits: [u32; 3] = [1, 2, 4]
+    for current in 0u64..3 {
+        if mask & bits[current] == 0 {
+            match sphere_line(centre, radius, v[current], v[previous]) {
+                .On(t) => { return .Some(t) }
+                .PastStart => { corner = .Some(current) }
+                .PastEnd => { corner = .Some(previous) }
+                .Miss => {}
+            }
+        }
+        previous = current
+    }
+    if corner is .Some(c) { sphere_point(centre, radius, v[c]) } else { .None }
+}
+
+/// The shortest distance between two segments, by the engine's region table. Its wide 0.001 limit for
+/// "parallel" is deliberate and changes which of two nearly equal answers comes out.
+pub fn segment_gap(p0: V3, p1: V3, q0: V3, q1: V3) -> f32 {
+    let d0 = sub(p1, p0)
+    let d1 = sub(q1, q0)
+    let w = sub(p0, q0)
+    let a00 = dot(d0, d0)
+    let a01 = -dot(d0, d1)
+    let a11 = dot(d1, d1)
+    let b0 = dot(w, d0)
+    let b1 = -dot(w, d1)
+    let c = dot(w, w)
+    let det = abs(a00 * a11 - a01 * a01)
+    let sq = if det >= 0.001 {
+        gap_general(a00, a01, a11, b0, b1, c, det)
+    } else {
+        gap_parallel(a00, a01, a11, b0, b1, c)
+    }
+    std.f32.sqrt(abs(sq))
+}
+
+/// Squared distance with the first parameter at 0 and the second free.
+priv fn gap_start(a11: f32, b1: f32, c: f32) -> f32 {
+    if b1 >= 0.0 { return c }
+    if -b1 >= a11 { return a11 + 2.0 * b1 + c }
+    let t = -b1 / a11
+    b1 * t + c
+}
+
+/// Squared distance with the first parameter at 1 and the second free.
+priv fn gap_end(a00: f32, a01: f32, a11: f32, b0: f32, b1: f32, c: f32) -> f32 {
+    let side = a01 + b1
+    if side >= 0.0 { return a00 + 2.0 * b0 + c }
+    if -side >= a11 { return a00 + a11 + c + 2.0 * (b0 + side) }
+    let t = -side / a11
+    side * t + a00 + 2.0 * b0 + c
+}
+
+priv fn gap_general(a00: f32, a01: f32, a11: f32, b0: f32, b1: f32, c: f32, det: f32) -> f32 {
+    let sn = a01 * b1 - a11 * b0
+    let tn = a01 * b0 - a00 * b1
+    if sn >= 0.0 && sn <= det {
+        if tn >= 0.0 && tn <= det {
+            let inv = 1.0 / det
+            let s = sn * inv
+            let t = tn * inv
+            return s * (a00 * s + a01 * t + 2.0 * b0) + t * (a01 * s + a11 * t + 2.0 * b1) + c
+        }
+        if tn >= 0.0 {
+            let u = a01 + b0
+            if u >= 0.0 { return a11 + 2.0 * b1 + c }
+            if -u >= a00 { return a00 + a11 + c + 2.0 * (b1 + u) }
+            let s = -u / a00
+            return u * s + a11 + 2.0 * b1 + c
+        }
+        if b0 >= 0.0 { return c }
+        if -b0 >= a00 { return a00 + 2.0 * b0 + c }
+        let s = -b0 / a00
+        return b0 * s + c
+    }
+    if sn >= 0.0 {
+        if tn >= 0.0 && tn <= det { return gap_end(a00, a01, a11, b0, b1, c) }
+        if tn >= 0.0 {
+            let u = a01 + b0
+            if -u <= a00 {
+                if u >= 0.0 { return a11 + 2.0 * b1 + c }
+                let s = -u / a00
+                return u * s + a11 + 2.0 * b1 + c
+            }
+            return gap_end(a00, a01, a11, b0, b1, c)
+        }
+        if -b0 < a00 {
+            if b0 >= 0.0 { return c }
+            let s = -b0 / a00
+            return b0 * s + c
+        }
+        return gap_end(a00, a01, a11, b0, b1, c)
+    }
+    if tn >= 0.0 && tn <= det { return gap_start(a11, b1, c) }
+    if tn >= 0.0 {
+        let u = a01 + b0
+        if u < 0.0 {
+            if -u >= a00 { return a00 + a11 + c + 2.0 * (b1 + u) }
+            let s = -u / a00
+            return u * s + a11 + 2.0 * b1 + c
+        }
+        return gap_start(a11, b1, c)
+    }
+    if b0 < 0.0 {
+        if -b0 >= a00 { return a00 + 2.0 * b0 + c }
+        let s = -b0 / a00
+        return b0 * s + c
+    }
+    gap_start(a11, b1, c)
+}
+
+priv fn gap_parallel(a00: f32, a01: f32, a11: f32, b0: f32, b1: f32, c: f32) -> f32 {
+    if a01 > 0.0 {
+        if b0 >= 0.0 { return c }
+        if -b0 <= a00 {
+            let s = -b0 / a00
+            return b0 * s + c
+        }
+        let u = a00 + b0
+        if -u >= a01 { return a00 + a11 + c + 2.0 * (a01 + b0 + b1) }
+        let t = -u / a01
+        return a00 + 2.0 * b0 + c + t * (a11 * t + 2.0 * (a01 + b1))
+    }
+    if -b0 >= a00 { return a00 + 2.0 * b0 + c }
+    if b0 <= 0.0 {
+        let s = -b0 / a00
+        return b0 * s + c
+    }
+    if b0 >= -a01 { return a11 + 2.0 * b1 + c }
+    let t = -b0 / a01
+    c + t * (2.0 * b1 + a11 * t)
+}
+
+/// Two axes across a unit direction.
+priv fn across(z: V3) -> (V3, V3) {
+    let x = v3_zero()
+    if abs(z.x) < abs(z.y) {
+        let inv = 1.0 / std.f32.sqrt(z.y * z.y + z.z * z.z)
+        x = v3(0.0, z.z * inv, -z.y * inv)
+    } else {
+        let inv = 1.0 / std.f32.sqrt(z.x * z.x + z.z * z.z)
+        x = v3(-z.z * inv, 0.0, z.x * inv)
+    }
+    (x, v3(z.y * x.z - z.z * x.y, z.z * x.x - z.x * x.z, z.x * x.y - z.y * x.x))
+}
+
+/// Up to two crossings of a line with a capsule, in finding order; fractions of the travel.
+@derive(Copy) priv struct Times { n: u64, t: [f32; 2] }
+
+priv fn capsule_times(start: V3, travel: V3, edge_start: V3, edge: V3, radius: f32) -> Times {
+    let out = Times { n: 0, t: [0.0, 0.0] }
+    let length = std.f32.sqrt(len2_zyx(edge))
+    if length <= FLT_EPSILON { return out }
+    let z = scale(edge, 1.0 / length)
+    let (x, y) = across(z)
+    let speed = std.f32.sqrt(len2_zyx(travel))
+    if speed <= FLT_EPSILON { return out }
+    let dir = scale(travel, 1.0 / speed)
+    let rel = sub(start, edge_start)
+    let nx = dot(dir, x)
+    let ny = dot(dir, y)
+    let nz = dot(dir, z)
+    let px = dot(rel, x)
+    let py = dot(rel, y)
+    let pz = dot(rel, z)
+    let r2 = radius * radius
+    if !(abs(nz) < 0.99999988) {
+        let axial = dot(travel, edge)
+        let left = r2 - px * px - py * py
+        if axial < 0.0 && left >= 0.0 {
+            let cap = std.f32.sqrt(left)
+            return Times { n: 2, t: [(pz + cap) / speed, -(length - pz + cap) / speed] }
+        }
+        if axial <= 0.0 || left < 0.0 { return out }
+        let cap = std.f32.sqrt(left)
+        return Times { n: 2, t: [-(pz + cap) / speed, (length - pz + cap) / speed] }
+    }
+    let ca = nx * nx + ny * ny
+    let cb = px * nx + py * ny
+    let cc = px * px + py * py - r2
+    let disc = cb * cb - ca * cc
+    if disc < 0.0 { return out }
+    if disc == 0.0 {
+        let root = -cb / ca
+        let at = pz + nz * root
+        if at >= 0.0 && at <= length { return Times { n: 1, t: [root / speed, 0.0] } }
+    } else {
+        let sq = std.f32.sqrt(disc)
+        let roots: [f32; 2] = [(-cb - sq) / ca, (sq - cb) / ca]
+        for i in 0u64..2 {
+            let at = pz + nz * roots[i]
+            if at >= 0.0 && at <= length { put(mut out, roots[i] / speed) }
+        }
+        if out.n == 2 { return out }
+    }
+    let sb = cb + pz * nz
+    let sc = cc + pz * pz
+    let sd = sb * sb - sc
+    if sd >= 0.0 {
+        let sq = std.f32.sqrt(sd)
+        let roots: [f32; 2] = [-sb - sq, sq - sb]
+        let n: u64 = if sd == 0.0 { 1 } else { 2 }
+        for i in 0..n {
+            if out.n < 2 && pz + nz * roots[i] <= 0.0 { put(mut out, roots[i] / speed) }
+        }
+        if out.n == 2 { return out }
+    }
+    let eb = sb - length * nz
+    let ec = sc + (length - (pz + pz)) * length
+    let ed = eb * eb - ec
+    if ed >= 0.0 {
+        let sq = std.f32.sqrt(ed)
+        let roots: [f32; 2] = [-eb - sq, sq - eb]
+        let n: u64 = if ed == 0.0 { 1 } else { 2 }
+        for i in 0..n {
+            if out.n < 2 && pz + nz * roots[i] >= length { put(mut out, roots[i] / speed) }
+        }
+    }
+    out
+}
+
+priv fn put(mut out: Times, t: f32) {
+    out.t[out.n] = t
+    out.n += 1
+}
+
+/// The moving sphere against the three edges of a face, each a capsule of the sphere's radius.
+pub fn swept_edges(v: [V3; 3], start: V3, end: V3, radius: f32) -> Option<Hit> {
+    let travel = sub(end, start)
+    let best: f32 = std.f32.MAX
+    let centre = v3_zero()
+    let found: Option<(u64, u64)> = .None
+    let previous: u64 = 2
+    for current in 0u64..3 {
+        let edge = sub(v[previous], v[current])
+        let kept = Times { n: 0, t: [0.0, 0.0] }
+        if !(segment_gap(start, add(start, travel), v[current], add(v[current], edge)) > radius) {
+            let all = capsule_times(start, travel, v[current], edge, radius)
+            for i in 0..all.n {
+                if all.t[i] >= 0.0 && all.t[i] <= 1.0 { put(mut kept, all.t[i]) }
+            }
+        }
+        if kept.n > 0 {
+            let pick: u64 = if kept.n == 2 && kept.t[1] <= kept.t[0] { 1 } else { 0 }
+            if kept.t[pick] < best {
+                best = kept.t[pick]
+                centre = add(start, scale(travel, best))
+                found = .Some((current, previous))
+            }
+        }
+        previous = current
+    }
+    let .Some(pair) = found else { return .None }
+    let a = v[pair.0]
+    let b = v[pair.1]
+    let edge = sub(b, a)
+    let dir = normalize(edge)
+    let along = dot(sub(centre, a), dir)
+    let at = if along <= 0.0 { a } else if along * along < len2_zyx(edge) { add(a, scale(dir, along)) } else { b }
+    let normal = normalize(sub(centre, at))
+    let left = sub(end, centre)
+    .Some(Hit { position: at, normal: normal, depth: dot(left, normal), back: -std.f32.sqrt(len2_zyx(left)), material: 0 })
+}
+
+/// An object's transform and the matching world-to-object one.
+pub struct Placed { to_world: M4, to_object: M4 }
+
+/// Every touch of a sphere moving by `travel` with one layer of an object, added to `out`.
+/// Returns whether anything was added. Below 1 cm of travel the sphere counts as standing still.
+pub fn sphere_hits(layer: Layer, placed: Placed, centre: V3, travel: V3, radius: f32, mut out: Vec<Hit>) -> bool {
+    if !layer.has_tree { return false }
+    let a = rotate(placed.to_object, sub(centre, translation(placed.to_world)))
+    let b = add(a, rotate(placed.to_object, travel))
+    let still = len2_xyz(travel) <= STILL * STILL
+    let near = if still { faces_near(layer, a, a, radius * 1.5) } else { faces_near(layer, a, b, radius) }
+    let before = out.len()
+    for id in near {
+        let f = layer.faces[id]
+        let v: [V3; 3] = [layer.vertices[f.a], layer.vertices[f.b], layer.vertices[f.c]]
+        if still {
+            if sphere_face(v, f.normal, b, radius) is .Some(t) {
+                if t.depth <= 0.0 {
+                    out.push(to_world(placed, Hit { position: t.at, normal: t.normal, depth: t.depth, back: t.depth, material: f.material }))
+                }
+            }
+        } else if swept_face(v[0], v[1], v[2], f.normal, a, b, radius) is .Some(c) {
+            if c.depth <= 0.0 {
+                out.push(to_world(placed, Hit { position: c.at, normal: f.normal, depth: c.depth, back: c.back, material: f.material }))
+            }
+        }
+    }
+    // Edges count only when the moving sphere met no face at all.
+    if still || out.len() > before { return out.len() > before }
+    for id in near {
+        let f = layer.faces[id]
+        let v: [V3; 3] = [layer.vertices[f.a], layer.vertices[f.b], layer.vertices[f.c]]
+        let .Some(h) = swept_edges(v, a, b, radius) else { continue }
+        if h.depth >= 0.0 { continue }
+        let w = to_world(placed, Hit { material: f.material, ..h })
+        if w.normal.y < 0.0 {
+            let sq = w.normal.x * w.normal.x + w.normal.z * w.normal.z
+            if sq < FLT_EPSILON { continue }
+            let inv = 1.0 / std.f32.sqrt(sq)
+            w.normal = v3(w.normal.x * inv, 0.0, w.normal.z * inv)
+        }
+        out.push(w)
+    }
+    out.len() > before
+}
+
+const STILL: f32 = 0.01
+
+priv fn to_world(placed: Placed, h: Hit) -> Hit {
+    Hit { position: transform(placed.to_world, h.position), normal: rotate(placed.to_world, h.normal), ..h }
+}
