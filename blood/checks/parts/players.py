@@ -174,8 +174,8 @@ class Script:
             lambda: f"ask-close {team} {yes}", lambda: f"who-leads {team} {squad}", lambda: f"who-commands {team}",
             lambda: f"has-accepted {team} {squad} {giver} {kind}", lambda: f"request {team} {squad} {kind}",
             lambda: f"score {p} {r.randint(-9, 99)} {r.randint(0, 9)}", lambda: f"round {p}", lambda: f"ask {p}", lambda: f"ask {p}",
-            lambda: f"unlocked {p} {r.randint(0, 15)} {r.randint(0, 2)}", lambda: f"spam {p} {yes}", lambda: f"spam {p} 1", lambda: f"reloads {p}",
-            lambda: f"choose {p} {r.randint(0, 15)} {r.randint(0, 2)} {r.randint(0, 15)}", lambda: f"level {yes}",
+            lambda: f"unlocked {p} {r.randint(0, 15)} {r.randint(0, 2)}", lambda: f"spam {p} {yes}", lambda: f"spam {p} 1", lambda: f"reloads {p}", lambda: f"fires {p}", lambda: f"fires {p}",
+            lambda: f"choose {p} {r.randint(0, 15)} {r.randint(0, 2)} {r.randint(0, 15)}", lambda: f"level {yes}", lambda: f"night {yes}", lambda: f"demo {int(r.random() < 0.3)}",
             lambda: f"radio {r.randint(1, 6)} {r.randint(1, 9)} {r.randint(1, 40)}"])()
 
     def checks(self):
@@ -214,7 +214,7 @@ class Script:
     def scenario(self, steps):
         r = self.r
         self.there, self.local, self.ticks, self.passed = [], False, 0, 0
-        self.lines += ["new", self.time(), f"level {int(r.random() < 0.8)}"]
+        self.lines += ["new", self.time(), f"level {int(r.random() < 0.8)}", f"night {int(r.random() < 0.7)}"]
         self.lines += [self.created() for _ in range(r.randint(2, 7))]
         self.lines += [self.step() for _ in range(steps)]
 
