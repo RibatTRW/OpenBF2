@@ -48,7 +48,7 @@ priv struct WaterAt { program: window.Program, view: i32, eye: i32, fog_color: i
 
 /// A blended draw waiting for everything solid behind it.
 @derive(Copy)
-priv struct Late { object: u32, material: Material, shape: u32, distance: f32 }
+priv struct Late { object: u32, material: Material, shape: u32, level: u32, distance: f32 }
 
 /// The shaders and the per-frame lists, kept between frames so that drawing takes no new memory.
 pub struct Renderer {
@@ -277,12 +277,13 @@ pub fn Renderer.frame(mut r: Renderer, s: Scene, c: Camera, size: window.Size) -
         let slot = r.used[u].to_u64()
         let shape_index = r.slot_shape[slot]
         let shape: view Shape = s.shapes[shape_index.to_u64()]
-        for m in shape.levels[r.slot_level[slot].to_u64()] {
+        let level = r.slot_level[slot]
+        for m in shape.levels[level.to_u64()] {
             if m.blended {
                 for w in 0..r.waiting[slot].len() {
                     let object = r.waiting[slot][w]
                     let distance = length(sub(s.objects[object.to_u64()].centre, c.eye))
-                    r.late.push(Late { object, material: m, shape: shape_index, distance })
+                    r.late.push(Late { object, material: m, shape: shape_index, level, distance })
                 }
                 continue
             }
@@ -292,7 +293,7 @@ pub fn Renderer.frame(mut r: Renderer, s: Scene, c: Camera, size: window.Size) -
             }
             set_material(mut r, s, m)?
             for w in 0..r.waiting[slot].len() {
-                draw_object(mut r, s, shape, s.objects[r.waiting[slot][w].to_u64()], m, w == 0)?
+                draw_object(mut r, s, shape, s.objects[r.waiting[slot][w].to_u64()], level, m, w == 0)?
                 counts.draws += 1
             }
         }
@@ -318,7 +319,7 @@ pub fn Renderer.frame(mut r: Renderer, s: Scene, c: Camera, size: window.Size) -
         for i in 0..r.late.len() {
             let l = r.late[i]
             set_material(mut r, s, l.material)?
-            draw_object(mut r, s, s.shapes[l.shape.to_u64()], s.objects[l.object.to_u64()], l.material, true)?
+            draw_object(mut r, s, s.shapes[l.shape.to_u64()], s.objects[l.object.to_u64()], l.level, l.material, true)?
             counts.draws += 1
         }
     }
@@ -330,11 +331,12 @@ pub fn Renderer.frame(mut r: Renderer, s: Scene, c: Camera, size: window.Size) -
 
 /// Draws one object with the static program bound. `first` binds the mesh with the window package's checks;
 /// the objects after it only change their place and lightmap, without asking OpenGL for errors each time.
-priv fn draw_object(mut r: Renderer, s: Scene, shape: Shape, o: Placed, m: Material, first: bool)
+priv fn draw_object(mut r: Renderer, s: Scene, shape: Shape, o: Placed, level: u32, m: Material, first: bool)
     needs { window.Gl } fails { window.Error } {
     window.Gl.uniform_matrices(r.statics.world, 1, 0, o.world)
-    r.bind(s, 4, o.light)?
-    window.Gl.uniform_4f(r.statics.light_rect, o.light_rect[0], o.light_rect[1], o.light_rect[2], o.light_rect[3])
+    let light: view Light = s.lights[(o.first_light + level).to_u64()]
+    r.bind(s, 4, light.picture)?
+    window.Gl.uniform_4f(r.statics.light_rect, light.rect[0], light.rect[1], light.rect[2], light.rect[3])
     if first {
         window.draw(shape.mesh, m.first, m.count)?
     } else {

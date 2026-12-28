@@ -46,9 +46,13 @@ pub struct Placed {
     position: V3
     centre: V3
     radius: f32
-    light_rect: [f32; 4]
-    light: u32
+    /// Where the lights of its levels of detail start in the scene's list.
+    first_light: u32
 }
+
+/// The stored light of one object at one level of detail: a picture and the part of it that is the object's.
+@derive(Copy)
+pub struct Light { picture: u32, rect: [f32; 4] }
 
 /// The numbers terraindata.raw holds that the ground shader needs.
 pub struct GroundRules {
@@ -70,6 +74,7 @@ pub struct Scene {
     roads: Vec<RoadPiece>
     shapes: Vec<Shape>
     objects: Vec<Placed>
+    lights: Vec<Light>
     sky: Option<u32>
     sky_picture: u32
     cluster: terrain.Cluster
@@ -374,6 +379,12 @@ priv fn colour(w: scripts.World, object: str, method: str, otherwise: V3) -> V3 
 
 priv fn whole(x: f32) -> i64 { x.to_i64() }
 
+/// Where one level of detail of the mesh at a place finds its light. Each level is unwrapped differently, so
+/// another level's light does not fit it, and a level without an entry has none.
+pub fn own_light(table: Map<str, LightRect>, mesh: str, level: u64, place: V3) -> Option<LightRect> {
+    table.get_cloned("$mesh=0$level=${whole(place.x)}=${whole(place.y)}=${whole(place.z)}")
+}
+
 /// The scene's objects while they are being placed.
 priv struct Stage {
     assets: Assets
@@ -382,7 +393,8 @@ priv struct Stage {
     objects: Vec<Placed>
     undrawn: Map<str, u64>
     missing_meshes: Vec<str>
-    lights: Map<str, LightRect>
+    table: Map<str, LightRect>
+    lights: Vec<Light>
     switches: Map<str, Vec<f32>>
     lightmapped: u64
     slots: u32
@@ -437,21 +449,23 @@ priv fn Stage.put(mut g: Stage, a: archives.Archives, level: str, path: str, b: 
     }
     let .Some(s) = shape else { return false }
     let position = v3(b.place[12], b.place[13], b.place[14])
-    let light_key = "${base_name(path)}=00=${whole(position.x)}=${whole(position.y)}=${whole(position.z)}"
-    let rect: [f32; 4] = [0.0, 0.0, 1.0, 1.0]
-    let light = NO_LIGHTMAP
-    if g.lights.get_cloned(light_key) is .Some(found) {
-        if g.assets.picture(a, "levels/$level/lightmaps/objects/lightmapatlas${found.atlas}.dds")? is .Some(slot) {
-            light = slot
-            rect = found.rect
-            g.lightmapped += 1
-        }
-    }
     let i = s.to_u64()
+    let first_light = g.lights.len().to_u32()
+    let mesh = base_name(path)
+    for k in 0..g.shapes[i].levels.len() {
+        let light = Light { picture: NO_LIGHTMAP, rect: [0.0, 0.0, 1.0, 1.0] }
+        if own_light(g.table, mesh, k, position) is .Some(found) {
+            if g.assets.picture(a, "levels/$level/lightmaps/objects/lightmapatlas${found.atlas}.dds")? is .Some(slot) {
+                light = Light { picture: slot, rect: found.rect }
+                if k == 0 { g.lightmapped += 1 }
+            }
+        }
+        g.lights.push(light)
+    }
     g.objects.push(Placed {
         shape: s, world: b.place, position,
         centre: transform(g.shapes[i].centre, b.place), radius: g.shapes[i].radius,
-        light_rect: rect, light,
+        first_light,
     })
     true
 }
@@ -533,9 +547,9 @@ pub fn load(root: str, name: str, mode: str, size: u64, say: str -> ()) -> Scene
 
     let stage = Stage {
         assets, shapes: [], shape_index: Map.new(), objects: [], undrawn: Map.new(), missing_meshes,
-        lights: light_table(std.text.from_utf8_lossy(game_file(a, "levels/$name/lightmaps/objects/lightmapatlas.tai") ?? [])),
+        table: light_table(std.text.from_utf8_lossy(game_file(a, "levels/$name/lightmaps/objects/lightmapatlas.tai") ?? [])),
         switches: switch_table(world.trace.view_of()),
-        lightmapped: 0, slots: 0, attached: 0,
+        lights: [], lightmapped: 0, slots: 0, attached: 0,
     }
     let tree = template_tree(world.trace.view_of())
     for o in level.objects {
@@ -570,9 +584,9 @@ pub fn load(root: str, name: str, mode: str, size: u64, say: str -> ()) -> Scene
         stage.assets.textures[sky_picture.to_u64()].set_sampling(window.Sampling { repeat: false })?
     }
     say("pictures: ${stage.assets.textures.len()} loaded, ${stage.assets.missing.len()} missing")
-    let Stage { assets, shapes, objects, undrawn, missing_meshes, lightmapped, slots, .. } = stage
+    let Stage { assets, shapes, objects, lights, undrawn, missing_meshes, lightmapped, slots, .. } = stage
     Scene {
-        level, assets, ground, rules, ground_layers, low_detail, roads, shapes, objects, sky, sky_picture,
+        level, assets, ground, rules, ground_layers, low_detail, roads, shapes, objects, lights, sky, sky_picture,
         cluster, undrawn, missing_meshes, lightmapped, slots,
         tree_ambient: colour(world, "lightmanager", "treeambientcolor", v3(0.5, 0.5, 0.5)),
         tree_sun: colour(world, "lightmanager", "treesuncolor", v3(1.0, 1.0, 1.0)),
