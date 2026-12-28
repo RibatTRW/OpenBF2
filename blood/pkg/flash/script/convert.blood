@@ -1,0 +1,71 @@
+/// Conversions of values, as `as_value::to_string`, `to_number` and `to_bool`.
+namespace flash.script
+
+/// `get_text_value`: `None` where the C++ answers null. A String object answers its narrow side
+/// only, so one built from wide text reads as empty text here (gameswf_string.cpp).
+pub fn object_text<H: Storable>(m: Machine<H>, id: ObjectId) -> Option<str> {
+    match m.objects[id.at.to_u64()].kind {
+        .Words { narrow, wide: _ } => .Some(narrow.clone()),
+        .Plain => .None,
+        .List => .None,
+        .Truth { value: _ } => .None,
+        .Count { value: _ } => .None,
+    }
+}
+
+pub fn text_of<H: Storable>(m: Machine<H>, v: Value) -> str {
+    match v {
+        .Undefined => "undefined",
+        .Null => "null",
+        .Flag(b) => if b { "true" } else { "false" },
+        .Text(t) => t.clone(),
+        .Number(n) => number_text(n),
+        .Object(id) => {
+            if is_no_object(id) { return "<object 0x0>" }
+            if object_text(m, id) is .Some(t) { t.clone() } else { "<object ${address(id.at)}>" }
+        },
+        .Native(at) => "<c_function ${address(at)}>",
+        .Function(id) => if is_no_function(id) { "<as_function 0x0>" } else { "<as_function ${address(id.at)}>" },
+    }
+}
+
+/// The C++ prints a memory address here; a place in a list tells two objects apart as well.
+fn address(at: u32) -> str { "0x${at + 1}" }
+
+/// `_gcvt(value, 30)` without a final period.
+pub fn number_text(n: f64) -> str { "$n" }
+
+pub fn number_of<H: Storable>(m: Machine<H>, v: Value) -> f64 {
+    match v {
+        .Undefined => 0.0,
+        .Null => 0.0,
+        .Flag(b) => if b { 1.0 } else { 0.0 },
+        .Text(t) => text_number(t),
+        .Number(n) => n,
+        .Object(id) => {
+            if is_no_object(id) { return 0.0 }
+            if object_text(m, id) is .Some(t) { leading_number(t) } else { 0.0 }
+        },
+        .Native(_) => 0.0,
+        .Function(_) => 0.0,
+    }
+}
+
+/// `atof`.
+pub fn leading_number(t: str) -> f64 { std.num.parse_f64(t) ?? 0.0 }
+
+/// Text to number: "0x" and hexadecimal digits, or `atof`.
+pub fn text_number(t: str) -> f64 { leading_number(t) }
+
+pub fn flag_of<H: Storable>(m: Machine<H>, v: Value) -> bool {
+    match v {
+        .Undefined => false,
+        .Null => false,
+        .Flag(b) => b,
+        .Text(t) => if t == "false" { false } else if t == "true" { true } else { text_number(t) != 0.0 },
+        .Number(n) => n != 0.0,
+        .Object(id) => !is_no_object(id),
+        .Native(_) => true,
+        .Function(id) => !is_no_function(id),
+    }
+}

@@ -1,0 +1,70 @@
+/// Values of the menus' script language and what crosses to the game.
+/// Follows as_value in Code/BF2/External/gameswf/gameswf_action.h.
+namespace flash.script
+
+/// An object in a `Machine`'s list. `made` tells a new object from an earlier one in the same place.
+@derive(Copy, Eq)
+pub struct ObjectId { pub at: u32, pub made: u32 }
+
+/// The C++ null object. It is a value of type object, not `Undefined`.
+pub fn no_object() -> ObjectId { ObjectId { at: 0, made: 0 } }
+pub fn is_no_object(id: ObjectId) -> bool { id.made == 0 }
+
+/// A function written in script. `made` 0 is the C++ null function.
+@derive(Copy, Eq)
+pub struct FunctionId { pub at: u32, pub made: u32 }
+
+pub fn no_function() -> FunctionId { FunctionId { at: 0, made: 0 } }
+pub fn is_no_function(id: FunctionId) -> bool { id.made == 0 }
+
+pub enum Value {
+    Undefined,
+    Null,
+    Flag(bool),
+    Text(str),
+    Number(f64),
+    Object(ObjectId),
+    /// A function the game offers: its place in `Machine.natives`.
+    Native(u32),
+    /// A function written in script.
+    Function(FunctionId),
+}
+
+/// What a native sends to the game and gets back, without a pointer or an out parameter.
+/// `Whole` holds every integer type, `Text` narrow and wide text, `List` a list or a struct's
+/// fields in declaration order.
+pub enum Data {
+    Nothing,
+    Flag(bool),
+    Whole(i64),
+    Number(f64),
+    Text(str),
+    List(Vec<Data>),
+}
+
+/// The C++ conversion of a floating value to a 32-bit integer (`bf2x87::toIntTruncate`).
+/// Every value outside the range, and not-a-number, gives the lowest integer.
+pub fn whole(x: f64) -> i32 {
+    if x > -2147483649.0 && x < 2147483648.0 { x.to_i32() } else { -2147483648 }
+}
+
+/// The 64-bit form (`bf2x87::toInt64Truncate`).
+pub fn whole64(x: f64) -> i64 {
+    if x >= -9223372036854775808.0 && x < 9223372036854775808.0 {
+        x.to_i64()
+    } else {
+        -9223372036854775808
+    }
+}
+
+pub fn data_flag(d: Data) -> bool { if d is .Flag(v) { v } else { false } }
+pub fn data_whole(d: Data) -> i64 { if d is .Whole(v) { v } else { 0 } }
+pub fn data_number(d: Data) -> f64 { if d is .Number(v) { v } else { 0.0 } }
+pub fn data_text(d: Data) -> str { if d is .Text(v) { v.clone() } else { "" } }
+
+/// Field `n` of a list, or `Nothing` past its end.
+pub fn data_at(d: Data, n: u64) -> Data {
+    if d is .List(items) { if n < items.len() { return items[n].clone() } }
+    .Nothing
+}
+pub fn data_len(d: Data) -> u64 { if d is .List(items) { items.len() } else { 0 } }
