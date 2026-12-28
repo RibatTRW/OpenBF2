@@ -1,0 +1,683 @@
+/// Plays a script of calls on the weapon deviation, recoil, zoom, animation and target components and prints
+/// every field after each call. checks/cpp/g2.cpp plays the same script with the C++ classes and must print
+/// the same.
+///
+/// Usage: check_g2 <script>
+namespace check_g2
+
+priv fn bits(x: f32) -> str { "${std.f32.to_bits(x)}" }
+priv fn b(x: bool) -> str { if x { "1" } else { "0" } }
+priv fn num(s: str) -> f32 { (std.num.parse_f64(s) catch { _ => 0.0 }).to_f32() }
+priv fn whole(s: str) -> i32 { (std.num.parse_i64(s) catch { _ => 0 }).to_i32() }
+priv fn args(f: [str], from: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = from
+    while i < f.len() { out.push(f[i].clone()); i += 1 }
+    out
+}
+
+priv fn dev_row(st: game.weapons.spread.State, tpl: u64) -> game.weapons.spread.Row {
+    if game.weapons.spread.get(st, tpl) is .Some(r) { return r }
+    game.weapons.spread.Row { kind: .Deviation, deviation: game.weapons.spread.DeviationTemplate {}, simple: game.weapons.spread.SimpleDeviationTemplate { base: game.weapons.spread.DeviationTemplate {} }, soldier: game.weapons.spread.SoldierDeviationTemplate { base: game.weapons.spread.DeviationTemplate {} }, target: game.weapons.spread.TargetDeviationTemplate { base: game.weapons.spread.DeviationTemplate {} } }
+}
+
+priv fn zoom_row(st: game.weapons.zoom.State, tpl: u64) -> game.weapons.zoom.Row {
+    if game.weapons.zoom.get(st, tpl) is .Some(r) { return r }
+    game.weapons.zoom.Row { kind: .Default, base: game.weapons.zoom.ZoomTemplate {}, default: game.weapons.zoom.DefaultZoomTemplate { base: game.weapons.zoom.ZoomTemplate {} }, toggle: game.weapons.zoom.ToggleCameraTemplate { base: game.weapons.zoom.ZoomTemplate {} } }
+}
+
+priv fn targ_row(st: game.weapons.target.State, tpl: u64) -> game.weapons.target.Row {
+    if game.weapons.target.get(st, tpl) is .Some(r) { return r }
+    game.weapons.target.Row { kind: .Target, base: game.weapons.target.TargetTemplate {}, simple: game.weapons.target.SimpleTargetTemplate { base: game.weapons.target.TargetTemplate {} }, multi: game.weapons.target.MultiTemplate { base: game.weapons.target.TargetTemplate {} }, lp: game.weapons.target.LpTemplate { base: game.weapons.target.TargetTemplate {} } }
+}
+
+// Deviation.
+
+struct DevComp {
+    kind: i32
+    tpl: u64
+    simple: game.weapons.spread.SimpleDeviation
+    soldier: game.weapons.spread.SoldierDeviation
+    target: game.weapons.spread.TargetDeviation
+}
+
+priv fn dev_kind(k: i32) -> str {
+    if k == 0 { "D" } else if k == 1 { "Si" } else if k == 2 { "So" } else { "T" }
+}
+
+priv fn dev_show(st: game.weapons.spread.State, kinds: Vec<i32>, comps: Vec<DevComp>) -> str {
+    let out = ""
+    for i in 0..kinds.len() {
+        if game.weapons.spread.get(st, i) is .Some(row) {
+            out = "$out T${i}:k${dev_kind(kinds[i])} ${bits(row.deviation.fire_dev_add)} ${bits(row.deviation.fire_dev_sub)} ${bits(row.deviation.fire_dev_max)} ${bits(row.deviation.min_dev)} ${bits(row.deviation.sub_projectile_dev)}"
+            if kinds[i] == 2 {
+                out = "$out ${bits(row.soldier.turn_dev_add_pitch)} ${bits(row.soldier.turn_dev_add_yaw)} ${bits(row.soldier.turn_dev_sub)} ${bits(row.soldier.turn_dev_max)} ${bits(row.soldier.speed_dev_add_forward)} ${bits(row.soldier.speed_dev_add_strafe)} ${bits(row.soldier.speed_dev_sub)} ${bits(row.soldier.speed_dev_max)} ${bits(row.soldier.misc_dev_add_jump)} ${bits(row.soldier.misc_dev_sub)} ${bits(row.soldier.misc_dev_max)} ${bits(row.soldier.dev_mod_stand)} ${bits(row.soldier.dev_mod_crouch)} ${bits(row.soldier.dev_mod_lie)} ${bits(row.soldier.dev_mod_zoom)}"
+            } else if kinds[i] == 3 {
+                out = "$out ${bits(row.target.radius)}"
+            }
+        }
+    }
+    for c in 0..comps.len() {
+        let d = comps[c]
+        out = "$out C${c}:k${dev_kind(d.kind)} t${d.tpl}"
+        if d.kind == 1 {
+            out = "$out ${bits(d.simple.base.deviation)} ${bits(d.simple.base.fire_deviation)} ${bits(d.simple.base.cached_deviation_x)} ${bits(d.simple.base.cached_deviation_y)} ${bits(d.simple.ai_deviation)}"
+        } else if d.kind == 2 {
+            out = "$out ${bits(d.soldier.base.deviation)} ${bits(d.soldier.base.fire_deviation)} ${bits(d.soldier.base.cached_deviation_x)} ${bits(d.soldier.base.cached_deviation_y)} ${bits(d.soldier.turn_deviation)} ${bits(d.soldier.speed_deviation)} ${bits(d.soldier.misc_deviation)} ${bits(d.soldier.pose_modifier)} ${bits(d.soldier.zoom_modifier)} ${b(d.soldier.zoomed)} ${bits(d.soldier.ai_deviation)}"
+        } else {
+            out = "$out ${bits(d.target.base.deviation)} ${bits(d.target.base.fire_deviation)} ${bits(d.target.base.cached_deviation_x)} ${bits(d.target.base.cached_deviation_y)} ${bits(d.target.ai_deviation)}"
+            out = "$out L${d.target.fixed.len()}"
+            for seq in 0..16 {
+                for item in d.target.fixed {
+                    if item.sequence == seq.to_i32() {
+                        out = "$out ${item.sequence} ${bits(item.direction.x)} ${bits(item.direction.y)} ${bits(item.direction.z)}"
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn dev_call(mut st: game.weapons.spread.State, kinds: Vec<i32>, mut comps: Vec<DevComp>, f: [str]) -> str {
+    let c = whole(f[2]).to_u64()
+    let op = f[3]
+    let kind = comps[c].kind
+    let said = ""
+    if op == "zoom" {
+        let z = whole(f[4])
+        if kind == 2 { game.weapons.spread.soldier_set_zoom(mut comps[c].soldier, z) }
+    } else if op == "ai" {
+        let v = num(f[4])
+        if kind == 1 { game.weapons.spread.set_ai_deviation(mut comps[c].simple, v) }
+        else if kind == 2 { game.weapons.spread.set_soldier_ai_deviation(mut comps[c].soldier, v) }
+        else { game.weapons.spread.set_ai_deviation_target(mut comps[c].target, v) }
+    } else if op == "fixed" {
+        let seq = whole(f[4])
+        let dir = game.Vec3 { x: num(f[5]), y: num(f[6]), z: num(f[7]) }
+        if kind == 3 { game.weapons.spread.set_projectile_deviation_fixed(mut comps[c].target, dir, seq) }
+    } else if op == "update" {
+        if kind == 1 {
+            if game.weapons.spread.get(st, comps[c].tpl) is .Some(row) {
+                game.weapons.spread.simple_update_deviation(mut comps[c].simple, row.simple, whole(f[4]) != 0, true, false)
+            }
+        }
+    } else if op == "disable" {
+        if kind == 2 { game.weapons.spread.soldier_disable(mut comps[c].soldier) }
+    } else if op == "reset" {
+        if kind == 2 { game.weapons.spread.soldier_reset(mut comps[c].soldier) }
+    } else if op == "get" {
+        let d = comps[c]
+        if kind == 1 {
+            let dev = d.simple.base
+            if game.weapons.spread.get(st, d.tpl) is .Some(row) {
+                said = "${bits(game.weapons.spread.get_deviation(dev))} ${bits(game.weapons.spread.get_min_deviation(dev, row.deviation))} ${bits(game.weapons.spread.simple_get_max_deviation(d.simple, row.simple))}"
+            }
+        } else if kind == 2 {
+            let dev = d.soldier.base
+            if game.weapons.spread.get(st, d.tpl) is .Some(row) {
+                said = "${bits(game.weapons.spread.get_deviation(dev))} ${bits(game.weapons.spread.soldier_get_min_deviation(row.soldier))} ${bits(game.weapons.spread.soldier_get_max_deviation(row.soldier))}"
+            }
+        } else {
+            let dev = d.target.base
+            if game.weapons.spread.get(st, d.tpl) is .Some(row) {
+                said = "${bits(game.weapons.spread.get_deviation(dev))} ${bits(game.weapons.spread.target_get_max_deviation(row.target))}"
+            }
+        }
+    }
+    "$said|${dev_show(st, kinds, comps)}"
+}
+
+// Recoil.
+
+struct RecComp {
+    kind: i32
+    tpl: u64
+    weapon: game.weapons.recoil.WeaponBasedRecoil
+    soldier: game.weapons.recoil.SoldierBasedRecoil
+}
+
+priv fn rec_kind(k: i32) -> str { if k == 0 { "W" } else { "S" } }
+
+priv fn dist(d: game.weapons.recoil.Distribution) -> str {
+    let k: i32 = match d.kind {
+        game.weapons.recoil.DistKind.None => 0,
+        game.weapons.recoil.DistKind.Uniform => 1,
+        game.weapons.recoil.DistKind.Exponential => 2,
+        game.weapons.recoil.DistKind.Normal => 3,
+    }
+    "d${k},v${bits(d.value)},var${bits(d.variation)},rel${b(d.relative)}"
+}
+
+priv fn vec_bits(v: Vec<f32>) -> str {
+    let out = "${v.len()}"
+    for x in v { out = "$out ${bits(x)}" }
+    out
+}
+
+priv fn rec_show(st: game.weapons.recoil.State, kinds: Vec<i32>, comps: Vec<RecComp>) -> str {
+    let out = ""
+    for i in 0..kinds.len() {
+        if game.weapons.recoil.get(st, i) is .Some(row) {
+            out = "$out T${i}:k${rec_kind(kinds[i])}"
+            if kinds[i] == 0 {
+                out = "$out ${bits(row.weapon.recoil_force)} ${bits(row.weapon.recoil_speed)} ${bits(row.weapon.recoil_speed_gb)} ${bits(row.weapon.recoil_size)} ${bits(row.weapon.recoil_speed_period)} ${bits(row.weapon.recoil_speed_gb_period)} ${bits(row.weapon.camera_recoil_speed)} ${bits(row.weapon.camera_recoil_size)}"
+            } else {
+                out = "$out ${dist(row.soldier.recoil_force_up)} ${dist(row.soldier.recoil_force_left_right)} ${b(row.soldier.has_recoil_force)} ${b(row.soldier.go_back_on_recoil)} ${bits(row.soldier.zoom_modifier)} ${row.soldier.recoil_graph_frame_count} ${bits(row.soldier.recoil_graph_exponent)} ${bits(row.soldier.recoil_graph_total_movement)} ${vec_bits(row.soldier.recoil_graph)} ${vec_bits(row.soldier.recoil_graph_go_back)}"
+            }
+        }
+    }
+    for c in 0..comps.len() {
+        let r = comps[c]
+        out = "$out C${c}:k${rec_kind(r.kind)} t${r.tpl}"
+        if r.kind == 0 {
+            out = "$out ${bits(r.weapon.saved_relative_position.x)} ${bits(r.weapon.saved_relative_position.y)} ${bits(r.weapon.saved_relative_position.z)} ${r.weapon.recoil_end_tick} ${r.weapon.return_end_tick}"
+        } else {
+            out = "$out ${r.soldier.current_recoil_index} ${b(r.soldier.zoomed)} ${bits(r.soldier.pitch_recoil)} ${bits(r.soldier.yaw_recoil)}"
+            for i in 0..10 { out = "$out ${r.soldier.recoil_ticks_at[i]}" }
+        }
+    }
+    out
+}
+
+priv fn rec_call(mut st: game.weapons.recoil.State, kinds: Vec<i32>, mut comps: Vec<RecComp>, f: [str], tick: u32) -> str {
+    let c = whole(f[2]).to_u64()
+    let op = f[3]
+    let kind = comps[c].kind
+    let said = ""
+    if op == "zoom" {
+        if kind == 1 { game.weapons.recoil.soldier_set_zoom(mut comps[c].soldier, whole(f[4])) }
+    } else if op == "reset" {
+        if kind == 1 { game.weapons.recoil.soldier_reset(mut comps[c].soldier) }
+    } else if op == "disable" {
+        if kind == 1 { game.weapons.recoil.soldier_disable(mut comps[c].soldier) }
+    } else if op == "get" {
+        if kind == 1 {
+            let s = comps[c].soldier
+            if game.weapons.recoil.get(st, comps[c].tpl) is .Some(row) {
+                let t = row.soldier
+                said = "${bits(game.weapons.recoil.soldier_get_recoil_force_modifier(s, t))} ${bits(game.weapons.recoil.soldier_get_pitch_recoil(s, t, tick, 1.0))} ${bits(game.weapons.recoil.soldier_get_yaw_recoil(s, t, tick, 1.0))} ${b(game.weapons.recoil.soldier_get_go_back_on_recoil(t))} ${b(game.weapons.recoil.soldier_has_random_recoil_force(t))}"
+            }
+        }
+    }
+    "$said|${rec_show(st, kinds, comps)}"
+}
+
+// Zoom.
+
+struct ZoomComp {
+    kind: i32
+    tpl: u64
+    default: game.weapons.zoom.DefaultZoom
+    toggle: game.weapons.zoom.ToggleCamera
+}
+
+priv fn zoom_kind(k: i32) -> str { if k == 0 { "D" } else { "T" } }
+
+priv fn zoom_show(st: game.weapons.zoom.State, kinds: Vec<i32>, comps: Vec<ZoomComp>) -> str {
+    let out = ""
+    for i in 0..kinds.len() {
+        if game.weapons.zoom.get(st, i) is .Some(row) {
+            out = "$out T${i}:k${zoom_kind(kinds[i])} ${row.base.camera_input} ${b(row.base.only_zoom_when_prone)}"
+            if kinds[i] == 0 {
+                let t = row.default
+                out = "$out ${vec_bits(t.zoom_factors)} ${bits(t.zoom_delay)} ${t.zoom_delay_in_ticks} ${t.zoom_lod} ${b(t.zoom_out_after_fire)} ${bits(t.change_fov_delay)} ${t.change_fov_delay_in_ticks} ${bits(t.mouse_speed_mod)} ${b(t.disable_muzzle_when_zoomed)}"
+            } else {
+                let t = row.toggle
+                out = "$out ${t.change_camera_id} ${t.change_camera_view_mode} ${t.start_camera_id} ${t.start_camera_view_mode} ${b(t.use_projectile_camera)} ${b(t.allow_untoggled_fire)}"
+            }
+        }
+    }
+    for c in 0..comps.len() {
+        let z = comps[c]
+        out = "$out C${c}:k${zoom_kind(z.kind)} t${z.tpl}"
+        if z.kind == 0 {
+            let d = z.default
+            out = "$out ${d.current_zoom} ${d.change_tick} ${b(d.pending_zoom_lod)} ${b(d.signal_toggle)} ${b(d.pending_fov)} ${d.dword28} ${b(d.waiting_for_busy)}"
+        } else {
+            out = "$out ${z.toggle.prev_camera_id} ${b(z.toggle.projectile)}"
+        }
+    }
+    out
+}
+
+priv fn zoom_call(mut st: game.weapons.zoom.State, kinds: Vec<i32>, mut comps: Vec<ZoomComp>, f: [str]) -> str {
+    let c = whole(f[2]).to_u64()
+    let op = f[3]
+    let kind = comps[c].kind
+    let said = ""
+    if kind == 0 {
+        let lods = game.weapons.zoom.Lods { has_whole_geometry: false, is_rpg: false, weapon_state: 0, lod_count: 0 }
+        let calls = game.weapons.zoom.ZoomCalls.none()
+        if op == "busy" {
+            let tick = whole(f[4]).to_u32()
+            said = b(game.weapons.zoom.busy(comps[c].default, zoom_row(st, comps[c].tpl).default, tick))
+        } else if op == "signal" {
+            said = b(game.weapons.zoom.get_signal_toggle(mut comps[c].default))
+        } else if op == "mouse" {
+            let t = zoom_row(st, comps[c].tpl).default
+            said = bits(game.weapons.zoom.get_mouse_speed_mod(comps[c].default, t))
+        } else if op == "factor" {
+            let t = zoom_row(st, comps[c].tpl).default
+            said = bits(game.weapons.zoom.get_zoom_factor(t, whole(f[4]).to_u32()))
+        } else if op == "cameranr" {
+            said = "${game.weapons.zoom.get_camera_nr(comps[c].default)}"
+        } else if op == "firecomplete" {
+            let t = zoom_row(st, comps[c].tpl).default
+            game.weapons.zoom.fire_complete(mut comps[c].default, t)
+            said = ""
+        } else if op == "reload" {
+            let t = zoom_row(st, comps[c].tpl).default
+            game.weapons.zoom.default_reload(mut comps[c].default, t, whole(f[4]).to_u32(), game.weapons.zoom.NO_PLAYER, true, false, mut lods, mut calls)
+            said = ""
+        } else if op == "reset" {
+            let t = zoom_row(st, comps[c].tpl).default
+            game.weapons.zoom.default_reset(mut comps[c].default, t, game.weapons.zoom.NO_PLAYER, true, false, mut lods, mut calls)
+            said = ""
+        } else if op == "toggle" {
+            let t = zoom_row(st, comps[c].tpl).default
+            game.weapons.zoom.default_toggle(mut comps[c].default, t, whole(f[4]), whole(f[5]).to_u32(), game.weapons.zoom.NO_PLAYER, true, false, mut lods, mut calls)
+            said = ""
+        } else if op == "alloweffects" {
+            let t = zoom_row(st, comps[c].tpl).default
+            said = b(game.weapons.zoom.allow_effects(comps[c].default, t, false))
+        }
+    } else {
+        if op == "reset" {
+            game.weapons.zoom.toggle_reset(mut comps[c].toggle)
+            said = ""
+        } else if op == "prev" {
+            said = "${game.weapons.zoom.get_prev_camera_id(comps[c].toggle)}"
+        } else if op == "cameranr" {
+            said = "${game.weapons.zoom.get_camera_nr_camera()}"
+        } else if op == "changeid" {
+            if game.weapons.zoom.get(st, comps[c].tpl) is .Some(row) {
+                said = "${game.weapons.zoom.get_change_camera_id(row.toggle, comps[c].toggle, false, 0)}"
+            }
+        } else if op == "fireallowed" {
+            if game.weapons.zoom.get(st, comps[c].tpl) is .Some(row) {
+                said = b(game.weapons.zoom.fire_allowed(row.toggle, false, 0, false))
+            }
+        } else if op == "seek" {
+            if game.weapons.zoom.get(st, comps[c].tpl) is .Some(row) {
+                said = b(game.weapons.zoom.allow_target_seek(row.toggle, false, 0, false))
+            }
+        }
+    }
+    "$said|${zoom_show(st, kinds, comps)}"
+}
+
+// Animation.
+
+struct AnimComp {
+    kind: i32
+    tpl: u64
+    default: game.weapons.moves.DefaultAnimation
+    thrown: game.weapons.moves.ThrownAnimation
+}
+
+priv fn anim_kind(k: i32) -> str { if k == 0 { "D" } else { "T" } }
+
+priv fn anim_show(st: game.weapons.moves.State, kinds: Vec<i32>, comps: Vec<AnimComp>) -> str {
+    let out = ""
+    for i in 0..kinds.len() {
+        if game.weapons.moves.get(st, i) is .Some(row) {
+            out = "$out T${i}:k${anim_kind(kinds[i])} ${b(row.base.animate_on_zoom)}"
+            if kinds[i] == 0 {
+                let t = row.default
+                out = "$out ${b(t.use_shift_animation)} ${bits(t.shift_delay)} ${t.shift_delay_in_ticks} ${b(t.looping_fire)}"
+            }
+        }
+    }
+    for c in 0..comps.len() {
+        let a = comps[c]
+        out = "$out C${c}:k${anim_kind(a.kind)} t${a.tpl}"
+        if a.kind == 0 {
+            let d = a.default
+            out = "$out ${b(d.active)} ${b(d.shift_pending)} ${d.shift_delay_started_at_tick} ${b(d.signal_delay_shift_started)} ${d.ammo_left}"
+        } else {
+            out = "$out ${b(a.thrown.active)} ${b(a.thrown.throw_started)}"
+        }
+    }
+    out
+}
+
+priv fn anim_call(mut st: game.weapons.moves.State, kinds: Vec<i32>, mut comps: Vec<AnimComp>, f: [str]) -> str {
+    let c = whole(f[2]).to_u64()
+    let op = f[3]
+    let kind = comps[c].kind
+    let said = ""
+    let calls = game.weapons.moves.Calls.new()
+    if kind == 0 {
+        if op == "requestfire" {
+            said = b(game.weapons.moves.request_fire(comps[c].default, whole(f[4]) != 0, whole(f[5]) != 0))
+        } else if op == "signal" {
+            said = b(game.weapons.moves.get_signal_delay_shift_started(mut comps[c].default))
+        } else if op == "busy" {
+            said = b(game.weapons.moves.busy(comps[c].default))
+        } else if op == "ammo" {
+            game.weapons.moves.set_ammo_left(mut comps[c].default, whole(f[4]))
+            said = ""
+        } else if op == "disable" {
+            game.weapons.moves.disable(mut comps[c].default)
+            said = ""
+        } else if op == "firecomplete" {
+            if game.weapons.moves.get(st, comps[c].tpl) is .Some(row) {
+                game.weapons.moves.fire_complete(mut comps[c].default, row.default)
+            }
+            said = ""
+        } else if op == "update" {
+            if game.weapons.moves.get(st, comps[c].tpl) is .Some(row) {
+                game.weapons.moves.update_component(mut comps[c].default, row.default, whole(f[4]).to_u32(), whole(f[5]) != 0, mut calls)
+            }
+            said = ""
+        } else if op == "postfire" {
+            if game.weapons.moves.get(st, comps[c].tpl) is .Some(row) {
+                game.weapons.moves.post_fire(comps[c].default.active, row.default, mut calls)
+            }
+            said = "${calls.triggers_once.len()}${calls.triggers.len()}"
+        }
+    } else {
+        if op == "signal" {
+            said = b(game.weapons.moves.thrown_get_signal_delay_shift_started())
+        } else if op == "enable" {
+            game.weapons.moves.thrown_enable(mut comps[c].thrown)
+            said = ""
+        } else if op == "disable" {
+            game.weapons.moves.thrown_disable(mut comps[c].thrown, mut calls)
+            said = "${calls.disables}"
+        }
+    }
+    "$said|${anim_show(st, kinds, comps)}"
+}
+
+// Target.
+
+struct TargComp {
+    kind: i32
+    tpl: u64
+    target: game.weapons.target.Target
+    simple: game.weapons.target.SimpleTarget
+    multi: game.weapons.target.MultiTarget
+    lp: game.weapons.target.LpTarget
+}
+
+priv fn targ_kind(k: i32) -> str {
+    if k == 0 { "T" } else if k == 1 { "Si" } else if k == 2 { "M" } else { "L" }
+}
+
+priv fn opt_int(v: Option<i32>) -> str {
+    match v {
+        .Some(x) => "${x}"
+        .None => "-"
+    }
+}
+
+priv fn targ_template_show(out: str, i: u64, kind: i32, t: game.weapons.target.TargetTemplate) -> str {
+    let sys: i32 = match t.target_system { game.weapons.target.TargetSystem.None => 0, game.weapons.target.TargetSystem.HeatSeeking => 1, game.weapons.target.TargetSystem.LaserGuided => 2, game.weapons.target.TargetSystem.WireGuided => 3, game.weapons.target.TargetSystem.TVGuided => 4, game.weapons.target.TargetSystem.Parabellic => 5 }
+    let s = "$out T${i}:k${targ_kind(kind)} ${t.target_input} ${t.on_lock_change_to_weapon_name} ${b(t.on_lock_change_to_weapon)} ${b(t.send_vehicle_lock_warning)} ${t.connection_effect} ${b(t.connection_effect_only_when_zoomed)} ${bits(t.max_distance)} ${b(t.set_target_at_max_distance)} ${b(t.use_camera_direction_to_target)} ${sys}"
+    s
+}
+
+priv fn targ_show(st: game.weapons.target.State, kinds: Vec<i32>, comps: Vec<TargComp>) -> str {
+    let out = ""
+    for i in 0..kinds.len() {
+        if game.weapons.target.get(st, i) is .Some(row) {
+            let k = kinds[i]
+            if k == 1 {
+                out = targ_template_show(out, i, k, row.simple.base)
+                out = "$out ${b(row.simple.use_dynamic_velocity)} ${bits(row.simple.min_velocity)} ${bits(row.simple.max_velocity)} ${bits(row.simple.velocity_modifier)}"
+            } else if k == 2 {
+                out = targ_template_show(out, i, k, row.multi.base)
+                out = "$out ${bits(row.multi.lock_angle)} ${bits(row.multi.lock_delay)} ${row.multi.lock_delay_ticks} ${bits(row.multi.lose_lock_delay)} ${row.multi.lose_lock_delay_ticks}"
+            } else if k == 3 {
+                out = targ_template_show(out, i, k, row.lp.base)
+                out = "$out ${row.lp.target_object_template_name} ${bits(row.lp.update_interval)} ${row.lp.update_interval_ticks} ${b(row.lp.disable_fire_when_active_missile)} ${b(row.lp.disable_guidance_on_reload)}"
+            } else {
+                out = targ_template_show(out, i, k, row.base)
+            }
+        }
+    }
+    for c in 0..comps.len() {
+        let tc = comps[c]
+        out = "$out C${c}:k${targ_kind(tc.kind)} t${tc.tpl}"
+        if tc.kind == 0 {
+            let t = tc.target
+            out = "$out ${bits(t.target_point.x)} ${bits(t.target_point.y)} ${bits(t.target_point.z)} ${b(t.on_lock_weapon)} ${t.on_lock_weapon_last_tick} ${opt_int(t.target_object)} ${b(t.target_lock)} ${opt_int(t.lock_vehicle)} ${b(t.reload_latch)} ${b(t.signal_change_target)} ${t.dword3c} ${b(t.connection_effect)} ${b(t.zoomed)} ${b(t.allow_target_seek)}"
+        } else if tc.kind == 1 {
+            let t = tc.simple.base
+            out = "$out ${bits(t.target_point.x)} ${bits(t.target_point.y)} ${bits(t.target_point.z)} ${b(t.on_lock_weapon)} ${t.on_lock_weapon_last_tick} ${opt_int(t.target_object)} ${b(t.target_lock)} ${opt_int(t.lock_vehicle)} ${b(t.reload_latch)} ${b(t.signal_change_target)} ${t.dword3c} ${b(t.connection_effect)} ${b(t.zoomed)} ${b(t.allow_target_seek)} ${opt_int(tc.simple.target_object_one)}"
+        } else if tc.kind == 2 {
+            let t = tc.multi.base
+            out = "$out ${bits(t.target_point.x)} ${bits(t.target_point.y)} ${bits(t.target_point.z)} ${b(t.on_lock_weapon)} ${t.on_lock_weapon_last_tick} ${opt_int(t.target_object)} ${b(t.target_lock)} ${opt_int(t.lock_vehicle)} ${b(t.reload_latch)} ${b(t.signal_change_target)} ${t.dword3c} ${b(t.connection_effect)} ${b(t.zoomed)} ${b(t.allow_target_seek)} ${b(tc.multi.acquired_feedback_pending)} ${b(tc.multi.losing_lock)} ${tc.multi.transition_tick} ${tc.multi.target_change_tick}"
+        } else {
+            let t = tc.lp.base
+            out = "$out ${bits(t.target_point.x)} ${bits(t.target_point.y)} ${bits(t.target_point.z)} ${b(t.on_lock_weapon)} ${t.on_lock_weapon_last_tick} ${opt_int(t.target_object)} ${b(t.target_lock)} ${opt_int(t.lock_vehicle)} ${b(t.reload_latch)} ${b(t.signal_change_target)} ${t.dword3c} ${b(t.connection_effect)} ${b(t.zoomed)} ${b(t.allow_target_seek)} ${tc.lp.last_update_tick} ${opt_int(tc.lp.current_projectile)} ${opt_int(tc.lp.owned_target)}"
+        }
+    }
+    out
+}
+
+priv fn targ_template(st: game.weapons.target.State, tpl: u64) -> game.weapons.target.TargetTemplate {
+    if game.weapons.target.get(st, tpl) is .Some(row) {
+        if row.kind == .Simple { return row.simple.base }
+        if row.kind == .Multi { return row.multi.base }
+        if row.kind == .Lp { return row.lp.base }
+        return row.base
+    }
+    game.weapons.target.TargetTemplate {}
+}
+
+priv fn targ_call(mut st: game.weapons.target.State, kinds: Vec<i32>, mut comps: Vec<TargComp>, f: [str]) -> str {
+    let c = whole(f[2]).to_u64()
+    let op = f[3]
+    let kind = comps[c].kind
+    let tt = targ_template(st, comps[c].tpl)
+    let said = ""
+    if op == "zoom" {
+        game.weapons.target.set_zoom(mut comps[c].target, whole(f[4]))
+        said = ""
+    } else if op == "state" {
+        game.weapons.target.set_weapon_state(mut comps[c].target, tt, whole(f[4]).to_u32())
+        said = ""
+    } else if op == "seek" {
+        game.weapons.target.set_allow_target_seek(mut comps[c].target, whole(f[4]) != 0)
+        said = ""
+    } else if op == "fire" {
+        let r = game.weapons.target.request_fire(mut comps[c].target, tt, whole(f[4]) != 0, whole(f[5]) != 0, 0, false, false, false)
+        said = "${b(r.fired)}${b(r.toggled)}"
+    } else if op == "clear" {
+        game.weapons.target.set_target_object(mut comps[c].target, tt, .None, whole(f[4]) != 0, .None, true, .None)
+        said = ""
+    } else if op == "reload" {
+        let latch_target = comps[c].target
+        game.weapons.target.reload(mut comps[c].target)
+        if kind == 3 {
+            // the leaf clears its projectile before the base latch when guidance is disabled
+            if game.weapons.target.get(st, comps[c].tpl) is .Some(row) {
+                if row.lp.disable_guidance_on_reload { comps[c].lp.current_projectile = .None }
+            }
+        }
+        said = ""
+    } else if op == "enable" {
+        let _ = game.weapons.target.enable_base(mut comps[c].target, .None, false)
+        said = ""
+    } else if op == "disable" {
+        game.weapons.target.disable_base(mut comps[c].target, tt)
+        if kind == 3 { comps[c].lp.current_projectile = .None }
+        said = ""
+    } else if op == "init" {
+        game.weapons.target.init_component(mut comps[c].target, false, false)
+        said = ""
+    } else if op == "get" {
+        let t = comps[c].target
+        let has = game.weapons.target.has_target_lock(t)
+        let sig = game.weapons.target.get_signal_change_target(mut comps[c].target)
+        let network = game.weapons.target.get_target_object_network_id(t, .None)
+        let state = game.weapons.target.get_weapon_state(t, tt)
+        let fire = game.weapons.target.request_reload()
+        said = "${b(game.weapons.target.is_selectable())}${b(fire)}${b(game.weapons.target.busy_base())}${bits(game.weapons.target.get_dynamic_velocity_base())}${b(game.weapons.target.get_launched_base())}${b(sig)}${b(has)}${opt_int(game.weapons.target.get_target_object(t))} ${network} ${game.weapons.target.get_target_input(tt)} ${state}"
+        if kind == 1 {
+            let stemplate = targ_row(st, comps[c].tpl).simple
+            let zero = game.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+            let velocity = bits(game.weapons.target.simple_get_dynamic_velocity(comps[c].simple, stemplate, .None, zero))
+            said = "$velocity $said"
+        }
+    }
+    "$said|${targ_show(st, kinds, comps)}"
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let argv = std.os.args()
+    let text = std.sys.Fs.read_text(argv[0]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${argv[0]}"); return 2 } }
+    let dev_st = game.weapons.spread.State.new()
+    let rec_st = game.weapons.recoil.State.new()
+    let zoom_st = game.weapons.zoom.State.new()
+    let anim_st = game.weapons.moves.State.new()
+    let targ_st = game.weapons.target.State.new()
+    let dev_kinds: Vec<i32> = []
+    let rec_kinds: Vec<i32> = []
+    let zoom_kinds: Vec<i32> = []
+    let anim_kinds: Vec<i32> = []
+    let targ_kinds: Vec<i32> = []
+    let dev_comps: Vec<DevComp> = []
+    let rec_comps: Vec<RecComp> = []
+    let zoom_comps: Vec<ZoomComp> = []
+    let anim_comps: Vec<AnimComp> = []
+    let targ_comps: Vec<TargComp> = []
+    let tick: u32 = 0
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let f = line.split(" ")
+        if f[0].len() == 0 { continue }
+        if f[0] == "new" {
+            dev_st = game.weapons.spread.State.new()
+            rec_st = game.weapons.recoil.State.new()
+            zoom_st = game.weapons.zoom.State.new()
+            anim_st = game.weapons.moves.State.new()
+            targ_st = game.weapons.target.State.new()
+            dev_kinds = []
+            rec_kinds = []
+            zoom_kinds = []
+            anim_kinds = []
+            targ_kinds = []
+            dev_comps = []
+            rec_comps = []
+            zoom_comps = []
+            anim_comps = []
+            targ_comps = []
+            tick = 0
+        } else if f[0] == "tick" {
+            tick = whole(f[1]).to_u32()
+        } else if f[0] == "dev" {
+            let op = f[1]
+            if op == "tpl" {
+                let k = whole(f[2])
+                let idx = dev_kinds.len()
+                let kind = if k == 0 { game.weapons.spread.Kind.Deviation } else if k == 1 { game.weapons.spread.Kind.Simple } else if k == 2 { game.weapons.spread.Kind.Soldier } else { game.weapons.spread.Kind.Target }
+                game.weapons.spread.add(mut dev_st, idx, kind)
+                dev_kinds.push(k)
+            } else if op == "set" {
+                let idx = whole(f[2]).to_u64()
+                let words = args(f, 4)
+                let ok = game.weapons.spread.set(mut dev_st, idx, f[3], words)
+                out.push("${b(ok)}|${dev_show(dev_st, dev_kinds, dev_comps)}")
+            } else if op == "new" {
+                let k = whole(f[2])
+                let tpl = whole(f[3]).to_u64()
+                dev_comps.push(DevComp { kind: k, tpl, simple: game.weapons.spread.SimpleDeviation.new(), soldier: game.weapons.spread.SoldierDeviation.new(), target: game.weapons.spread.TargetDeviation.new() })
+            } else if op == "call" {
+                out.push(dev_call(mut dev_st, dev_kinds, mut dev_comps, f))
+            }
+        } else if f[0] == "rec" {
+            let op = f[1]
+            if op == "tpl" {
+                let k = whole(f[2])
+                let idx = rec_kinds.len()
+                let kind = if k == 0 { game.weapons.recoil.Kind.Weapon } else { game.weapons.recoil.Kind.Soldier }
+                game.weapons.recoil.add(mut rec_st, idx, kind)
+                rec_kinds.push(k)
+            } else if op == "set" {
+                let idx = whole(f[2]).to_u64()
+                let words = args(f, 4)
+                let ok = game.weapons.recoil.set(mut rec_st, idx, f[3], words)
+                out.push("${b(ok)}|${rec_show(rec_st, rec_kinds, rec_comps)}")
+            } else if op == "build" {
+                let idx = whole(f[2]).to_u64()
+                game.weapons.recoil.build_vectors(mut rec_st, idx)
+                out.push("|${rec_show(rec_st, rec_kinds, rec_comps)}")
+            } else if op == "new" {
+                let k = whole(f[2])
+                let tpl = whole(f[3]).to_u64()
+                rec_comps.push(RecComp { kind: k, tpl, weapon: game.weapons.recoil.WeaponBasedRecoil {}, soldier: game.weapons.recoil.SoldierBasedRecoil {} })
+            } else if op == "call" {
+                out.push(rec_call(mut rec_st, rec_kinds, mut rec_comps, f, tick))
+            }
+        } else if f[0] == "zoom" {
+            let op = f[1]
+            if op == "tpl" {
+                let k = whole(f[2])
+                let idx = zoom_kinds.len()
+                let kind = if k == 0 { game.weapons.zoom.Kind.Default } else { game.weapons.zoom.Kind.Toggle }
+                game.weapons.zoom.add(mut zoom_st, idx, kind)
+                zoom_kinds.push(k)
+            } else if op == "set" {
+                let idx = whole(f[2]).to_u64()
+                let words = args(f, 4)
+                let ok = game.weapons.zoom.set(mut zoom_st, idx, f[3], words)
+                out.push("${b(ok)}|${zoom_show(zoom_st, zoom_kinds, zoom_comps)}")
+            } else if op == "new" {
+                let k = whole(f[2])
+                let tpl = whole(f[3]).to_u64()
+                zoom_comps.push(ZoomComp { kind: k, tpl, default: game.weapons.zoom.DefaultZoom.new(), toggle: game.weapons.zoom.ToggleCamera.new() })
+            } else if op == "call" {
+                out.push(zoom_call(mut zoom_st, zoom_kinds, mut zoom_comps, f))
+            }
+        } else if f[0] == "anim" {
+            let op = f[1]
+            if op == "tpl" {
+                let k = whole(f[2])
+                let idx = anim_kinds.len()
+                let kind = if k == 0 { game.weapons.moves.Kind.Default } else { game.weapons.moves.Kind.Thrown }
+                game.weapons.moves.add(mut anim_st, idx, kind)
+                anim_kinds.push(k)
+            } else if op == "set" {
+                let idx = whole(f[2]).to_u64()
+                let words = args(f, 4)
+                let ok = game.weapons.moves.set(mut anim_st, idx, f[3], words)
+                out.push("${b(ok)}|${anim_show(anim_st, anim_kinds, anim_comps)}")
+            } else if op == "new" {
+                let k = whole(f[2])
+                let tpl = whole(f[3]).to_u64()
+                anim_comps.push(AnimComp { kind: k, tpl, default: game.weapons.moves.DefaultAnimation.new(), thrown: game.weapons.moves.ThrownAnimation.new() })
+            } else if op == "call" {
+                out.push(anim_call(mut anim_st, anim_kinds, mut anim_comps, f))
+            }
+        } else if f[0] == "targ" {
+            let op = f[1]
+            if op == "tpl" {
+                let k = whole(f[2])
+                let idx = targ_kinds.len()
+                let kind = if k == 0 { game.weapons.target.Kind.Target } else if k == 1 { game.weapons.target.Kind.Simple } else if k == 2 { game.weapons.target.Kind.Multi } else { game.weapons.target.Kind.Lp }
+                game.weapons.target.add(mut targ_st, idx, kind)
+                targ_kinds.push(k)
+            } else if op == "set" {
+                let idx = whole(f[2]).to_u64()
+                let words = args(f, 4)
+                let ok = game.weapons.target.set(mut targ_st, idx, f[3], words)
+                out.push("${b(ok)}|${targ_show(targ_st, targ_kinds, targ_comps)}")
+            } else if op == "new" {
+                let k = whole(f[2])
+                let tpl = whole(f[3]).to_u64()
+                targ_comps.push(TargComp { kind: k, tpl, target: game.weapons.target.Target.new(), simple: game.weapons.target.SimpleTarget.new(), multi: game.weapons.target.MultiTarget.new(), lp: game.weapons.target.LpTarget.new() })
+            } else if op == "call" {
+                out.push(targ_call(mut targ_st, targ_kinds, mut targ_comps, f))
+            }
+        } else {
+            out.push("what ${f[0]}")
+        }
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}
