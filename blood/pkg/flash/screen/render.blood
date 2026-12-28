@@ -70,7 +70,7 @@ pub enum Drawn {
         diffuse: Vec<f32>,
         texgen_s: Vec<f32>,
         texgen_t: Vec<f32>,
-        texture: i32,
+        texture: str,
         tex_w: i32,
         tex_h: i32,
         verts: Vec<SwiffVertex>,
@@ -82,7 +82,7 @@ pub enum Drawn {
     },
     Glyphs {
         technique: str,
-        texture: i32,
+        texture: str,
         verts: Vec<GlyphVertex>,
     },
     Selection {
@@ -91,7 +91,6 @@ pub enum Drawn {
     },
 }
 
-@derive(Copy)
 pub struct TextureRecord {
     pub active: bool = false,
     pub name: str = "",
@@ -114,31 +113,31 @@ pub struct RenderState {
     pub vb_cursor: u32 = 0,
     pub last_x: f32 = 0.0,
     pub last_y: f32 = 0.0,
-    pub style: Vec<Style> = Vec.new(),
-    pub cxform: Vec<f32> = Vec.new(),
-    pub mtx_remap: Vec<f32> = Vec.new(),
-    pub mtx_ortho_twips: Vec<f32> = Vec.new(),
-    pub mtx_ortho_pixels: Vec<f32> = Vec.new(),
-    pub mtx_current: Vec<f32> = Vec.new(),
-    pub solid_color: Vec<f32> = Vec.new(),
-    pub transform: Vec<f32> = Vec.new(),
-    pub diffuse: Vec<f32> = Vec.new(),
-    pub texgen_s: Vec<f32> = Vec.new(),
-    pub texgen_t: Vec<f32> = Vec.new(),
+    pub style: Vec<Style>,
+    pub cxform: Vec<f32>,
+    pub mtx_remap: Vec<f32>,
+    pub mtx_ortho_twips: Vec<f32>,
+    pub mtx_ortho_pixels: Vec<f32>,
+    pub mtx_current: Vec<f32>,
+    pub solid_color: Vec<f32>,
+    pub transform: Vec<f32>,
+    pub diffuse: Vec<f32>,
+    pub texgen_s: Vec<f32>,
+    pub texgen_t: Vec<f32>,
     pub technique: str = "",
-    pub texture: i32 = -1,
+    pub texture: str = "",
     pub texture_w: i32 = 0,
     pub texture_h: i32 = 0,
-    pub tex_technique_name: Vec<str> = Vec.new(),
-    pub tex_technique_index: Vec<i32> = Vec.new(),
-    pub vb: Vec<SwiffVertex> = Vec.new(),
+    pub tex_technique_name: Vec<str>,
+    pub tex_technique_index: Vec<i32>,
+    pub vb: Vec<SwiffVertex>,
     pub stencil_ref: u8 = 1,
     pub fonts_disabled: bool = false,
-    pub fonts: Vec<FontObject> = Vec.new(),
-    pub fr: FontRenderer = FontRenderer.new(),
-    pub registry: Vec<TextureRecord> = Vec.new(),
+    pub fonts: Vec<FontObject>,
+    pub fr: FontRenderer,
+    pub registry: Vec<TextureRecord>,
     pub next_handle: i32 = 0,
-    pub stats: Vec<u32> = Vec.new(),
+    pub stats: Vec<u32>,
     pub host_present: bool = false,
     pub time_ms: u32 = 0,
     pub trail_dt: f32 = 0.0,
@@ -146,7 +145,7 @@ pub struct RenderState {
     pub vp_h: i32 = 0,
     pub background_set: bool = false,
     pub flag: i32 = 0,
-    pub selection_quad: Vec<f32> = Vec.new(),
+    pub selection_quad: Vec<f32>,
 }
 
 pub fn mat4_zero() -> Vec<f32> {
@@ -171,11 +170,11 @@ pub fn mat4_mul(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
     let r = mat4_zero()
     for i in 0..4 {
         for j in 0..4 {
-            r[(i * 4 + j).to_u64()] =
-                a[(i * 4).to_u64()] * b[j.to_u64()]
-                + a[(i * 4 + 1).to_u64()] * b[(4 + j).to_u64()]
-                + a[(i * 4 + 2).to_u64()] * b[(8 + j).to_u64()]
-                + a[(i * 4 + 3).to_u64()] * b[(12 + j).to_u64()]
+            r[i * 4 + j] =
+                a[i * 4] * b[j]
+                + a[i * 4 + 1] * b[4 + j]
+                + a[i * 4 + 2] * b[8 + j]
+                + a[i * 4 + 3] * b[12 + j]
         }
     }
     r
@@ -183,19 +182,19 @@ pub fn mat4_mul(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
 
 pub fn vec4_copy(v: Vec<f32>) -> Vec<f32> {
     let o: Vec<f32> = Vec.with_capacity(4)
-    for i in 0..4 { o.push(v[i.to_u64()]) }
+    for i in 0..4 { o.push(v[i]) }
     o
 }
 
 pub fn vec8_copy(v: Vec<f32>) -> Vec<f32> {
     let o: Vec<f32> = Vec.with_capacity(8)
-    for i in 0..8 { o.push(v[i.to_u64()]) }
+    for i in 0..8 { o.push(v[i]) }
     o
 }
 
 pub fn vec16_copy(v: Vec<f32>) -> Vec<f32> {
     let o: Vec<f32> = Vec.with_capacity(16)
-    for i in 0..16 { o.push(v[i.to_u64()]) }
+    for i in 0..16 { o.push(v[i]) }
     o
 }
 
@@ -206,7 +205,22 @@ pub fn render_new() -> RenderState {
     }
     let cx: Vec<f32> = Vec.with_capacity(8)
     for _ in 0..8 { cx.push(0.0) }
-    let rec = RenderState {
+    let stats: Vec<u32> = Vec.with_capacity(6)
+    for _ in 0..6 { stats.push(0u32) }
+    RenderState {
+        device_lost: false,
+        was_lost_sticky: false,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        movie_width: 0,
+        movie_height: 0,
+        bg_color: 0,
+        mouse_x: 0,
+        mouse_y: 0,
+        mouse_buttons: 0,
+        vb_cursor: 0,
+        last_x: 0.0,
+        last_y: 0.0,
         style,
         cxform: cx,
         mtx_remap: mat4_zero(),
@@ -215,14 +229,32 @@ pub fn render_new() -> RenderState {
         mtx_current: mat4_zero(),
         solid_color: vec4_copy([0.0, 0.0, 0.0, 1.0]),
         transform: mat4_identity(),
-        diffuse: vec4_copy([1.0, 1.0, 1.0, 1.0]),
+        diffuse: vec4_copy([0.0, 0.0, 0.0, 0.0]),
         texgen_s: vec4_copy([0.0, 0.0, 0.0, 0.0]),
         texgen_t: vec4_copy([0.0, 0.0, 0.0, 0.0]),
+        technique: "",
+        texture: "",
+        texture_w: 0,
+        texture_h: 0,
+        tex_technique_name: Vec.new(),
+        tex_technique_index: Vec.new(),
         vb: Vec.with_capacity(10002),
-        stats: [0u32, 0, 0, 0, 0, 0],
+        stencil_ref: 1,
+        fonts_disabled: false,
+        fonts: Vec.new(),
+        fr: fr_new(),
+        registry: Vec.new(),
+        next_handle: 0,
+        stats,
+        host_present: false,
+        time_ms: 0,
+        trail_dt: 0.0,
+        vp_w: 0,
+        vp_h: 0,
+        background_set: false,
+        flag: 0,
         selection_quad: vec4_copy([0.0, 0.0, 0.0, 0.0]),
     }
-    rec
 }
 
 /// cxform application: packed r,g,b,a bytes transformed and clamped 0..255.
@@ -234,8 +266,8 @@ pub fn apply_cxform(cx: Vec<f32>, rgba: u32) -> u32 {
     let bytes: [u8; 4] = [b0, b1, b2, b3]
     let out: u32 = 0
     for i in 0..4 {
-        let v = bytes[i.to_u64()].to_f64() * cx[(2 * i).to_u64()].to_f64()
-            + cx[(2 * i + 1).to_u64()].to_f64()
+        let v = bytes[i].to_f64() * cx[2 * i].to_f64()
+            + cx[2 * i + 1].to_f64()
         let vf = v.to_f32()
         let cl = if vf >= 255.0 { 255.0 } else if !(vf > 0.0) { 0.0 } else { vf }
         let byte = cl.to_u8()
@@ -272,18 +304,18 @@ priv fn transform_coordinate(x: f64, y: f64, m: Vec<f32>, column: i32) -> f32 {
         + m[(12 + column).to_u64()].to_f64()).to_f32()
 }
 
-pub fn record_geometry(rec: Vec<Drawn>, s: RenderState, technique: str, verts: Vec<SwiffVertex>, textured: bool) {
+pub fn record_geometry(mut rec: Vec<Drawn>, s: RenderState, technique: str, verts: Vec<SwiffVertex>, textured: bool) {
     let out = Vec.with_capacity(verts.len())
     for v in verts {
         out.push(v)
     }
     rec.push(Drawn.Triangles {
-        technique,
+        technique: technique.clone(),
         transform: vec16_copy(s.transform),
         diffuse: vec4_copy(s.diffuse),
         texgen_s: vec4_copy(s.texgen_s),
         texgen_t: vec4_copy(s.texgen_t),
-        texture: s.texture,
+        texture: s.texture.clone(),
         tex_w: s.texture_w,
         tex_h: s.texture_h,
         verts: out,
@@ -299,7 +331,7 @@ pub fn apply_style_state(mut s: RenderState, st: Style) {
         _ => {}
     }
     if st.mode == 1 {
-        s.texture = -1
+        s.texture = "".clone()
         s.texture_w = 0
         s.texture_h = 0
         let d = vec4_copy([
@@ -308,8 +340,7 @@ pub fn apply_style_state(mut s: RenderState, st: Style) {
             st.b.to_f32() * 0.0039215689,
             st.a.to_f32() * 0.0039215689,
         ])
-        for i in 0..4 { s.solid_color[i] = d[i] }
-        s.diffuse = vec4_copy(d)
+        for i in 0..4u64 { s.solid_color[i] = d[i] }
         return
     }
     if st.mode == 2 || st.mode == 3 {
@@ -346,7 +377,7 @@ pub fn apply_style_state(mut s: RenderState, st: Style) {
                 }
             }
             let rec = tex_record_at(s, st.tex_id)
-            s.texture = rec.handle
+            s.texture = rec.name.clone()
             s.texture_w = rec.width.to_i32()
             s.texture_h = rec.height.to_i32()
         }
@@ -371,7 +402,7 @@ pub fn tex_record_at(s: RenderState, id: i32) -> TextureRecord {
     if id < 0 { return TextureRecord { } }
     let i = id.to_u64()
     if i >= s.registry.len() { return TextureRecord { } }
-    s.registry[i]
+    s.registry[i].clone()
 }
 
 fn tex_registry_insert(mut s: RenderState, record: TextureRecord) -> i32 {
@@ -513,8 +544,8 @@ pub fn render_end_display(mut s: RenderState, mut rec: Vec<Drawn>) {
     font_renderer_flush(mut s, mut rec)
     s.stats[3] = s.stats[3] + 1
     font_renderer_unlock(mut s.fr)
-    font_renderer_end_frame(mut s.fr, mut s)
-    s.texture = -1
+    font_renderer_end_frame(mut s.fr)
+    s.texture = "".clone()
     s.texture_w = 0
     s.texture_h = 0
 }
@@ -532,8 +563,8 @@ pub fn render_set_transform(mut s: RenderState, m2x3: Vec<f32>) {
     local[15] = 1.0
     let step = mat4_mul(local, s.mtx_ortho_twips)
     let combined = mat4_mul(step, s.mtx_remap)
-    s.mtx_current = combined
-    s.transform = vec16_copy(combined)
+    s.mtx_current = vec16_copy(combined)
+    s.transform = combined
 }
 
 pub fn render_set_cxform(mut s: RenderState, cx: Vec<f32>) {
@@ -632,8 +663,8 @@ pub fn collect_fill(mut s: RenderState, mut rec: Vec<Drawn>, coords: Vec<i16>, c
     let color = b.to_u32()
         | ((((((a.to_u32() << 8) | r.to_u32()) << 8) | g.to_u32())) << 8)
     for i in 0..count.to_u64() {
-        let x = coords[(i * 2).to_u64()].to_f32() - 0.5
-        let y = coords[(i * 2 + 1).to_u64()].to_f32() - 0.5
+        let x = coords[i * 2].to_f32() - 0.5
+        let y = coords[i * 2 + 1].to_f32() - 0.5
         s.vb.push(SwiffVertex { x, y, z: mut_z, color })
     }
     flush_strip(mut s, mut rec)
@@ -676,11 +707,11 @@ pub fn render_draw_vertices(mut s: RenderState, mut rec: Vec<Drawn>, coords: Vec
         s.vb_cursor = s.vb_cursor + 2
     }
     s.vb_cursor = s.vb_cursor + count
-    let mut x: f64 = 0.0
-    let mut y: f64 = 0.0
+    let x: f64 = 0.0
+    let y: f64 = 0.0
     for i in 0..count.to_u64() {
-        x = coords[(i * 2).to_u64()].to_f32().to_f64() - 0.5
-        y = coords[(i * 2 + 1).to_u64()].to_f32().to_f64() - 0.5
+        x = coords[i * 2].to_f32().to_f64() - 0.5
+        y = coords[i * 2 + 1].to_f32().to_f64() - 0.5
         s.vb.push(SwiffVertex {
             x: transform_coordinate(x, y, s.mtx_current, 0),
             y: transform_coordinate(x, y, s.mtx_current, 1),
@@ -708,8 +739,8 @@ pub fn render_draw_line_strip(mut s: RenderState, mut rec: Vec<Drawn>, coords: V
     let count = if count_in > 0x2712 { 0x2712u32 } else { count_in }
     let verts: Vec<LineVertex> = Vec.with_capacity(count.to_u64())
     for i in 0..count.to_u64() {
-        let x = coords[(2 * i).to_u64()].to_f32().to_f64() - 0.5
-        let y = coords[(2 * i + 1).to_u64()].to_f32().to_f64() - 0.5
+        let x = coords[2 * i].to_f32().to_f64() - 0.5
+        let y = coords[2 * i + 1].to_f32().to_f64() - 0.5
         verts.push(LineVertex {
             x: transform_coordinate(x, y, s.mtx_current, 0),
             y: transform_coordinate(x, y, s.mtx_current, 1),

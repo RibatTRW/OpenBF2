@@ -1,0 +1,268 @@
+/// CLI driver comparing blood/pkg/flash/screen with the C++ SwiffRender/SwiffFont oracle.
+/// Usage: screen_check <movie.swf> <frames> <fonts_manifest> <trace_out>
+/// Prints the canonical draw list on stdout and writes the input trace for the oracle.
+namespace flash.screen.check
+
+priv fn out_line(s: str) needs { std.sys.Stdio } {
+    let line = s.clone()
+    line.push("\n")
+    std.sys.Stdio.write_out(line) catch { _ => {} }
+}
+
+priv fn hex8(v: u32) -> str {
+    let out = std.text.with_capacity(8)
+    let digits = "0123456789abcdef"
+    let i: i32 = 7
+    loop {
+        if i < 0 { break }
+        let nib = ((v >> (i * 4).to_u32()) & 15).to_u64()
+        out.push_byte(digits.byte(nib))
+        i = i - 1
+    }
+    out
+}
+
+priv fn fb(x: f32) -> str {
+    hex8(std.f32.to_bits(x))
+}
+
+priv fn push_f4(mut out: str, v: Vec<f32>) {
+    for i in 0..v.len() {
+        out.push(" "); out.push(fb(v[i]))
+    }
+}
+
+priv fn push_ints(out: str, items: Vec<i32>) {
+    for i in 0..items.len() {
+        out.push(" "); out.push(std.text.show(items[i]))
+    }
+}
+
+pub fn format_drawn(cmd: flash.screen.Drawn) -> str {
+    let s = ""
+    match cmd {
+        .Triangles { technique, transform, diffuse, texgen_s, texgen_t, texture, tex_w, tex_h, verts } => {
+            s.push("T ")
+            s.push(technique)
+            s.push(" tex="); s.push(texture); s.push(":"); s.push(std.text.show(tex_w)); s.push("x"); s.push(std.text.show(tex_h))
+            s.push(" tf"); push_f4(mut s, transform)
+            s.push(" df"); push_f4(mut s, diffuse)
+            s.push(" s"); push_f4(mut s, texgen_s)
+            s.push(" t"); push_f4(mut s, texgen_t)
+            s.push(" n="); s.push(std.text.show(verts.len()))
+            for i in 0..verts.len() {
+                let v = verts[i]
+                s.push(" "); s.push(fb(v.x)); s.push(","); s.push(fb(v.y)); s.push(","); s.push(fb(v.z)); s.push(","); s.push(hex8(v.color))
+            }
+        }
+        .Lines { transform, diffuse, verts } => {
+            s.push("L tf"); push_f4(mut s, transform)
+            s.push(" df"); push_f4(mut s, diffuse)
+            s.push(" n="); s.push(std.text.show(verts.len()))
+            for i in 0..verts.len() {
+                let v = verts[i]
+                s.push(" "); s.push(fb(v.x)); s.push(","); s.push(fb(v.y)); s.push(","); s.push(fb(v.z))
+            }
+        }
+        .Glyphs { technique, texture, verts } => {
+            s.push("G ")
+            s.push(technique)
+            s.push(" tex="); s.push(texture)
+            s.push(" n="); s.push(std.text.show(verts.len()))
+            for i in 0..verts.len() {
+                let v = verts[i]
+                s.push(" "); s.push(fb(v.x)); s.push(","); s.push(fb(v.y)); s.push(","); s.push(fb(v.z)); s.push(",")
+                s.push(hex8(v.color)); s.push(","); s.push(fb(v.u)); s.push(","); s.push(fb(v.v))
+            }
+        }
+        .Selection { transform, color } => {
+            s.push("Q tf"); push_f4(mut s, transform)
+            s.push(" c"); push_f4(mut s, color)
+        }
+    }
+    s
+}
+
+priv fn vec4(c: flash.Rgba) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity(4)
+    let _ = c
+    v.push(0.0); v.push(0.0); v.push(0.0); v.push(1.0)
+    v
+}
+
+priv fn push_cx8(mut out: str, cx: flash.Cxform) {
+    out.push(" "); out.push(fb(cx.r_mul)); out.push(" "); out.push(fb(cx.r_add))
+    out.push(" "); out.push(fb(cx.g_mul)); out.push(" "); out.push(fb(cx.g_add))
+    out.push(" "); out.push(fb(cx.b_mul)); out.push(" "); out.push(fb(cx.b_add))
+    out.push(" "); out.push(fb(cx.a_mul)); out.push(" "); out.push(fb(cx.a_add))
+}
+
+priv fn push_m6(mut out: str, m: flash.Matrix) {
+    out.push(" "); out.push(fb(m.m00)); out.push(" "); out.push(fb(m.m01)); out.push(" "); out.push(fb(m.m02))
+    out.push(" "); out.push(fb(m.m10)); out.push(" "); out.push(fb(m.m11)); out.push(" "); out.push(fb(m.m12))
+}
+
+priv fn push_bytes_hex(mut out: str, bytes: Vec<u8>) {
+    let digits = "0123456789abcdef"
+    for i in 0..bytes.len() {
+        let b = bytes[i].to_u32()
+        out.push_byte(digits.byte(((b >> 4) & 15).to_u64()))
+        out.push_byte(digits.byte((b & 15).to_u64()))
+    }
+}
+
+priv fn trace_cmd(cmd: flash.DrawCmd, mut out: str) {
+    match cmd {
+        .BeginDisplay { bg, vx0, vy0, vw, vh, rect } => {
+            out.push("BEGIN ")
+            out.push(std.text.show(flash.screen.rgba_dword(bg)))
+            out.push(" "); out.push(std.text.show(vx0))
+            out.push(" "); out.push(std.text.show(vy0))
+            out.push(" "); out.push(std.text.show(vw))
+            out.push(" "); out.push(std.text.show(vh))
+            out.push(" "); out.push(fb(rect.x_min))
+            out.push(" "); out.push(fb(rect.x_max))
+            out.push(" "); out.push(fb(rect.y_min))
+            out.push(" "); out.push(fb(rect.y_max))
+        }
+        .EndDisplay => { out.push("END") }
+        .Mesh { depth, fill, matrix, cxform, coords } => {
+            out.push("MESH ")
+            out.push(std.text.show(depth))
+            out.push(" n="); out.push(std.text.show(coords.len() / 2))
+            match fill {
+                .Color { color } => {
+                    out.push(" color "); out.push(std.text.show(flash.screen.rgba_dword(color)))
+                }
+                .Bitmap { bitmap_id, wrap_clamp, matrix: bm } => {
+                    out.push(" bmp "); out.push(std.text.show(bitmap_id)); out.push(" "); out.push(if wrap_clamp { "1" } else { "0" })
+                    push_m6(mut out, bm)
+                }
+                .None => { out.push(" none") }
+            }
+            out.push(" m"); push_m6(mut out, matrix)
+            out.push(" cx"); push_cx8(mut out, cxform)
+            for i in 0..coords.len() {
+                out.push(" "); out.push(std.text.show(coords[i]))
+            }
+        }
+        .Line { depth, color, width, matrix, cxform, coords } => {
+            out.push("LINE ")
+            out.push(std.text.show(depth))
+            out.push(" color "); out.push(std.text.show(flash.screen.rgba_dword(color)))
+            out.push(" w "); out.push(fb(width))
+            out.push(" m"); push_m6(mut out, matrix)
+            out.push(" cx"); push_cx8(mut out, cxform)
+            out.push(" n="); out.push(std.text.show(coords.len() / 2))
+            for i in 0..coords.len() {
+                out.push(" "); out.push(std.text.show(coords[i]))
+            }
+        }
+        .Text { font, height_px, size, color, depth, matrix, text } => {
+            out.push("TEXT px="); out.push(std.text.show(height_px))
+            out.push(" size="); out.push(fb(size))
+            out.push(" color="); out.push(std.text.show(color))
+            out.push(" align="); out.push(std.text.show(depth))
+            out.push(" font="); out.push(font)
+            out.push(" m"); push_m6(mut out, matrix)
+            out.push(" text=")
+            let bytes = std.bytes.of_str(text)
+            push_bytes_hex(mut out, bytes)
+        }
+        .Bitmap { .. } => { out.push("BITMAP") }
+        .MaskBegin => { out.push("MASK_BEGIN") }
+        .MaskEnd => { out.push("MASK_END") }
+        .MaskDisable => { out.push("MASK_DISABLE") }
+    }
+}
+
+priv fn split_tabs(line: str) -> Vec<str> {
+    let parts: Vec<str> = Vec.new()
+    let bytes = std.bytes.of_str(line)
+    let start: u64 = 0
+    let i: u64 = 0
+    loop {
+        if i >= bytes.len() { break }
+        if bytes[i] == 9 {
+            parts.push(std.text.from_utf8_lossy(bytes[start..i].to_vec()))
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if start <= bytes.len() {
+        parts.push(std.text.from_utf8_lossy(bytes[start..bytes.len()].to_vec()))
+    }
+    parts
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 4 {
+            std.sys.Stdio.eprintln("usage: screen_check <movie.swf> <frames> <fonts_manifest> <trace_out>")
+            return
+        }
+        let movie_path = args[0].clone()
+        let num_frames = (std.num.parse_u64(args[1].trim()) ?? 20).to_i32()
+        let manifest_path = args[2].clone()
+        let trace_path = args[3].clone()
+
+        let raw = std.sys.Fs.read(movie_path) catch {
+            _ => { std.sys.Stdio.eprintln("failed to read movie"); return }
+        }
+        let def = flash.load_movie_def(raw) catch {
+            e => { std.sys.Stdio.eprintln(std.text.show(e)); return }
+        }
+        let pages = flash.rect_width(def.frame_size) / 20.0
+        let pageh = flash.rect_height(def.frame_size) / 20.0
+        let w = pages.to_i32()
+        let h = pageh.to_i32()
+        let fps = if def.frame_rate > 0.0 { def.frame_rate } else { 30.0 }
+        let tline = "CONFIG "
+        tline.push(std.text.show(w)); tline.push(" "); tline.push(std.text.show(h))
+        tline.push(" "); tline.push(fb(1.0)); tline.push(" "); tline.push(fb(1.0))
+        tline.push("\n")
+
+        let sc = flash.screen.screen_new(w.to_u32(), h)
+        flash.screen.screen_add_bitmap(mut sc, 0, 0, 0, 0, "")
+        let mbytes: Vec<u8> = std.sys.Fs.read(manifest_path) catch { _ => { Vec.new() } }
+        let mstart: u64 = 0
+        let mi: u64 = 0
+        loop {
+            if mi > mbytes.len() { break }
+            if mi == mbytes.len() || mbytes[mi] == 10 {
+                let line = std.text.from_utf8_lossy(mbytes[mstart..mi].to_vec())
+                let parts = split_tabs(line.trim())
+                if parts.len() >= 3 {
+                    let dif: Vec<u8> = std.sys.Fs.read(parts[2].clone()) catch { _ => { Vec.new() } }
+                    if dif.len() > 0 {
+                        flash.screen.screen_add_font(mut sc, parts[0].clone(), dif, parts[1].clone())
+                    }
+                }
+                mstart = mi + 1
+            }
+            if mi >= mbytes.len() { break }
+            mi = mi + 1
+        }
+
+        let player = flash.player_new(move def)
+        flash.set_viewport(mut player, 0, 0, w, h)
+        let dt = 1.0 / fps
+        let trace_buf = tline
+        for f in 0..num_frames {
+            flash.player_advance(mut player, dt)
+            let cmds = flash.player_display(mut player)
+            for c in cmds {
+                let tcmd = ""
+                trace_cmd(c, mut tcmd)
+                tcmd.push("\n")
+                trace_buf.push(tcmd)
+                flash.screen.screen_apply(mut sc, c)
+            }
+        }
+        let _ = std.sys.Fs.write(trace_path, std.bytes.of_str(trace_buf)) catch { _ => {} }
+        for i in 0..sc.drawn.len() {
+            out_line(format_drawn(sc.drawn[i]))
+        }
+    }
+}
