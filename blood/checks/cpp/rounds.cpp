@@ -59,10 +59,6 @@ INametagManager* SingletonServer::m_iNametagManager;
 bool isDedicated() { return false; }
 namespace world {
 extern ResponsePhysicsManager* responsePhysicsManager;
-extern TriggerManager* triggerManager;
-extern IBase* objectTemplateManager;
-extern IBase* heightmapCluster;
-extern IBase* spawnManager;
 }
 } }
 
@@ -99,7 +95,7 @@ static StandIn* stand_in(Table& table, uint64_t number = 0, IObject* object = 0,
 template <class T> static T* as(StandIn* s) { return reinterpret_cast<T*>(s); }
 template <class T> static T* as(Table& t) { return reinterpret_cast<T*>(t.slots); }
 
-static Table class_table, logic, templates_table, response_table, culler_list_table;
+static Table class_table, decals, logic, templates_table, response_table, culler_list_table;
 static int spots[5], lists_made;
 static StandIn* new_list()
 {
@@ -408,19 +404,16 @@ int main(int argc, char** argv)
 
     class_table.on(static_cast<IBase* (ClassManager::*)(unsigned, unsigned, IBase*)>(&ClassManager::createInstance),
                    +[](void*, unsigned, unsigned, IBase*) -> IBase* { return reinterpret_cast<IBase*>(new_list()); })
-        .on(&ClassManager::getSingleton, +[](void*, const std::string&) -> void* { return nullptr; });
-    classManager = as<ClassManager>(class_table);
+        .on(&ClassManager::getSingleton, +[](void*, const std::string&) { return stand_in(decals); });
+    classManager = as<ClassManager>(stand_in(class_table));
     logic.on(&IGameLogic::getTeamFlag, +[](void*, int) -> const std::string& { static const std::string empty; return empty; });
-    gameLogic = as<IGameLogic>(logic);
-    game = as<IGame>(logic);  // every slot returns 0, including queryInterface(IID_IGameServer)
+    gameLogic = as<IGameLogic>(stand_in(logic));
+    game = as<IGame>(stand_in(logic));  // every slot returns 0, including queryInterface(IID_IGameServer)
     templates_table.on(static_cast<IObjectTemplate* (ObjectTemplateManager::*)(const std::string&) const>(&ObjectTemplateManager::getTemplate),
                        +[](void*, const std::string&) -> IObjectTemplate* { return nullptr; });
-    objectTemplateManager = reinterpret_cast<IBase*>(templates_table.slots);
-    responsePhysicsManager = as<ResponsePhysicsManager>(response_table);
+    objectTemplateManager = as<ObjectTemplateManager>(stand_in(templates_table));
+    responsePhysicsManager = as<ResponsePhysicsManager>(stand_in(response_table));
     SingletonServer::m_iNametagManager = nullptr;
-    triggerManager = nullptr;
-    heightmapCluster = nullptr;
-    spawnManager = nullptr;
 
     eventManager = new EventManager();
     settings = new SettingsRepostitory();

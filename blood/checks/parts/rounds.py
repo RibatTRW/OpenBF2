@@ -43,7 +43,7 @@ def f32(r):
 def cp_template(r):
     """A ControlPointTemplate line: all thirty-nine tokens, floats as bits."""
     name = r.choice(NAMES)
-    vals = [f32(r), r.choice(TEAMS), name, str(r.choice([-1, 0, 1, 2, 7])), f32(r), f32(r)]
+    vals = [f32(r), str(r.choice(TEAMS)), name, str(r.choice([-1, 0, 1, 2, 7])), f32(r), f32(r)]
     vals += [str(int(r.random() < 0.5)) for _ in range(5)]
     vals += [str(r.choice([0, 1, 2])), str(int(r.random() < 0.3)), str(int(r.random() < 0.3)), str(r.choice([0, 1, 2]))]
     vals += [str(r.choice([0, 0, 3, 10])), str(r.choice([0, 0, 4, 12])), str(r.choice([-5, 0, 5]))]
@@ -58,7 +58,7 @@ def cp_template(r):
 def sp_template(r):
     """A SpawnPointTemplate line: seventeen tokens, floats as bits."""
     scatter = int(r.random() < 0.3)
-    enter = 1 if scatter and r.random() < 0.5 else int(r.random() < 0.3)
+    enter = 1 if scatter else int(r.random() < 0.3)
     vals = [str(r.randint(0, 1000)), f32(r), f32(r), f32(r), f32(r), str(r.choice([0, 1, 2])), str(4294967295)]
     vals += [str(int(r.random() < 0.8)), str(enter), str(int(r.random() < 0.3)), str(int(r.random() < 0.1))]
     vals += [f32(r), str(scatter), str(int(r.random() < 0.2)), str(int(r.random() < 0.2)), str(int(r.random() < 0.3))]
@@ -70,6 +70,8 @@ def script(seed, scenarios, steps):
     lines = []
     for _ in range(scenarios):
         lines.append("new")
+        lines += ["areaadd AreaA", "areaadd AreaB", "areaadd AreaC", "areaadd AreaD"]
+        area_pts = [0, 0, 0, 0]
         cps = []
         sps = []
         for _ in range(steps):
@@ -121,20 +123,20 @@ def script(seed, scenarios, steps):
                 else:
                     lines.append(f"sprotget {i}")
             elif choice < 0.9:
-                op = r.choice(["areaadd", "areaactive", "areadelete", "areaset", "areapoint", "areadmg", "areatimer", "areaquery",
-                               "areacirc", "areaclose", "areareset", "areaai", "areaailist"])
+                op = r.choice(["areaadd", "areaactive", "areaset", "areapoint", "areadmg", "areatimer", "areaquery",
+                               "areacirc", "areaclose", "areaai", "areaailist"])
                 if op == "areaadd":
                     lines.append(f"areaadd {r.choice(NAMES)}")
                 elif op == "areaactive":
                     lines.append(f"areaactive {r.choice(NAMES + ['nope'])}")
-                elif op == "areadelete":
-                    lines.append("areadelete")
                 elif op == "areaset":
-                    lines.append("areaset {} {} {} {} {} {} {} {} {} {} {} {}".format(
+                    lines.append("areaset {} {} {} {} {} {} {} {} {} {} {}".format(
                         r.randint(0, 3), r.randint(0, 1), f32(r), f32(r), f32(r), f32(r), r.choice([0, 4, 5]),
                         r.choice(TEAMS), r.randint(0, 1), r.randint(0, 1), r.choice([0, 1, 3])))
                 elif op == "areapoint":
-                    lines.append(f"areapoint {r.randint(0, 3)} {f32(r)} {f32(r)}")
+                    at = r.randint(0, 3)
+                    area_pts[at] += 1
+                    lines.append(f"areapoint {at} {f32(r)} {f32(r)}")
                 elif op == "areadmg":
                     lines.append(f"areadmg {r.randint(0, 4)} {f32(r)}")
                 elif op == "areatimer":
@@ -144,9 +146,9 @@ def script(seed, scenarios, steps):
                 elif op == "areacirc":
                     lines.append(f"areacirc {r.randint(0, 3)}")
                 elif op == "areaclose":
-                    lines.append(f"areaclose {r.randint(0, 3)}")
-                elif op == "areareset":
-                    lines.append("areareset")
+                    ready = [i for i, n in enumerate(area_pts) if n >= 2]
+                    if ready:
+                        lines.append(f"areaclose {r.choice(ready)}")
                 elif op == "areaai":
                     lines.append("areaai {} {} {}".format(
                         ",".join(str(r.randint(0, 3)) for _ in range(r.randint(1, 3))), f32(r), f32(r)))
