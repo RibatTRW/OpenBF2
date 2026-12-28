@@ -6,7 +6,7 @@ still in C++.
 
 | Part of a running match | Language | Lines of source | Share |
 |---|---|---|---|
-| Client | Blood | 15,174 | 2% |
+| Client | Blood | 15,175 | 2% |
 | Server and bots | C++ | 689,834 | 98% |
 
 **You bring your own game files.** This repository holds none. This project is not connected with EA,
