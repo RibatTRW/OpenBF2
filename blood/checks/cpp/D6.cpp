@@ -218,7 +218,7 @@ struct Driver
         B("adon", alog(adapter).bools["CommanderShow"]); I("adc", al.modeCalls); I("adm", al.hudMode);
         I("e0", tok(m->m_field0b4[0])); I("e1", tok(m->m_field0b4[1])); I("e2", tok(m->m_field0e0));
         I("d0", tok(m->m_field0a8[0])); I("d1", tok(m->m_field0dc)); I("d2", tok(m->m_field0a8[1]));
-        S("atlas", joinList(m->m_field33c)); S("queued", joinList(m->m_field2e0));
+        S("atlas", joinList(m->getAtlasList())); S("queued", joinList(m->m_field2e0));
         std::string evs;
         for (size_t i = 0; i < rec->calls.size(); ++i)
         {
