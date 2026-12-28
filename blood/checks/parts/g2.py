@@ -30,7 +30,7 @@ SOURCES = [
         "Weapons/TargetComponents/MultiFireArmTargetComp", "Weapons/TargetComponents/LPTargetComp")),
     *(f"Scene/Object/{f}.cpp" for f in ("Object", "ObjectUtil", "ObjectPredicator")),
     *(f"Core/{f}.cpp" for f in ("Random", "System", "Debug", "StringUtil", "Globals")),
-    "Math/Mat4.cpp", "Math/Vec3.cpp", "Game/Utility/Vars.cpp"]
+    "IO/Input/InputMapStream.cpp", "Game/Objects/Fx/ParticleTemplate.cpp", "Math/Mat4.cpp", "Math/Vec3.cpp", "Game/Utility/Vars.cpp"]
 
 # The tick conversion of the zoom delays is shortened by one.
 DAMAGE = ("pkg/game/weapons/zoom/zoom.blood",
@@ -168,13 +168,19 @@ def split_prop(prop):
 
 def set_line(r, fam, idx, property_name, allow_wrong=True):
     p = property_name.split(".", 1)[1]
+    if fam == "rec" and p == "recoilgraphframecount":
+        return f"{fam} set {idx} {property_name} {r.choice(['1', '2', '3', '4', '5', '8', '10'])}"
     t = TYPES[(fam, p)]
     return f"{fam} set {idx} {property_name} {value(r, t)}"
 
 
 def build_scenario(r, lines):
     lines.append("new")
-    dev = rec = zoom = anim = targ = []
+    dev = []
+    rec = []
+    zoom = []
+    anim = []
+    targ = []
     # Templates for each family.
     for kind in [r.choice([1, 2, 3]) for _ in range(r.randint(1, 3))]:
         dev.append(kind)
@@ -229,7 +235,7 @@ def build_scenario(r, lines):
     tcomp = []
     for ti, kind in enumerate(targ):
         if r.random() < 0.85:
-            ckind = kind - 1  # 0 base TargetComp, 1 Simple, 2 Multi, 3 LP
+            ckind = kind  # 0 base TargetComp, 1 Simple, 2 Multi, 3 LP
             if r.random() < 0.3:
                 ckind = 0
             tcomp.append((ckind, ti))
