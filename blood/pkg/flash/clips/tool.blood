@@ -1,0 +1,264 @@
+/// Command-line runner for the clip side: reads the same command script as tools/clips_oracle.cpp.
+/// Used by tools/check_clips.py to compare the Blood clip world against the C++ gameswf classes.
+namespace flash.clips
+
+fn fmt4(v: f64) -> str {
+    let neg = v < 0.0
+    let a = if neg { -v } else { v }
+    let x = a * 10000.0
+    let fl = x.to_i64()
+    let rem = x - fl.to_f64()
+    let scaled = if rem > 0.5 || (rem == 0.5 && (fl & 1) != 0) { fl + 1 } else { fl }
+    let whole = scaled / 10000
+    let frac = scaled % 10000
+    let out = ""
+    if neg && (whole > 0 || frac > 0) { out.push("-") }
+    out.push(std.text.show(whole))
+    out.push(".")
+    let f = std.text.show(frac)
+    for _ in 0..(4 - f.len().to_i32()) { out.push("0") }
+    out.push(f)
+    out
+}
+
+fn out_line(s: str) needs { std.sys.Stdio } {
+    let line = s.clone()
+    line.push("\n")
+    std.sys.Stdio.write_out(line) catch { _ => {} }
+}
+
+pub fn fmt_value(v: flash.script.Value) -> str {
+    match v {
+        .Undefined => "undef",
+        .Null => "null",
+        .Flag(b) => { let s = "bool:"; s.push(if b { "1" } else { "0" }); s }
+        .Text(t) => { let s = "str:"; s.push(t); s }
+        .Number(n) => { let s = "num:"; s.push(fmt4(n)); s }
+        .Object(o) => if flash.script.is_no_object(o) { "obj:null" } else { "obj" },
+        .Native(_) => "native",
+        .Function(_) => "function",
+    }
+}
+
+fn find_child(p: flash.MoviePlayer, inst: u64, name: str) -> i64 {
+    let list = display_list_of(p, inst)
+    for e in list {
+        if e.is_ref && p.insts[e.inst_id].name == name { return e.inst_id.to_i64() }
+    }
+    -1
+}
+
+pub fn resolve(mut m: flash.script.Machine<Host>, path: str) -> i64 {
+    let mut_inst: i64 = m.host.player.root_id.to_i64()
+    for seg in path.split(".") {
+        if seg.len() == 0 || seg == "_root" || seg == "root" { continue }
+        if mut_inst < 0 { return -1 }
+        let id = mut_inst.to_u64()
+        if seg == "." { continue }
+        if seg == ".." {
+            mut_inst = m.host.player.insts[id].parent
+        } else {
+            mut_inst = find_child(m.host.player, id, seg)
+        }
+    }
+    mut_inst
+}
+
+fn owned_copy(s: str) -> str {
+    let out = ""
+    out.push(s)
+    out
+}
+
+fn typed_arg(s: str) -> flash.script.Value {
+    if s.len() >= 2 && s.byte(0) == 115 && s.byte(1) == 58 {
+        // "s:"
+        let rest = owned_copy(s[2..s.len()])
+        .Text(rest)
+    } else if s.len() >= 2 && s.byte(0) == 98 && s.byte(1) == 58 {
+        .Flag(s.byte(2) == 49)
+    } else if s.len() >= 2 && s.byte(0) == 110 && s.byte(1) == 58 {
+        .Number(std.num.parse_f64(s[2..s.len()]) ?? 0.0)
+    } else {
+        let rest = owned_copy(s)
+        .Text(rest)
+    }
+}
+
+fn builtin_call(mut m: flash.script.Machine<Host>, clip: flash.script.ObjectId, name: str, args: Vec<flash.script.Value>) -> flash.script.Value {
+    let call = flash.script.Call { this: clip, args: args.clone() }
+    let result: flash.script.Value = .Undefined
+    if name == "play" { b_play(mut m, call, mut result) }
+    else if name == "stop" { b_stop(mut m, call, mut result) }
+    else if name == "gotoAndPlay" { b_goto_and_play(mut m, call, mut result) }
+    else if name == "gotoAndStop" { b_goto_and_stop(mut m, call, mut result) }
+    else if name == "nextFrame" { b_next_frame(mut m, call, mut result) }
+    else if name == "attachMovie" { b_attach_movie(mut m, call, mut result) }
+    else if name == "createEmptyMovieClip" { b_create_empty_movie_clip(mut m, call, mut result) }
+    else if name == "duplicateMovieClip" { b_duplicate_movie_clip(mut m, call, mut result) }
+    else if name == "removeMovieClip" { b_remove_movie_clip(mut m, call, mut result) }
+    else if name == "startDrag" { b_start_drag(mut m, call, mut result) }
+    else if name == "stopDrag" { b_stop_drag(mut m, call, mut result) }
+    else if name == "setMask" { b_set_mask(mut m, call, mut result) }
+    else if name == "getNextHighestDepth" { b_get_next_highest_depth(mut m, call, mut result) }
+    else if name == "lineStyle" { b_line_style(mut m, call, mut result) }
+    else if name == "moveTo" { b_move_to(mut m, call, mut result) }
+    else if name == "lineTo" { b_line_to(mut m, call, mut result) }
+    else if name == "beginFill" { b_begin_fill(mut m, call, mut result) }
+    else if name == "endFill" { b_end_fill(mut m, call, mut result) }
+    else if name == "loadMovie" { b_load_movie(mut m, call, mut result) }
+    result
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let argv = std.os.args()
+        if argv.len() < 2 {
+            std.sys.Stdio.eprintln("usage: clips <movie.swf> <commands.txt>")
+            return
+        }
+        let raw = std.sys.Fs.read(argv[0].clone()) catch {
+            _ => { std.sys.Stdio.eprintln("failed to read movie"); return }
+        }
+        let def = flash.load_movie_def(raw) catch {
+            e => { std.sys.Stdio.eprintln(std.text.show(e)); return }
+        }
+        let w = (flash.rect_width(def.frame_size) / 20.0).to_i32()
+        let h = (flash.rect_height(def.frame_size) / 20.0).to_i32()
+        let host = new_host(move def)
+        let m = flash.script.new_machine(host, answer)
+        install(mut m)
+        flash.set_viewport(mut m.host.player, 0, 0, w, h)
+        let text = std.sys.Fs.read_text(argv[1].clone()) catch {
+            _ => { std.sys.Stdio.eprintln("failed to read commands"); return }
+        }
+        let lines = text.lines()
+        for raw_line in lines {
+            let line = raw_line.trim()
+            if line.len() == 0 { continue }
+            let parts = line.split(" ")
+            let cmd = parts[0]
+            if cmd == "advance" {
+                let dt = std.num.parse_f64(parts[1]) ?? 0.0
+                advance(mut m, dt.to_f32())
+            } else if cmd == "render" {
+                let cmds = flash.player_display(mut m.host.player)
+                for c in cmds {
+                    let out = flash.format_draw_cmd(c)
+                    out_line(out)
+                }
+            } else if cmd == "state" {
+                let inst = resolve(mut m, parts[1])
+                let out = "STATE "
+                out.push(parts[1])
+                out_line(out)
+                if inst >= 0 {
+                    let clip = ensure_clip(mut m, inst.to_u64())
+                    for prop in ["_x", "_y", "_xscale", "_yscale", "_rotation", "_alpha", "_visible", "_currentframe", "_totalframes", "_width", "_height", "_name", "_target"] {
+                        let ans: Option<flash.script.Value> = .None
+                        clip_get(mut m, clip, prop, mut ans)
+                        let vs = match ans { .Some(v) => fmt_value(v), .None => "undef" }
+                        let ol = owned_copy(prop)
+                        ol.push("=")
+                        ol.push(vs)
+                        out_line(ol)
+                    }
+                }
+            } else if cmd == "bounds" {
+                let inst = resolve(mut m, parts[1])
+                let out = "BOUNDS "
+                out.push(parts[1])
+                if inst >= 0 {
+                    out.push(" width=")
+                    out.push(fmt4(clip_width(m.host.player, inst.to_u64()).to_f64()))
+                    out.push(" height=")
+                    out.push(fmt4(clip_height(m.host.player, inst.to_u64()).to_f64()))
+                } else {
+                    out.push(" missing")
+                }
+                out_line(out)
+            } else if cmd == "frame" {
+                let inst = resolve(mut m, parts[1])
+                let out = "FRAME "
+                out.push(parts[1])
+                out.push(" ")
+                out.push(if inst >= 0 { std.text.show(current_frame_of(m.host.player, inst.to_u64())) } else { "-1" })
+                out_line(out)
+            } else if cmd == "get" {
+                let inst = resolve(mut m, parts[1])
+                let out = "GET "
+                out.push(parts[1]); out.push(" "); out.push(parts[2]); out.push("=")
+                if inst >= 0 {
+                    let clip = ensure_clip(mut m, inst.to_u64())
+                    let ans: Option<flash.script.Value> = .None
+                    clip_get(mut m, clip, parts[2], mut ans)
+                    out.push(match ans { .Some(v) => fmt_value(v), .None => "undef" })
+                } else { out.push("missing") }
+                out_line(out)
+            } else if cmd == "set" {
+                let inst = resolve(mut m, parts[1])
+                if inst >= 0 {
+                    let clip = ensure_clip(mut m, inst.to_u64())
+                    let v: flash.script.Value = if parts.len() > 3 { typed_arg(parts[3]) } else { .Undefined }
+                    clip_set(mut m, clip, parts[2], v)
+                }
+            } else if cmd == "goto" {
+                let inst = resolve(mut m, parts[1])
+                if inst >= 0 { goto_frame_queued(mut m, inst.to_u64(), (std.num.parse_i64(parts[2]) ?? 0).to_i32()) }
+            } else if cmd == "gotoapply" {
+                let inst = resolve(mut m, parts[1])
+                if inst >= 0 { apply_goto_frame(mut m, inst.to_u64(), (std.num.parse_i64(parts[2]) ?? 0).to_i32()) }
+            } else if cmd == "gotolabel" {
+                let inst = resolve(mut m, parts[1])
+                if inst >= 0 { let _ = goto_label_now(mut m, inst.to_u64(), parts[2]) }
+            } else if cmd == "quelabel" {
+                let inst = resolve(mut m, parts[1])
+                if inst >= 0 { queue_label(mut m, inst.to_u64(), parts[2]) }
+            } else if cmd == "call" {
+                let inst = resolve(mut m, parts[1])
+                if inst >= 0 {
+                    let clip = ensure_clip(mut m, inst.to_u64())
+                    let args: Vec<flash.script.Value> = Vec.new()
+                    let i: u64 = 3
+                    while i < parts.len() { args.push(typed_arg(parts[i])); i += 1 }
+                    let _ = builtin_call(mut m, clip, parts[2], args)
+                }
+            } else if cmd == "mask" {
+                let target = resolve(mut m, parts[1])
+                let mask = resolve(mut m, parts[2])
+                if target >= 0 {
+                    let tu = target.to_u64()
+                    m.host.extras[tu].mask = mask
+                    if mask >= 0 { m.host.extras[mask.to_u64()].mask_only = true }
+                }
+            } else if cmd == "maskstate" {
+                let inst = resolve(mut m, parts[1])
+                let out = "MASKSTATE "
+                out.push(parts[1])
+                out.push(" target=")
+                if inst < 0 { out.push("missing") }
+                else {
+                    let mask = m.host.extras[inst.to_u64()].mask
+                    if mask < 0 { out.push("none") }
+                    else {
+                        out.push(m.host.player.insts[mask.to_u64()].name)
+                        out.push(" only=")
+                        out.push(if m.host.extras[mask.to_u64()].mask_only { "1" } else { "0" })
+                    }
+                }
+                out_line(out)
+            } else if cmd == "mouse" {
+                m.host.mouse_x = (std.num.parse_i64(parts[1]) ?? 0).to_i32()
+                m.host.mouse_y = (std.num.parse_i64(parts[2]) ?? 0).to_i32()
+                m.host.mouse_buttons = (std.num.parse_i64(parts[3]) ?? 0).to_i32()
+            }
+        }
+    }
+}
+
+fn answer(mut m: flash.script.Machine<Host>, what: str, args: Vec<flash.script.Data>, mut out: flash.script.Data) {
+    let _ = m
+    let _ = what
+    let _ = args
+    out = .Nothing
+}

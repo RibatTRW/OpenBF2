@@ -59,7 +59,7 @@ pub fn create_char(mut host: Host, char_id: i32, parent_id: i64, name: str) -> i
     match def_kind {
         .Shape { idx } => {
             host.player.insts.push(flash.CharInst {
-                id, char_id, parent: parent_id, depth: 0, visible: true,
+                id, char_id, parent: parent_id, depth: -1, visible: true,
                 matrix: flash.matrix_identity(), cxform: flash.cxform_identity(),
                 ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
                 kind: flash.CharKind.Shape { shape_idx: idx },
@@ -74,7 +74,7 @@ pub fn create_char(mut host: Host, char_id: i32, parent_id: i64, name: str) -> i
                 first_frame_initialized: false,
             })
             host.player.insts.push(flash.CharInst {
-                id, char_id, parent: parent_id, depth: 0, visible: true,
+                id, char_id, parent: parent_id, depth: -1, visible: true,
                 matrix: flash.matrix_identity(), cxform: flash.cxform_identity(),
                 ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
                 kind: flash.CharKind.Sprite { rt_idx },
@@ -82,7 +82,7 @@ pub fn create_char(mut host: Host, char_id: i32, parent_id: i64, name: str) -> i
         }
         .Text { idx } => {
             host.player.insts.push(flash.CharInst {
-                id, char_id, parent: parent_id, depth: 0, visible: true,
+                id, char_id, parent: parent_id, depth: -1, visible: true,
                 matrix: flash.matrix_identity(), cxform: flash.cxform_identity(),
                 ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
                 kind: flash.CharKind.Text { text_idx: idx },
@@ -91,7 +91,7 @@ pub fn create_char(mut host: Host, char_id: i32, parent_id: i64, name: str) -> i
         .EditText { idx } => {
             let default_text = host.player.def.edit_texts[idx].default_text.clone()
             host.player.insts.push(flash.CharInst {
-                id, char_id, parent: parent_id, depth: 0, visible: true,
+                id, char_id, parent: parent_id, depth: -1, visible: true,
                 matrix: flash.matrix_identity(), cxform: flash.cxform_identity(),
                 ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
                 kind: flash.CharKind.EditText { edit_idx: idx, text: default_text, blink_time: 0.0 },
@@ -99,7 +99,7 @@ pub fn create_char(mut host: Host, char_id: i32, parent_id: i64, name: str) -> i
         }
         .Button { idx } => {
             host.player.insts.push(flash.CharInst {
-                id, char_id, parent: parent_id, depth: 0, visible: true,
+                id, char_id, parent: parent_id, depth: -1, visible: true,
                 matrix: flash.matrix_identity(), cxform: flash.cxform_identity(),
                 ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
                 kind: flash.CharKind.Button { button_idx: idx, mouse_state: 0, record_insts: Vec.new() },
@@ -379,7 +379,6 @@ pub fn on_event_load(mut m: flash.script.Machine<Host>, inst_id: u64) {
     execute_frame_tags(mut m, inst_id, 0)
     m.host.player.sprite_states[rt.to_u64()].force_frame_update = false
     m.host.player.sprite_states[rt.to_u64()].first_frame_initialized = true
-    on_event(mut m, inst_id, "onLoad")
 }
 
 /// `build_timeline_state`: depth -> tags in effect after frames 0..=frame.
@@ -635,9 +634,9 @@ pub fn set_play_state(mut m: flash.script.Machine<Host>, inst_id: u64, playing: 
 }
 
 /// `sprite_instance::advance`: pending gotos, the frame pass, events and children.
+/// Mirrors `flash.player_advance` with `Extras.mask`/events/drag added.
 pub fn advance_char(mut m: flash.script.Machine<Host>, inst_id: u64, delta_in: f32) {
     let delta = delta_in
-    let alone = inst_id == m.host.player.root_id
     let pass: i32 = 0
     loop {
         pass += 1
@@ -653,63 +652,76 @@ pub fn advance_char(mut m: flash.script.Machine<Host>, inst_id: u64, delta_in: f
             }
             delta = 0.0
         }
+        mouse_drag_char(mut m, inst_id)
         let rt = sprite_rt(m.host.player, inst_id)
         if rt < 0 { break }
-        let playing = m.host.player.sprite_states[rt.to_u64()].playing
+        let rt_u = rt.to_u64()
+        let playing = m.host.player.sprite_states[rt_u].playing
         if playing {
-            m.host.player.sprite_states[rt.to_u64()].time_remainder =
-                m.host.player.sprite_states[rt.to_u64()].time_remainder + delta
+            m.host.player.sprite_states[rt_u].time_remainder =
+                m.host.player.sprite_states[rt_u].time_remainder + delta
         }
         let fps = m.host.player.def.frame_rate
         let frame_time: f32 = if fps > 0.0 { 1.0 / fps } else { 1.0 / 30.0 }
-        let sprite_idx = m.host.player.sprite_states[rt.to_u64()].sprite_idx
-        let fcount = if sprite_idx < 0 { m.host.player.def.root.frame_count.to_u32() } else { m.host.player.def.sprites[sprite_idx.to_u64()].frame_count.to_u32() }
-        let single = fcount == 1
-        if m.host.player.sprite_states[rt.to_u64()].time_remainder >= frame_time {
-            m.host.player.sprite_states[rt.to_u64()].update_frame = true
-            m.host.player.sprite_states[rt.to_u64()].time_remainder =
-                m.host.player.sprite_states[rt.to_u64()].time_remainder - frame_time
+        let sprite_idx = m.host.player.sprite_states[rt_u].sprite_idx
+        let fcount = if sprite_idx < 0 {
+            m.host.player.def.root.frame_count.to_u32()
+        } else {
+            m.host.player.def.sprites[sprite_idx.to_u64()].frame_count.to_u32()
         }
-        let force = m.host.player.sprite_states[rt.to_u64()].force_frame_update
-        let update = m.host.player.sprite_states[rt.to_u64()].update_frame || (playing && force)
-        if update {
-            let cf = m.host.player.sprite_states[rt.to_u64()].next_frame
-            m.host.player.sprite_states[rt.to_u64()].current_frame = cf
-            m.host.player.sprite_states[rt.to_u64()].update_frame = false
-            m.host.player.sprite_states[rt.to_u64()].next_frame = cf + 1
-            if playing {
-                if !single || !m.host.player.sprite_states[rt.to_u64()].first_frame_initialized {
-                    execute_frame_tags(mut m, inst_id, cf)
-                    m.host.player.sprite_states[rt.to_u64()].first_frame_initialized = true
+        let single = fcount == 1
+        if m.host.player.sprite_states[rt_u].time_remainder >= frame_time {
+            m.host.player.sprite_states[rt_u].update_frame = true
+            m.host.player.sprite_states[rt_u].time_remainder =
+                m.host.player.sprite_states[rt_u].time_remainder - frame_time
+        }
+        m.host.player.sprite_states[rt_u].update_frame = m.host.player.sprite_states[rt_u].update_frame
+            || (m.host.player.sprite_states[rt_u].playing && m.host.player.sprite_states[rt_u].force_frame_update)
+        m.host.player.sprite_states[rt_u].force_frame_update = false
+        if m.host.player.sprite_states[rt_u].update_frame {
+            let cf = m.host.player.sprite_states[rt_u].next_frame
+            m.host.player.sprite_states[rt_u].current_frame = cf
+            m.host.player.sprite_states[rt_u].update_frame = false
+            m.host.player.sprite_states[rt_u].next_frame = cf + 1
+            if m.host.player.sprite_states[rt_u].playing {
+                if !single || !m.host.player.sprite_states[rt_u].first_frame_initialized {
+                    m.host.player.sprite_states[rt_u].first_frame_initialized = true
+                    if fcount > 0 {
+                        execute_frame_tags(mut m, inst_id, cf)
+                    }
+                    on_event(mut m, inst_id, "onEnterFrame")
                 }
-                on_event(mut m, inst_id, "onEnterFrame")
             }
         }
-        sweep_runtime(mut m.host, rt.to_u64())
-        let children: Vec<u64> = Vec.new()
-        let dl = m.host.player.sprite_states[rt.to_u64()].display_list
+        sweep_runtime(mut m.host, rt_u)
+        let children: Vec<u64> = Vec.with_capacity(m.host.player.sprite_states[rt_u].display_list.len())
+        let dl = m.host.player.sprite_states[rt_u].display_list
         for e in dl { if e.is_ref { children.push(e.inst_id) } }
         for cid in children {
             if !m.host.player.insts[cid].dead { advance_char(mut m, cid, delta) }
         }
-        if fcount > 0 && m.host.player.sprite_states[rt.to_u64()].next_frame >= fcount {
-            m.host.player.sprite_states[rt.to_u64()].next_frame = 0
-            m.host.player.sprite_states[rt.to_u64()].has_looped = true
+        if fcount > 0 && m.host.player.sprite_states[rt_u].next_frame >= fcount {
+            m.host.player.sprite_states[rt_u].next_frame = 0
+            m.host.player.sprite_states[rt_u].has_looped = true
         }
-        if m.host.player.sprite_states[rt.to_u64()].time_remainder >= frame_time {
-            m.host.player.sprite_states[rt.to_u64()].update_frame = true
-            m.host.player.sprite_states[rt.to_u64()].time_remainder =
-                m.host.player.sprite_states[rt.to_u64()].time_remainder - frame_time
+        if m.host.player.sprite_states[rt_u].time_remainder >= frame_time {
+            m.host.player.sprite_states[rt_u].update_frame = true
+            m.host.player.sprite_states[rt_u].time_remainder =
+                m.host.player.sprite_states[rt_u].time_remainder - frame_time
         }
-        let pending_more = m.host.extras[inst_id].pending_goto.len() > 0
-        if !pending_more { break }
-        if !alone { break }
+        if m.host.extras[inst_id].pending_goto.len() == 0 { break }
     }
 }
 
 pub fn advance(mut m: flash.script.Machine<Host>, delta: f32) {
+    if !m.host.player.on_event_load_called {
+        m.host.player.on_event_load_called = true
+        let root = m.host.player.root_id
+        on_event_load(mut m, root)
+    }
     m.host.player.timer = m.host.player.timer + delta
-    advance_char(mut m, m.host.player.root_id, delta)
+    let root = m.host.player.root_id
+    advance_char(mut m, root, delta)
 }
 
 /// A runtime sprite character (createEmptyMovieClip, loadMovie image) from a sprite definition
@@ -771,4 +783,38 @@ fn ints_without_first(v: Vec<i32>) -> Vec<i32> {
     let i: u64 = 1
     while i < v.len() { out.push(v[i]); i += 1 }
     out
+}
+
+fn clampf(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn mouse_drag_char(mut m: flash.script.Machine<Host>, inst_id: u64) {
+    if m.host.drag.character != inst_id.to_i64() { return }
+    let st = m.host.drag
+    let wx = (m.host.mouse_x.to_f64() * 20.0).to_f32()
+    let wy = (m.host.mouse_y.to_f64() * 20.0).to_f32()
+    let p = m.host.player
+    let parent = p.insts[inst_id].parent
+    let parent_world = if parent >= 0 { world_matrix(p, parent.to_u64()) } else { flash.matrix_identity() }
+    let world = world_matrix(p, inst_id)
+    if st.lock_center {
+        if st.bounded {
+            wx = clampf(wx, st.x0, st.x1)
+            wy = clampf(wy, st.y0, st.y1)
+        }
+    } else {
+        wx = wx - st.offset_x
+        wy = wy - st.offset_y
+        if st.bounded {
+            wx = clampf(wx, st.x0, st.x1)
+            wy = clampf(wy, st.y0, st.y1)
+        }
+    }
+    let pinv = flash.matrix_inverse(parent_world)
+    let pm = flash.matrix_transform(pinv, flash.point(wx, wy))
+    let local = m.host.player.insts[inst_id].matrix
+    local.m02 = pm.x
+    local.m12 = pm.y
+    m.host.player.insts[inst_id].matrix = local
 }
