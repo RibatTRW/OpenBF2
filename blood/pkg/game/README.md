@@ -13,6 +13,7 @@ others in the order the C++ client does. It follows the client build only; what 
 | `rules/`, `rules/players/` | the round; players and the lists of them |
 | `weapons/` | ammunition: the example of a class with virtual functions |
 | `movement/`, `damage/`, `vehicles/`, `camera/`, `recordings/` | to be filled |
+| `rules/{voices,rounds,commander}/`, `network/*/`, `weapons/*/`, `objects/templates/` | to be filled; the first lines of each `state.blood` say with what |
 | `check.blood` | what the comparison with the C++ looks at; off in play |
 
 ## Shapes
@@ -30,8 +31,10 @@ others in the order the C++ client does. It follows the client build only; what 
 
 ## Adding to it
 
-Write in your own folder. Put fields in its `State`, with their first value in `State.new`. Outside it, only add: a case of
-`Kind`, `Class`, `What`, `Listener` or `About`; a field with a default in `Template`; a `Dep` in `package.blood`.
+Write in your own folder. Put fields in its `State`, with their first value in `State.new`: the folder above it, `World` and
+`package.blood` already know every folder. What an object of yours needs beyond `Object` goes into your `State` too, with the
+object's id beside it. A case of `Kind`, `Class`, `What`, `Listener` or `About`, a field in `Template` and a `Dep` are for one
+person to add, so that two parts never change `objects/state.blood`, `events.blood` or `package.blood` at the same time.
 
 ```
 let w = game.World.new()
