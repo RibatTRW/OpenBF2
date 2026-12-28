@@ -13,8 +13,11 @@ still in C++.
 B2BF, kr4uzi or Project Reality. **AI agents write much of the code.**
 
 It is early. The Blood client plays one Project Reality map, Gaza, on foot against bots, on Linux
-x86-64. It does not yet match OpenBF2's own C++ client: tracers and the marks that hits leave are not
-drawn, for example. [Its guide](blood/apps/play/README.md) says how to build, start and play it.
+x86-64. It draws shots, hits and explosions, but it does not yet match OpenBF2's own C++ client:
+tracers and the marks that hits leave are not drawn, for example.
+[Its guide](blood/apps/play/README.md) says how to build, start and play it.
+
+Some tests are left out for now, because they quoted the game's files.
 
 <details>
 <summary>How the shares were measured</summary>
