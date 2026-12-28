@@ -1,0 +1,780 @@
+/// SwiffRender: the Flash menu renderer state, transforms, styles, masks and texture registry.
+/// Follows Code/BF2/Geom/SwiffRender.cpp (ISwiffRender); draws are recorded as triangles, colours
+/// and pictures so the comparison check sees every primitive the C++ pipeline submits.
+namespace flash.screen
+
+pub const STYLE_FILL0: i32 = 0
+pub const STYLE_FILL1: i32 = 1
+pub const STYLE_LINE: i32 = 2
+pub const STYLE_FILL_LATCH: i32 = 3
+pub const STYLE_LINE_LATCH: i32 = 4
+
+@derive(Copy)
+pub struct Style {
+    pub mode: i32 = 0,          // 0 off, 1 solid, 2 textured-wrap, 3 textured-clamp
+    pub r: u8 = 0,
+    pub g: u8 = 0,
+    pub b: u8 = 0,
+    pub a: u8 = 0,
+    pub tex_id: i32 = -1,
+    pub tex_w: i32 = 0,
+    pub tex_h: i32 = 0,
+    pub tm0: f32 = 0.0,
+    pub tm1: f32 = 0.0,
+    pub tm2: f32 = 0.0,
+    pub tm3: f32 = 0.0,
+    pub tm4: f32 = 0.0,
+    pub tm5: f32 = 0.0,
+    pub c0: f32 = 0.0,
+    pub c1: f32 = 0.0,
+    pub c2: f32 = 0.0,
+    pub c3: f32 = 0.0,
+    pub c4: f32 = 0.0,
+    pub c5: f32 = 0.0,
+    pub c6: f32 = 0.0,
+    pub c7: f32 = 0.0,
+    pub has_additive: bool = false,
+    pub width: f32 = 1.0,
+}
+
+@derive(Copy)
+pub struct SwiffVertex {
+    pub x: f32 = 0.0,
+    pub y: f32 = 0.0,
+    pub z: f32 = 0.0,
+    pub color: u32 = 0,
+}
+
+@derive(Copy)
+pub struct LineVertex {
+    pub x: f32 = 0.0,
+    pub y: f32 = 0.0,
+    pub z: f32 = 0.0,
+}
+
+@derive(Copy)
+pub struct GlyphVertex {
+    pub x: f32 = 0.0,
+    pub y: f32 = 0.0,
+    pub z: f32 = 0.0,
+    pub color: u32 = 0,
+    pub u: f32 = 0.0,
+    pub v: f32 = 0.0,
+}
+
+/// One submitted draw: a triangle strip with its technique, transform, colours and texture.
+pub enum Drawn {
+    Triangles {
+        technique: str,
+        transform: Vec<f32>,
+        diffuse: Vec<f32>,
+        texgen_s: Vec<f32>,
+        texgen_t: Vec<f32>,
+        texture: i32,
+        tex_w: i32,
+        tex_h: i32,
+        verts: Vec<SwiffVertex>,
+    },
+    Lines {
+        transform: Vec<f32>,
+        diffuse: Vec<f32>,
+        verts: Vec<LineVertex>,
+    },
+    Glyphs {
+        technique: str,
+        texture: i32,
+        verts: Vec<GlyphVertex>,
+    },
+    Selection {
+        transform: Vec<f32>,
+        color: Vec<f32>,
+    },
+}
+
+@derive(Copy)
+pub struct TextureRecord {
+    pub active: bool = false,
+    pub name: str = "",
+    pub width: u32 = 0,
+    pub height: u32 = 0,
+    pub handle: i32 = -1,
+}
+
+pub struct RenderState {
+    pub device_lost: bool = false,
+    pub was_lost_sticky: bool = false,
+    pub scale_x: f32 = 1.0,
+    pub scale_y: f32 = 1.0,
+    pub movie_width: u32 = 0,
+    pub movie_height: i32 = 0,
+    pub bg_color: u32 = 0,
+    pub mouse_x: i32 = 0,
+    pub mouse_y: i32 = 0,
+    pub mouse_buttons: i32 = 0,
+    pub vb_cursor: u32 = 0,
+    pub last_x: f32 = 0.0,
+    pub last_y: f32 = 0.0,
+    pub style: Vec<Style> = Vec.new(),
+    pub cxform: Vec<f32> = Vec.new(),
+    pub mtx_remap: Vec<f32> = Vec.new(),
+    pub mtx_ortho_twips: Vec<f32> = Vec.new(),
+    pub mtx_ortho_pixels: Vec<f32> = Vec.new(),
+    pub mtx_current: Vec<f32> = Vec.new(),
+    pub solid_color: Vec<f32> = Vec.new(),
+    pub transform: Vec<f32> = Vec.new(),
+    pub diffuse: Vec<f32> = Vec.new(),
+    pub texgen_s: Vec<f32> = Vec.new(),
+    pub texgen_t: Vec<f32> = Vec.new(),
+    pub technique: str = "",
+    pub texture: i32 = -1,
+    pub texture_w: i32 = 0,
+    pub texture_h: i32 = 0,
+    pub tex_technique_name: Vec<str> = Vec.new(),
+    pub tex_technique_index: Vec<i32> = Vec.new(),
+    pub vb: Vec<SwiffVertex> = Vec.new(),
+    pub stencil_ref: u8 = 1,
+    pub fonts_disabled: bool = false,
+    pub fonts: Vec<FontObject> = Vec.new(),
+    pub fr: FontRenderer = FontRenderer.new(),
+    pub registry: Vec<TextureRecord> = Vec.new(),
+    pub next_handle: i32 = 0,
+    pub stats: Vec<u32> = Vec.new(),
+    pub host_present: bool = false,
+    pub time_ms: u32 = 0,
+    pub trail_dt: f32 = 0.0,
+    pub vp_w: i32 = 0,
+    pub vp_h: i32 = 0,
+    pub background_set: bool = false,
+    pub flag: i32 = 0,
+    pub selection_quad: Vec<f32> = Vec.new(),
+}
+
+pub fn mat4_zero() -> Vec<f32> {
+    let m: Vec<f32> = Vec.with_capacity(16)
+    for _ in 0..16 {
+        m.push(0.0)
+    }
+    m
+}
+
+pub fn mat4_identity() -> Vec<f32> {
+    let m = mat4_zero()
+    m[0] = 1.0
+    m[5] = 1.0
+    m[10] = 1.0
+    m[15] = 1.0
+    m
+}
+
+/// Row-major 4x4 multiply, out = a * b (D3DXMatrixMultiply's convention).
+pub fn mat4_mul(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
+    let r = mat4_zero()
+    for i in 0..4 {
+        for j in 0..4 {
+            r[(i * 4 + j).to_u64()] =
+                a[(i * 4).to_u64()] * b[j.to_u64()]
+                + a[(i * 4 + 1).to_u64()] * b[(4 + j).to_u64()]
+                + a[(i * 4 + 2).to_u64()] * b[(8 + j).to_u64()]
+                + a[(i * 4 + 3).to_u64()] * b[(12 + j).to_u64()]
+        }
+    }
+    r
+}
+
+pub fn vec4_copy(v: Vec<f32>) -> Vec<f32> {
+    let o: Vec<f32> = Vec.with_capacity(4)
+    for i in 0..4 { o.push(v[i.to_u64()]) }
+    o
+}
+
+pub fn vec8_copy(v: Vec<f32>) -> Vec<f32> {
+    let o: Vec<f32> = Vec.with_capacity(8)
+    for i in 0..8 { o.push(v[i.to_u64()]) }
+    o
+}
+
+pub fn vec16_copy(v: Vec<f32>) -> Vec<f32> {
+    let o: Vec<f32> = Vec.with_capacity(16)
+    for i in 0..16 { o.push(v[i.to_u64()]) }
+    o
+}
+
+pub fn render_new() -> RenderState {
+    let style: Vec<Style> = Vec.with_capacity(5)
+    for _ in 0..5 {
+        style.push(Style { })
+    }
+    let cx: Vec<f32> = Vec.with_capacity(8)
+    for _ in 0..8 { cx.push(0.0) }
+    let rec = RenderState {
+        style,
+        cxform: cx,
+        mtx_remap: mat4_zero(),
+        mtx_ortho_twips: mat4_zero(),
+        mtx_ortho_pixels: mat4_zero(),
+        mtx_current: mat4_zero(),
+        solid_color: vec4_copy([0.0, 0.0, 0.0, 1.0]),
+        transform: mat4_identity(),
+        diffuse: vec4_copy([1.0, 1.0, 1.0, 1.0]),
+        texgen_s: vec4_copy([0.0, 0.0, 0.0, 0.0]),
+        texgen_t: vec4_copy([0.0, 0.0, 0.0, 0.0]),
+        vb: Vec.with_capacity(10002),
+        stats: [0u32, 0, 0, 0, 0, 0],
+        selection_quad: vec4_copy([0.0, 0.0, 0.0, 0.0]),
+    }
+    rec
+}
+
+/// cxform application: packed r,g,b,a bytes transformed and clamped 0..255.
+pub fn apply_cxform(cx: Vec<f32>, rgba: u32) -> u32 {
+    let b0 = (rgba & 0xFF).to_u8()
+    let b1 = ((rgba >> 8) & 0xFF).to_u8()
+    let b2 = ((rgba >> 16) & 0xFF).to_u8()
+    let b3 = ((rgba >> 24) & 0xFF).to_u8()
+    let bytes: [u8; 4] = [b0, b1, b2, b3]
+    let out: u32 = 0
+    for i in 0..4 {
+        let v = bytes[i.to_u64()].to_f64() * cx[(2 * i).to_u64()].to_f64()
+            + cx[(2 * i + 1).to_u64()].to_f64()
+        let vf = v.to_f32()
+        let cl = if vf >= 255.0 { 255.0 } else if !(vf > 0.0) { 0.0 } else { vf }
+        let byte = cl.to_u8()
+        out = out | (byte.to_u32() << (8 * i).to_u32())
+    }
+    out
+}
+
+pub fn style_set_solid(mut st: Style, packed_rgba: u32) {
+    st.mode = 1
+    st.r = (packed_rgba & 0xFF).to_u8()
+    st.g = ((packed_rgba >> 8) & 0xFF).to_u8()
+    st.b = ((packed_rgba >> 16) & 0xFF).to_u8()
+    st.a = ((packed_rgba >> 24) & 0xFF).to_u8()
+}
+
+pub fn style_set_texture(mut st: Style, tex_id: i32, w: i32, h: i32, matrix: Vec<f32>, clamp: i32, cx: Vec<f32>) {
+    st.tex_id = tex_id
+    st.tex_h = h
+    st.mode = if clamp != 0 { 3 } else { 2 }
+    st.r = 255; st.g = 255; st.b = 255; st.a = 255
+    st.tex_w = w
+    st.tm0 = matrix[0]; st.tm1 = matrix[1]; st.tm2 = matrix[2]
+    st.tm3 = matrix[3]; st.tm4 = matrix[4]; st.tm5 = matrix[5]
+    st.c0 = cx[0]; st.c1 = cx[1]; st.c2 = cx[2]; st.c3 = cx[3]
+    st.c4 = cx[4]; st.c5 = cx[5]; st.c6 = cx[6]; st.c7 = cx[7]
+    st.has_additive = st.c1 > 1.0 || st.c3 > 1.0 || st.c5 > 1.0 || st.c7 > 1.0
+}
+
+priv fn transform_coordinate(x: f64, y: f64, m: Vec<f32>, column: i32) -> f32 {
+    let c = column.to_u64()
+    (y * m[(4 + column).to_u64()].to_f64()
+        + x * m[c].to_f64()
+        + m[(12 + column).to_u64()].to_f64()).to_f32()
+}
+
+pub fn record_geometry(rec: Vec<Drawn>, s: RenderState, technique: str, verts: Vec<SwiffVertex>, textured: bool) {
+    let out = Vec.with_capacity(verts.len())
+    for v in verts {
+        out.push(v)
+    }
+    rec.push(Drawn.Triangles {
+        technique,
+        transform: vec16_copy(s.transform),
+        diffuse: vec4_copy(s.diffuse),
+        texgen_s: vec4_copy(s.texgen_s),
+        texgen_t: vec4_copy(s.texgen_t),
+        texture: s.texture,
+        tex_w: s.texture_w,
+        tex_h: s.texture_h,
+        verts: out,
+    })
+}
+
+/// applyStyleState: bind the technique, diffuse/texgen parameters and texture for one style.
+pub fn apply_style_state(mut s: RenderState, st: Style) {
+    match st.mode {
+        1 => { s.technique = "Shape" }
+        2 => { s.technique = "ShapeTextureWrap" }
+        3 => { s.technique = "ShapeTextureClamp" }
+        _ => {}
+    }
+    if st.mode == 1 {
+        s.texture = -1
+        s.texture_w = 0
+        s.texture_h = 0
+        let d = vec4_copy([
+            st.r.to_f32() * 0.0039215689,
+            st.g.to_f32() * 0.0039215689,
+            st.b.to_f32() * 0.0039215689,
+            st.a.to_f32() * 0.0039215689,
+        ])
+        for i in 0..4 { s.solid_color[i] = d[i] }
+        s.diffuse = vec4_copy(d)
+        return
+    }
+    if st.mode == 2 || st.mode == 3 {
+        let d: Vec<f32> = if st.has_additive {
+            [st.c1 * 0.0039215689, st.c3 * 0.0039215689, st.c5 * 0.0039215689, 1.0].to_vec()
+        } else {
+            [st.c0, st.c2, st.c4, st.c6].to_vec()
+        }
+        s.diffuse = vec4_copy(d)
+        let inv_w = 1.0f64 / st.tex_w.to_f64()
+        let inv_h = 1.0f64 / st.tex_h.to_f64()
+        let ts = vec4_copy([
+            (inv_w * st.tm0.to_f64()).to_f32(),
+            (inv_w * st.tm1.to_f64()).to_f32(),
+            0.0,
+            (inv_w * st.tm2.to_f64()).to_f32(),
+        ])
+        let tt = vec4_copy([
+            (inv_h * st.tm3.to_f64()).to_f32(),
+            (inv_h * st.tm4.to_f64()).to_f32(),
+            0.0,
+            (inv_h * st.tm5.to_f64()).to_f32(),
+        ])
+        s.texgen_s = ts
+        s.texgen_t = tt
+        if st.tex_id != -1 {
+            // Per-texture technique override: first registration wins.
+            for i in 0..s.tex_technique_name.len() {
+                let rec = tex_record_at(s, st.tex_id)
+                if rec.name == s.tex_technique_name[i] {
+                    let idx = s.tex_technique_index[i]
+                    s.technique = technique_name(idx)
+                    break
+                }
+            }
+            let rec = tex_record_at(s, st.tex_id)
+            s.texture = rec.handle
+            s.texture_w = rec.width.to_i32()
+            s.texture_h = rec.height.to_i32()
+        }
+    }
+}
+
+pub fn technique_name(idx: i32) -> str {
+    match idx {
+        1 => "TS0"
+        2 => "TS1"
+        3 => "TS2"
+        4 => "TS3"
+        5 => "Shape"
+        6 => "ShapeTextureWrap"
+        7 => "ShapeTextureClamp"
+        8 => "Line"
+        _ => "",
+    }
+}
+
+pub fn tex_record_at(s: RenderState, id: i32) -> TextureRecord {
+    if id < 0 { return TextureRecord { } }
+    let i = id.to_u64()
+    if i >= s.registry.len() { return TextureRecord { } }
+    s.registry[i]
+}
+
+fn tex_registry_insert(mut s: RenderState, record: TextureRecord) -> i32 {
+    for i in 0..s.registry.len() {
+        if !s.registry[i].active {
+            s.registry[i] = record
+            return i.to_i32()
+        }
+    }
+    s.registry.push(record)
+    (s.registry.len() - 1).to_i32()
+}
+
+pub fn tex_registry_register_uploaded(mut s: RenderState, width: u32, height: u32, name: str) -> i32 {
+    let handle = s.next_handle
+    s.next_handle = s.next_handle + 1
+    tex_registry_insert(mut s, TextureRecord {
+        active: true, name, width, height, handle,
+    })
+}
+
+pub fn tex_registry_find_by_name(s: RenderState, name: str) -> i32 {
+    let low = flash.lower_ascii_str(name)
+    for i in 0..s.registry.len() {
+        if s.registry[i].active && flash.lower_ascii_str(s.registry[i].name) == low {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+pub fn tex_registry_load(mut s: RenderState, name: str, w: u32, h: u32) -> i32 {
+    let hit = tex_registry_find_by_name(s, name)
+    if hit >= 0 { return hit }
+    if w == 0 || h == 0 { return -1 }
+    let handle = s.next_handle
+    s.next_handle = s.next_handle + 1
+    tex_registry_insert(mut s, TextureRecord {
+        active: true, name: name.clone(), width: w, height: h, handle,
+    })
+}
+
+pub fn tex_registry_release(mut s: RenderState, id: i32) -> bool {
+    if id < 0 || id.to_u64() >= s.registry.len() { return false }
+    let i = id.to_u64()
+    if !s.registry[i].active { return false }
+    s.registry[i].active = false
+    true
+}
+
+pub fn tex_registry_get_or_load(mut s: RenderState, name: str, w: u32, h: u32, skip_cache: bool) -> i32 {
+    if !skip_cache {
+        let hit = tex_registry_find_by_name(s, name)
+        if hit >= 0 { return hit }
+    }
+    if name.len() == 0 || w == 0 || h == 0 { return -1 }
+    let handle = s.next_handle
+    s.next_handle = s.next_handle + 1
+    tex_registry_insert(mut s, TextureRecord {
+        active: true, name: name.clone(), width: w, height: h, handle,
+    })
+}
+
+pub fn render_set_background(mut s: RenderState, rgb: u32) { s.bg_color = rgb }
+
+pub fn render_begin_display(
+    mut s: RenderState,
+    mut rec: Vec<Drawn>,
+    bg_unused: i32,
+    vp_x: i32,
+    vp_y: i32,
+    vp_w: i32,
+    vp_h: i32,
+    x_min: f32,
+    x_max: f32,
+    y_min: f32,
+    y_max: f32,
+) {
+    if s.device_lost { return }
+    s.vp_w = vp_w
+    s.vp_h = vp_h
+    s.stencil_ref = 1
+
+    let inv_w = (1.0f64 / s.movie_width.to_f64()).to_f32()
+    let movie_h_u = if s.movie_height < 0 { s.movie_height.to_u64() } else { s.movie_height.to_u64() }
+    let inv_h = (1.0f64 / movie_h_u.to_f64()).to_f32()
+
+    // M616: orthographic projection over the movie twips bounds.
+    let tw = mat4_zero()
+    tw[10] = 1.0; tw[15] = 1.0
+    let width = (x_max.to_f64() - x_min.to_f64())
+    let height = (y_max.to_f64() - y_min.to_f64())
+    tw[0] = (2.0 / width).to_f32()
+    tw[5] = (-2.0 / height).to_f32()
+    tw[12] = (-(x_min.to_f64() + x_max.to_f64()) / width).to_f32()
+    tw[13] = ((y_min.to_f64() + y_max.to_f64()) / height).to_f32()
+    s.mtx_ortho_twips = tw
+
+    // M680: the same bounds in pixels (twips x 0.05).
+    let px_min_x = (x_min.to_f64() * 0.05).to_f32()
+    let px_max_x = (x_max.to_f64() * 0.05).to_f32()
+    let px_max_y = (y_max.to_f64() * 0.05).to_f32()
+    let px_min_y = (y_min.to_f64() * 0.05).to_f32()
+    let px_w = (px_max_x.to_f64() - px_min_x.to_f64())
+    let px_h = (px_max_y.to_f64() - px_min_y.to_f64())
+    let px = mat4_zero()
+    px[10] = 1.0; px[15] = 1.0
+    px[0] = (2.0 / px_w).to_f32()
+    px[5] = (-2.0 / px_h).to_f32()
+    px[12] = (-(px_min_x.to_f64() + px_max_x.to_f64()) / px_w).to_f32()
+    px[13] = ((px_min_y.to_f64() + px_max_y.to_f64()) / px_h).to_f32()
+    s.mtx_ortho_pixels = px
+
+    // M552: movie-space -> viewport-subrect NDC remap.
+    let rm = mat4_zero()
+    rm[10] = 1.0; rm[15] = 1.0
+    let remap_y = (vp_h.to_f64() * inv_h.to_f64()).to_f32()
+    rm[0] = (vp_w.to_f64() * inv_w.to_f64()).to_f32()
+    rm[5] = remap_y
+    rm[12] = (((vp_x.to_f64() + vp_x.to_f64()) + vp_w.to_f64()) * inv_w.to_f64() - 1.0).to_f32()
+    let remap_vp_y = (vp_y.to_f64() * inv_h.to_f64())
+    rm[13] = (1.0 - (remap_vp_y + remap_vp_y) - remap_y.to_f64()).to_f32()
+    s.mtx_remap = rm
+
+    let combined = mat4_mul(s.mtx_ortho_twips, s.mtx_remap)
+    s.transform = vec16_copy(combined)
+
+    // The eleven state pairs, in the shipped order (see SwiffRender.cpp sr_beginDisplay).
+    s.vb_cursor = 0
+    s.vb = Vec.with_capacity(10002)
+    // Text run starts a new batch at the start of the current ring buffer.
+    font_renderer_begin(mut s.fr)
+    s.host_present = true
+}
+
+pub fn render_end_display(mut s: RenderState, mut rec: Vec<Drawn>) {
+    if s.device_lost { return }
+    flush_strip(mut s, mut rec)
+    font_renderer_flush(mut s, mut rec)
+    s.stats[3] = s.stats[3] + 1
+    font_renderer_unlock(mut s.fr)
+    font_renderer_end_frame(mut s.fr, mut s)
+    s.texture = -1
+    s.texture_w = 0
+    s.texture_h = 0
+}
+
+/// sr_setTransform: SWF 2x3 -> 4x4, then x M616 x M552.
+pub fn render_set_transform(mut s: RenderState, m2x3: Vec<f32>) {
+    let local = mat4_zero()
+    local[0] = m2x3[0]
+    local[1] = m2x3[3]
+    local[4] = m2x3[1]
+    local[5] = m2x3[4]
+    local[10] = 1.0
+    local[12] = m2x3[2]
+    local[13] = m2x3[5]
+    local[15] = 1.0
+    let step = mat4_mul(local, s.mtx_ortho_twips)
+    let combined = mat4_mul(step, s.mtx_remap)
+    s.mtx_current = combined
+    s.transform = vec16_copy(combined)
+}
+
+pub fn render_set_cxform(mut s: RenderState, cx: Vec<f32>) {
+    for i in 0..8 { s.cxform[i] = cx[i] }
+}
+
+pub fn render_fill_style_disable(mut s: RenderState, index: i32) {
+    if index >= 0 && index.to_u64() < s.style.len() {
+        s.style[index.to_u64()].mode = 0
+    }
+}
+
+pub fn render_fill_style_color(mut s: RenderState, index: i32, rgba: u32) {
+    let transformed = apply_cxform(s.cxform, rgba)
+    if index >= 0 && index.to_u64() < s.style.len() {
+        let st = s.style[index.to_u64()]
+        let mut2 = st
+        style_set_solid(mut mut2, transformed)
+        s.style[index.to_u64()] = mut2
+    }
+}
+
+pub fn render_set_texture(mut s: RenderState, index: i32, tex_id: i32, w: i32, h: i32, matrix: Vec<f32>, clamp: i32) {
+    if index >= 0 && index.to_u64() < s.style.len() {
+        let st = s.style[index.to_u64()]
+        let mut2 = st
+        style_set_texture(mut mut2, tex_id, w, h, matrix, clamp, s.cxform)
+        s.style[index.to_u64()] = mut2
+    }
+}
+
+pub fn render_line_style_disable(mut s: RenderState) { s.style[2].mode = 0 }
+
+pub fn render_line_style_color(mut s: RenderState, rgba: u32) -> i32 {
+    let transformed = apply_cxform(s.cxform, rgba)
+    let st = s.style[2]
+    let mut2 = st
+    style_set_solid(mut mut2, transformed)
+    s.style[2] = mut2
+    transformed.to_i32()
+}
+
+pub fn render_line_style_width(mut s: RenderState, width: f32) {
+    let st = s.style[2]
+    s.style[2] = Style {
+        width,
+        mode: st.mode, r: st.r, g: st.g, b: st.b, a: st.a,
+        tex_id: st.tex_id, tex_w: st.tex_w, tex_h: st.tex_h,
+        tm0: st.tm0, tm1: st.tm1, tm2: st.tm2, tm3: st.tm3, tm4: st.tm4, tm5: st.tm5,
+        c0: st.c0, c1: st.c1, c2: st.c2, c3: st.c3, c4: st.c4, c5: st.c5, c6: st.c6, c7: st.c7,
+        has_additive: st.has_additive,
+    }
+}
+
+/// sub_10154220 - flush the accumulated strip under the latched style.
+pub fn flush_strip(mut s: RenderState, mut rec: Vec<Drawn>) {
+    if s.vb_cursor == 0 { return }
+    apply_style_state(mut s, s.style[3])
+    let verts: Vec<SwiffVertex> = Vec.with_capacity(s.vb_cursor.to_u64())
+    for i in 0..s.vb_cursor.to_u64() {
+        if i < s.vb.len() {
+            verts.push(s.vb[i])
+        }
+    }
+    let tech = s.technique.clone()
+    record_geometry(mut rec, s, tech, verts, s.style[3].mode == 2 || s.style[3].mode == 3)
+    s.stats[1] = s.stats[1] + 1
+    s.vb = Vec.with_capacity(10002)
+    s.vb_cursor = 0
+    s.style[3].mode = 0
+}
+
+/// sub_10154A20 - the textured/solid fill collector: flush, then refill with the tesselated
+/// triangle vertices under the latched fill style.
+pub fn collect_fill(mut s: RenderState, mut rec: Vec<Drawn>, coords: Vec<i16>, count: u32) {
+    if !s.host_present { return }
+    flush_strip(mut s, mut rec)
+    s.vb_cursor = count
+    s.vb = Vec.with_capacity(count.to_u64())
+    s.style[3] = s.style[0]
+    let st = s.style[3]
+    let mut_r = 0.0f32
+    let mut_g = 0.0f32
+    let mut_b = 0.0f32
+    let mut_a = 0.0f32
+    let mut_z = 1.0f32
+    if st.has_additive {
+        mut_r = st.c1; mut_g = st.c3; mut_b = st.c5; mut_a = 255.0; mut_z = 0.0
+    } else {
+        mut_r = st.c0; mut_g = st.c2; mut_b = st.c4; mut_a = st.c6
+    }
+    let r = mut_r.to_i32().to_u8()
+    let g = mut_g.to_i32().to_u8()
+    let b = mut_b.to_i32().to_u8()
+    let a = mut_a.to_i32().to_u8()
+    let color = b.to_u32()
+        | ((((((a.to_u32() << 8) | r.to_u32()) << 8) | g.to_u32())) << 8)
+    for i in 0..count.to_u64() {
+        let x = coords[(i * 2).to_u64()].to_f32() - 0.5
+        let y = coords[(i * 2 + 1).to_u64()].to_f32() - 0.5
+        s.vb.push(SwiffVertex { x, y, z: mut_z, color })
+    }
+    flush_strip(mut s, mut rec)
+}
+
+/// sr_drawVertices: solid accumulates a stitched triangle strip; textured routes through collectFill.
+pub fn render_draw_vertices(mut s: RenderState, mut rec: Vec<Drawn>, coords: Vec<i16>, count: u32) {
+    if s.device_lost || !s.host_present { return }
+    let fill = s.style[0]
+    let fill_active = fill.mode == 1 || fill.tex_w != 0 || fill.tex_h != 0
+    if !fill_active {
+        flush_strip(mut s, mut rec)
+        return
+    }
+    font_renderer_flush(mut s, mut rec)
+    if fill.mode == 2 || fill.mode == 3 {
+        collect_fill(mut s, mut rec, coords, count)
+        s.stats[0] = s.stats[0] + 1
+        return
+    }
+    s.style[4] = fill
+    if count.to_u64() + s.vb_cursor.to_u64() + 2 > 0x2712 {
+        flush_strip(mut s, mut rec)
+    }
+    s.style[3] = s.style[0]
+    let f = s.style[0]
+    let color = f.b.to_u32()
+        | ((((((f.a.to_u32() << 8) | f.r.to_u32()) << 8) | f.g.to_u32())) << 8)
+    let old_cursor = s.vb_cursor
+    if old_cursor != 0 {
+        s.vb.push(SwiffVertex { x: s.last_x, y: s.last_y, z: 0.0, color })
+        let x0 = coords[0].to_f32().to_f64() - 0.5
+        let y0 = coords[1].to_f32().to_f64() - 0.5
+        s.vb.push(SwiffVertex {
+            x: transform_coordinate(x0, y0, s.mtx_current, 0),
+            y: transform_coordinate(x0, y0, s.mtx_current, 1),
+            z: 0.0,
+            color,
+        })
+        s.vb_cursor = s.vb_cursor + 2
+    }
+    s.vb_cursor = s.vb_cursor + count
+    let mut x: f64 = 0.0
+    let mut y: f64 = 0.0
+    for i in 0..count.to_u64() {
+        x = coords[(i * 2).to_u64()].to_f32().to_f64() - 0.5
+        y = coords[(i * 2 + 1).to_u64()].to_f32().to_f64() - 0.5
+        s.vb.push(SwiffVertex {
+            x: transform_coordinate(x, y, s.mtx_current, 0),
+            y: transform_coordinate(x, y, s.mtx_current, 1),
+            z: 0.0,
+            color,
+        })
+    }
+    s.last_x = transform_coordinate(x, y, s.mtx_current, 0)
+    s.last_y = transform_coordinate(x, y, s.mtx_current, 1)
+}
+
+/// sr_drawLineStrip: line style + Line technique, transformed per vertex.
+pub fn render_draw_line_strip(mut s: RenderState, mut rec: Vec<Drawn>, coords: Vec<i16>, count_in: u32) {
+    if !s.host_present { return }
+    flush_strip(mut s, mut rec)
+    apply_style_state(mut s, s.style[2])
+    s.technique = "Line".clone()
+    let st = s.style[2]
+    s.diffuse = vec4_copy([
+        st.r.to_f32() * 0.0039215689,
+        st.g.to_f32() * 0.0039215689,
+        st.b.to_f32() * 0.0039215689,
+        st.a.to_f32() * 0.0039215689,
+    ])
+    let count = if count_in > 0x2712 { 0x2712u32 } else { count_in }
+    let verts: Vec<LineVertex> = Vec.with_capacity(count.to_u64())
+    for i in 0..count.to_u64() {
+        let x = coords[(2 * i).to_u64()].to_f32().to_f64() - 0.5
+        let y = coords[(2 * i + 1).to_u64()].to_f32().to_f64() - 0.5
+        verts.push(LineVertex {
+            x: transform_coordinate(x, y, s.mtx_current, 0),
+            y: transform_coordinate(x, y, s.mtx_current, 1),
+            z: 0.0,
+        })
+    }
+    rec.push(Drawn.Lines {
+        transform: vec16_copy(s.transform),
+        diffuse: vec4_copy(s.diffuse),
+        verts,
+    })
+    s.stats[4] = s.stats[4] + 1
+}
+
+pub fn render_record_stat(mut s: RenderState, value: i32) -> i32 {
+    value
+}
+
+pub fn render_begin_mask(mut s: RenderState, mut rec: Vec<Drawn>) {
+    if !s.host_present { return }
+    flush_strip(mut s, mut rec)
+    font_renderer_flush(mut s, mut rec)
+    s.stats[2] = s.stats[2] + 1
+    s.stencil_ref = s.stencil_ref + 1
+    if s.stencil_ref == 0 { s.stencil_ref = 1 }
+}
+
+pub fn render_end_mask(mut s: RenderState, mut rec: Vec<Drawn>) {
+    if !s.host_present { return }
+    flush_strip(mut s, mut rec)
+    font_renderer_flush(mut s, mut rec)
+    s.stats[2] = s.stats[2] + 1
+}
+
+pub fn render_disable_mask(mut s: RenderState, mut rec: Vec<Drawn>) {
+    if !s.host_present { return }
+    flush_strip(mut s, mut rec)
+    font_renderer_flush(mut s, mut rec)
+    s.stats[2] = s.stats[2] + 1
+}
+
+pub fn render_set_texture_technique(mut s: RenderState, name: str, index: i32) {
+    let low = flash.lower_ascii_str(name)
+    for i in 0..s.tex_technique_name.len() {
+        if flash.lower_ascii_str(s.tex_technique_name[i]) == low { return }
+    }
+    s.tex_technique_name.push(name.clone())
+    s.tex_technique_index.push(index)
+}
+
+pub fn render_begin_frame(mut s: RenderState) -> i32 {
+    for i in 0..6u64 { s.stats[i] = 0 }
+    if s.background_set {
+        let c0 = (s.bg_color & 0xFF).to_u8()
+        let c1 = ((s.bg_color >> 8) & 0xFF).to_u8()
+        let c2 = ((s.bg_color >> 16) & 0xFF).to_u8()
+        // background clear colour (r,g,b) is read from bgColor's bytes.
+        let _ = c0
+        let _ = c1
+        let _ = c2
+    }
+    1
+}
+
+pub fn render_end_frame(mut s: RenderState) -> i32 {
+    let _ = s
+    1
+}
