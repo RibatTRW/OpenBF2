@@ -1,0 +1,460 @@
+/// The display manager's own state, page (mode) selection, configuration and callbacks,
+/// following Code/BF2/Menu/BF2HudManager*.cpp for the functions in that folder's scope.
+/// Owners it reaches through (adapter, radios, modules) are stands with recorded calls.
+namespace menu.manager
+
+/// A radio owner's visible state. The manager only toggles enabled/active and calls reset.
+@derive(Copy)
+pub struct RadioState {
+    enabled: bool
+    active: bool
+    resets: u32
+}
+
+pub fn RadioState.new() -> RadioState { RadioState { enabled: true, active: false, resets: 0 } }
+
+/// Scalar state and owner handles of BF2HudManager. Owner handles are small tokens:
+/// 0 is absent, a positive number identifies the stand-in owner.
+pub struct Manager {
+    // constructor defaults, in Header order
+    f084: i32
+    f088: bool
+    say_all: bool
+    say_team: bool
+    say_squad: bool
+    f0bc: bool
+    f0bd: bool
+    f0be: bool
+    loading: bool
+    squad_text: str
+    flag_e4: bool
+    flag_e5: bool
+    flag_e6: bool
+    flag_e7: bool
+    // owners
+    system: u32
+    map: u32
+    builder: u32
+    question: u32
+    adapter: u32
+    radio_infantry: u32
+    radio_vehicle: u32
+    radio_squad: u32
+    radio_leader: u32
+    radio_commander: u32
+    kit: u32
+    score: u32
+    voip: u32
+    votemap: u32
+    ammo: u32
+    vehicleinfo: u32
+    loading_screen: u32
+    squad: u32
+    commander: u32
+    chat_left: u32
+    chat: u32
+    messages: u32
+    init_owner: u32
+    // configuration
+    max_cps: i32
+    ptr_w: f32
+    ptr_h: f32
+    ptr_on: bool
+    tex_empty: u32
+    tex_full: u32
+    tex_artillery: u32
+    tex_uav: u32
+    tex_supply: u32
+    tex_cancel: u32
+    comm_sens: i32
+    ptr_sens: i32
+    f184: u32
+    f188: u32
+    spotted_id: u32
+    spotted_x: f32
+    spotted_y: f32
+    spotted_z: f32
+    aim: f32
+    comm_mx: f32
+    comm_my: f32
+    comm_w: f32
+    comm_h: f32
+    comm_x: f32
+    comm_y: f32
+    sm_mx: f32
+    sm_my: f32
+    sm_w: f32
+    sm_h: f32
+    sm_x: f32
+    sm_y: f32
+    f228: bool
+    f229: bool
+    f22a: bool
+    f22c: f32
+    f230: bool
+    // modes and module flags
+    mode: i32
+    prev: i32
+    f25c: u32
+    f260: u32
+    f264: f32
+    f268: f32
+    f26c: f32
+    order0_x: f32
+    order0_y: f32
+    order0_z: f32
+    order1_x: f32
+    order1_y: f32
+    order1_z: f32
+    order2_x: f32
+    order2_y: f32
+    order2_z: f32
+    f2a4: f32
+    f2ac: f32
+    f2b0: bool
+    f2b4: f32
+    f2b8: f32
+    f2bc: f32
+    sat_on: bool
+    art_on: bool
+    uav_on: bool
+    sat_av: f32
+    art_av: f32
+    uav_av: f32
+    vd_av: f32
+    f2d4: f32
+    f2d8: f32
+    f2ec: i32
+    f2f4: bool
+    f2f5: bool
+    f2f8: f32
+    f2fc: bool
+    f300: f32
+    f304: str
+    f320: bool
+    f324: i32
+    f328: i32
+    paint: bool
+    update: bool
+    done: bool
+    f24b: bool
+    f24c: bool
+    f24d: bool
+    // stands' recorded state
+    radios: Vec<RadioState>
+    adapter_mode_calls: u32
+    adapter_hud_mode: i32
+    adapter_commander_show: bool
+    edit0: u32
+    edit1: u32
+    edit2: u32
+    data0: u32
+    data1: u32
+    data2: u32
+    atlas: Vec<str>
+    queued: Vec<str>
+    events: Vec<str>
+    blink_on: bool
+    blink_source: f32
+    blink_elapsed: f32
+}
+
+pub fn Manager.new() -> Manager {
+    let r: Vec<RadioState> = []
+    let i = 0u32
+    while i < 5u32 {
+        r.push(RadioState.new())
+        i = i + 1u32
+    }
+    Manager {
+        f084: 150, f088: false,
+        say_all: false, say_team: false, say_squad: false,
+        f0bc: false, f0bd: false, f0be: false, loading: false,
+        squad_text: "", flag_e4: false, flag_e5: false, flag_e6: false, flag_e7: false,
+        system: 0, map: 0, builder: 0, question: 0, adapter: 0,
+        radio_infantry: 0, radio_vehicle: 0, radio_squad: 0, radio_leader: 0, radio_commander: 0,
+        kit: 0, score: 0, voip: 0, votemap: 0, ammo: 0, vehicleinfo: 0,
+        loading_screen: 0, squad: 0, commander: 0, chat_left: 0, chat: 0, messages: 0, init_owner: 0,
+        max_cps: 10, ptr_w: 32.0, ptr_h: 32.0, ptr_on: false,
+        tex_empty: 0, tex_full: 0, tex_artillery: 0, tex_uav: 0, tex_supply: 0, tex_cancel: 0,
+        comm_sens: 20, ptr_sens: 40, f184: 0, f188: 0,
+        spotted_id: 0, spotted_x: 0.0, spotted_y: 0.0, spotted_z: 0.0, aim: 0.995,
+        comm_mx: 0.0, comm_my: 0.0, comm_w: 250.0, comm_h: 250.0, comm_x: -125.0, comm_y: -125.0,
+        sm_mx: 0.0, sm_my: 0.0, sm_w: 250.0, sm_h: 250.0, sm_x: -125.0, sm_y: -125.0,
+        f228: true, f229: false, f22a: false, f22c: 0.0, f230: false,
+        mode: 0, prev: 0, f25c: 0, f260: 0,
+        f264: -4000.0, f268: -4000.0, f26c: -4000.0,
+        order0_x: 0.0, order0_y: 0.0, order0_z: 0.0,
+        order1_x: 0.0, order1_y: 0.0, order1_z: 0.0,
+        order2_x: 0.0, order2_y: 0.0, order2_z: 0.0,
+        f2a4: 5.0, f2ac: 5.0, f2b0: false, f2b4: 3.0, f2b8: 3.0, f2bc: 80.0,
+        sat_on: false, art_on: false, uav_on: false,
+        sat_av: 0.0, art_av: 0.0, uav_av: 0.0, vd_av: 1.0,
+        f2d4: 100.0, f2d8: 100.0, f2ec: -1, f2f4: false, f2f5: false, f2f8: 0.0,
+        f2fc: false, f300: 0.0, f304: "", f320: false, f324: 1, f328: 64,
+        paint: true, update: true, done: false, f24b: true, f24c: true, f24d: true,
+        radios: r, adapter_mode_calls: 0, adapter_hud_mode: 0, adapter_commander_show: false,
+        edit0: 43201u32, edit1: 43330u32, edit2: 3585u32, data0: 2689u32, data1: 3521u32, data2: 2690u32,
+        atlas: [], queued: [], events: [],
+        blink_on: false, blink_source: 0.0, blink_elapsed: 0.0
+    }
+}
+
+// ---- configuration: pointer size, mouse positions, sensitivity, maximum CPs ----
+
+pub fn set_pointer_size(mut m: Manager, width: i32, height: i32) -> bool {
+    m.ptr_w = width.to_f32()
+    m.ptr_h = height.to_f32()
+    true
+}
+pub fn set_comm_mouse_sensitivity(mut m: Manager, value: i32) -> bool { m.comm_sens = value; true }
+pub fn set_pointer_mouse_sensitivity(mut m: Manager, value: i32) -> bool { m.ptr_sens = value; true }
+pub fn set_comm_pos(mut m: Manager, x: i32, y: i32) -> bool { m.comm_x = x.to_f32(); m.comm_y = y.to_f32(); true }
+pub fn set_comm_size(mut m: Manager, width: i32, height: i32) -> bool { m.comm_w = width.to_f32(); m.comm_h = height.to_f32(); true }
+pub fn set_comm_mouse_pos(mut m: Manager, x: i32, y: i32) -> bool { m.comm_mx = x.to_f32(); m.comm_my = y.to_f32(); true }
+pub fn set_spotted_menu_pos(mut m: Manager, x: i32, y: i32) -> bool { m.sm_x = x.to_f32(); m.sm_y = y.to_f32(); true }
+pub fn set_spotted_menu_size(mut m: Manager, width: i32, height: i32) -> bool { m.sm_w = width.to_f32(); m.sm_h = height.to_f32(); true }
+pub fn set_spotted_mouse_pos(mut m: Manager, x: i32, y: i32) -> bool { m.sm_mx = x.to_f32(); m.sm_my = y.to_f32(); true }
+pub fn set_maximum_nr_of_cps(mut m: Manager, value: i32) { m.max_cps = value }
+pub fn get_maximum_nr_of_cps(m: Manager) -> i32 { m.max_cps }
+
+pub fn get_paint(m: Manager) -> bool { m.paint }
+pub fn get_update(m: Manager) -> bool { m.update }
+
+pub fn get_edit_data(m: Manager, selector: i32) -> u32 {
+    match selector {
+        1 => m.edit0,
+        2 => m.edit2,
+        3 => m.edit1,
+        _ => 0u32,
+    }
+}
+pub fn get_string_data(m: Manager, selector: i32) -> u32 {
+    match selector {
+        1 => m.data0,
+        2 => m.data1,
+        3 => m.data2,
+        _ => 0u32,
+    }
+}
+
+// ---- modes (which page is shown) ----
+
+pub fn set_mode(mut m: Manager, mode: i32, save_previous: bool) {
+    if mode == get_mode(m) { return }
+    if save_previous { m.prev = m.mode }
+    m.mode = mode
+    if m.adapter != 0 {
+        m.adapter_mode_calls = m.adapter_mode_calls + 1u32
+        m.adapter_hud_mode = mode
+    }
+}
+pub fn toggle_mode(mut m: Manager, first: i32, second: i32) {
+    if get_mode(m) == first { set_mode(mut m, second, true) } else { set_mode(mut m, first, true) }
+}
+pub fn toggle_hud_mode(mut m: Manager, mode: i32) {
+    set_mode(mut m, if get_mode(m) == mode { 0 } else { mode }, true)
+}
+pub fn is_squad_mode(m: Manager) -> bool {
+    let mode = get_mode(m)
+    mode == 17 || mode == 18
+}
+pub fn get_mode(m: Manager) -> i32 { m.mode }
+pub fn get_previous_mode(m: Manager) -> i32 { m.prev }
+pub fn unknown1e8(m: Manager) -> bool {
+    let _ = get_mode(m)
+    true
+}
+pub fn is_commander_shown(m: Manager) -> bool {
+    m.adapter != 0 && m.adapter_commander_show
+}
+pub fn was_commander_mode(m: Manager) -> bool {
+    let mode = get_previous_mode(m)
+    mode == 15 || mode == 21 || mode == 16 || mode == 22 || mode == 24 || mode == 25 || mode == 23
+}
+pub fn is_commander_mode(m: Manager, mode: i32) -> bool {
+    mode == 15 || mode == 21 || mode == 16 || mode == 22 || mode == 24 || mode == 23 || mode == 25
+        || ((mode == 27 || is_chat_active(m) || mode == 9 || mode == 12) && was_commander_mode(m))
+}
+pub fn is_scoreboard_mode(m: Manager) -> bool {
+    let mode = get_mode(m)
+    mode == 9 || mode == 12
+}
+pub fn is_order_mode(m: Manager) -> bool {
+    let mode = get_mode(m)
+    mode == 27 || mode == 21 || mode == 16 || mode == 20 || mode == 19
+}
+pub fn is_chat_active(m: Manager) -> bool { m.say_all || m.say_team || m.say_squad }
+
+// ---- radios ----
+pub fn radio_owner(m: Manager, which: u32) -> u32 {
+    match which {
+        1 => m.radio_infantry,
+        2 => m.radio_vehicle,
+        3 => m.radio_squad,
+        4 => m.radio_leader,
+        5 => m.radio_commander,
+        _ => 0u32,
+    }
+}
+priv fn radio_state(mut m: Manager, token: u32) -> RadioState {
+    if token >= 1u32 && token <= 5u32 { m.radios[(token - 1u32).to_u64()] } else { RadioState.new() }
+}
+priv fn set_radio_to(mut m: Manager, token: u32, r: RadioState) {
+    if token >= 1u32 && token <= 5u32 { m.radios[(token - 1u32).to_u64()] = r }
+}
+pub fn activate_radio(mut m: Manager, token: u32) -> bool {
+    if token == 0u32 { return false }
+    let r = radio_state(mut m, token)
+    r.active = false
+    r.resets = r.resets + 1u32
+    r.active = true
+    r.enabled = false
+    set_radio_to(mut m, token, r)
+    true
+}
+pub fn reset_radio(mut m: Manager, token: u32) {
+    if get_mode(m) != 15 { set_mode(mut m, 0, true) }
+    let r = radio_state(mut m, token)
+    r.enabled = true
+    r.active = false
+    set_radio_to(mut m, token, r)
+}
+pub fn set_spotted_menu_active(mut m: Manager) {
+    set_mode(mut m, 6, false)
+}
+priv fn quiet_radio(m: Manager, which: u32) -> bool {
+    let token = radio_owner(m, which)
+    if token == 0u32 { return false }
+    let r = m.radios[(token - 1u32).to_u64()]
+    !r.enabled && !r.active
+}
+priv fn restore_radio_mode(mut m: Manager, mode: i32) {
+    if get_mode(m) == mode && get_previous_mode(m) != mode { set_mode(mut m, get_previous_mode(m), true) }
+}
+pub fn update_radio_mode(mut m: Manager) -> bool {
+    if quiet_radio(m, 1u32) {
+        restore_radio_mode(mut m, 4)
+        restore_radio_mode(mut m, 31)
+        restore_radio_mode(mut m, 30)
+        return true
+    }
+    if quiet_radio(m, 2u32) {
+        restore_radio_mode(mut m, 5)
+        return true
+    }
+    if quiet_radio(m, 3u32) {
+        restore_radio_mode(mut m, 3)
+        return true
+    }
+    if quiet_radio(m, 4u32) {
+        restore_radio_mode(mut m, 7)
+        return true
+    }
+    if quiet_radio(m, 5u32) {
+        restore_radio_mode(mut m, 8)
+        return true
+    }
+    false
+}
+
+// ---- owner getters ----
+pub fn get_system(m: Manager) -> u32 { m.system }
+pub fn get_question_manager(m: Manager) -> u32 { m.question }
+pub fn get_builder(m: Manager) -> u32 { m.builder }
+pub fn get_scoreboard(m: Manager) -> u32 { m.score }
+pub fn get_voip(m: Manager) -> u32 { m.voip }
+pub fn get_vote_map(m: Manager) -> u32 { m.votemap }
+pub fn get_squad_radio(m: Manager) -> u32 { m.radio_squad }
+pub fn get_vehicle_radio(m: Manager) -> u32 { m.radio_vehicle }
+pub fn get_infantry_radio(m: Manager) -> u32 { m.radio_infantry }
+pub fn get_squad_leader_radio(m: Manager) -> u32 { m.radio_leader }
+pub fn get_commander_radio(m: Manager) -> u32 { m.radio_commander }
+pub fn get_kit_selection(m: Manager) -> u32 { m.kit }
+pub fn get_information_adapter(m: Manager) -> u32 { m.adapter }
+pub fn get_ammo(m: Manager) -> u32 { m.ammo }
+pub fn get_vehicle_information(m: Manager) -> u32 { m.vehicleinfo }
+pub fn get_map(m: Manager) -> u32 { m.map }
+pub fn get_squad(m: Manager) -> u32 { m.squad }
+pub fn get_commander(m: Manager) -> u32 { m.commander }
+pub fn get_messages(m: Manager) -> u32 { m.messages }
+
+// ---- state accessors (BF2HudManagerState.cpp) ----
+pub fn get_flag229(m: Manager) -> bool { m.f229 }
+pub fn get_flag22a(m: Manager) -> bool { m.f22a }
+pub fn set_flag_e7(mut m: Manager, value: bool) { m.flag_e7 = value }
+pub fn is_squad_rename_active(m: Manager) -> bool { m.flag_e5 }
+pub fn set_squad_rename_active(mut m: Manager, value: bool) { m.flag_e5 = value }
+pub fn is_squad_create_active(m: Manager) -> bool { m.flag_e4 }
+pub fn set_squad_create_active(mut m: Manager, value: bool) { m.flag_e4 = value }
+pub fn get_squad_text(m: Manager) -> str { m.squad_text.clone() }
+pub fn set_flag_e6(mut m: Manager, value: bool) { m.flag_e6 = value }
+pub fn set_satellite_enabled(mut m: Manager, value: bool) { m.sat_on = value }
+pub fn get_satellite_enabled(m: Manager) -> bool { m.sat_on }
+pub fn set_uav_enabled(mut m: Manager, value: bool) { m.uav_on = value }
+pub fn get_uav_enabled(m: Manager) -> bool { m.uav_on }
+pub fn set_artillery_enabled(mut m: Manager, value: bool) { m.art_on = value }
+pub fn get_artillery_enabled(m: Manager) -> bool { m.art_on }
+pub fn set_satellite_availability(mut m: Manager, value: f32) { m.sat_av = value }
+pub fn get_satellite_availability(m: Manager) -> f32 { m.sat_av }
+pub fn set_artillery_availability(mut m: Manager, value: f32) { m.art_av = value }
+pub fn get_artillery_availability(m: Manager) -> f32 { m.art_av }
+pub fn set_uav_availability(mut m: Manager, value: f32) { m.uav_av = value }
+pub fn get_uav_availability(m: Manager) -> f32 { m.uav_av }
+pub fn set_vehicle_drop_availability(mut m: Manager, value: f32) { m.vd_av = value }
+pub fn get_vehicle_drop_availability(m: Manager) -> f32 { m.vd_av }
+
+// ---- simple manager methods from BF2HudManager.cpp ----
+pub fn is_say_all_active(m: Manager) -> bool { m.say_all }
+pub fn is_say_team_active(m: Manager) -> bool { m.say_team }
+pub fn is_say_squad_active(m: Manager) -> bool { m.say_squad }
+pub fn get_chat_flag089(m: Manager) -> bool { m.f088 }
+pub fn tick_chat_hook(mut m: Manager, _dt: f32) {}
+pub fn set_menu_loading(mut m: Manager, loading: bool) { m.loading = loading }
+pub fn is_menu_loading(m: Manager) -> bool { m.loading }
+pub fn set_spotted_object_id(mut m: Manager, id: u32) { m.spotted_id = id & 0xFFFFu32 }
+pub fn set_spotted_position(mut m: Manager, x: f32, y: f32, z: f32) {
+    m.spotted_x = x; m.spotted_y = y; m.spotted_z = z
+}
+pub fn set_aim_threshold(mut m: Manager, threshold: f32) { m.aim = threshold }
+pub fn is_pointer_enabled(m: Manager) -> bool { m.ptr_on }
+pub fn disable_pointer(mut m: Manager) {
+    m.ptr_on = false
+    // ref2System guard: with no system the pointer object is never touched.
+}
+pub fn refresh(m: Manager) -> bool { true }
+pub fn set_paint(mut m: Manager, enabled: bool) {
+    m.paint = enabled
+    set_update(mut m, enabled)
+}
+pub fn set_update(mut m: Manager, enabled: bool) { m.update = enabled }
+pub fn has_active_menu(m: Manager) -> bool {
+    if is_chat_active(m) { return true }
+    let state = get_mode(m)
+    state != 0 && state != 2 && state != 9 && state != 10
+}
+pub fn queue_console_command(mut m: Manager, command: str) { m.queued.push(command.clone()) }
+pub fn add_texture_atlas(mut m: Manager, name: str) {
+    let found = false
+    let i = 0u64
+    while i < m.atlas.len() {
+        if m.atlas[i] == name { found = true }
+        i = i + 1u64
+    }
+    if !found { m.atlas.push(name.clone()) }
+}
+pub fn get_atlas_list(m: Manager) -> Vec<str> { m.atlas.clone() }
+
+pub fn select_bool_color(value: bool, comparison: bool,
+    unequal_r: f32, unequal_g: f32, unequal_b: f32, unequal_a: f32,
+    equal_r: f32, equal_g: f32, equal_b: f32, equal_a: f32) -> Vec<f32> {
+    if value == comparison { [equal_r, equal_g, equal_b, equal_a] }
+    else { [unequal_r, unequal_g, unequal_b, unequal_a] }
+}
+pub fn select_float_color(value: f32, comparison: f32,
+    other_r: f32, other_g: f32, other_b: f32, other_a: f32,
+    less_r: f32, less_g: f32, less_b: f32, less_a: f32) -> Vec<f32> {
+    // Not less means greater, equal or unordered.
+    if !(value < comparison) { [other_r, other_g, other_b, other_a] }
+    else { [less_r, less_g, less_b, less_a] }
+}
