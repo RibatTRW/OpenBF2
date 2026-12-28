@@ -1,0 +1,126 @@
+/// Places and turns of objects, after Math/Mat4.h.
+///
+/// Every function that rounds differently in the dedicated server and in the client takes `server`.
+namespace game
+
+@derive(Copy, Eq)
+pub struct Vec3 { x: f32, y: f32, z: f32 }
+
+pub const NOWHERE: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+
+/// Four rows of four, one after the other. The last row is the place, the fourth column is 0, 0, 0, 1.
+@derive(Copy, Eq)
+pub struct Mat4 { m: [f32; 16] }
+
+pub const IDENTITY: Mat4 = Mat4 { m: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+
+pub fn Mat4.place(t: Mat4) -> Vec3 { Vec3 { x: t.m[12], y: t.m[13], z: t.m[14] } }
+
+pub fn Mat4.moved(t: Mat4, p: Vec3) -> Mat4 {
+    let out = t
+    out.m[12] = p.x
+    out.m[13] = p.y
+    out.m[14] = p.z
+    out
+}
+
+/// The three products of each cell in the order the client's compiled code adds them, by row times three plus column.
+const CLIENT_ORDER: [[u64; 3]; 12] = [
+    [0, 1, 2], [1, 0, 2], [0, 2, 1]
+    [2, 1, 0], [2, 1, 0], [0, 2, 1]
+    [2, 1, 0], [2, 1, 0], [0, 2, 1]
+    [2, 1, 0], [2, 1, 0], [0, 2, 1]
+]
+
+/// `left` followed by `right`: where something placed by `left` inside `right` is in the world.
+pub fn Mat4.then(left: Mat4, right: Mat4, server: bool) -> Mat4 {
+    let out = IDENTITY
+    for row in 0..4 {
+        for col in 0..3 {
+            out.m[row * 4 + col] = if server { cell_wide(left, right, row, col) } else { cell_short(left, right, row, col) }
+        }
+    }
+    out
+}
+
+priv fn cell_wide(left: Mat4, right: Mat4, row: u64, col: u64) -> f32 {
+    let a = game.wide.mul(game.wide.from_f32(right.m[col + 4]), game.wide.from_f32(left.m[row * 4 + 1]))
+    let b = game.wide.mul(game.wide.from_f32(right.m[col]), game.wide.from_f32(left.m[row * 4]))
+    let c = game.wide.mul(game.wide.from_f32(right.m[col + 8]), game.wide.from_f32(left.m[row * 4 + 2]))
+    let sum = game.wide.add(game.wide.add(a, b), c)
+    if row == 3 { sum = game.wide.add(sum, game.wide.from_f32(right.m[col + 12])) }
+    game.wide.store(sum)
+}
+
+priv fn cell_short(left: Mat4, right: Mat4, row: u64, col: u64) -> f32 {
+    let order = CLIENT_ORDER[row * 3 + col]
+    let sum = left.m[row * 4 + order[0]] * right.m[order[0] * 4 + col]
+    sum = sum + left.m[row * 4 + order[1]] * right.m[order[1] * 4 + col]
+    sum = sum + left.m[row * 4 + order[2]] * right.m[order[2] * 4 + col]
+    if row == 3 { sum = sum + right.m[12 + col] }
+    sum
+}
+
+/// The way back: right only for a turn and a place, without a change of size.
+pub fn Mat4.back(s: Mat4, server: bool) -> Mat4 {
+    let a = s.m
+    let out = Mat4 { m: [a[0], a[4], a[8], 0.0, a[1], a[5], a[9], 0.0, a[2], a[6], a[10], 0.0, 0.0, 0.0, 0.0, 1.0] }
+    if server {
+        out.m[12] = back_wide(s, 0)
+        out.m[13] = back_wide(s, 4)
+        out.m[14] = back_wide(s, 8)
+    } else {
+        out.m[12] = -((a[12] * a[0] + a[1] * a[13]) + a[14] * a[2])
+        out.m[13] = -((a[14] * a[6] + a[5] * a[13]) + a[12] * a[4])
+        out.m[14] = -((a[14] * a[10] + a[13] * a[9]) + a[12] * a[8])
+    }
+    out
+}
+
+priv fn back_wide(s: Mat4, at: u64) -> f32 {
+    let x = game.wide.mul(game.wide.from_f32(s.m[at]), game.wide.from_f32(s.m[12]))
+    let y = game.wide.mul(game.wide.from_f32(s.m[at + 1]), game.wide.from_f32(s.m[13]))
+    let z = game.wide.mul(game.wide.from_f32(s.m[at + 2]), game.wide.from_f32(s.m[14]))
+    game.wide.store(game.wide.negate(game.wide.add(z, game.wide.add(y, x))))
+}
+
+/// A point of the space `t` starts from, in the space it leads to. Both builds use 32-bit floats here,
+/// and add the products in different orders.
+pub fn Mat4.carry(t: Mat4, p: Vec3, server: bool) -> Vec3 {
+    let m = t.m
+    if server {
+        return Vec3 {
+            x: p.x * m[0] + p.y * m[4] + p.z * m[8] + m[12]
+            y: p.x * m[1] + p.y * m[5] + p.z * m[9] + m[13]
+            z: p.x * m[2] + p.y * m[6] + p.z * m[10] + m[14]
+        }
+    }
+    Vec3 {
+        x: ((m[8] * p.z + m[4] * p.y) + m[0] * p.x) + m[12]
+        y: ((m[1] * p.x + m[9] * p.z) + m[5] * p.y) + m[13]
+        z: ((m[2] * p.x + m[10] * p.z) + m[6] * p.y) + m[14]
+    }
+}
+
+/// Whether two places are more than a hundredth of a metre apart.
+pub fn has_moved(a: Mat4, b: Mat4) -> bool {
+    let x: f32 = a.m[12] - b.m[12]
+    let y: f32 = a.m[13] - b.m[13]
+    let z: f32 = a.m[14] - b.m[14]
+    x * x + y * y + z * z > 0.0001
+}
+
+/// How far a child's sphere reaches from its parent's centre.
+pub fn reach(p: Vec3, radius: f32, server: bool) -> game.wide.Wide {
+    if !server {
+        return game.wide.from_f32(std.f32.sqrt(p.x * p.x + p.y * p.y + p.z * p.z) + radius)
+    }
+    game.wide.add(game.wide.squareRoot(square(p)), game.wide.from_f32(radius))
+}
+
+priv fn square(p: Vec3) -> game.wide.Wide {
+    let x = game.wide.from_f32(p.x)
+    let y = game.wide.from_f32(p.y)
+    let z = game.wide.from_f32(p.z)
+    game.wide.add(game.wide.add(game.wide.mul(x, x), game.wide.mul(y, y)), game.wide.mul(z, z))
+}
