@@ -704,7 +704,7 @@ bool runOp(Lab& lab, Slot& slot, Slot& other, Rect& rect, NodeState& st, std::ve
     if (slot.kind == 1) {
         // Button (base / nav / select).
         if (op == "bounds" && has(6)) { rect = Rect{parseF32(toks[2]), parseF32(toks[3]), parseF32(toks[4]), parseF32(toks[5]), 0.0f}; return true; }
-        if (op == "ext" && has(4)) { st = NodeState(parseF32(toks[2]), parseF32(toks[3]), false); return true; }
+        if (op == "ext" && has(4)) { st = NodeState(parseF32(toks[2]), parseF32(toks[3]), has(5) && parseBool(toks[4])); return true; }
         if (op == "tex" && has(5)) {
             if (slot.nav) { slot.nav->m_picture = (TextureHandle)parseI32(toks[2]); slot.nav->m_overPicture = parseI32(toks[3]); slot.nav->m_clickedPicture = parseI32(toks[4]); }
             else if (slot.sel) { slot.sel->m_picture = parseI32(toks[2]); slot.sel->m_overPicture = parseI32(toks[3]); slot.sel->m_clickedPicture = parseI32(toks[4]); }
@@ -762,7 +762,7 @@ bool runOp(Lab& lab, Slot& slot, Slot& other, Rect& rect, NodeState& st, std::ve
     if (slot.kind == 2) {
         Bf2ButtonNode* c = slot.bf2;
         if (op == "bounds" && has(6)) { rect = Rect{parseF32(toks[2]), parseF32(toks[3]), parseF32(toks[4]), parseF32(toks[5]), 0.0f}; return true; }
-        if (op == "ext" && has(4)) { st = NodeState(parseF32(toks[2]), parseF32(toks[3]), false); return true; }
+        if (op == "ext" && has(4)) { st = NodeState(parseF32(toks[2]), parseF32(toks[3]), has(5) && parseBool(toks[4])); return true; }
         if (op == "tex" && has(5)) return c->setTextureForHud(parseI32(toks[2]), (TextureHandle)parseI32(toks[3]));
         if (op == "action" && has(4)) { int i = parseI32(toks[2]); if (i >= 0 && i < 4) c->m_actions[i] = actionFor(parseI32(toks[3])); return true; }
         if (op == "altaction" && has(4)) { int i = parseI32(toks[2]); if (i >= 0 && i < 4) c->m_altActions[i] = actionFor(parseI32(toks[3])); return true; }
@@ -785,7 +785,7 @@ bool runOp(Lab& lab, Slot& slot, Slot& other, Rect& rect, NodeState& st, std::ve
     }
     if (slot.kind == 3) {
         if (op == "bounds" && has(6)) { rect = Rect{parseF32(toks[2]), parseF32(toks[3]), parseF32(toks[4]), parseF32(toks[5]), 0.0f}; return true; }
-        if (op == "ext" && has(4)) { st = NodeState(parseF32(toks[2]), parseF32(toks[3]), false); return true; }
+        if (op == "ext" && has(4)) { st = NodeState(parseF32(toks[2]), parseF32(toks[3]), has(5) && parseBool(toks[4])); return true; }
         if (op == "data" && has(3)) { slot.sliderDataName = toks[2]; syncSliderData(slot, lab); return true; }
         if (op == "nums" && has(6)) {
             float mn = parseF32(toks[2]), mx = parseF32(toks[3]), sp = parseF32(toks[4]), stp = parseF32(toks[5]);
@@ -841,7 +841,7 @@ bool runOp(Lab& lab, Slot& slot, Slot& other, Rect& rect, NodeState& st, std::ve
     if (slot.kind == 4) {
         BfEditNode* base = slot.ed ? slot.ed : (slot.edint ? static_cast<BfEditNode*>(slot.edint) : static_cast<BfEditNode*>(slot.bf2ed));
         if (op == "bounds" && has(6)) { rect = Rect{parseF32(toks[2]), parseF32(toks[3]), parseF32(toks[4]), parseF32(toks[5]), 0.0f}; return true; }
-        if (op == "ext" && has(4)) { st = NodeState(parseF32(toks[2]), parseF32(toks[3]), false); return true; }
+        if (op == "ext" && has(4)) { st = NodeState(parseF32(toks[2]), parseF32(toks[3]), has(5) && parseBool(toks[4])); return true; }
         if (op == "editdata" && has(3)) {
             EditDrv* e = lab.ensureEditData(toks[2]);
             slot.editDataName = toks[2]; slot.editDataSelf = slot.self_id;
@@ -967,7 +967,7 @@ bool runOp(Lab& lab, Slot& slot, Slot& other, Rect& rect, NodeState& st, std::ve
     if (slot.kind == 6) {
         BfNewListBoxNode* n = slot.ln;
         if (op == "bounds" && has(6)) { rect = Rect{parseF32(toks[2]), parseF32(toks[3]), parseF32(toks[4]), parseF32(toks[5]), 0.0f}; return true; }
-        if (op == "ext" && has(4)) { st = NodeState(parseF32(toks[2]), parseF32(toks[3]), false); return true; }
+        if (op == "ext" && has(4)) { st = NodeState(parseF32(toks[2]), parseF32(toks[3]), has(5) && parseBool(toks[4])); return true; }
         if (op == "bind") {
             if (other.kind == 5) {
                 n->m_data = other.ld;
