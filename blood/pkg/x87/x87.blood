@@ -1,0 +1,829 @@
+/// The dedicated server's 80-bit arithmetic, in whole numbers.
+///
+/// A value is the processor's 80-bit extended layout: a sign and biased exponent in `se` and a
+/// 64-bit significand `sig` whose bit 63 is the integer bit. `se` bit 15 is the sign, bits 14..0
+/// the exponent (bias 16383); zero, the infinities and the NaNs follow the x87 encoding. Every
+/// result is rounded to nearest even, as the x87 does in its default control word.
+///
+/// Names follow the C++ `bf2x87` helpers: `store`, `storeDouble`, `add`, `sub`, `mul`, `div`,
+/// `squareRoot`, `abs`, `less`, `lessEqual`, `greater`, `greaterEqual`, `quietLess`,
+/// `quietGreater`, `notLess`, `greaterOrUnordered`, `ordered`, `unordered`, `toIntTruncate`,
+/// `toIntRound`, `toInt64Truncate`, `lowWord`, `lowUInt32`, `lowShort`. The `from_*` and `to_*`
+/// functions are the plain spelling of the same conversions.
+///
+/// Transcendentals are not written here; see README.md for the C++ calls they stand for.
+namespace x87
+
+const EXP_MASK: u16 = 0x7fff
+const SIGN_BIT: u16 = 0x8000
+const INT_BIT: u64 = 0x8000_0000_0000_0000
+const QUIET_BIT: u64 = 0x4000_0000_0000_0000
+const INDEF_SIG: u64 = 0xc000_0000_0000_0000
+const I64_MIN: i64 = -9223372036854775807 - 1
+
+/// A binary80 value in the x87's own layout.
+@derive(Copy, Eq)
+pub struct X80 {
+    pub se: u16
+    pub sig: u64
+}
+
+/// Positive zero.
+pub const POS_ZERO: X80 = X80 { se: 0, sig: 0 }
+/// Negative zero.
+pub const NEG_ZERO: X80 = X80 { se: SIGN_BIT, sig: 0 }
+/// Positive infinity.
+pub const POS_INF: X80 = X80 { se: 0x7fff, sig: INT_BIT }
+/// Negative infinity.
+pub const NEG_INF: X80 = X80 { se: 0xffff, sig: INT_BIT }
+/// The x87's real indefinite QNaN.
+pub const INDEFINITE: X80 = X80 { se: 0xffff, sig: INDEF_SIG }
+/// The default quiet NaN.
+pub const QNAN: X80 = X80 { se: 0x7fff, sig: INDEF_SIG }
+
+@overflow(wrap)
+priv fn sign_bit(sign: bool) -> u16 {
+    if sign { SIGN_BIT } else { 0 }
+}
+
+priv fn sign_of(a: X80) -> bool {
+    (a.se & SIGN_BIT) != 0
+}
+
+priv fn exp_of(a: X80) -> i32 {
+    (a.se & EXP_MASK).to_i32()
+}
+
+priv fn make(sign: bool, exp: u16, sig: u64) -> X80 {
+    X80 { se: sign_bit(sign) | (exp & EXP_MASK), sig }
+}
+
+pub fn zero(sign: bool) -> X80 {
+    X80 { se: sign_bit(sign), sig: 0 }
+}
+
+pub fn inf(sign: bool) -> X80 {
+    make(sign, 0x7fff, INT_BIT)
+}
+
+pub fn nan() -> X80 {
+    QNAN
+}
+
+pub fn is_nan(a: X80) -> bool {
+    exp_of(a) == 0x7fff && a.sig != INT_BIT
+}
+
+pub fn is_infinite(a: X80) -> bool {
+    exp_of(a) == 0x7fff && a.sig == INT_BIT
+}
+
+pub fn is_zero(a: X80) -> bool {
+    exp_of(a) == 0 && a.sig == 0
+}
+
+pub fn is_finite(a: X80) -> bool {
+    exp_of(a) != 0x7fff
+}
+
+/// True when the encoding is a denormal (zero exponent, nonzero significand).
+pub fn is_denormal(a: X80) -> bool {
+    exp_of(a) == 0 && a.sig != 0
+}
+
+// x87 arithmetic forwards a NaN operand unchanged and picks the larger significand when both are
+// NaN, taking the positive one on a tie; a single quiet or signaling NaN keeps its own sign.
+// Converting to a narrower format quiets the NaN (see store/storeDouble).
+priv fn quiet(a: X80) -> X80 {
+    X80 { se: a.se, sig: a.sig | QUIET_BIT }
+}
+
+priv fn nan_pick(a: X80, b: X80) -> X80 {
+    let an = is_nan(a)
+    let bn = is_nan(b)
+    if an && bn {
+        if a.sig > b.sig { return quiet(a) }
+        if b.sig > a.sig { return quiet(b) }
+        if sign_of(a) && !sign_of(b) { return quiet(b) }
+        return quiet(a)
+    } else if an {
+        quiet(a)
+    } else {
+        quiet(b)
+    }
+}
+
+// ---------------------------------------------------------------- conversions in
+
+@overflow(wrap)
+pub fn from_f32_bits(bits: u32) -> X80 {
+    let sign = (bits >> 31) != 0
+    let exp = (bits >> 23) & 0xff
+    let frac = bits & 0x7f_ffff
+    if exp == 0xff {
+        if frac == 0 { return inf(sign) }
+        return X80 { se: sign_bit(sign) | 0x7fff, sig: INT_BIT | QUIET_BIT | (frac.to_u64() << 40) }
+    }
+    if exp == 0 {
+        if frac == 0 { return zero(sign) }
+        let k = 31u32 - frac.leading_zeros()
+        let sig = frac.to_u64() << (63u32 - k)
+        let e = 16234u32 + k
+        return X80 { se: sign_bit(sign) | e.to_u16(), sig }
+    }
+    let sig = ((frac | 0x80_0000).to_u64()) << 40
+    let e = 16256u32 + exp
+    X80 { se: sign_bit(sign) | e.to_u16(), sig }
+}
+
+pub fn from_f32(x: f32) -> X80 {
+    from_f32_bits(std.f32.to_bits(x))
+}
+
+@overflow(wrap)
+pub fn from_f64_bits(bits: u64) -> X80 {
+    let sign = (bits >> 63) != 0
+    let exp = ((bits >> 52) & 0x7ff).to_u32()
+    let frac = bits & 0x000f_ffff_ffff_ffff
+    if exp == 0x7ff {
+        if frac == 0 { return inf(sign) }
+        return X80 { se: sign_bit(sign) | 0x7fff, sig: INT_BIT | QUIET_BIT | (frac << 11) }
+    }
+    if exp == 0 {
+        if frac == 0 { return zero(sign) }
+        let lz = frac.leading_zeros().to_u32()
+        let sig = frac << lz
+        let e = 15372u32 - lz
+        return X80 { se: sign_bit(sign) | e.to_u16(), sig }
+    }
+    let sig = (frac | 0x0010_0000_0000_0000) << 11
+    let e = 15360u32 + exp
+    X80 { se: sign_bit(sign) | e.to_u16(), sig }
+}
+
+pub fn from_f64(x: f64) -> X80 {
+    from_f64_bits(std.f64.to_bits(x))
+}
+
+@overflow(wrap)
+priv fn from_magnitude(sign: bool, mag: u64) -> X80 {
+    if mag == 0 { return zero(sign) }
+    let lz = mag.leading_zeros().to_u32()
+    let sig = mag << lz
+    let e = 16446u32 - lz
+    X80 { se: sign_bit(sign) | e.to_u16(), sig }
+}
+
+@overflow(wrap)
+pub fn from_i32(x: i32) -> X80 {
+    let mag = if x < 0 { 0u32.wrapping_sub(x.to_u32()).to_u64() } else { x.to_u32().to_u64() }
+    from_magnitude(x < 0, mag)
+}
+
+pub fn from_u32(x: u32) -> X80 {
+    from_magnitude(false, x.to_u64())
+}
+
+@overflow(wrap)
+pub fn from_i64(x: i64) -> X80 {
+    let mag = if x < 0 { 0u64.wrapping_sub(x.to_u64()) } else { x.to_u64() }
+    from_magnitude(x < 0, mag)
+}
+
+// ---------------------------------------------------------------- rounding helpers
+
+/// Rounds `sig / 2^s` to nearest even and returns the quotient. `s` is at most 64.
+@overflow(wrap)
+priv fn round_shift(sig: u64, s: u32) -> u64 {
+    if s == 0 { return sig }
+    if s >= 64 { return 0 }
+    let q0 = sig >> s
+    let g = (sig >> (s - 1)) & 1
+    let mask = (1u64 << (s - 1)) - 1
+    let st = (sig & mask) != 0
+    let up = g == 1 && (st || (q0 & 1) == 1)
+    if up { q0 + 1 } else { q0 }
+}
+
+/// Packs a normalized significand (bit 63 set) with guard and sticky bits, rounding to nearest
+/// even, including exponent overflow, underflow and the subnormal case.
+@overflow(wrap)
+priv fn pack(sign: bool, e_b: i32, sig: u64, guard: bool, sticky: bool) -> X80 {
+    if e_b <= 0 {
+        let s = (1 - e_b).to_u32()
+        if s >= 65 { return zero(sign) }
+        let q0 = sig >> s
+        let g = ((sig >> (s - 1)) & 1) != 0
+        let mask = (1u64 << (s - 1)) - 1
+        let st = sticky || (sig & mask) != 0
+        let up = g && (st || (q0 & 1) == 1)
+        let q = if up { q0 + 1 } else { q0 }
+        if q == 0 { return zero(sign) }
+        if q == INT_BIT { return make(sign, 1, INT_BIT) }
+        return make(sign, 0, q)
+    }
+    let up = guard && (sticky || (sig & 1) == 1)
+    let r = if up { sig + 1 } else { sig }
+    if r == 0 {
+        if e_b + 1 >= 0x7fff { return inf(sign) }
+        return make(sign, (e_b + 1).to_u16(), INT_BIT)
+    }
+    if e_b >= 0x7fff { return inf(sign) }
+    make(sign, e_b.to_u16(), r)
+}
+
+// ---------------------------------------------------------------- conversions out
+
+/// `bf2x87::store`: round to binary32, quieting a NaN.
+pub fn store(a: X80) -> f32 {
+    let sign = sign_of(a)
+    let exp = exp_of(a)
+    let s32 = if sign { 0x8000_0000u32 } else { 0u32 }
+    if exp == 0x7fff {
+        if a.sig == INT_BIT {
+            return std.f32.from_bits(s32 | 0x7f80_0000)
+        }
+        let frac = ((a.sig >> 40) & 0x7f_ffff).to_u32() | 0x0040_0000
+        return std.f32.from_bits(s32 | 0x7f80_0000 | frac)
+    }
+    if a.sig == 0 { return std.f32.from_bits(s32) }
+    let p = finite_parts(a)
+    let e = p.1
+    let sig = p.2
+    if e >= -126 {
+        let eq = e
+        let q = round_shift(sig, 40)
+        if q >= 0x0100_0000 {
+            q = 0x0080_0000
+            eq += 1
+        }
+        if eq > 127 { return std.f32.from_bits(s32 | 0x7f80_0000) }
+        let frac = (q & 0x7f_ffff).to_u32()
+        return std.f32.from_bits(s32 | ((eq + 127).to_u32() << 23) | frac)
+    }
+    let sh = -(e + 86)
+    if sh > 64 { return std.f32.from_bits(s32) }
+    let q = round_shift(sig, sh.to_u32())
+    if q == 0 { return std.f32.from_bits(s32) }
+    if q >= 0x0080_0000 { return std.f32.from_bits(s32 | 0x0080_0000) }
+    std.f32.from_bits(s32 | q.to_u32())
+}
+
+/// `bf2x87::storeDouble`: round to binary64, quieting a NaN.
+pub fn storeDouble(a: X80) -> f64 {
+    let sign = sign_of(a)
+    let exp = exp_of(a)
+    let s64 = if sign { 0x8000_0000_0000_0000u64 } else { 0u64 }
+    if exp == 0x7fff {
+        if a.sig == INT_BIT {
+            return std.f64.from_bits(s64 | 0x7ff0_0000_0000_0000)
+        }
+        let frac = ((a.sig >> 11) & 0x000f_ffff_ffff_ffff) | 0x0008_0000_0000_0000
+        return std.f64.from_bits(s64 | 0x7ff0_0000_0000_0000 | frac)
+    }
+    if a.sig == 0 { return std.f64.from_bits(s64) }
+    let p = finite_parts(a)
+    let e = p.1
+    let sig = p.2
+    if e >= -1022 {
+        let eq = e
+        let q = round_shift(sig, 11)
+        if q >= 0x0020_0000_0000_0000 {
+            q = 0x0010_0000_0000_0000
+            eq += 1
+        }
+        if eq > 1023 { return std.f64.from_bits(s64 | 0x7ff0_0000_0000_0000) }
+        let frac = q & 0x000f_ffff_ffff_ffff
+        return std.f64.from_bits(s64 | ((eq + 1023).to_u64() << 52) | frac)
+    }
+    let sh = -(e + 1011)
+    if sh > 64 { return std.f64.from_bits(s64) }
+    let q = round_shift(sig, sh.to_u32())
+    if q == 0 { return std.f64.from_bits(s64) }
+    if q >= 0x0010_0000_0000_0000 { return std.f64.from_bits(s64 | 0x0010_0000_0000_0000) }
+    std.f64.from_bits(s64 | q)
+}
+
+pub fn to_f32(a: X80) -> f32 {
+    store(a)
+}
+
+pub fn to_f64(a: X80) -> f64 {
+    storeDouble(a)
+}
+
+/// Sign, unbiased exponent and normalized significand of a finite nonzero value.
+priv fn finite_parts(a: X80) -> (bool, i32, u64) {
+    let sign = sign_of(a)
+    let exp = exp_of(a)
+    if exp != 0 {
+        return (sign, exp - 16383, a.sig)
+    }
+    let lz = a.sig.leading_zeros().to_i32()
+    let sig = a.sig << lz.to_u32()
+    (sign, -lz - 16382, sig)
+}
+
+// ---------------------------------------------------------------- integer conversions
+
+/// `bf2x87::toInt64Truncate`: truncate toward zero. NaN, infinities and out-of-range values give
+/// the x87 integer indefinite, i64's minimum.
+pub fn toInt64Truncate(a: X80) -> i64 {
+    if is_zero(a) { return 0 }
+    if is_nan(a) || is_infinite(a) { return I64_MIN }
+    let sign = sign_of(a)
+    let p = finite_parts(a)
+    let e = p.1
+    let sig = p.2
+    if e < 0 { return 0 }
+    if e >= 63 { return I64_MIN }
+    let mag = sig >> (63 - e).to_u32()
+    if sign { -(mag.to_i64()) } else { mag.to_i64() }
+}
+
+/// `bf2x87::toIntTruncate`: truncate toward zero to i32, with i32's minimum for NaN, infinity
+/// and out-of-range values.
+pub fn toIntTruncate(a: X80) -> i32 {
+    if is_zero(a) { return 0 }
+    if is_nan(a) || is_infinite(a) { return i32.MIN }
+    let sign = sign_of(a)
+    let p = finite_parts(a)
+    let e = p.1
+    let sig = p.2
+    if e < 0 { return 0 }
+    if e > 31 { return i32.MIN }
+    let mag = sig >> (63 - e).to_u32()
+    if sign {
+        if mag > 0x8000_0000 { return i32.MIN }
+        (-(mag.to_i64())).to_i32()
+    } else {
+        if mag >= 0x8000_0000 { return i32.MIN }
+        mag.to_i32()
+    }
+}
+
+/// `bf2x87::toIntRound`: round to nearest even, then convert as `toIntTruncate`.
+pub fn toIntRound(a: X80) -> i32 {
+    if is_nan(a) || is_infinite(a) { return i32.MIN }
+    toIntTruncate(round(a))
+}
+
+/// `bf2x87::lowUInt32`: cast through the 64-bit truncation and keep the low 32 bits, so a
+/// negative or out-of-range value wraps.
+pub fn lowUInt32(a: X80) -> u32 {
+    toInt64Truncate(a).to_u32()
+}
+
+pub fn to_u32(a: X80) -> u32 {
+    lowUInt32(a)
+}
+
+pub fn to_i32(a: X80) -> i32 {
+    toIntTruncate(a)
+}
+
+pub fn to_i64(a: X80) -> i64 {
+    toInt64Truncate(a)
+}
+
+/// `bf2x87::lowWord`: the low 32 bits of an i64.
+pub fn lowWord(v: i64) -> i32 {
+    v.to_u32().to_i32()
+}
+
+/// `bf2x87::lowShort`: the low 16 bits of an i64.
+pub fn lowShort(v: i64) -> i16 {
+    v.to_u16().to_i16()
+}
+
+// ---------------------------------------------------------------- comparison
+
+/// -1 when a < b, 0 when equal, 1 when a > b, and 2 when either is NaN.
+pub fn compare(a: X80, b: X80) -> i32 {
+    if is_nan(a) || is_nan(b) { return 2 }
+    if is_zero(a) && is_zero(b) { return 0 }
+    let sa = sign_of(a)
+    let sb = sign_of(b)
+    if sa != sb { return if sa { -1 } else { 1 } }
+    let ka = (a.se & EXP_MASK).to_u32()
+    let kb = (b.se & EXP_MASK).to_u32()
+    let mag: i32 = if ka < kb { -1 } else if ka > kb { 1 } else if a.sig < b.sig { -1 } else if a.sig > b.sig { 1 } else { 0 }
+    if sa { -mag } else { mag }
+}
+
+pub fn unordered(a: X80, b: X80) -> bool {
+    is_nan(a) || is_nan(b)
+}
+
+pub fn ordered(a: X80, b: X80) -> bool {
+    !unordered(a, b)
+}
+
+pub fn less(a: X80, b: X80) -> bool {
+    compare(a, b) == -1
+}
+
+pub fn lessEqual(a: X80, b: X80) -> bool {
+    let c = compare(a, b)
+    c == -1 || c == 0
+}
+
+pub fn greater(a: X80, b: X80) -> bool {
+    compare(a, b) == 1
+}
+
+pub fn greaterEqual(a: X80, b: X80) -> bool {
+    let c = compare(a, b)
+    c == 1 || c == 0
+}
+
+pub fn quietLess(a: X80, b: X80) -> bool {
+    !is_nan(a) && !is_nan(b) && compare(a, b) == -1
+}
+
+pub fn quietGreater(a: X80, b: X80) -> bool {
+    !is_nan(a) && !is_nan(b) && compare(a, b) == 1
+}
+
+pub fn notLess(a: X80, b: X80) -> bool {
+    !less(a, b)
+}
+
+pub fn greaterOrUnordered(a: X80, b: X80) -> bool {
+    !lessEqual(a, b)
+}
+
+// ---------------------------------------------------------------- sign operations
+
+/// Flip the sign bit; NaNs and zeros included, as FCHS does.
+@overflow(wrap)
+pub fn negate(a: X80) -> X80 {
+    X80 { se: a.se ^ SIGN_BIT, sig: a.sig }
+}
+
+/// Clear the sign bit; NaNs and zeros included, as FABS does.
+pub fn abs(a: X80) -> X80 {
+    X80 { se: a.se & EXP_MASK, sig: a.sig }
+}
+
+// ---------------------------------------------------------------- rounding to integral
+
+@overflow(wrap)
+pub fn round(a: X80) -> X80 {
+    if is_nan(a) { return quiet(a) }
+    if is_infinite(a) || is_zero(a) { return a }
+    let sign = sign_of(a)
+    let p = finite_parts(a)
+    let e = p.1
+    let sig = p.2
+    if e >= 63 { return a }
+    if e < -1 { return zero(sign) }
+    if e == -1 {
+        // Magnitude in [0.5, 1): the tie at 0.5 goes to even zero, and the sign is kept.
+        if sig > INT_BIT { return from_magnitude(sign, 1) }
+        return zero(sign)
+    }
+    let f = (63 - e).to_u32()
+    let ip = sig >> f
+    let g = ((sig >> (f - 1)) & 1) != 0
+    let low = (sig & ((1u64 << (f - 1)) - 1)) != 0
+    let up = g && (low || (ip & 1) == 1)
+    let q = if up { ip + 1 } else { ip }
+    if q == 0 { return zero(sign) }
+    from_magnitude(sign, q)
+}
+
+@overflow(wrap)
+pub fn trunc(a: X80) -> X80 {
+    if is_nan(a) { return quiet(a) }
+    if is_infinite(a) || is_zero(a) { return a }
+    let sign = sign_of(a)
+    let p = finite_parts(a)
+    let e = p.1
+    let sig = p.2
+    if e >= 63 { return a }
+    if e < 0 { return zero(sign) }
+    let f = (63 - e).to_u32()
+    let ip = sig >> f
+    if ip == 0 { return zero(sign) }
+    from_magnitude(sign, ip)
+}
+
+// ---------------------------------------------------------------- addition
+
+pub fn add(a: X80, b: X80) -> X80 {
+    add_signed(a, b, false)
+}
+
+pub fn sub(a: X80, b: X80) -> X80 {
+    add_signed(a, b, true)
+}
+
+@overflow(wrap)
+priv fn add_signed(a: X80, b: X80, flip: bool) -> X80 {
+    if is_nan(a) || is_nan(b) { return nan_pick(a, b) }
+    let a_inf = is_infinite(a)
+    let b_inf = is_infinite(b)
+    if a_inf || b_inf {
+        let sb = if flip { !sign_of(b) } else { sign_of(b) }
+        let sa = sign_of(a)
+        if a_inf && b_inf {
+            if sa == sb { return inf(sa) }
+            return INDEFINITE
+        }
+        if a_inf { return inf(sa) }
+        return inf(sb)
+    }
+    let za = is_zero(a)
+    let zb = is_zero(b)
+    let sb = if flip { !sign_of(b) } else { sign_of(b) }
+    let sa = sign_of(a)
+    if za && zb { return zero(sa && sb) }
+    if za { return signed_val(sb, b) }
+    if zb { return signed_val(sa, a) }
+
+    // Larger magnitude keeps its exponent as the reference; denormals are normalized first so
+    // that their true exponent and significand take part like any other value.
+    let pa = finite_parts(a)
+    let pb = finite_parts(b)
+    let ea = pa.1
+    let eb = pb.1
+    let siga = pa.2
+    let sigb = pb.2
+    let big_e = ea
+    let big_sig = siga
+    let small_e = eb
+    let small_sig = sigb
+    let big_neg = sa
+    let small_neg = sb
+    let a_big = if ea != eb { ea > eb } else { siga >= sigb }
+    if !a_big {
+        big_e = eb
+        big_sig = sigb
+        small_e = ea
+        small_sig = siga
+        big_neg = sb
+        small_neg = sa
+    }
+    let diff = big_e - small_e
+    let (sh_hi, sh_lo, s_st) = align_sig(small_sig, diff)
+    let bh = big_sig >> 2
+    let bl = big_sig << 62
+    let rh = 0u64
+    let rl = 0u64
+    if big_neg == small_neg {
+        let (h, l, _) = add128(bh, bl, sh_hi, sh_lo)
+        rh = h
+        rl = l
+    } else {
+        let (h, l) = sub128(bh, bl, sh_hi, sh_lo)
+        rh = h
+        rl = l
+    }
+    if rh == 0 && rl == 0 && !s_st { return POS_ZERO }
+    let k: i32 = if rh != 0 { 127 - rh.leading_zeros().to_i32() } else { 63 - rl.leading_zeros().to_i32() }
+    let sig = top64(rh, rl, k)
+    let guard = bit_at(rh, rl, k - 64)
+    let low = any_bits_below(rh, rl, k - 64)
+    let e_b = big_e + k + 16258
+    pack(big_neg, e_b, sig, guard, s_st || low)
+}
+
+@overflow(wrap)
+priv fn signed_val(sign: bool, a: X80) -> X80 {
+    X80 { se: (a.se & EXP_MASK) | sign_bit(sign), sig: a.sig }
+}
+
+/// Places `sig << 62` right by `diff` bits as a 128-bit value, keeping a sticky flag.
+@overflow(wrap)
+priv fn align_sig(sig: u64, diff: i32) -> (u64, u64, bool) {
+    if diff <= 0 {
+        return (sig >> 2, sig << 62, false)
+    }
+    if diff <= 62 {
+        let l = (62 - diff).to_u32()
+        let hi = if l == 0 { 0u64 } else { sig >> (64 - l) }
+        let lo = sig << l
+        return (hi, lo, false)
+    }
+    if diff <= 125 {
+        let s = (diff - 62).to_u32()
+        let q = sig >> s
+        let st = (sig & ((1u64 << s) - 1)) != 0
+        return (0, q, st)
+    }
+    (0, 0, true)
+}
+
+@overflow(wrap)
+priv fn add128(ah: u64, al: u64, bh: u64, bl: u64) -> (u64, u64, bool) {
+    let (l, c1) = std.u64.add_carry(al, bl, 0)
+    let (h, c2) = std.u64.add_carry(ah, bh, c1)
+    (h, l, c2 != 0)
+}
+
+@overflow(wrap)
+priv fn sub128(ah: u64, al: u64, bh: u64, bl: u64) -> (u64, u64) {
+    let (l, b1) = std.u64.sub_borrow(al, bl, 0)
+    let (h, _) = std.u64.sub_borrow(ah, bh, b1)
+    (h, l)
+}
+
+@overflow(wrap)
+priv fn bit_at(hi: u64, lo: u64, pos: i32) -> bool {
+    if pos < 0 || pos >= 128 { return false }
+    if pos < 64 { ((lo >> pos.to_u32()) & 1) != 0 } else { ((hi >> (pos - 64).to_u32()) & 1) != 0 }
+}
+
+@overflow(wrap)
+priv fn any_bits_below(hi: u64, lo: u64, pos: i32) -> bool {
+    if pos <= 0 { return false }
+    if pos >= 64 {
+        let n = (pos - 64).to_u32()
+        if n >= 64 { return (hi | lo) != 0 }
+        let mask = (1u64 << n) - 1
+        return (hi & mask) != 0 || lo != 0
+    }
+    let mask = (1u64 << pos.to_u32()) - 1
+    (lo & mask) != 0
+}
+
+/// The 64 bits of the 128-bit value starting at bit `k`, so that bit k becomes bit 63.
+@overflow(wrap)
+priv fn top64(hi: u64, lo: u64, k: i32) -> u64 {
+    if k >= 64 {
+        let s = (k - 63).to_u32()
+        if s >= 64 { return hi }
+        return (hi << (64 - s)) | (lo >> s)
+    }
+    let s = (63 - k).to_u32()
+    lo << s
+}
+
+// ---------------------------------------------------------------- multiplication
+
+@overflow(wrap)
+pub fn mul(a: X80, b: X80) -> X80 {
+    if is_nan(a) || is_nan(b) { return nan_pick(a, b) }
+    let sign = sign_of(a) != sign_of(b)
+    if is_infinite(a) || is_infinite(b) {
+        if is_zero(a) || is_zero(b) { return INDEFINITE }
+        return inf(sign)
+    }
+    if is_zero(a) || is_zero(b) { return zero(sign) }
+    let pa = finite_parts(a)
+    let pb = finite_parts(b)
+    let w = std.u64.mul_wide(pa.2, pb.2)
+    let sig = 0u64
+    let guard = false
+    let sticky = false
+    let k: i32 = if w.hi >= INT_BIT { 127 } else { 126 }
+    if w.hi >= INT_BIT {
+        sig = w.hi
+        guard = (w.lo >> 63) != 0
+        sticky = (w.lo & 0x7fff_ffff_ffff_ffff) != 0
+    } else {
+        sig = (w.hi << 1) | (w.lo >> 63)
+        guard = ((w.lo >> 62) & 1) != 0
+        sticky = (w.lo & 0x3fff_ffff_ffff_ffff) != 0
+    }
+    let e_b = pa.1 + pb.1 + k - 126 + 16383
+    pack(sign, e_b, sig, guard, sticky)
+}
+
+// ---------------------------------------------------------------- division
+
+@overflow(wrap)
+pub fn div(a: X80, b: X80) -> X80 {
+    if is_nan(a) || is_nan(b) { return nan_pick(a, b) }
+    let sign = sign_of(a) != sign_of(b)
+    let ai = is_infinite(a)
+    let bi = is_infinite(b)
+    let az = is_zero(a)
+    let bz = is_zero(b)
+    if (ai && bi) || (az && bz) { return INDEFINITE }
+    if ai || bz { return inf(sign) }
+    if bi || az { return zero(sign) }
+    let pa = finite_parts(a)
+    let pb = finite_parts(b)
+    let sa = pa.2
+    let sb = pb.2
+    let e_diff = pa.1 - pb.1
+    if sa >= sb {
+        let r = sa - sb
+        let w = std.u64.Wide { hi: r, lo: 0 }
+        let (q, rem) = wide_div(w, sb)
+        let sig = INT_BIT | (q >> 1)
+        let guard = (q & 1) != 0
+        pack(sign, e_diff + 16383, sig, guard, rem != 0)
+    } else {
+        let w = std.u64.Wide { hi: sa, lo: 0 }
+        let (q, rem) = wide_div(w, sb)
+        let half = (sb >> 1) + (sb & 1)
+        let guard = rem >= half
+        let rem2 = if guard { (rem << 1) - sb } else { rem << 1 }
+        pack(sign, e_diff - 1 + 16383, q, guard, rem2 != 0)
+    }
+}
+
+@overflow(wrap)
+priv fn wide_div(w: std.u64.Wide, d: u64) -> (u64, u64) {
+    try {
+        let (q, r) = std.u64.div_rem_wide(w, d)?
+        (q, r)
+    } catch {
+        _ => (0, 0)
+    }
+}
+
+// ---------------------------------------------------------------- square root
+
+pub fn squareRoot(a: X80) -> X80 {
+    if is_nan(a) { return quiet(a) }
+    if is_zero(a) { return a }
+    if sign_of(a) { return INDEFINITE }
+    if is_infinite(a) { return a }
+    let p = finite_parts(a)
+    let e = p.1
+    let sig = p.2
+    let k = e >> 1
+    let odd = (e & 1) != 0
+    let w = if odd {
+        std.u64.Wide { hi: sig, lo: 0 }
+    } else {
+        std.u64.Wide { hi: sig >> 1, lo: sig << 63 }
+    }
+    let (r, rem_hi, rem_lo) = isqrt128(w.hi, w.lo)
+    let guard = rem_gt_r(rem_hi, rem_lo, r)
+    let sticky = (rem_hi | rem_lo) != 0
+    pack(false, k + 16383, r, guard, sticky)
+}
+
+priv fn rem_gt_r(hi: u64, lo: u64, r: u64) -> bool {
+    if hi != 0 { return true }
+    lo > r
+}
+
+/// floor(sqrt(B)) for a 128-bit B, with B - r^2 as a 128-bit remainder.
+@overflow(wrap)
+priv fn isqrt128(bh: u64, bl: u64) -> (u64, u64, u64) {
+    if bh == 0 {
+        let xf = std.f64.sqrt(bl.to_f64())
+        let x = xf.to_u64()
+        while x != 0 {
+            let w = std.u64.mul_wide(x, x)
+            if cmp128(w.hi, w.lo, 0, bl) > 0 { x -= 1 } else { break }
+        }
+        loop {
+            let nx = x + 1
+            let w = std.u64.mul_wide(nx, nx)
+            if cmp128(w.hi, w.lo, 0, bl) <= 0 { x = nx } else { break }
+        }
+        let w = std.u64.mul_wide(x, x)
+        return (x, 0, bl - w.lo)
+    }
+    // sqrt(B) lies just under 2^64; start above it from the top 64 bits through f64.
+    let approx = (std.f64.sqrt(bh.to_f64()) * 4294967296.0).to_u64()
+    let x = approx + 8192
+    if x < approx { x = 0xffff_ffff_ffff_ffff }
+    if x == 0 { x = 1 }
+    let i: i32 = 0
+    while i < 6 {
+        let d = std.u64.Wide { hi: bh, lo: bl }
+        let q = wide_div_u64(d, x)
+        let step = (x >> 1) + (q >> 1) + (x & q & 1)
+        if step >= x { break }
+        x = step
+        i += 1
+    }
+    loop {
+        let w = std.u64.mul_wide(x, x)
+        if cmp128(w.hi, w.lo, bh, bl) > 0 { x -= 1 } else { break }
+    }
+    loop {
+        if x == 0xffff_ffff_ffff_ffff { break }
+        let nx = x + 1
+        let w = std.u64.mul_wide(nx, nx)
+        if cmp128(w.hi, w.lo, bh, bl) <= 0 { x = nx } else { break }
+    }
+    let w = std.u64.mul_wide(x, x)
+    let (lo, b1) = std.u64.sub_borrow(bl, w.lo, 0)
+    let (hi, _) = std.u64.sub_borrow(bh, w.hi, b1)
+    (x, hi, lo)
+}
+
+@overflow(wrap)
+priv fn wide_div_u64(w: std.u64.Wide, d: u64) -> u64 {
+    try {
+        let (q, _) = std.u64.div_rem_wide(w, d)?
+        q
+    } catch {
+        _ => 0xffff_ffff_ffff_ffff
+    }
+}
+
+priv fn cmp128(ah: u64, al: u64, bh: u64, bl: u64) -> i32 {
+    if ah > bh { return 1 }
+    if ah < bh { return -1 }
+    if al > bl { 1 } else if al < bl { -1 } else { 0 }
+}
