@@ -593,6 +593,77 @@ fn list_mods<H: Storable>(mut m: flash.script.Machine<H>, start: i32, end: i32) 
 
 
 
+
+fn list_map_list<H: Storable>(mut m: flash.script.Machine<H>, start: i32, end: i32) -> flash.script.Value {
+    let _ = host(mut m, "ISwiffHost.getModInfo", [])
+    let _ = host(mut m, "IModInfo.getModList", [])
+    let rows = flash.script.begin_rows(mut m)
+    let total: i32 = 0
+    let ans = host(mut m, "ISwiffHost.getServerEntries", [])
+    if bool_out(ans, 0) {
+        let entries = out_of(ans, 1)
+        let count = flash.script.data_len(entries)
+        for i in 0..count {
+            if !in_window_u(i.to_u32(), start, end) {
+                total += 1
+                continue
+            }
+            let e = flash.script.data_at(entries, i)
+            let map = flash.script.data_text(flash.script.data_at(e, 0))
+            flash.script.begin_row(mut m, mut rows, i.to_i32())
+            let name = flash.script.data_text(host(mut m, "IModInfo.getMapNameFromMap", [.Text(map.clone())]))
+            let path = flash.script.data_text(host(mut m, "IModInfo.getMapPathFromMap", [.Text(map.clone())]))
+            let size = flash.script.data_whole(flash.script.data_at(e, 2)).to_i32()
+            flash.script.push_text(mut m, rows, "$name - $size")
+            flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(e, 1)))
+            flash.script.set_text(mut m, rows, "path", path)
+            flash.script.set_whole(mut m, rows, "mapSize", size)
+            total += 1
+        }
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
+fn list_game_modes<H: Storable>(mut m: flash.script.Machine<H>, start: i32, end: i32, with_all: bool) -> flash.script.Value {
+    let rows = flash.script.begin_rows(mut m)
+    let emitted: i32 = 0
+    let from = start.to_u32()
+    let to = end.to_u32()
+    let i: u32 = 0
+    while true {
+        let _ = host(mut m, "ISwiffHost.getModInfo", [])
+        let mod = host(mut m, "IModInfo.getCurrentMod", [])
+        let modes = flash.script.data_at(mod, 10)
+        let count = flash.script.data_len(modes).to_u32()
+        if i >= count { break }
+        if i >= from && i < to {
+            let _ = host(mut m, "ISwiffHost.getModInfo", [])
+            let mod2 = host(mut m, "IModInfo.getCurrentMod", [])
+            let modes2 = flash.script.data_at(mod2, 10)
+            let id = flash.script.data_text(flash.script.data_at(modes2, i.to_u64()))
+            let _ = host(mut m, "ISwiffHost.getModInfo", [])
+            let name = flash.script.data_text(host(mut m, "IModInfo.getNameFromGameMode", [.Text(id.clone())]))
+            if name.len() != 0 {
+                flash.script.begin_row_text(mut m, mut rows, id.clone())
+                flash.script.push_text(mut m, rows, name)
+                if emitted == 0 { flash.script.set_whole(mut m, rows, "selected", 1) }
+                emitted += 1
+            }
+        }
+        i += 1
+    }
+    if with_all {
+        if emitted.to_u32() >= from && emitted.to_u32() < to {
+            flash.script.begin_row_text(mut m, mut rows, "")
+            flash.script.push_text(mut m, rows, "All")
+        }
+        emitted += 1
+    }
+    flash.script.set_total(mut m, rows, emitted)
+    return .Object(rows.list)
+}
+
 fn list_teams<H: Storable>(mut m: flash.script.Machine<H>, start: i32, end: i32) -> flash.script.Value {
     let rows = flash.script.begin_rows(mut m)
     let total: i32 = 0
@@ -1291,6 +1362,18 @@ fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: f
     }
     if tok0 == "mods" {
         result = list_mods(mut m, start, end)
+        return
+    }
+    if tok0 == "mapList" {
+        result = list_map_list(mut m, start, end)
+        return
+    }
+    if tok0 == "gmodes" {
+        result = list_game_modes(mut m, start, end, false)
+        return
+    }
+    if tok0 == "sfgmodes" {
+        result = list_game_modes(mut m, start, end, true)
         return
     }
     if tok0 == "teams" {
