@@ -48,6 +48,7 @@ the same place. Never raise it to make a check pass.
 | archives | which archive gives every path, its size, CRC and bytes, against `FileManager.cpp` and `ZipArchive.cpp` |
 | scripts | every command and placement of gaza_2 against `IO/Console/Console.cpp` |
 | meshes | every gaza_2 mesh, with decoded vertices, indices and texture slots, against the C++ loader |
+| particles | every particle of ten effects on every tick for ten seconds, and 160 emitters with settings drawn by lot, against `Geom/ParticleSystem` |
 | soldiers | bone matrices, with the upper body following the aim, against the client's animation code; with `soldiers.bin` among the recordings, also for ten soldiers of that match |
 | walk | walked paths against recorded C++ engine paths |
 | bridge | the local messages between the C++ server and the Blood client, from both sides, with each soldier's kit, weapon, aim and zoom |
