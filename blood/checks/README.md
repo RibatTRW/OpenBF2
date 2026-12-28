@@ -56,4 +56,5 @@ the same place. Never raise it to make a check pass.
 | network | the soldiers the Blood client receives, with their places, kits, weapons and aim, against the server's log; there is no Blood server yet |
 | objects | made-up scripts of creating, linking, moving, ticking and deleting, with events, network ids and players: every call and field against `ObjectManager.cpp`, `Object.cpp`, `Bundle.cpp`, `EventManager.cpp`, `NetworkManager.cpp` and `PlayerManager.cpp`; the part's own tests |
 | ammunition | made-up weapons, every field after every call, against `AmmoComp.cpp` and its two kinds |
+| variables | every HUD variable name, type and first value, then lookups, string updates, radius checks and kit unlock blinking, against `HudInformationLayer.cpp`, `EventManager.cpp`, `HudBlinker.cpp` and `StringUtil.cpp` |
 | hud, sound, window | their own checks: they have no C++ counterpart |

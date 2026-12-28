@@ -1,0 +1,235 @@
+/// Prints the HUD variable table and plays the operations in the script file.
+/// checks/cpp/variables.cpp plays the same with the C++ HudInformationLayer and must print the same.
+namespace check_variables
+
+priv fn hex(x: f32) -> str {
+    let out = std.text.with_capacity(8)
+    let bits = std.f32.to_bits(x)
+    let digits = "0123456789abcdef"
+    loop (i: i32 = 7) {
+        if i < 0 { break }
+        let nib = ((bits >> (i * 4).to_u32()) & 15).to_u64()
+        out.push_byte(digits.byte(nib))
+        continue(i - 1)
+    }
+    out
+}
+
+priv fn tag(t: menu.VarType) -> str {
+    match t {
+        menu.VarType.Bool => "B",
+        menu.VarType.Int => "I",
+        menu.VarType.Float => "F",
+        menu.VarType.String => "S",
+        menu.VarType.Wide => "W",
+    }
+}
+
+// The shipped optionIcons loop writes the empty-string pointer across these seven flags;
+// the oracle prints the same marker because the raw pointer bytes are not portable.
+priv fn is_overrun(name: str) -> bool {
+    name == "EnemyTicketsShow" || name == "FriendlyTicketsShow" || name == "BarTopLeftShow"
+        || name == "BarTopRightShow" || name == "PlayerScoreShow" || name == "Team1Selected"
+        || name == "Team2Selected"
+}
+
+priv fn dump(h: menu.HudLayer, mut out: Vec<str>) {
+    let i = 0u64
+    while i < h.var_count() {
+        let name = h.var_name(i)
+        let t = h.var_type(i)
+        let id = h.var_id(i)
+        let val = ""
+        match t {
+            menu.VarType.Bool => {
+                if is_overrun(name) { val = "ovf" }
+                else if h.var_bool(i) { val = "1" }
+                else { val = "0" }
+            },
+            menu.VarType.Int => { val = "${h.var_int(i)}" },
+            menu.VarType.Float => { val = hex(h.var_float(i)) },
+            menu.VarType.String => { val = h.var_string(i) },
+            menu.VarType.Wide => { val = h.var_string(i) },
+        }
+        out.push("${id}|${name}|${tag(t)}|${val}")
+        i += 1
+    }
+}
+
+priv fn parse_i32(s: str) -> i32 {
+    (std.num.parse_i64(s) catch { _ => 0 }).to_i32()
+}
+
+priv fn parse_f64(s: str) -> f64 {
+    std.num.parse_f64(s) catch { _ => 0.0 }
+}
+
+priv fn bits_hex(x: f32) -> str { hex(x) }
+
+priv fn ops(mut h: menu.HudLayer, path: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return }
+    for raw in text.lines() {
+        let toks = raw.trim().split(" ")
+        if toks.len() == 0 { continue }
+        let op = toks[0].clone()
+        if op == "findbyid" {
+            let kind = toks[1]
+            let id = parse_i32(toks[2])
+            match kind {
+                "B" => match menu.get_bool_by_id(h, id) {
+                    Option.Some(v) => out.push("B 1 ${if v { "1" } else { "0" }}"),
+                    Option.None => out.push("B 0 -1"),
+                },
+                "I" => match menu.get_int_by_id(h, id) {
+                    Option.Some(v) => out.push("I 1 $v"),
+                    Option.None => out.push("I 0 -1"),
+                },
+                "F" => match menu.get_float_by_id(h, id) {
+                    Option.Some(v) => out.push("F 1 ${bits_hex(v)}"),
+                    Option.None => out.push("F 0 00000000"),
+                },
+                "S" => match menu.get_string_by_id(h, id) {
+                    Option.Some(v) => out.push("S 1 $v"),
+                    Option.None => out.push("S 0 "),
+                },
+                _ => match menu.get_wide_by_id(h, id) {
+                    Option.Some(v) => out.push("W 1 ${v.len()}"),
+                    Option.None => out.push("W 0 -1"),
+                },
+            }
+        } else if op == "findbyname" {
+            let kind = toks[1]
+            let name = toks[2]
+            match kind {
+                "B" => match menu.get_bool(h, name) {
+                    Option.Some(v) => out.push("B 1 ${if v { "1" } else { "0" }}"),
+                    Option.None => out.push("B 0 -1"),
+                },
+                "I" => match menu.get_int(h, name) {
+                    Option.Some(v) => out.push("I 1 $v"),
+                    Option.None => out.push("I 0 -1"),
+                },
+                "F" => match menu.get_float(h, name) {
+                    Option.Some(v) => out.push("F 1 ${bits_hex(v)}"),
+                    Option.None => out.push("F 0 00000000"),
+                },
+                "S" => match menu.get_string(h, name) {
+                    Option.Some(v) => out.push("S 1 $v"),
+                    Option.None => out.push("S 0 "),
+                },
+                _ => match menu.get_wide(h, name) {
+                    Option.Some(v) => out.push("W 1 ${v.len()}"),
+                    Option.None => out.push("W 0 -1"),
+                },
+            }
+        } else if op == "reset" {
+            let _ = menu.set_bool(mut h, "ShowIngameHud", true)
+            let _ = menu.set_int(mut h, "MapZoom", 1)
+            let _ = menu.set_float(mut h, "FriendlyVictoryAlpha", 1.0)
+            let _ = menu.update_string(mut h, "LevelTime", "")
+            let _ = menu.update_wide_string(mut h, "ActiveLevel", "")
+        } else if op == "update" {
+            let kind = toks[1]
+            let val = ""
+            if toks.len() > 2 { val = toks[2].clone() }
+            if kind == "S" {
+                let _ = menu.update_string(mut h, "LevelTime", val)
+            } else if kind == "W" {
+                let _ = menu.update_wide_string(mut h, "ActiveLevel", val)
+            } else if kind == "D" {
+                let _ = menu.update_wide_string(mut h, "DeathMessage", "died")
+                let _ = menu.update_wide_string(mut h, "DisconnectMessage", "gone")
+            } else {
+                let _ = menu.update_wide_string(mut h, "DeathMessage", "")
+                let _ = menu.update_wide_string(mut h, "DisconnectMessage", "")
+            }
+            let lti = match menu.get_string(h, "LevelTime") { Option.Some(v) => v, Option.None => "" }
+            let act = match menu.get_wide(h, "ActiveLevel") { Option.Some(v) => v, Option.None => "" }
+            let death = match menu.get_wide(h, "DeathMessage") { Option.Some(v) => v, Option.None => "" }
+            let disc = match menu.get_wide(h, "DisconnectMessage") { Option.Some(v) => v, Option.None => "" }
+            out.push("S $lti")
+            out.push("W ${act.len()}")
+            out.push("D ${death.len()} ${disc.len()}")
+        } else if op == "radius" {
+            let ax = parse_f64(toks[1]).to_f32()
+            let ay = parse_f64(toks[2]).to_f32()
+            let az = parse_f64(toks[3]).to_f32()
+            let bx = parse_f64(toks[4]).to_f32()
+            let by = parse_f64(toks[5]).to_f32()
+            let bz = parse_f64(toks[6]).to_f32()
+            let r = parse_f64(toks[7]).to_f32()
+            let w = menu.is_within_radius(ax, ay, az, bx, by, bz, r)
+            out.push("R ${if w { "1" } else { "0" }}")
+        } else if op == "blink" {
+            let dt = parse_f64(toks[1]).to_f32()
+            menu.update_kit_unlock_blink(mut h, dt)
+            let f2b4 = menu.layer_field2b4(h)
+            let flag = if menu.layer_field2b0(h) { "1" } else { "0" }
+            let line = "K $f2b4 $flag"
+            let i = 0i32
+            while i < 7 {
+                let v = match menu.get_float(h, "Kit${i}UnlockBlinkAlpha") { Option.Some(x) => x, Option.None => 0.0 }
+                line = "$line ${bits_hex(v)}"
+                i += 1
+            }
+            out.push(line)
+        } else if op == "blinkarm" {
+            let i = parse_i32(toks[1])
+            let on = parse_i32(toks[2])
+            let alpha = parse_i32(toks[3])
+            let _ = menu.set_bool(mut h, "KitUnlockArrow${i}Show", on != 0)
+            let _ = menu.set_float(mut h, "Kit${i}UnlockBlinkAlpha", alpha.to_f32())
+        } else if op == "set" {
+            let kind = toks[1]
+            let name = toks[2]
+            let val = if toks.len() > 3 { toks[3].clone() } else { "" }
+            if kind == "B" {
+                let _ = menu.set_bool(mut h, name, val == "1")
+            } else if kind == "I" {
+                let _ = menu.set_int(mut h, name, parse_i32(val))
+            } else if kind == "S" {
+                let _ = menu.update_string(mut h, name, val)
+            } else {
+                let _ = menu.set_float(mut h, name, parse_f64(val).to_f32())
+            }
+        } else if op == "get" {
+            let kind = toks[1]
+            let name = toks[2]
+            if kind == "B" {
+                match menu.get_bool(h, name) {
+                    Option.Some(v) => out.push("G ${if v { "1" } else { "0" }}"),
+                    Option.None => out.push("G -1"),
+                }
+            } else if kind == "I" {
+                match menu.get_int(h, name) {
+                    Option.Some(v) => out.push("G $v"),
+                    Option.None => out.push("G -1"),
+                }
+            } else if kind == "F" {
+                match menu.get_float(h, name) {
+                    Option.Some(v) => out.push("G ${bits_hex(v)}"),
+                    Option.None => out.push("G 00000000"),
+                }
+            } else {
+                match menu.get_string(h, name) {
+                    Option.Some(v) => out.push("G 1 $v"),
+                    Option.None => out.push("G 0 "),
+                }
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    let h = menu.HudLayer.new()
+    let out: Vec<str> = []
+    if args.len() >= 2 && args[0] == "ops" {
+        ops(mut h, args[1], mut out)
+    } else {
+        dump(h, mut out)
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}
