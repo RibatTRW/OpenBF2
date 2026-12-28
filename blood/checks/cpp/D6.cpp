@@ -24,10 +24,12 @@
 #include "Menu/HudInformationAdapter.h"
 #include "Menu/HudRadio.h"
 #include "Menu/MenuViewport.h"
+#include "Game/Objects/Game/CommanderToolsManager.h"
 using namespace dice::hfe;
 using namespace dice::hfe::hud;
 
 namespace dice { namespace hfe {
+namespace world { CommanderToolsManager* commanderToolsManager = nullptr; }
 EventManager* eventManager = 0;
 EventManager* frameEventManager = 0;
 namespace hud { BF2HudManager* hudManager = 0; }
@@ -200,6 +202,7 @@ struct Driver
         F("o0x", m->m_order.points[0].x); F("o0y", m->m_order.points[0].y); F("o0z", m->m_order.points[0].z);
         F("o1x", m->m_order.points[1].x); F("o1y", m->m_order.points[1].y); F("o1z", m->m_order.points[1].z);
         F("o2x", m->m_order.points[2].x); F("o2y", m->m_order.points[2].y); F("o2z", m->m_order.points[2].z);
+        F("f350", m->m_field350); F("f354", m->m_field354); F("f358", m->m_field358); B("f35c", m->m_field35c);
         F("f2a4", m->m_field2a4); F("f2ac", m->m_field2ac);
         F("f2d4", m->m_field2d4); F("f2d8", m->m_field2d8);
         I("f2ec", m->m_field2ec); B("f2f4", m->m_field2f4); B("f2f5", m->m_field2f5); F("f2f8", m->m_field2f8);
@@ -320,6 +323,10 @@ int main(int argc, char** argv)
             else if (k == "f228") m->m_field228 = std::stoi(w[2]) != 0;
             else if (k == "f229") m->m_field229 = std::stoi(w[2]) != 0;
             else if (k == "f22a") m->m_field22a = std::stoi(w[2]) != 0;
+            else if (k == "f350") m->m_field350 = parseF(w[2]);
+            else if (k == "f354") m->m_field354 = parseF(w[2]);
+            else if (k == "f358") m->m_field358 = parseF(w[2]);
+            else if (k == "f35c") m->m_field35c = std::stoi(w[2]) != 0;
         }
         else if (op == "viewport")
         {
@@ -399,6 +406,7 @@ int main(int argc, char** argv)
             else if (f == "setSpottedObjectId") { m->setSpottedObjectId((unsigned short)arg(2)); }
             else if (f == "setSpottedPosition") { m->setSpottedPosition(Vec3{farg(2), farg(3), farg(4)}); }
             else if (f == "setAimThreshold") { m->setAimThreshold(farg(2)); }
+            else if (f == "updateOrderPositionColor") { m->updateOrderPositionColor(Vec3{farg(2), farg(3), farg(4)}); }
             else if (f == "isPointerEnabled") b(m->isPointerEnabled());
             else if (f == "disablePointer") { m->disablePointer(); }
             else if (f == "setPaint") { m->setPaint(arg(2) != 0); }

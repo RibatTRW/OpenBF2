@@ -1,9 +1,10 @@
-"""The display manager: page mode, events, filters and pointer state of BF2HudManager.
+"""The display manager: page mode, configuration, events, pointer state and viewport of BF2HudManager.
 
 The same random script is played by the game's own BF2HudManager (cpp/D6.cpp) and by
 pkg/menu/manager (programs/check_D6), and every field is printed after every call. The owners the
-manager reaches through (HudInformationAdapter, HudRadio, EventManager) are recorded stands in the
-C++ harness; the mode, configuration, state, token and radio logic are the manager's own.
+manager reaches through (HudInformationAdapter, HudRadio, EventManager, CommanderToolsManager) are
+stands in the C++ harness; the mode, configuration, state, token, radio, event-table, order-colour
+and viewport logic are the manager's own.
 """
 import random
 import re
@@ -29,10 +30,9 @@ SOURCES = sorted(str(p.relative_to(common.REPO / "Code/BF2"))
     "Core/EventManager.cpp",
 ]
 
-# This is the same-calls check of every function in pkg/menu/manager/state.blood, events.blood and
-# viewport.blood. The damaged copy breaks one line in each function by replacing its body with a
-# wrong one (or, for the constructors, one default); a few subtler one-line breaks are listed too.
 # A damaged package for the part's own tests: the cursor scale divides by 300 instead of 600.
+# The function damages below replace each function's body with a wrong one (or, for the
+# constructors, one default); the listed one-line breaks probe subtler single conditions.
 OWN_DAMAGE = ("pkg/menu/manager/viewport.blood",
               "let k = fit(output_w, output_h).h / 600u32",
               "let k = fit(output_w, output_h).h / 300u32")
@@ -47,10 +47,11 @@ EXTRA_DAMAGES = [
      "if true { [other_r, other_g, other_b, other_a] }"),
     ("pkg/menu/manager/state.blood", "mode == 27 || mode == 21 || mode == 16 || mode == 20 || mode == 19",
      "mode == 27 || mode == 21 || mode == 16 || mode == 20"),
-    ("pkg/menu/manager/state.blood", "if k != 0u32 { k } else { 1u32 }", "if k != 0u32 { k + 1u32 } else { 1u32 }"),
+    ("pkg/menu/manager/viewport.blood", "if k != 0u32 { k } else { 1u32 }", "if k != 0u32 { k + 1u32 } else { 1u32 }"),
     ("pkg/menu/manager/viewport.blood", "w.to_u64() * 3u64 > h.to_u64() * 4u64", "w.to_u64() * 2u64 > h.to_u64() * 4u64"),
     ("pkg/menu/manager/events.blood", 'm.events.push("2:1:ECHudHECloseToControlPoint")',
      'm.events.push("2:0:ECHudHECloseToControlPoint")'),
+    ("pkg/menu/manager/state.blood", "m.order_col_b = 1.0", "m.order_col_b = 0.0"),
 ]
 
 MODES = list(range(0, 32))
@@ -72,7 +73,7 @@ CALLS = [
     "getSatelliteAvailability", "setArtilleryAvailability", "getArtilleryAvailability", "setUAVAvailability",
     "getUAVAvailability", "setVehicleDropAvailability", "getVehicleDropAvailability", "isSayAllActive",
     "isSayTeamActive", "isSaySquadActive", "getChatFlag089", "tickChatHook", "setMenuLoading", "isMenuLoading",
-    "setSpottedObjectId", "setSpottedPosition", "setAimThreshold", "isPointerEnabled", "disablePointer",
+    "setSpottedObjectId", "setSpottedPosition", "setAimThreshold", "updateOrderPositionColor", "updateOrderPositionColor", "isPointerEnabled", "disablePointer",
     "setPaint", "setUpdate", "refresh", "hasActiveMenu", "queueConsoleCommand", "addTextureAtlas", "getSystem",
     "getQuestionManager", "getBuilder", "getScoreboard", "getVoip", "getVoteMap", "getSquadRadio",
     "getVehicleRadio", "getInfantryRadio", "getSquadLeaderRadio", "getCommanderRadio", "getKitSelection",
@@ -83,10 +84,10 @@ CALLS = [
 OWNERS = ["map", "builder", "question", "kit", "score", "voip", "votemap", "ammo", "vehicleinfo", "loading",
           "squad", "commander", "chatleft", "chat", "messages", "init"]
 RADIO_OWNERS = ["radio_infantry", "radio_vehicle", "radio_squad", "radio_leader", "radio_commander"]
-FIELDS = ["mode", "prev", "sqtxt", "sayall", "sayteam", "saysquad", "rename", "create", "fe6", "fe7", "paint", "upd",
+FIELDS = ["mode", "prev", "sqtxt", "f350", "f354", "f358", "f35c", "sayall", "sayteam", "saysquad", "rename", "create", "fe6", "fe7", "paint", "upd",
           "loading", "f2fc", "f300", "f328", "f240", "f241", "f242", "f244", "f228", "f229", "f22a"]
 BOOL_FIELDS = {"sayall", "sayteam", "saysquad", "rename", "create", "fe6", "fe7", "paint", "upd", "loading",
-               "f2fc", "f240", "f241", "f242", "f228", "f229", "f22a"}
+               "f2fc", "f240", "f241", "f242", "f228", "f229", "f22a", "f35c"}
 
 
 class Script:
@@ -115,8 +116,8 @@ class Script:
                 self.lines.append(f"field sqtxt {self.w()}")
             elif f in BOOL_FIELDS:
                 self.lines.append(f"field {f} {r.randrange(2)}")
-            elif f == "f300":
-                self.lines.append(f"field f300 {r.choice(FLOATS)}")
+            elif f in ("f300", "f350", "f354", "f358"):
+                self.lines.append(f"field {f} {r.choice(FLOATS)}")
             else:
                 self.lines.append(f"field {f} {self.i()}")
 
@@ -153,6 +154,8 @@ class Script:
             return f"call setSpottedObjectId {self.i()}"
         if name == "setSpottedPosition":
             return f"call setSpottedPosition {r.choice(FLOATS)} {r.choice(FLOATS)} {r.choice(FLOATS)}"
+        if name == "updateOrderPositionColor":
+            return f"call updateOrderPositionColor {r.choice(FLOATS)} {r.choice(FLOATS)} {r.choice(FLOATS)}"
         if name == "tickChatHook":
             return f"call tickChatHook {r.choice(FLOATS)}"
         if name == "queueConsoleCommand":
@@ -316,16 +319,30 @@ def check(ctx, damaged):
         small.write_text(script_text(seed=349, scenarios=4))
         cpp_text, _ = run_script(ctx, cpp, small)
         damages = function_damages() + EXTRA_DAMAGES
+        # One scratch workspace: each damage is applied in place, built, run, and the file restored,
+        # so the Blood build cache reuses every unchanged package object between the damages.
+        ws = ctx.workspace("D6-damage", programs=["check_D6"])
+        mutant = out / "mutant"
         missed = []
         total = 0
-        for idx, (rel, old, new) in enumerate(damages):
-            blood = blood_program(ctx, f"dmg{idx}", [(rel, old, new)])
-            text, _ = run_script(ctx, blood, small)
-            d = count_differences(cpp_text, text)
-            total += d
-            if d == 0:
-                missed.append(f"{rel}: {old[:60]}")
-            shutil.rmtree(ctx.work / "ws" / f"D6-dmg{idx}", ignore_errors=True)
+        try:
+            for idx, (rel, old, new) in enumerate(damages):
+                file = ws / rel
+                original = file.read_text()
+                if original.count(old) != 1:
+                    raise common.Failed(f"damage {idx} for {rel} occurs {original.count(old)} times")
+                file.write_text(original.replace(old, new))
+                try:
+                    ctx.blood_build(ws, "check_D6.main", mutant)
+                    text, _ = run_script(ctx, mutant, small)
+                finally:
+                    file.write_text(original)
+                d = count_differences(cpp_text, text)
+                total += d
+                if d == 0:
+                    missed.append(f"{rel}: {old[:60]}")
+        finally:
+            shutil.rmtree(ctx.work / "ws" / "D6-damage", ignore_errors=True)
         if missed:
             raise common.Failed(f"{len(missed)} damaged copies went unnoticed: " + "; ".join(missed[:5]))
         rows.append(common.Row(NAME, "functions", len(cpp_text.splitlines()), total, None, None,
