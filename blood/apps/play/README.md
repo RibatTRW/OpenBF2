@@ -74,7 +74,9 @@ side there is no spawn point: the screen says so, and you spawn once your side t
 - `tools/linux/check-bf2-blood` checks which map the command starts, and that an install keeps the version before it.
   It needs no game files and takes about a second.
 - `--script --seconds 600 --log --pictures DIR` lets a scripted player choose, walk, aim, fire, reload, throw a grenade,
-  die and respawn. It ends with status 1 when a part did not happen. `--help` lists every option.
+  die and respawn. He then walks where soldiers have walked until he stands near an enemy, and holds his fire until a
+  bot shoots him; the log names the bot, its weapon and the distance. It ends with status 1 when a part did not happen.
+  `--help` lists every option.
 - `SDL_VIDEO_DRIVER=offscreen` draws without a window, and `ALSOFT_DRIVERS=null` plays without a sound. Without a
   window NVIDIA's driver keeps a list of what was drawn and never empties it, about 1.7 MiB a minute; with a window
   the client's memory stays level.
