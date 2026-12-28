@@ -56,7 +56,11 @@ priv fn feed(h: Hud, tick: u32, screen: Size) -> Widget {
     for n in h.notices {
         // A tick before the message's means the server restarted.
         if tick < n.tick || tick - n.tick >= NOTICE_TICKS { continue }
-        w.label(12.0 * u, (12.0 + row.to_f32() * 22.0) * u, 2.0 * u, n.color, 392.0 * u, n.text)
+        // The messages lie over the scene, so each one carries its own backing.
+        let shown = fit(n.text, 2.0 * u, 392.0 * u)
+        let top = (10.0 + row.to_f32() * 22.0) * u
+        w.fill(rect(8.0 * u, top, text_width(2.0 * u, shown) + 8.0 * u, 20.0 * u), PANEL)
+        w.label(12.0 * u, top + 2.0 * u, 2.0 * u, n.color, 392.0 * u, shown)
         row += 1
     }
     w
@@ -72,9 +76,10 @@ priv fn health(state: State, have: Pictures, screen: Size) -> Widget {
     let color = if value <= 25.0 { DANGER } else { WHITE }
     // Rounded up, so a soldier who is alive never reads 0.
     let shown = (value + 0.999).to_u64()
-    w.label(20.0 * u, h - 62.0 * u, 2.0 * u, color, 280.0 * u, "HEALTH $shown")
-    w.fill(rect(20.0 * u, h - 34.0 * u, 276.0 * u, 16.0 * u), BUTTON)
-    w.fill(rect(20.0 * u, h - 34.0 * u, 276.0 * u * part, 16.0 * u), if value <= 25.0 { DANGER } else { OWN })
+    // The panel picture's left edge is slanted: text and bar start clear of it.
+    w.label(32.0 * u, h - 62.0 * u, 2.0 * u, color, 264.0 * u, "HEALTH $shown")
+    w.fill(rect(32.0 * u, h - 34.0 * u, 264.0 * u, 16.0 * u), BUTTON)
+    w.fill(rect(32.0 * u, h - 34.0 * u, 264.0 * u * part, 16.0 * u), if value <= 25.0 { DANGER } else { OWN })
     w
 }
 
@@ -97,22 +102,23 @@ priv fn ammo(h: Hud, tables: Tables, state: State, have: Pictures, screen: Size)
     let w = widget("ammo", rect(right - 320.0 * u, bottom - 112.0 * u, 320.0 * u, 112.0 * u))
     w.picture(have, PICTURE_AMMO, w.bounds, PANEL)
     let own = state.own
-    let x = w.bounds.x + 12.0 * u
+    // Clear of the panel picture's slanted left edge.
+    let x = w.bounds.x + 24.0 * u
     let reloading = false
     for e in state.entities {
         if e.id == own.entity && (e.flags & RELOADING) != 0 { reloading = true }
     }
     let capacity = h.capacity(own.weapon)
     let warning = ammo_warning(own.magazine, own.spare_magazines, capacity, reloading)
-    w.label(x, w.bounds.y + 8.0 * u, 2.0 * u, WARN, 296.0 * u, warning)
+    w.label(x, w.bounds.y + 8.0 * u, 2.0 * u, WARN, 288.0 * u, warning)
     if capacity > 0 {
         let magazine = own.magazine
         let spare = own.spare_magazines
         let color = if magazine.to_u32() * 4 <= capacity.to_u32() { DANGER } else { WHITE }
         w.label(x, w.bounds.y + 36.0 * u, 4.0 * u, color, 128.0 * u, "$magazine")
-        w.label(x + 136.0 * u, w.bounds.y + 44.0 * u, 2.0 * u, DIM, 160.0 * u, "$spare MAGS")
+        w.label(x + 136.0 * u, w.bounds.y + 44.0 * u, 2.0 * u, DIM, 152.0 * u, "$spare MAGS")
     }
-    w.label(x, w.bounds.y + 84.0 * u, 2.0 * u, DIM, 296.0 * u, name_at(tables, own.weapon))
+    w.label(x, w.bounds.y + 84.0 * u, 2.0 * u, DIM, 288.0 * u, name_at(tables, own.weapon))
     w
 }
 
@@ -138,7 +144,7 @@ priv fn list(l: SpawnLayout, name: str, title: str, area: Rect, labels: Vec<str>
     let u = l.u
     let w = widget(name, area)
     w.fill(area, PANEL)
-    w.label(area.x + 8.0 * u, area.y + 8.0 * u, 2.0 * u, if focused { WARN } else { DIM }, area.w - 16.0 * u, title)
+    w.label(area.x + 8.0 * u, area.y + 8.0 * u, 2.0 * u, if focused { WARN } else { DIM }, area.w - 124.0 * u, title)
     let first = first_row(chosen)
     let count = labels.len()
     if first > 0 { w.centred(scroll_up(l, area), 2.0 * u, DIM, "^ MORE") }
@@ -152,7 +158,7 @@ priv fn list(l: SpawnLayout, name: str, title: str, area: Rect, labels: Vec<str>
         w.label(row.x + 4.0 * u, row.y + 4.0 * u, 2.0 * u, WHITE, row.w - 8.0 * u, "$number $label")
     }
     if first + ROWS < count { w.centred(scroll_down(l, area), 2.0 * u, DIM, "v MORE") }
-    if count == 0 { w.label(area.x + 8.0 * u, area.y + 60.0 * u, 2.0 * u, DIM, area.w - 16.0 * u, "NONE") }
+    if count == 0 { w.label(area.x + 8.0 * u, area.y + 36.0 * u, 2.0 * u, DIM, area.w - 16.0 * u, "NONE") }
     w
 }
 
