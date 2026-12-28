@@ -1,0 +1,429 @@
+/// What the game keeps behind the menu host interface, `dice::hfe::ui::ISwiffHost`.
+/// Follows Code/BF2/Menu/SwiffHost.h and the constructor at BF2.exe 0x004A27D0.
+namespace menu.host
+
+/// One queued menu event: `MenuEvent` in Menu/ISwiffHost.h.
+pub struct MenuEvent { pub kind: i32, pub args: Vec<str> }
+
+/// One menu message: `SwiffHostMessage` in Menu/ISwiffHost.h.
+pub struct HostMessage { pub kind: i32, pub code: i32, pub text: str }
+
+/// One create-server map row: `SwiffServerEntry` in Menu/ISwiffHost.h.
+pub struct ServerEntry { pub map: str, pub game_mode: str, pub size: i32 }
+
+/// One credits row: `SwiffStringIntEntry` in Menu/ISwiffHost.h.
+pub struct StringIntEntry { pub text: str, pub value: i32 }
+
+/// One saved string in the host's own storage map.
+pub struct StorageEntry { pub key: str, pub value: str }
+
+struct TextSetting { key: str, value: str }
+struct IntSetting { key: str, value: i32 }
+struct FlagSetting { key: str, value: bool }
+
+/// `SwiffEndOfRoundSummaryPlayer` in declaration order.
+pub struct SummaryPlayer {
+    pub name: str
+    pub text1c: str
+    pub score: i32
+    pub team_score: i32
+    pub kills: i32
+    pub deaths: i32
+    pub field48: i32
+}
+
+/// `SwiffEndOfRoundSummaryTeam` in declaration order.
+pub struct SummaryTeam {
+    pub name: str
+    pub players: Vec<SummaryPlayer>
+    pub rounds_won: i32
+}
+
+/// `SwiffEndOfRoundSummary`: the between-rounds ticket history is carried as 33 signed
+/// points (the 132-byte `Tickets` record in Game/GameLogic/TicketHistory.h) by the caller.
+pub struct Summary {
+    pub teams: [SummaryTeam; 2]
+    pub winner: i32
+    pub tickets: Vec<TicketRow>
+}
+
+/// `SwiffEndOfRoundPlayer` in declaration order.
+pub struct EndPlayer {
+    pub name: str
+    pub kills: i32
+    pub deaths: i32
+    pub score: i32
+    pub team_score: i32
+    pub rank: i32
+    pub cmd_score: i32
+    pub is_squad_mate: bool
+    pub is_commander: bool
+    pub is_local_player: bool
+}
+
+/// `SwiffEndOfRoundTeam` in declaration order.
+pub struct EndTeam {
+    pub name: str
+    pub players: Vec<EndPlayer>
+    pub best_squad_score: i32
+    pub best_squad_name: str
+    pub squad_leader: EndPlayer
+    pub squad_members: Vec<EndPlayer>
+    pub rounds_won: i32
+}
+
+/// `SwiffEndOfRoundTopPlayer` in declaration order.
+pub struct EndTopPlayer {
+    pub name: str
+    pub kills: i32
+    pub deaths: i32
+    pub skill_score: i32
+    pub team_score: i32
+    pub rank: i32
+    pub cmd_score: i32
+    pub is_squad_mate: bool
+    pub is_commander: bool
+    pub is_local_player: bool
+    pub favourite_kit: i32
+    pub favourite_vehicle: i32
+    pub kits: Vec<i32>
+    pub accuracy: f32
+    pub bullets_fired: i32
+    pub bullets_hit: i32
+    pub team: str
+}
+
+/// `SwiffEndOfRoundAward` in declaration order.
+pub struct EndAward { pub score: i32, pub name: str, pub rank: i32 }
+
+/// `SwiffEndOfRoundHighScore` in declaration order.
+pub struct EndHighScore { pub name: str, pub rank: i32, pub score: i32 }
+
+/// `SwiffEndOfRoundInfo` (0x664 bytes in the C++).
+pub struct EndOfRoundInfo {
+    pub map_name: str
+    pub game_mode: str
+    pub max_players: i32
+    pub map_size: i32
+    pub teams: [EndTeam; 2]
+    pub top_players: [EndTopPlayer; 3]
+    pub kit_leaders: [EndHighScore; 7]
+    pub vehicle_leaders: [EndHighScore; 7]
+    pub awards: [EndAward; 11]
+    pub winner: i32
+    pub victory_type: i32
+}
+
+pub fn empty_player() -> EndPlayer {
+    EndPlayer { name: "", kills: 0, deaths: 0, score: 0, team_score: 0, rank: 0,
+        cmd_score: 0, is_squad_mate: false, is_commander: false, is_local_player: false }
+}
+
+pub fn empty_team() -> EndTeam {
+    EndTeam { name: "", players: [], best_squad_score: 0, best_squad_name: "",
+        squad_leader: empty_player(), squad_members: [], rounds_won: 0 }
+}
+
+pub fn empty_top() -> EndTopPlayer {
+    EndTopPlayer { name: "", kills: 0, deaths: 0, skill_score: 0, team_score: 0,
+        rank: 0, cmd_score: 0, is_squad_mate: false, is_commander: false,
+        is_local_player: false, favourite_kit: -1, favourite_vehicle: -1, kits: [],
+        accuracy: 0.0f32, bullets_fired: 0, bullets_hit: 0, team: "" }
+}
+
+pub fn empty_high_score() -> EndHighScore { EndHighScore { name: "", rank: 0, score: 0 } }
+pub fn empty_award() -> EndAward { EndAward { score: 0, name: "", rank: 0 } }
+
+pub fn empty_summary_team() -> SummaryTeam {
+    SummaryTeam { name: "", players: [], rounds_won: 0 }
+}
+
+pub fn new_end_of_round_info() -> EndOfRoundInfo {
+    EndOfRoundInfo {
+        map_name: "", game_mode: "", max_players: 0, map_size: 0,
+        teams: [empty_team(), empty_team()],
+        top_players: [empty_top(), empty_top(), empty_top()],
+        kit_leaders: [empty_high_score(), empty_high_score(), empty_high_score(),
+            empty_high_score(), empty_high_score(), empty_high_score(), empty_high_score()],
+        vehicle_leaders: [empty_high_score(), empty_high_score(), empty_high_score(),
+            empty_high_score(), empty_high_score(), empty_high_score(), empty_high_score()],
+        awards: [empty_award(), empty_award(), empty_award(), empty_award(), empty_award(),
+            empty_award(), empty_award(), empty_award(), empty_award(), empty_award(),
+            empty_award()],
+        winner: 0, victory_type: 0,
+    }
+}
+
+/// The state behind `SwiffHost`: members from SwiffHost.h, the SwiffHost-file statics, and
+/// the values the C++ reads from engine globals. The engine values have the defaults the
+/// C++ sees before a game or settings repository exists.
+pub struct Host {
+    pub flag28: bool,
+    pub events: Vec<MenuEvent>,
+    pub indexed_ints: [i32; 2],
+    pub loading_progress: f32,
+    pub server_list_kind: str,
+    pub message_id: i32,
+    pub frame_label: str,
+    pub messages: Vec<HostMessage>,
+    pub messages_enabled: bool,
+    pub pending_code: i32,
+    pub pending_text: str,
+    pub selected_player_id: i32,
+    pub selected_player_name: str,
+    pub leaderboard_category: i32,
+    pub leaderboard_id: i32,
+    pub leaderboard_position: i32,
+    pub game_mode: str,
+    pub storage: Vec<StorageEntry>,
+    pub flag7b8: bool,
+    pub game_starting: bool,
+    pub join_password: str,
+    pub join_address: str,
+    pub int_e58: i32,
+    pub string_e5c: str,
+    pub viewport_width: i32,
+    pub viewport_height: i32,
+    pub flag_e80: bool,
+    pub flag_e81: bool,
+    pub int_e94: i32,
+    pub int_e98: i32,
+    pub flag_ea8: bool,
+    pub busy: i32,
+    pub page: i32,
+    pub flag_ec4: bool,
+    pub entries_ec8: Vec<StringIntEntry>,
+    pub string_ed8: str,
+    pub server_entries: Vec<ServerEntry>,
+    pub flag_f04: bool,
+    pub int_f08: i32,
+    pub float_f0c: f32,
+    pub flag_f10: bool,
+    pub int_f14: i32,
+    pub flag_f18: bool,
+    pub rect: [i32; 4],
+    pub flag_f2c: bool,
+    pub server_mod: str,
+    pub int_f4c: i32,
+    pub selected_server_address: str,
+    pub selected_server_query_port: i32,
+    pub selected_server_host_port: i32,
+    pub unlock_field4: i32,
+    pub end_of_round: EndOfRoundInfo,
+    pub ranks: Vec<RankRow>,
+
+    text_settings: Vec<TextSetting>,
+    int_settings: Vec<IntSetting>,
+    flag_settings: Vec<FlagSetting>,
+
+    /// Engine values the C++ reads through globals (game, gameLogic, mapList, serverInfo...).
+    pub game_present: bool,
+    pub current_map_name: str,
+    pub current_map_game_mode: str,
+    pub current_map_max_players: i32,
+    pub current_map_size: i32,
+    pub is_playing_demo: bool,
+    pub game_logic_present: bool,
+    pub level_loaded: bool,
+    pub game_status: i32,
+    pub time_until_restart_map: f32,
+    pub game_logic_server: bool,
+    pub team_names: Vec<str>,
+    pub game_connected: bool,
+    pub window_present: bool,
+    pub map_list_count: i32,
+    pub server_settings_interface_ip: str,
+    pub server_settings_query_port: i32,
+    pub server_settings_port: i32,
+    pub server_settings_welcome: str,
+    pub server_info: ServerInfoBlock,
+    pub loading_record_string: str,
+    pub startup_map: str,
+    pub mod_list: Vec<ModRow>,
+    pub mod_directory: str,
+    pub players_by_name: Vec<PlayerRow>,
+    pub local_player_present: bool,
+    pub local_player_name: str,
+    pub local_player_team: i32,
+    pub local_player_squad: i32,
+    pub score_winner: i32,
+    pub score_victory_type: i32,
+    pub team_rounds_won: [i32; 2],
+    pub tickets: Vec<TicketRow>,
+    pub players_by_team: [Vec<PlayerRow>; 2],
+    pub squad_names: Vec<SquadRow>,
+    pub posted_events: Vec<PostedEvent>,
+}
+
+/// One event the C++ posts through `eventManager->postEvent(category, id, arg, delay)`.
+pub struct PostedEvent { pub category: i32, pub id: i32, pub arg: i32, pub delay: f32 }
+
+/// `TicketHistory::Ticket::Pair` in declaration order.
+pub struct TicketPair { pub text: str, pub value: i32 }
+
+/// `TicketHistory::Ticket` in declaration order.
+pub struct TicketRow {
+    pub string0: str,
+    pub string4: str,
+    pub dword8: i32,
+    pub dwordc: i32,
+    pub dword10: i32,
+    pub pair: [TicketPair; 2],
+}
+
+/// The ServerInfo block read by the twelve getServerInfo* methods.
+pub struct ServerInfoBlock {
+    pub no_vehicles: bool,
+    pub always_true: bool,
+    pub rounds_per_map: i32,
+    pub spawn_time: i32,
+    pub time_limit: i32,
+    pub ticket_ratio: i32,
+    pub team_ratio_percent: i32,
+    pub auto_balance_team: bool,
+    pub use_global_unlocks: bool,
+    pub coop_bot_ratio: f32,
+    pub coop_bot_count: i32,
+    pub coop_bot_difficulty: f32,
+}
+
+/// One row of the mod list (only what the menu host reads).
+pub struct ModRow { pub path: str, pub url: str, pub startup_map: str }
+
+/// One named player the end-of-round board can look up.
+pub struct PlayerRow {
+    pub id: i32,
+    pub name: str,
+    pub team: i32,
+    pub squad: i32,
+    pub is_commander: bool,
+    pub rank: i32,
+    pub kills: i32,
+    pub deaths: i32,
+    pub score: i32,
+    pub team_score: i32,
+    pub cmd_score: i32,
+}
+
+/// One squad's name for the end-of-round board.
+pub struct SquadRow { pub team: i32, pub id: i32, pub name: str, pub leader: str }
+
+/// One rank row of `m_ranks`.
+pub struct RankRow { pub id: i32, pub a: i32, pub b: i32, pub c: i32, pub name: str }
+
+pub fn new_server_info() -> ServerInfoBlock {
+    ServerInfoBlock { no_vehicles: false, always_true: false, rounds_per_map: 0,
+        spawn_time: 0, time_limit: 0, ticket_ratio: 0, team_ratio_percent: 0,
+        auto_balance_team: false, use_global_unlocks: false, coop_bot_ratio: 0.0f32,
+        coop_bot_count: 0, coop_bot_difficulty: 0.0f32 }
+}
+
+pub fn new_host() -> Host {
+    Host {
+        flag28: true, events: [], indexed_ints: [0, 0], loading_progress: 0.0f32,
+        server_list_kind: "", message_id: 0, frame_label: "", messages: [],
+        messages_enabled: true, pending_code: 0, pending_text: "",
+        selected_player_id: 0, selected_player_name: "",
+        leaderboard_category: 0, leaderboard_id: 0, leaderboard_position: 1,
+        game_mode: "gpm_cq", storage: [], flag7b8: false, game_starting: false,
+        join_password: "", join_address: "", int_e58: 0, string_e5c: "",
+        viewport_width: 800, viewport_height: 600, flag_e80: false, flag_e81: true,
+        int_e94: 10, int_e98: 0, flag_ea8: false, busy: 0, page: 0, flag_ec4: false,
+        entries_ec8: [], string_ed8: "", server_entries: [], flag_f04: false,
+        int_f08: 1, float_f0c: 500.0f32, flag_f10: false, int_f14: 0, flag_f18: false,
+        rect: [0, 0, 1024, 768], flag_f2c: true, server_mod: "", int_f4c: 0,
+        selected_server_address: "", selected_server_query_port: 0,
+        selected_server_host_port: 0, unlock_field4: 0, end_of_round: new_end_of_round_info(), ranks: [],
+        text_settings: [], int_settings: [], flag_settings: [],
+        game_present: false, current_map_name: "", current_map_game_mode: "",
+        current_map_max_players: 0, current_map_size: 0, is_playing_demo: false,
+        game_logic_present: false, level_loaded: false, game_status: 1,
+        time_until_restart_map: 0.0f32, game_logic_server: false, team_names: [],
+        game_connected: false, window_present: false, map_list_count: 0,
+        server_settings_interface_ip: "", server_settings_query_port: 0,
+        server_settings_port: 0, server_settings_welcome: "",
+        server_info: new_server_info(), loading_record_string: "", startup_map: "",
+        mod_list: [], mod_directory: "mods/bf2", players_by_name: [],
+        local_player_present: false, local_player_name: "", local_player_team: 0,
+        local_player_squad: 0, score_winner: 0, score_victory_type: 0,
+        team_rounds_won: [0, 0], tickets: [], players_by_team: [[], []],
+        squad_names: [], posted_events: [],
+    }
+}
+
+pub fn Host.setting_text(host: Host, key: str, fallback: str) -> str {
+    for e in host.text_settings {
+        if e.key == key { return e.value.clone() }
+    }
+    fallback.clone()
+}
+
+pub fn Host.set_text_setting(mut host: Host, key: str, value: str) {
+    for i in 0..host.text_settings.len() {
+        if host.text_settings[i].key == key {
+            host.text_settings[i].value = value.clone()
+            return
+        }
+    }
+    host.text_settings.push(TextSetting { key: key.clone(), value: value.clone() })
+}
+
+pub fn Host.erase_text_setting(mut host: Host, key: str) {
+    for i in 0..host.text_settings.len() {
+        if host.text_settings[i].key == key {
+            let kept: Vec<TextSetting> = []
+            for j in 0..host.text_settings.len() {
+                if j != i { kept.push(host.text_settings[j].clone()) }
+            }
+            host.text_settings = kept
+            return
+        }
+    }
+}
+
+pub fn Host.setting_int(host: Host, key: str, fallback: i32) -> i32 {
+    for e in host.int_settings {
+        if e.key == key { return e.value }
+    }
+    fallback
+}
+
+pub fn Host.set_int_setting(mut host: Host, key: str, value: i32) {
+    for i in 0..host.int_settings.len() {
+        if host.int_settings[i].key == key {
+            host.int_settings[i].value = value
+            return
+        }
+    }
+    host.int_settings.push(IntSetting { key: key.clone(), value })
+}
+
+pub fn Host.setting_flag(host: Host, key: str, fallback: bool) -> bool {
+    for e in host.flag_settings {
+        if e.key == key { return e.value }
+    }
+    fallback
+}
+
+pub fn Host.set_flag_setting(mut host: Host, key: str, value: bool) {
+    for i in 0..host.flag_settings.len() {
+        if host.flag_settings[i].key == key {
+            host.flag_settings[i].value = value
+            return
+        }
+    }
+    host.flag_settings.push(FlagSetting { key: key.clone(), value })
+}
+
+pub fn Host.erase_flag_setting(mut host: Host, key: str) {
+    for i in 0..host.flag_settings.len() {
+        if host.flag_settings[i].key == key {
+            let kept: Vec<FlagSetting> = []
+            for j in 0..host.flag_settings.len() {
+                if j != i { kept.push(host.flag_settings[j].clone()) }
+            }
+            host.flag_settings = kept
+            return
+        }
+    }
+}

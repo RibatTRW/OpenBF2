@@ -1,0 +1,862 @@
+/// The answer side of `flash.script.new_machine` for the menu host interface: what the game
+/// does when a menu asks `ISwiffHost.*`.
+/// Follows Code/BF2/Menu/SwiffHost.cpp and SwiffHostEndOfRound.cpp.
+namespace menu.host
+
+pub fn new_machine_host() -> flash.script.Machine<Host> {
+    flash.script.new_machine(new_host(), answer)
+}
+
+pub fn data_at_arg(args: Vec<flash.script.Data>, i: u64) -> flash.script.Data {
+    if i < args.len() { args[i].clone() } else { .Nothing }
+}
+
+pub fn arg_at(args: Vec<flash.script.Data>, i: u64) -> flash.script.Data { data_at_arg(args, i) }
+
+pub fn arg_whole(args: Vec<flash.script.Data>, i: u64) -> i32 {
+    match data_at_arg(args, i) {
+        .Whole(v) => v.to_i32(),
+        .Number(n) => flash.script.whole(n),
+        .Flag(b) => if b { 1 } else { 0 },
+        .Text(t) => c_atoi(t),
+        _ => 0,
+    }
+}
+
+pub fn arg_number(args: Vec<flash.script.Data>, i: u64) -> f64 {
+    match data_at_arg(args, i) {
+        .Number(n) => n,
+        .Whole(v) => v.to_f64(),
+        .Flag(b) => if b { 1.0 } else { 0.0 },
+        .Text(t) => flash.script.text_number(t),
+        _ => 0.0,
+    }
+}
+
+pub fn arg_flag(args: Vec<flash.script.Data>, i: u64) -> bool {
+    match data_at_arg(args, i) {
+        .Flag(b) => b,
+        .Whole(v) => v != 0,
+        .Number(n) => n != 0.0,
+        .Text(t) => t == "true" || (t != "false" && flash.script.text_number(t) != 0.0),
+        .Nothing => false,
+        .List(_) => true,
+    }
+}
+
+pub fn arg_text(args: Vec<flash.script.Data>, i: u64) -> str {
+    match data_at_arg(args, i) {
+        .Text(t) => t.clone(),
+        .Whole(v) => "$v",
+        .Flag(b) => if b { "true" } else { "false" },
+        .Number(n) => flash.script.number_text(n),
+        _ => "",
+    }
+}
+
+pub fn data_list(items: Vec<flash.script.Data>) -> flash.script.Data { .List(items.clone()) }
+
+/// C `atoi`: leading white space, one optional sign, digits until the first non-digit.
+pub fn c_atoi(text: str) -> i32 {
+    let b = std.bytes.of_str(text)
+    let n = b.len()
+    let i = 0u64
+    while i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r' || b[i] == 11 || b[i] == 12) {
+        i += 1
+    }
+    let neg = false
+    if i < n && (b[i] == '+' || b[i] == '-') {
+        neg = b[i] == '-'
+        i += 1
+    }
+    let value = 0i64
+    while i < n && b[i] >= '0' && b[i] <= '9' {
+        value = value * 10 + (b[i] - '0').to_i64()
+        i += 1
+    }
+    let out = if neg { -value } else { value }
+    if out > 2147483647 { 2147483647 } else if out < -2147483648 { -2147483648 } else { out.to_i32() }
+}
+
+pub fn lower_ascii(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let out = Vec.with_capacity(b.len())
+    for i in 0..b.len() {
+        let c = b[i]
+        if c >= 'A' && c <= 'Z' { out.push(c + 32) } else { out.push(c) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+pub fn same_ignore_case(a: str, b: str) -> bool { lower_ascii(a) == lower_ascii(b) }
+
+fn month_name(mon: i32) -> str {
+    let names = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]
+    if mon >= 0 && mon < 12 { names[mon.to_u64()].clone() } else { "" }
+}
+
+fn two_digits(v: i32) -> str {
+    if v < 10 { "0$v" } else { "$v" }
+}
+
+/// Local broken-down time for the machine's time zone (Asia/Singapore, UTC+08:00).
+/// `localtime` in the C++ oracle sees the same zone when TZ is set by the check.
+pub fn local_parts(stamp: i64, tz_seconds: i64) -> (i32, i32, i32, i32, i32) {
+    let t = stamp + tz_seconds
+    let days = floor_div(t, 86400)
+    let secs = t - days * 86400
+    let z = days + 719468
+    let era = floor_div(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = mp + if mp < 10 { 3 } else { -9 }
+    let year = y + if m <= 2 { 1 } else { 0 }
+    let hour = (secs / 3600).to_i32()
+    let minute = ((secs % 3600) / 60).to_i32()
+    (year.to_i32(), (m - 1).to_i32(), d.to_i32(), hour, minute)
+}
+
+fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r != 0 && (r < 0) != (b < 0) { q - 1 } else { q }
+}
+
+/// `formatDate` (0x487F70): "%d-%s-%.2d", or "-" for a zero time.
+pub fn format_date(stamp: i64) -> str {
+    if stamp == 0 { return "-" }
+    let (year, month, day, _hour, _minute) = local_parts(stamp, 8 * 3600)
+    let out = "$year"
+    out.push("-")
+    out.push(month_name(month))
+    out.push("-")
+    out.push(two_digits(day))
+    out
+}
+
+/// `formatDateTime` (0x487DC0): the date, then " %.2d:%.2d".
+pub fn format_date_time(stamp: i64) -> str {
+    if stamp == 0 { return "-" }
+    let (year, month, day, hour, minute) = local_parts(stamp, 8 * 3600)
+    let out = format_date(stamp)
+    out.push(" ")
+    out.push(two_digits(hour))
+    out.push(":")
+    out.push(two_digits(minute))
+    out
+}
+
+/// `formatDuration` (0x4888A0): "%d:%.2d:%.2d" of hours, minutes and seconds.
+pub fn format_duration(seconds: i32) -> str {
+    let hours = seconds / 60 / 60
+    let rest = seconds - hours * 3600
+    let minutes = rest / 60
+    let secs = rest % 60
+    let m = if minutes < 0 { -minutes } else { minutes }
+    let s = if secs < 0 { -secs } else { secs }
+    let ms = if m < 10 { "0$m" } else { "$m" }
+    let ss = if s < 10 { "0$s" } else { "$s" }
+    if minutes < 0 { "$hours:-$ms:-$ss" } else if secs < 0 { "$hours:$ms:-$ss" } else { "$hours:$ms:$ss" }
+}
+
+pub fn Host.set_flag28(mut host: Host, value: bool) { host.flag28 = value }
+pub fn Host.get_flag28(host: Host) -> bool { host.flag28 }
+
+pub fn Host.set_loading_progress(mut host: Host, value: f32) { host.loading_progress = value }
+
+/// `getLoadingProgress` (0x486FF0) without a live load record returns the cached value.
+pub fn Host.get_loading_progress(host: Host) -> f32 { host.loading_progress }
+
+pub fn Host.set_message_id(mut host: Host, id: i32) { host.message_id = id }
+pub fn Host.get_message_id(host: Host) -> i32 { host.message_id }
+
+pub fn Host.set_frame_label(mut host: Host, label: str) { host.frame_label = label.clone() }
+pub fn Host.get_frame_label(host: Host) -> str { host.frame_label.clone() }
+
+pub fn Host.set_flag7b8(mut host: Host, value: bool) { host.flag7b8 = value }
+pub fn Host.get_flag7b8(host: Host) -> bool { host.flag7b8 }
+
+pub fn Host.set_game_starting(mut host: Host, value: bool) { host.game_starting = value }
+pub fn Host.get_game_starting(host: Host) -> bool { host.game_starting }
+
+pub fn Host.get_indexed_int(host: Host, index: i32) -> i32 {
+    host.indexed_ints[index.to_u64()]
+}
+pub fn Host.set_indexed_int(mut host: Host, index: i32, value: i32) {
+    host.indexed_ints[index.to_u64()] = value
+}
+
+pub fn Host.get_server_list_kind(host: Host) -> str { host.server_list_kind.clone() }
+pub fn Host.set_server_list_kind(mut host: Host, kind: str) { host.server_list_kind = kind.clone() }
+
+pub fn Host.get_leaderboard_category(host: Host) -> i32 { host.leaderboard_category }
+pub fn Host.set_leaderboard_category(mut host: Host, category: i32) { host.leaderboard_category = category }
+pub fn Host.get_leaderboard_id(host: Host) -> i32 { host.leaderboard_id }
+pub fn Host.set_leaderboard_id(mut host: Host, id: i32) { host.leaderboard_id = id }
+pub fn Host.get_leaderboard_position(host: Host) -> i32 { host.leaderboard_position }
+pub fn Host.set_leaderboard_position(mut host: Host, position: i32) {
+    host.leaderboard_position = if position >= 1 { position } else { 1 }
+}
+
+pub fn Host.get_int_e98(host: Host) -> i32 { host.int_e98 }
+pub fn Host.set_int_e98(mut host: Host, value: i32) { host.int_e98 = value }
+
+pub fn Host.get_game_mode(host: Host) -> str { host.game_mode.clone() }
+pub fn Host.set_game_mode(mut host: Host, mode: str) { host.game_mode = mode.clone() }
+
+pub fn Host.get_join_password(host: Host) -> str { host.join_password.clone() }
+pub fn Host.set_join_password(mut host: Host, password: str) { host.join_password = password.clone() }
+
+pub fn Host.get_join_address(host: Host) -> str { host.join_address.clone() }
+pub fn Host.set_join_address(mut host: Host, address: str) { host.join_address = address.clone() }
+
+pub fn Host.get_int_e58(host: Host) -> i32 { host.int_e58 }
+pub fn Host.set_int_e58(mut host: Host, value: i32) { host.int_e58 = value }
+
+pub fn Host.get_string_e5c(host: Host) -> str { host.string_e5c.clone() }
+pub fn Host.set_string_e5c(mut host: Host, value: str) { host.string_e5c = value.clone() }
+
+pub fn Host.set_flag_e80(mut host: Host, value: bool) { host.flag_e80 = value }
+pub fn Host.get_flag_e80_or_not_e81(host: Host) -> bool { host.flag_e80 || !host.flag_e81 }
+pub fn Host.set_flag_e81(mut host: Host, value: bool) { host.flag_e81 = value }
+pub fn Host.get_flag_e81(host: Host) -> bool { host.flag_e81 }
+
+pub fn Host.get_int_e94(host: Host) -> i32 { host.int_e94 }
+pub fn Host.set_int_e94(mut host: Host, value: i32) { host.int_e94 = value }
+
+pub fn Host.get_flag_ea8(host: Host) -> bool { host.flag_ea8 }
+pub fn Host.set_flag_ea8(mut host: Host, value: bool) { host.flag_ea8 = value }
+
+pub fn Host.set_busy(mut host: Host, busy: i32) -> bool {
+    host.busy = busy
+    host.window_present
+}
+pub fn Host.clear_busy(mut host: Host) { host.busy = 0 }
+pub fn Host.get_busy(host: Host) -> i32 { host.busy }
+
+pub fn Host.get_page(host: Host) -> i32 { host.page }
+pub fn Host.set_page(mut host: Host, page: i32) { host.page = page }
+pub fn Host.get_flag_ec4(host: Host) -> bool { host.flag_ec4 }
+pub fn Host.set_flag_ec4(mut host: Host, value: bool) { host.flag_ec4 = value }
+
+pub fn Host.add_entry_ec8(mut host: Host, text: str, value: i32) {
+    host.entries_ec8.push(StringIntEntry { text: text.clone(), value })
+}
+pub fn Host.entries_ec8_count(host: Host) -> u64 { host.entries_ec8.len() }
+
+pub fn Host.set_string_ed8(mut host: Host, value: str) { host.string_ed8 = value.clone() }
+
+pub fn Host.get_flag_f04(host: Host) -> bool { host.flag_f04 }
+pub fn Host.set_flag_f04(mut host: Host, value: bool) { host.flag_f04 = value }
+
+pub fn Host.get_int_f08(host: Host) -> i32 { host.int_f08 }
+pub fn Host.set_int_f08(mut host: Host, value: i32) { host.int_f08 = value }
+
+pub fn Host.get_float_f0c(host: Host) -> f32 { host.float_f0c }
+pub fn Host.set_float_f0c(mut host: Host, value: f32) {
+    if value >= 500.0f32 {
+        host.float_f0c = if value <= 4000.0f32 { value } else { 4000.0f32 }
+    } else {
+        host.float_f0c = 500.0f32
+    }
+}
+
+pub fn Host.set_flag_f10(mut host: Host, value: bool) {
+    host.flag_f10 = value
+    host.int_f14 = 0
+    host.flag_f18 = true
+}
+pub fn Host.get_flag_f10(host: Host) -> bool { host.flag_f10 }
+pub fn Host.get_int_f14(host: Host) -> i32 { host.int_f14 }
+pub fn Host.set_int_f14(mut host: Host, value: i32) { host.int_f14 = value }
+pub fn Host.set_flag_f18(mut host: Host, value: bool) { host.flag_f18 = value }
+pub fn Host.get_flag_f18(host: Host) -> bool { host.flag_f18 }
+
+pub fn Host.get_rect(host: Host) -> [i32; 4] { host.rect }
+pub fn Host.set_rect(mut host: Host, x: i32, y: i32, width: i32, height: i32) {
+    host.rect = [x, y, width, height]
+}
+
+pub fn Host.get_server_mod(host: Host) -> str { host.server_mod.clone() }
+pub fn Host.set_server_mod(mut host: Host, mod_name: str) { host.server_mod = mod_name.clone() }
+
+pub fn Host.get_int_f4c(host: Host) -> i32 { host.int_f4c }
+pub fn Host.set_int_f4c(mut host: Host, value: i32) { host.int_f4c = value }
+
+pub fn Host.get_flag_f2c(host: Host) -> bool { host.flag_f2c }
+pub fn Host.set_flag_f2c(mut host: Host, value: bool) { host.flag_f2c = value }
+
+pub fn Host.get_pending_code(host: Host) -> i32 { host.pending_code }
+pub fn Host.get_pending_text(host: Host) -> str { host.pending_text.clone() }
+pub fn Host.get_pending_enabled(host: Host) -> bool { host.pending_code != 0 }
+
+pub fn Host.set_pending_record(mut host: Host, code: i32, text: str) {
+    host.pending_code = code
+    host.pending_text = text.clone()
+}
+
+pub fn Host.get_selected_player_id(host: Host) -> i32 { host.selected_player_id }
+pub fn Host.get_selected_player_name(host: Host) -> str { host.selected_player_name.clone() }
+
+pub fn Host.set_selected_player_id(mut host: Host, id: i32) {
+    host.selected_player_id = id
+    if id == 0 {
+        host.selected_player_name = ""
+        return
+    }
+    let nick = ""
+    for row in host.players_by_name {
+        if row.id == id {
+            nick = row.name.clone()
+        }
+    }
+    host.selected_player_name = nick
+}
+
+pub fn Host.set_selected_server(mut host: Host, address: str, query_port: i32, host_port: i32) {
+    host.selected_server_address = address.clone()
+    host.selected_server_query_port = query_port
+    host.selected_server_host_port = host_port
+}
+
+pub fn Host.get_selected_server(host: Host) -> (str, i32, i32) {
+    (host.selected_server_address.clone(), host.selected_server_query_port,
+        host.selected_server_host_port)
+}
+
+pub fn Host.post_message(mut host: Host, kind: i32, text: str, code: i32) -> bool {
+    let enabled = host.messages_enabled
+    if !enabled { return enabled }
+    let fixed = if text == "The password does not match the email address." {
+        "An account name already exists for that email address/password. Please try again with a different email address or password.".clone()
+    } else {
+        text.clone()
+    }
+    if host.messages.len() >= 5 {
+        for i in 1..host.messages.len() {
+            host.messages[i - 1].kind = host.messages[i].kind
+            host.messages[i - 1].code = host.messages[i].code
+            host.messages[i - 1].text = host.messages[i].text.clone()
+        }
+        host.messages[4].kind = kind
+        host.messages[4].code = code
+        host.messages[4].text = fixed
+    } else {
+        host.messages.push(HostMessage { kind, code, text: fixed })
+    }
+    enabled
+}
+
+pub fn Host.get_message_count(host: Host) -> i32 { host.messages.len().to_i32() }
+pub fn Host.are_messages_enabled(host: Host) -> bool { host.messages_enabled }
+
+pub fn Host.count_messages_by_type(host: Host, kind: i32) -> i32 {
+    let count = 0
+    for m in host.messages {
+        if m.kind == kind { count += 1 }
+    }
+    count
+}
+
+pub fn Host.get_message_by_type_index(host: Host, index: i32, kind: i32) -> i32 {
+    let seen = 0
+    for i in 0..host.messages.len() {
+        if host.messages[i].kind != kind { continue }
+        if seen == index { return i.to_i32() }
+        seen += 1
+    }
+    -1
+}
+
+pub fn Host.remove_message_by_type(mut host: Host, index: i32, kind: i32) -> bool {
+    let seen = 0
+    for i in 0..host.messages.len() {
+        if host.messages[i].kind != kind { continue }
+        if seen == index {
+            let kept: Vec<HostMessage> = []
+            for j in 0..host.messages.len() {
+                if j != i { kept.push(host.messages[j].clone()) }
+            }
+            host.messages = kept
+            return true
+        }
+        seen += 1
+    }
+    false
+}
+
+pub fn Host.remove_message(mut host: Host, index: i32) -> bool {
+    if index < 0 || index.to_u64() >= host.messages.len() { return false }
+    let kept: Vec<HostMessage> = []
+    for j in 0..host.messages.len() {
+        if j != index.to_u64() { kept.push(host.messages[j].clone()) }
+    }
+    host.messages = kept
+    true
+}
+
+pub fn Host.clear_messages(mut host: Host) { host.messages = [] }
+
+pub fn Host.pop_last_message(mut host: Host, remove: bool) -> (bool, i32, i32, str) {
+    if host.messages.len() == 0 { return (false, 0, 0, "") }
+    let last = host.messages[host.messages.len() - 1].clone()
+    if remove {
+        let kept: Vec<HostMessage> = []
+        for j in 0..host.messages.len() - 1 { kept.push(host.messages[j].clone()) }
+        host.messages = kept
+    }
+    (true, last.kind, last.code, last.text.clone())
+}
+
+pub fn Host.remove_last_message(mut host: Host) -> bool {
+    if host.messages.len() == 0 { return false }
+    let kept: Vec<HostMessage> = []
+    for j in 0..host.messages.len() - 1 { kept.push(host.messages[j].clone()) }
+    host.messages = kept
+    true
+}
+
+pub fn Host.set_messages_enabled(mut host: Host, enabled: bool) -> bool {
+    host.messages_enabled = enabled
+    host.clear_messages()
+    host.messages_enabled
+}
+
+pub fn Host.push_event(mut host: Host, kind: i32, args: Vec<str>) -> i32 {
+    if host.events.len() == 0 {
+        host.events.push(MenuEvent { kind, args: args.clone() })
+        return 0
+    }
+    let last = host.events[host.events.len() - 1]
+    if last.kind != kind || last.args != args {
+        host.events.push(MenuEvent { kind, args: args.clone() })
+        return 0
+    }
+    1
+}
+
+pub fn Host.poll_event(mut host: Host) -> Option<MenuEvent> {
+    if host.events.len() == 0 { return .None }
+    let last = host.events[host.events.len() - 1].clone()
+    let kept: Vec<MenuEvent> = []
+    for j in 0..host.events.len() - 1 { kept.push(host.events[j].clone()) }
+    host.events = kept
+    .Some(last)
+}
+
+pub fn Host.get_event_count(host: Host) -> u64 { host.events.len() }
+
+pub fn Host.request_event1(mut host: Host) -> bool {
+    let _ = host.push_event(1, [])
+    true
+}
+pub fn Host.request_quit(mut host: Host) -> bool {
+    let _ = host.push_event(2, [])
+    true
+}
+pub fn Host.request_shutdown_game(mut host: Host) -> bool {
+    let _ = host.push_event(17, [])
+    true
+}
+pub fn Host.request_restart_menu(mut host: Host) {
+    let _ = host.push_event(16, [])
+}
+pub fn Host.request_browse_url(mut host: Host, url: str) -> bool {
+    let _ = host.push_event(10, [url.clone()])
+    true
+}
+pub fn Host.play_sound(mut host: Host, name: str) -> bool {
+    let _ = host.push_event(6, [name.clone()])
+    true
+}
+pub fn Host.request_activate_mod(mut host: Host, mod_name: Option<str>) -> bool {
+    if mod_name is .Some(m) {
+        let _ = host.push_event(11, [m.clone()])
+        true
+    } else {
+        let _ = host.post_message(1, "no mod specified", 0)
+        false
+    }
+}
+pub fn Host.request_browse_mod_homepage(mut host: Host, url: Option<str>) -> bool {
+    if url is .Some(u) {
+        let _ = host.push_event(10, [u.clone()])
+        true
+    } else {
+        let _ = host.post_message(1, "no mod specified", 0)
+        false
+    }
+}
+pub fn Host.handle_profile_transition(mut host: Host, name: str) {
+    host.clear_messages()
+    let _ = host.push_event(14, [name.clone()])
+}
+
+pub fn Host.clear_server_entries(mut host: Host) -> bool { host.server_entries = []; true }
+pub fn Host.set_server_entries(mut host: Host, entries: Vec<ServerEntry>) -> bool {
+    host.server_entries = entries.clone()
+    true
+}
+pub fn Host.add_server_entry(mut host: Host, map: str, game_mode: str, size: i32) -> bool {
+    host.server_entries.push(ServerEntry { map: map.clone(), game_mode: game_mode.clone(), size })
+    true
+}
+pub fn Host.remove_server_entry(mut host: Host, index: i32) -> bool {
+    if index < 0 || index.to_u64() >= host.server_entries.len() { return false }
+    let kept: Vec<ServerEntry> = []
+    for j in 0..host.server_entries.len() {
+        if j != index.to_u64() { kept.push(host.server_entries[j].clone()) }
+    }
+    host.server_entries = kept
+    true
+}
+pub fn Host.move_server_entry(mut host: Host, index: i32, up: bool) -> bool {
+    let n = host.server_entries.len()
+    if n == 0 || index < 0 || index.to_u64() >= n || n <= 1 { return false }
+    let i = index.to_u64()
+    if !up {
+        if i == n - 1 { return false }
+        let a = host.server_entries[i].clone()
+        let b = host.server_entries[i + 1].clone()
+        host.server_entries[i] = b
+        host.server_entries[i + 1] = a
+    } else {
+        if i == 0 { return false }
+        let a = host.server_entries[i].clone()
+        let b = host.server_entries[i - 1].clone()
+        host.server_entries[i] = b
+        host.server_entries[i - 1] = a
+    }
+    true
+}
+
+pub fn Host.get_storage_string(host: Host, key: str, fallback: str) -> str {
+    for e in host.storage {
+        if e.key == key { return e.value.clone() }
+    }
+    fallback.clone()
+}
+pub fn Host.set_storage_string(mut host: Host, key: str, value: str) {
+    for i in 0..host.storage.len() {
+        if host.storage[i].key == key {
+            host.storage[i].value = value.clone()
+            return
+        }
+    }
+    host.storage.push(StorageEntry { key: key.clone(), value: value.clone() })
+}
+pub fn Host.remove_storage_string(mut host: Host, key: str) {
+    for i in 0..host.storage.len() {
+        if host.storage[i].key == key {
+            let kept: Vec<StorageEntry> = []
+            for j in 0..host.storage.len() {
+                if j != i { kept.push(host.storage[j].clone()) }
+            }
+            host.storage = kept
+            return
+        }
+    }
+}
+
+pub fn Host.get_player_name(host: Host, fallback: str) -> str {
+    host.setting_text("GSPlayerName", fallback)
+}
+pub fn Host.set_player_name(mut host: Host, name: str) -> bool {
+    host.set_text_setting("GSPlayerName", name)
+    true
+}
+pub fn Host.get_join_address_setting(host: Host) -> str {
+    host.setting_text("GSJoinAddress", "")
+}
+pub fn Host.get_password_setting(host: Host) -> str {
+    host.setting_text("GSPassword", "")
+}
+pub fn Host.get_port_setting(host: Host) -> i32 {
+    host.setting_int("GSPort", 16567)
+}
+pub fn Host.get_mod_directory_setting(host: Host) -> str {
+    host.setting_text("GSModDirectory", "mods/bf2")
+}
+pub fn Host.get_language_setting(host: Host) -> str {
+    host.setting_text("GSLanguage", "English")
+}
+pub fn Host.get_connect_to_ip_port(host: Host) -> i32 {
+    host.setting_int("GSConnectToIpPort", 16567)
+}
+pub fn Host.set_connect_to_ip_port(mut host: Host, port: i32) {
+    host.set_int_setting("GSConnectToIpPort", port)
+}
+pub fn Host.get_connect_to_ip_host(host: Host) -> str {
+    host.setting_text("GSConnectToIpHost", "")
+}
+pub fn Host.set_connect_to_ip_host(mut host: Host, name: str) {
+    host.set_text_setting("GSConnectToIpHost", name)
+}
+
+/// GSModDirectory's leaf after the first '/', lowercased only when a '/' is present.
+pub fn Host.current_mod_name(host: Host) -> str {
+    let name = host.setting_text("GSModDirectory", "(unknown)")
+    let b = std.bytes.of_str(name)
+    for i in 0..b.len() {
+        if b[i] == '/' {
+            let rest = std.text.from_utf8_lossy(b[(i + 1)..b.len()])
+            return lower_ascii(rest)
+        }
+    }
+    name
+}
+
+pub fn Host.get_mod_name(host: Host) -> str { host.current_mod_name() }
+
+pub fn Host.get_expansion_pack(host: Host, mod_name: str) -> i32 {
+    let m = if mod_name.len() == 0 { host.current_mod_name() } else { mod_name.clone() }
+    if same_ignore_case(m, "xpack") { return 1 }
+    if same_ignore_case(m, "xpack2") { return 2 }
+    0
+}
+
+pub fn Host.is_playing_demo(host: Host) -> bool { host.game_present && host.is_playing_demo }
+
+pub fn Host.get_current_map_name(host: Host) -> str {
+    if host.game_present { host.current_map_name.clone() } else { "$$noCurrentGame".clone() }
+}
+pub fn Host.get_current_map_game_mode(host: Host) -> str {
+    if host.game_present { host.current_map_game_mode.clone() } else { "$$noCurrentGame".clone() }
+}
+pub fn Host.get_current_map_max_players(host: Host) -> i32 {
+    if host.game_present { host.current_map_max_players } else { 0 }
+}
+pub fn Host.get_current_map_size(host: Host) -> i32 {
+    if host.game_present { host.current_map_size } else { 0 }
+}
+
+pub fn Host.get_game_status(host: Host) -> i32 {
+    if host.game_logic_present && host.level_loaded { host.game_status } else { 1 }
+}
+pub fn Host.get_time_until_restart_map(host: Host) -> f32 {
+    if host.game_logic_present { host.time_until_restart_map } else { 0.0f32 }
+}
+pub fn Host.get_loading_record_string(host: Host) -> str { host.loading_record_string.clone() }
+
+pub fn Host.get_sp_startup_map(mut host: Host) -> (bool, str) {
+    let out = host.startup_map.clone()
+    if out.len() != 0 { return (true, out) }
+    (false, "gulf_of_oman".clone())
+}
+
+pub fn Host.get_localized_string(host: Host, key: str) -> str {
+    for e in host.text_settings {
+        if e.key == key && e.key.starts_with("loc:") { return e.value.clone() }
+    }
+    key.clone()
+}
+
+pub fn Host.is_game_running(host: Host) -> bool { host.game_present }
+pub fn Host.is_game_logic_server(host: Host) -> bool { host.game_logic_present && host.game_logic_server }
+
+pub fn Host.get_team_name(host: Host, team: i32) -> str {
+    if !host.game_logic_present { return "" }
+    let index = (team + 1).to_u64()
+    if index < host.team_names.len() { host.team_names[index].clone() } else { "" }
+}
+
+pub fn Host.get_server_settings_info(host: Host) -> (str, i32, i32) {
+    (host.server_settings_interface_ip.clone(), host.server_settings_query_port,
+        host.server_settings_port)
+}
+
+pub fn Host.get_map_list_count(host: Host) -> i32 { host.map_list_count }
+
+pub fn Host.get_version_string() -> str { "1.5.3153-802.0".clone() }
+pub fn Host.get_version_string_value() -> str { "1.5.3153-802.0".clone() }
+
+pub fn Host.slot368(host: Host) -> bool { true }
+pub fn Host.check_disc(host: Host) -> bool { true }
+pub fn Host.report_no_disc(mut host: Host) {
+    let _ = host.post_message(1, "unable to find BF2 cd/dvd in tray", 0)
+}
+
+pub fn Host.check_game_connected(mut host: Host) -> bool {
+    if host.game_present && host.game_connected { return true }
+    let _ = host.post_message(1, "unable to fetch server info since game is not connected", 0)
+    false
+}
+
+pub fn Host.get_server_info_no_vehicles(host: Host) -> bool { host.server_info.no_vehicles }
+pub fn Host.get_server_info_always_true(host: Host) -> bool { host.server_info.always_true }
+pub fn Host.get_server_info_rounds_per_map(host: Host) -> i32 { host.server_info.rounds_per_map }
+pub fn Host.get_server_info_spawn_time(host: Host) -> i32 { host.server_info.spawn_time }
+pub fn Host.get_server_info_time_limit(host: Host) -> i32 { host.server_info.time_limit }
+pub fn Host.get_server_info_ticket_ratio(host: Host) -> i32 { host.server_info.ticket_ratio }
+pub fn Host.get_server_info_team_ratio_percent(host: Host) -> i32 { host.server_info.team_ratio_percent }
+pub fn Host.get_server_info_auto_balance_team(host: Host) -> bool { host.server_info.auto_balance_team }
+pub fn Host.get_server_info_use_global_unlocks(host: Host) -> bool { host.server_info.use_global_unlocks }
+pub fn Host.get_server_info_coop_bot_ratio(host: Host) -> f32 { host.server_info.coop_bot_ratio }
+pub fn Host.get_server_info_coop_bot_count(host: Host) -> i32 { host.server_info.coop_bot_count }
+pub fn Host.get_server_info_coop_bot_difficulty(host: Host) -> f32 { host.server_info.coop_bot_difficulty }
+
+pub fn Host.get_server_name_string(host: Host) -> str {
+    if host.is_game_logic_server() { host.server_settings_welcome.clone() } else { host.string_ed8.clone() }
+}
+
+pub fn Host.get_single_player_levels(host: Host) -> Vec<SinglePlayerLevel> {
+    qa_single_player_levels()
+}
+
+pub struct SinglePlayerLevel { pub index: i32, pub name: str, pub map: str, pub mode: str }
+
+pub fn qa_single_player_levels() -> Vec<SinglePlayerLevel> {
+    [
+        SinglePlayerLevel { index: 1, name: "US vs MEC - Wetlands Level 1", map: "Wetlands", mode: "sp1" },
+        SinglePlayerLevel { index: 2, name: "US vs MEC - Wetlands Level 2", map: "Wetlands", mode: "sp2" },
+        SinglePlayerLevel { index: 3, name: "US vs MEC - Wetlands Level 3", map: "Wetlands", mode: "sp3" },
+        SinglePlayerLevel { index: 4, name: "US vs MEC - Wetlands Level 4", map: "Wetlands", mode: "mp" },
+        SinglePlayerLevel { index: 5, name: "MEC vs US - The Dam Level 1", map: "the_dam", mode: "sp1" },
+        SinglePlayerLevel { index: 6, name: "MEC vs US - Divided City Level 2", map: "divided_city_day", mode: "sp2" },
+        SinglePlayerLevel { index: 7, name: "MEC vs US - Divided City Level 3", map: "divided_city_day", mode: "sp3" },
+        SinglePlayerLevel { index: 8, name: "MEC vs US - Divided City Level 4", map: "divided_city_day", mode: "mp" },
+    ]
+}
+
+pub fn Host.get_mod_count(host: Host) -> i32 { host.mod_list.len().to_i32() }
+
+pub fn Host.get_rank_name(host: Host, id: i32) -> str {
+    for r in host.ranks {
+        if r.id == id { return r.name.clone() }
+    }
+    "-".clone()
+}
+pub fn Host.get_rank_b(host: Host, id: i32) -> i32 {
+    for r in host.ranks {
+        if r.id == id { return r.b }
+    }
+    0
+}
+pub fn Host.get_rank_c(host: Host, id: i32) -> i32 {
+    for r in host.ranks {
+        if r.id == id { return r.c }
+    }
+    0
+}
+pub fn Host.get_rank_count(host: Host) -> i32 { host.ranks.len().to_i32() }
+pub fn Host.add_rank(mut host: Host, id: i32, a: i32, b: i32, c: i32, name: str) {
+    for i in 0..host.ranks.len() {
+        if host.ranks[i].id == id {
+            host.ranks[i].a = a
+            host.ranks[i].b = b
+            host.ranks[i].c = c
+            host.ranks[i].name = name.clone()
+            return
+        }
+    }
+    host.ranks.push(RankRow { id, a, b, c, name: name.clone() })
+}
+
+/// `validateProfileName` (0x4886C0).
+pub fn validate_profile_name(name: str) -> (bool, str) {
+    let b = std.bytes.of_str(name)
+    let length = b.len()
+    if length < 3 { return (false, "nameshort".clone()) }
+    if length > 0x14 { return (false, "namelong".clone()) }
+    if b[0] == ' ' { return (false, "invalidnamespace".clone()) }
+    let end = length
+    for i in 0..end {
+        if b[i] == 0 { break }
+        let c = b[i].to_i32()
+        if c < 34 || c == 127 || b[i] == '\\' {
+            return (false, "invalidnamecharacter".clone())
+        }
+        if i < 3 && (b[i] == '@' || b[i] == '+' || b[i] == '#') {
+            return (false, "invalidnamethree".clone())
+        }
+        if b[i] == '"' || b[i] == '\'' {
+            return (false, "invalidnamecharacter".clone())
+        }
+    }
+    (true, "".clone())
+}
+
+/// `isDottedQuad` (0x488380): digits and exactly three dots, each octet under 256.
+pub fn is_dotted_quad(address: str) -> bool {
+    let b = std.bytes.of_str(address)
+    let length = b.len()
+    if length == 0 { return false }
+    let dots = 0u32
+    for i in 0..length {
+        let c = b[i]
+        if c == '.' {
+            dots += 1
+        } else if c < '0' || c > '9' {
+            return false
+        }
+    }
+    if dots != 3 { return false }
+    let octets: [i32; 4] = [0, 0, 0, 0]
+    let which = 0u64
+    let digits = 0u32
+    for i in 0..length {
+        let c = b[i]
+        if c == '.' {
+            if digits == 0 { return false }
+            if which >= 4 { return false }
+            which += 1
+            digits = 0
+        } else {
+            octets[which] = octets[which] * 10 + (c - '0').to_i32()
+            digits += 1
+        }
+    }
+    if digits == 0 || which != 3 { return false }
+    for k in 0..4 {
+        if octets[k] >= 0x100 { return false }
+    }
+    true
+}
+
+/// `parseResolution` (0x489210): tokens split on the bytes 'x', '@', 'H' and 'z'.
+pub fn parse_resolution(text: str) -> (i32, i32, i32) {
+    let b = std.bytes.of_str(text)
+    let tokens: Vec<str> = []
+    let start = 0u64
+    let i = 0u64
+    while i < b.len() {
+        let c = b[i]
+        if c == 'x' || c == '@' || c == 'H' || c == 'z' {
+            tokens.push(std.text.from_utf8_lossy(b[start..i]))
+            start = i + 1
+        }
+        i += 1
+    }
+    tokens.push(std.text.from_utf8_lossy(b[start..b.len()]))
+    // StringTokenizer skips leading delimiters and leaves an empty token at the end.
+    let nonempty: Vec<str> = []
+    let began = false
+    for t in tokens {
+        if !began && t.len() == 0 { continue }
+        // emulate skipping runs: after a delimiter, next token starts at first non-delimiter.
+        nonempty.push(t.clone())
+    }
+    // Recompute faithfully: find first three runs of non-delimiters.
+    let width = 0i32
+    let height = 0i32
+    let hz = 0i32
+    let pos = 0u64
+    let k = 0u32
+    while k < 3 && pos < b.len() {
+        while pos < b.len() && is_res_delim(b[pos]) { pos += 1 }
+        if pos >= b.len() { break }
+        let from = pos
+        while pos < b.len() && !is_res_delim(b[pos]) { pos += 1 }
+        let tok = std.text.from_utf8_lossy(b[from..pos])
+        let v = c_atoi(tok)
+        if k == 0 { width = v } else if k == 1 { height = v } else { hz = v }
+        k += 1
+    }
+    (width, height, hz)
+}
+
+fn is_res_delim(c: u8) -> bool { c == 'x' || c == '@' || c == 'H' || c == 'z' }

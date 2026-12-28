@@ -1,0 +1,361 @@
+/// `SwiffHostEndOfRound.cpp`: the end-of-round data the menu shows.
+/// Follows Menu/SwiffHostEndOfRound.cpp, BF2.exe 0x004994C0, 0x00499380 and 0x004881A0.
+namespace menu.host
+
+fn token_value(tokens: Vec<str>, at: u64) -> str {
+    if at < tokens.len() { tokens[at].clone() } else { "".clone() }
+}
+
+/// SimpleTokenizer over the delimiter the end-of-round payload uses: runs of delimiters are
+/// skipped and an empty trailing field is not returned.
+fn split_tokens(data: str, delim: u8) -> Vec<str> {
+    let b = std.bytes.of_str(data)
+    let out: Vec<str> = []
+    let i = 0u64
+    while i < b.len() {
+        while i < b.len() && b[i] == delim { i += 1 }
+        if i >= b.len() { break }
+        let from = i
+        while i < b.len() && b[i] != delim { i += 1 }
+        out.push(std.text.from_utf8_lossy(b[from..i]))
+    }
+    out
+}
+
+fn truncate_nul(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    for i in 0..b.len() {
+        if b[i] == 0 { return std.text.from_utf8_lossy(b[0..i]) }
+    }
+    text.clone()
+}
+
+fn find_rank(host: Host, name: str) -> i32 {
+    if name.len() == 0 { return 0 }
+    for row in host.players_by_name {
+        if row.name == name {
+            return if row.rank != -1 { row.rank } else { 0 }
+        }
+    }
+    0
+}
+
+pub fn Host.is_local_player_name(host: Host, name: str) -> bool {
+    host.local_player_present && host.local_player_name == name
+}
+
+fn award_keys() -> [str; 11] {
+    ["ts", "ss", "cpc", "cpa", "cpd", "ka", "he", "rev", "rsp", "rep", "drs"]
+}
+
+fn kit_value(host: Host, k: i32, time: i32) -> i32 {
+    let _ = host
+    let _ = k
+    time
+}
+
+fn add_squad_score(mut scores: Vec<Tuple>, squad: i32, score: i32) {
+    for i in 0..scores.len() {
+        if scores[i].id == squad {
+            scores[i].score += score
+            return
+        }
+    }
+    scores.push(Tuple { id: squad, score })
+}
+
+struct Tuple { id: i32, score: i32 }
+
+fn find_squad(host: Host, team: i32, id: i32) -> Option<SquadRow> {
+    for s in host.squad_names {
+        if s.team == team && s.id == id { return .Some(s.clone()) }
+    }
+    .None
+}
+
+fn find_player(host: Host, name: str) -> Option<PlayerRow> {
+    for p in host.players_by_name {
+        if p.name == name { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// `setEndOfRoundInfo` (0x4994C0): parses the backslash-delimited key/value payload, builds the
+/// team and player rows, publishes the record and posts event (10, 9, 0, delay).
+pub fn Host.set_end_of_round_info(mut host: Host, data: str, delay: f32) -> bool {
+    let info = new_end_of_round_info()
+    info.winner = host.score_winner & 0xFF
+    info.victory_type = host.score_victory_type & 0xFF
+
+    let kit_times: [[i32; 7]; 3] = [[0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0]]
+    let vehicle_times: [[i32; 7]; 3] = [[0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0]]
+
+    let tokens = split_tokens(data, '\\')
+    let i = 0u64
+    while i < tokens.len() {
+        let key = tokens[i].clone()
+        let value = token_value(tokens, i + 1)
+        let lower = lower_ascii(key)
+        let ak = award_keys()
+
+        if lower == "tsp0" { info.top_players[0].team_score = c_atoi(value) }
+        else if lower == "tsp1" { info.top_players[1].team_score = c_atoi(value) }
+        else if lower == "tsp2" { info.top_players[2].team_score = c_atoi(value) }
+        else if lower == "np0" {
+            info.top_players[0].name = value.clone()
+            info.top_players[0].rank = find_rank(host, value)
+            info.top_players[0].is_local_player = host.is_local_player_name(value)
+        }
+        else if lower == "np1" {
+            info.top_players[1].name = value.clone()
+            info.top_players[1].rank = find_rank(host, value)
+            info.top_players[1].is_local_player = host.is_local_player_name(value)
+        }
+        else if lower == "np2" {
+            info.top_players[2].name = value.clone()
+            info.top_players[2].rank = find_rank(host, value)
+            info.top_players[2].is_local_player = host.is_local_player_name(value)
+        }
+        else if lower == "ssp0" { info.top_players[0].skill_score = c_atoi(value) }
+        else if lower == "ssp1" { info.top_players[1].skill_score = c_atoi(value) }
+        else if lower == "ssp2" { info.top_players[2].skill_score = c_atoi(value) }
+        else if lower == "csp0" { info.top_players[0].cmd_score = c_atoi(value) }
+        else if lower == "csp1" { info.top_players[1].cmd_score = c_atoi(value) }
+        else if lower == "csp2" { info.top_players[2].cmd_score = c_atoi(value) }
+        else if lower == "bfp0" { info.top_players[0].bullets_fired = c_atoi(value) }
+        else if lower == "bfp1" { info.top_players[1].bullets_fired = c_atoi(value) }
+        else if lower == "bfp2" { info.top_players[2].bullets_fired = c_atoi(value) }
+        else if lower == "bhp0" { info.top_players[0].bullets_hit = c_atoi(value) }
+        else if lower == "bhp1" { info.top_players[1].bullets_hit = c_atoi(value) }
+        else if lower == "bhp2" { info.top_players[2].bullets_hit = c_atoi(value) }
+        else {
+            let matched = false
+            for a in 0..11 {
+                if lower == ak[a] {
+                    info.awards[a].score = c_atoi(value)
+                    matched = true
+                    break
+                }
+                if lower.starts_with(ak[a]) && lower.len() == ak[a].len() + 1
+                    && lower.byte(ak[a].len()) == 'n'
+                {
+                    info.awards[a].name = value.clone()
+                    info.awards[a].rank = find_rank(host, value)
+                    matched = true
+                    break
+                }
+            }
+            if !matched {
+                for k in 0..7 {
+                    if lower == "sk$k" {
+                        info.kit_leaders[k].score = c_atoi(value)
+                        matched = true
+                        break
+                    }
+                    if lower == "skn$k" {
+                        let n = truncate_nul(value)
+                        info.kit_leaders[k].name = n.clone()
+                        info.kit_leaders[k].rank = find_rank(host, n)
+                        matched = true
+                        break
+                    }
+                }
+            }
+            if !matched {
+                for v in 0..7 {
+                    if lower == "sv$v" {
+                        info.vehicle_leaders[v].score = c_atoi(value)
+                        matched = true
+                        break
+                    }
+                    if lower == "svn$v" {
+                        let n = truncate_nul(value)
+                        info.vehicle_leaders[v].name = n.clone()
+                        info.vehicle_leaders[v].rank = find_rank(host, n)
+                        matched = true
+                        break
+                    }
+                }
+            }
+            if !matched {
+                let b = std.bytes.of_str(lower)
+                if b.len() == 5 && b[0] == 't' && b[3] == 'p' && (b[1] == 'k' || b[1] == 'v')
+                    && b[2] >= '0' && b[2] <= '6' && b[4] >= '0' && b[4] <= '8'
+                {
+                    let kind = b[2] - '0'
+                    let player = (b[4] - '0').to_i32()
+                    if player < 3 {
+                        if b[1] == 'k' {
+                            kit_times[player.to_u64()][kind.to_u64()] = c_atoi(value)
+                        } else {
+                            vehicle_times[player.to_u64()][kind.to_u64()] = c_atoi(value)
+                        }
+                    }
+                    matched = true
+                }
+            }
+            // An unknown key still consumed its value; `matched` only documents the branches.
+        }
+        i += 2
+    }
+
+    // Favourite kit / vehicle and accuracy of each named top player.
+    for p in 0..3 {
+        let top = info.top_players[p].clone()
+        if !same_ignore_case(top.name, "") {
+            let favourite_kit = -1
+            let kit_time = 0
+            let favourite_vehicle = -1
+            let vehicle_time = 0
+            let kits: Vec<i32> = []
+            for t in 0..7 {
+                let kt = kit_times[p][t]
+                if kt != 0 {
+                    if kt > kit_time {
+                        favourite_kit = t.to_i32()
+                        kit_time = kt
+                    }
+                    kits.push(t.to_i32())
+                }
+                let vt = vehicle_times[p][t]
+                if vt != 0 && vt > vehicle_time {
+                    favourite_vehicle = t.to_i32()
+                    vehicle_time = vt
+                }
+            }
+            let inverse = 0.0f32
+            if top.bullets_fired != 0 {
+                inverse = 1.0f32 / top.bullets_fired.to_f32()
+            }
+            info.top_players[p].favourite_kit = favourite_kit
+            info.top_players[p].favourite_vehicle = favourite_vehicle
+            info.top_players[p].kits = kits
+            info.top_players[p].accuracy = top.bullets_hit.to_f32() * inverse * 100.0f32
+        }
+    }
+
+    info.map_name = host.get_current_map_name()
+    info.game_mode = host.get_current_map_game_mode()
+    info.max_players = host.get_current_map_max_players()
+    info.map_size = host.get_current_map_size()
+
+    for team_index in 0..2 {
+        let team = (team_index + 1).to_i32()
+        let team_name = t_name(host, team)
+        let squad_scores: Vec<Tuple> = []
+        let team_row = info.teams[team_index].clone()
+        team_row.name = team_name.clone()
+        team_row.rounds_won = host.team_rounds_won[team_index]
+
+        let list = host.players_by_team[team_index].clone()
+        let rows: Vec<EndPlayer> = []
+        for player in list {
+            if player.team != team { continue }
+            let entry = empty_player()
+            entry.name = player.name.clone()
+            entry.rank = player.rank
+            entry.kills = player.kills
+            entry.deaths = player.deaths
+            entry.score = player.score
+            entry.team_score = player.team_score
+            entry.cmd_score = player.cmd_score
+            for k in 0..3 {
+                if entry.name == info.top_players[k].name {
+                    info.top_players[k].team = team_name.clone()
+                }
+            }
+            if player.squad != 0 {
+                add_squad_score(mut squad_scores, player.squad, player.score)
+                if host.local_player_present && player.squad == host.local_player_squad {
+                    let local_team = host.local_player_team
+                    entry.is_squad_mate = player.team == local_team
+                } else {
+                    entry.is_squad_mate = false
+                }
+            } else {
+                entry.is_squad_mate = false
+            }
+            entry.is_commander = player.is_commander
+            entry.is_local_player = host.local_player_present && player.name == host.local_player_name
+            rows.push(entry)
+        }
+        team_row.players = rows
+
+        if squad_scores.len() > 0 {
+            let best_squad = 0
+            let best_score = -10000
+            for entry in squad_scores {
+                if entry.score > best_score {
+                    best_squad = entry.id
+                    best_score = entry.score
+                }
+            }
+            if best_squad != 0 {
+                let squad = find_squad(host, team, best_squad)
+                let leader_name = match squad {
+                    .Some(s) => s.leader.clone(),
+                    .None => "".clone(),
+                }
+                let leader = find_player(host, leader_name)
+                if squad is .Some(info_squad) && leader is .Some(info_leader) {
+                    team_row.best_squad_name = info_squad.name.clone()
+                    team_row.best_squad_score = best_score
+                    let lrow = empty_player()
+                    lrow.name = info_leader.name.clone()
+                    lrow.rank = find_rank(host, info_leader.name)
+                    lrow.score = info_leader.score
+                    team_row.squad_leader = lrow
+                    let members: Vec<EndPlayer> = []
+                    for member in list {
+                        if member.team != team { continue }
+                        if member.squad != best_squad { continue }
+                        if member.name == info_leader.name { continue }
+                        let mrow = empty_player()
+                        mrow.name = member.name.clone()
+                        mrow.rank = find_rank(host, member.name)
+                        mrow.score = member.score
+                        members.push(mrow)
+                    }
+                    team_row.squad_members = members
+                }
+            }
+        }
+        info.teams[team_index] = team_row
+    }
+
+    host.end_of_round = info
+    host.posted_events.push(PostedEvent { category: 10, id: 9, arg: 0, delay })
+    true
+}
+
+fn t_name(host: Host, team: i32) -> str {
+    let index = team.to_u64()
+    if index < host.team_names.len() { host.team_names[index].clone() } else { "" }
+}
+
+pub fn Host.reset_end_of_round_info(mut host: Host) -> i32 {
+    host.end_of_round = new_end_of_round_info()
+    0
+}
+
+pub fn Host.get_end_of_round_info(host: Host) -> EndOfRoundInfo {
+    host.end_of_round.clone()
+}
+
+/// `getEndOfRoundSummary` (0x499380): copies the team rows, winner and ticket history.
+pub fn Host.get_end_of_round_summary(host: Host) -> Summary {
+    let teams: [SummaryTeam; 2] = [empty_summary_team(), empty_summary_team()]
+    for t in 0..2 {
+        let src = host.end_of_round.teams[t]
+        let rows: Vec<SummaryPlayer> = []
+        for i in 0..src.players.len() {
+            let p = src.players[i]
+            rows.push(SummaryPlayer {
+                name: p.name.clone(), text1c: "".clone(), score: p.score,
+                team_score: p.team_score, kills: p.kills, deaths: p.deaths, field48: 0,
+            })
+        }
+        teams[t] = SummaryTeam { name: src.name.clone(), players: rows, rounds_won: src.rounds_won }
+    }
+    Summary { teams, winner: host.end_of_round.winner, tickets: host.tickets.clone() }
+}

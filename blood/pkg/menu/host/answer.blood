@@ -1,0 +1,557 @@
+/// `answer(mut m: Machine<Host>, what, args, out)` serves every `ask` a menu native makes.
+/// Names are `ISwiffHost.<method>`; arguments are the C++ ones without out parameters; an answer
+/// with out parameters is a list of the return value then each out parameter in declaration order.
+namespace menu.host
+
+fn d_flag(b: bool) -> flash.script.Data { .Flag(b) }
+fn d_whole(v: i32) -> flash.script.Data { .Whole(v.to_i64()) }
+fn d_num(v: f32) -> flash.script.Data { .Number(v.to_f64()) }
+fn d_text(s: str) -> flash.script.Data { .Text(s.clone()) }
+fn d_list(v: Vec<flash.script.Data>) -> flash.script.Data { .List(v.clone()) }
+
+fn rows_of(entries: Vec<ServerEntry>) -> Vec<flash.script.Data> {
+    let out: Vec<flash.script.Data> = []
+    for e in entries {
+        out.push(d_list([d_text(e.map.clone()), d_text(e.game_mode.clone()), d_whole(e.size)]))
+    }
+    out
+}
+
+fn decode_server_entries(items: Vec<flash.script.Data>) -> Vec<ServerEntry> {
+    let out: Vec<ServerEntry> = []
+    for item in items {
+        if item is .List(fields) {
+            out.push(ServerEntry {
+                map: arg_text(fields, 0), game_mode: arg_text(fields, 1), size: arg_whole(fields, 2),
+            })
+        }
+    }
+    out
+}
+
+fn send_event(ev: MenuEvent) -> flash.script.Data {
+    d_list([d_whole(ev.kind), d_list(text_args(ev.args))])
+}
+
+fn text_args(args: Vec<str>) -> Vec<flash.script.Data> {
+    let out: Vec<flash.script.Data> = []
+    for a in args { out.push(d_text(a)) }
+    out
+}
+
+fn decode_args(items: Vec<flash.script.Data>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items {
+        match item.clone() {
+            .Text(t) => out.push(t.clone()),
+            _ => out.push(arg_text([item.clone()], 0)),
+        }
+    }
+    out
+}
+
+fn encode_player(p: EndPlayer) -> flash.script.Data {
+    d_list([d_text(p.name.clone()), d_whole(p.kills), d_whole(p.deaths), d_whole(p.score),
+        d_whole(p.team_score), d_whole(p.rank), d_whole(p.cmd_score), d_flag(p.is_squad_mate),
+        d_flag(p.is_commander), d_flag(p.is_local_player)])
+}
+
+fn encode_players(players: Vec<EndPlayer>) -> Vec<flash.script.Data> {
+    let out: Vec<flash.script.Data> = []
+    for p in players { out.push(encode_player(p)) }
+    out
+}
+
+fn encode_team(t: EndTeam) -> flash.script.Data {
+    d_list([d_text(t.name.clone()), d_list(encode_players(t.players.clone())),
+        d_whole(t.best_squad_score), d_text(t.best_squad_name.clone()),
+        encode_player(t.squad_leader), d_list(encode_players(t.squad_members.clone())),
+        d_whole(t.rounds_won)])
+}
+
+fn encode_top(t: EndTopPlayer) -> flash.script.Data {
+    let kits: Vec<flash.script.Data> = []
+    for k in t.kits { kits.push(d_whole(k)) }
+    d_list([d_text(t.name.clone()), d_whole(t.kills), d_whole(t.deaths), d_whole(t.skill_score),
+        d_whole(t.team_score), d_whole(t.rank), d_whole(t.cmd_score), d_flag(t.is_squad_mate),
+        d_flag(t.is_commander), d_flag(t.is_local_player), d_whole(t.favourite_kit),
+        d_whole(t.favourite_vehicle), d_list(kits), d_num(t.accuracy), d_whole(t.bullets_fired),
+        d_whole(t.bullets_hit), d_text(t.team.clone())])
+}
+
+fn encode_high_score(h: EndHighScore) -> flash.script.Data {
+    d_list([d_text(h.name.clone()), d_whole(h.rank), d_whole(h.score)])
+}
+
+fn encode_award(a: EndAward) -> flash.script.Data {
+    d_list([d_whole(a.score), d_text(a.name.clone()), d_whole(a.rank)])
+}
+
+fn encode_end_of_round(info: EndOfRoundInfo) -> flash.script.Data {
+    let teams: Vec<flash.script.Data> = [encode_team(info.teams[0]), encode_team(info.teams[1])]
+    let tops: Vec<flash.script.Data> = []
+    for t in info.top_players { tops.push(encode_top(t)) }
+    let kits: Vec<flash.script.Data> = []
+    for k in info.kit_leaders { kits.push(encode_high_score(k)) }
+    let vehicles: Vec<flash.script.Data> = []
+    for v in info.vehicle_leaders { vehicles.push(encode_high_score(v)) }
+    let awards: Vec<flash.script.Data> = []
+    for a in info.awards { awards.push(encode_award(a)) }
+    d_list([d_text(info.map_name.clone()), d_text(info.game_mode.clone()),
+        d_whole(info.max_players), d_whole(info.map_size), d_list(teams), d_list(tops),
+        d_list(kits), d_list(vehicles), d_list(awards), d_whole(info.winner),
+        d_whole(info.victory_type)])
+}
+
+fn encode_summary(s: Summary) -> flash.script.Data {
+    let teams: Vec<flash.script.Data> = []
+    for t in s.teams {
+        let rows: Vec<flash.script.Data> = []
+        for p in t.players {
+            rows.push(d_list([d_text(p.name.clone()), d_text(p.text1c.clone()),
+                d_whole(p.score), d_whole(p.team_score), d_whole(p.kills), d_whole(p.deaths),
+                d_whole(p.field48)]))
+        }
+        teams.push(d_list([d_text(t.name.clone()), d_list(rows), d_whole(t.rounds_won)]))
+    }
+    let tickets: Vec<flash.script.Data> = []
+    for t in s.tickets {
+        let pairs: Vec<flash.script.Data> = []
+        for pair in t.pair {
+            pairs.push(d_list([d_text(pair.text.clone()), d_whole(pair.value)]))
+        }
+        tickets.push(d_list([d_text(t.string0.clone()), d_text(t.string4.clone()),
+            d_whole(t.dword8), d_whole(t.dwordc), d_whole(t.dword10), d_list(pairs)]))
+    }
+    d_list([d_list(teams), d_whole(s.winner), d_list([d_list(tickets)])])
+}
+
+/// A method this host does not answer yet stops visibly rather than returning a made-up value.
+fn unbuilt(what: str) {
+    let unnamed_frontier = what.len() > 1000000
+    assert unnamed_frontier
+}
+
+pub fn answer(
+    mut m: flash.script.Machine<Host>, what: str, args: Vec<flash.script.Data>,
+    mut answer: flash.script.Data,
+) {
+    if what == "ISwiffHost.init" {
+        answer = d_flag(true)
+    } else if what == "ISwiffHost.loadCredits" {
+        answer = d_flag(true)
+    } else if what == "ISwiffHost.recreateControlMap" {
+        answer = d_flag(true)
+    } else if what == "ISwiffHost.deleteControlMap" {
+        answer = d_flag(true)
+    } else if what == "ISwiffHost.update" {
+        answer = .Nothing
+    } else if what == "ISwiffHost.onMenuActivated" {
+        answer = .Nothing
+    } else if what == "ISwiffHost.pollEvent" {
+        match m.host.poll_event() {
+            .Some(ev) => answer = d_list([d_flag(true), send_event(ev)]),
+            .None => answer = d_list([d_flag(false), d_list([d_whole(0), d_list([])])]),
+        }
+    } else if what == "ISwiffHost.pushEvent" {
+        let ev = data_at_arg(args, 0)
+        let kind = 0
+        let ev_args: Vec<str> = []
+        if ev is .List(fields) {
+            kind = arg_whole(fields, 0)
+            if arg_at(fields, 1) is .List(items) { ev_args = decode_args(items) }
+        }
+        answer = d_whole(m.host.push_event(kind, ev_args))
+    } else if what == "ISwiffHost.setFlag28" {
+        m.host.set_flag28(arg_flag(args, 0))
+    } else if what == "ISwiffHost.getFlag28" {
+        answer = d_flag(m.host.get_flag28())
+    } else if what == "ISwiffHost.getPlayerName" {
+        answer = d_list([d_flag(true), d_text(m.host.get_player_name(arg_text(args, 0)))])
+    } else if what == "ISwiffHost.setPlayerName" {
+        answer = d_flag(m.host.set_player_name(arg_text(args, 0)))
+    } else if what == "ISwiffHost.setLoadingProgress" {
+        m.host.set_loading_progress(arg_number(args, 0).to_f32())
+    } else if what == "ISwiffHost.getLoadingProgress" {
+        answer = d_num(m.host.get_loading_progress())
+    } else if what == "ISwiffHost.getGameStatus" {
+        answer = d_whole(m.host.get_game_status())
+    } else if what == "ISwiffHost.getTimeUntilRestartMap" {
+        answer = d_num(m.host.get_time_until_restart_map())
+    } else if what == "ISwiffHost.getLoadingRecordString" {
+        answer = d_text(m.host.get_loading_record_string())
+    } else if what == "ISwiffHost.getSpStartupMap" {
+        let (ok, out) = m.host.get_sp_startup_map()
+        answer = d_list([d_flag(ok), d_text(out)])
+    } else if what == "ISwiffHost.getLocalizedString" {
+        answer = d_list([d_flag(true), d_text(m.host.get_localized_string(arg_text(args, 0)))])
+    } else if what == "ISwiffHost.requestEvent1" {
+        answer = d_flag(m.host.request_event1())
+    } else if what == "ISwiffHost.requestQuit" {
+        answer = d_flag(m.host.request_quit())
+    } else if what == "ISwiffHost.requestShutdownGame" {
+        answer = d_flag(m.host.request_shutdown_game())
+    } else if what == "ISwiffHost.isGameRunning" {
+        let r = m.host.is_game_running()
+        answer = d_list([d_flag(r), d_flag(r)])
+    } else if what == "ISwiffHost.getMessageId" {
+        answer = d_whole(m.host.get_message_id())
+    } else if what == "ISwiffHost.setMessageId" {
+        m.host.set_message_id(arg_whole(args, 0))
+    } else if what == "ISwiffHost.getFrameLabel" {
+        answer = d_text(m.host.get_frame_label())
+    } else if what == "ISwiffHost.setFrameLabel" {
+        m.host.set_frame_label(arg_text(args, 0))
+    } else if what == "ISwiffHost.getFlag7B8" {
+        answer = d_flag(m.host.get_flag7b8())
+    } else if what == "ISwiffHost.setFlag7B8" {
+        m.host.set_flag7b8(arg_flag(args, 0))
+    } else if what == "ISwiffHost.getGameStarting" {
+        answer = d_flag(m.host.get_game_starting())
+    } else if what == "ISwiffHost.setGameStarting" {
+        m.host.set_game_starting(arg_flag(args, 0))
+    } else if what == "ISwiffHost.getJoinAddressSetting" {
+        answer = d_text(m.host.get_join_address_setting())
+    } else if what == "ISwiffHost.getPasswordSetting" {
+        answer = d_text(m.host.get_password_setting())
+    } else if what == "ISwiffHost.getPortSetting" {
+        answer = d_whole(m.host.get_port_setting())
+    } else if what == "ISwiffHost.requestHostServer" {
+        let level = data_at_arg(args, 0)
+        if level is .List(fields) {
+            let map = arg_text(fields, 2)
+            let mode = arg_text(fields, 3)
+            let _ = m.host.push_event(7, [map, mode])
+            answer = d_flag(true)
+        } else {
+            answer = d_flag(false)
+        }
+    } else if what == "ISwiffHost.getSinglePlayerLevels" {
+        let rows: Vec<flash.script.Data> = []
+        for l in m.host.get_single_player_levels() {
+            rows.push(d_list([d_whole(l.index), d_text(l.name), d_text(l.map), d_text(l.mode)]))
+        }
+        answer = d_list([d_flag(true), d_list(rows)])
+    } else if what == "ISwiffHost.getMapListCount" {
+        answer = d_list([d_flag(true), d_whole(m.host.get_map_list_count())])
+    } else if what == "ISwiffHost.clearServerEntries" {
+        answer = d_flag(m.host.clear_server_entries())
+    } else if what == "ISwiffHost.setServerEntries" {
+        let entries: Vec<ServerEntry> = []
+        if arg_at(args, 0) is .List(items) { entries = decode_server_entries(items) }
+        answer = d_flag(m.host.set_server_entries(entries))
+    } else if what == "ISwiffHost.getServerEntries" {
+        answer = d_list([d_flag(true), d_list(rows_of(m.host.server_entries))])
+    } else if what == "ISwiffHost.addServerEntry" {
+        answer = d_flag(m.host.add_server_entry(arg_text(args, 0), arg_text(args, 1), arg_whole(args, 2)))
+    } else if what == "ISwiffHost.removeServerEntry" {
+        answer = d_flag(m.host.remove_server_entry(arg_whole(args, 0)))
+    } else if what == "ISwiffHost.moveServerEntry" {
+        answer = d_flag(m.host.move_server_entry(arg_whole(args, 0), arg_flag(args, 1)))
+    } else if what == "ISwiffHost.setSelectedServer" {
+        m.host.set_selected_server(arg_text(args, 0), arg_whole(args, 1), arg_whole(args, 2))
+    } else if what == "ISwiffHost.getSelectedServer" {
+        let (address, qport, hport) = m.host.get_selected_server()
+        answer = d_list([.Nothing, d_text(address), d_whole(qport), d_whole(hport)])
+    } else if what == "ISwiffHost.getIndexedInt" {
+        answer = d_whole(m.host.get_indexed_int(arg_whole(args, 0)))
+    } else if what == "ISwiffHost.setIndexedInt" {
+        m.host.set_indexed_int(arg_whole(args, 0), arg_whole(args, 1))
+    } else if what == "ISwiffHost.getServerSettingsInfo" {
+        let (ip, qport, port) = m.host.get_server_settings_info()
+        answer = d_list([d_flag(true), d_text(ip), d_whole(qport), d_whole(port)])
+    } else if what == "ISwiffHost.getModDirectorySetting" {
+        answer = d_text(m.host.get_mod_directory_setting())
+    } else if what == "ISwiffHost.getModCount" {
+        answer = d_list([d_flag(true), d_whole(m.host.get_mod_count())])
+    } else if what == "ISwiffHost.requestActivateMod" {
+        let mod_name: Option<str> = match arg_at(args, 0) {
+            .Text(t) => .Some(t.clone()),
+            _ => .None,
+        }
+        answer = d_flag(m.host.request_activate_mod(mod_name))
+    } else if what == "ISwiffHost.requestBrowseModHomepage" {
+        let url: Option<str> = match arg_at(args, 0) {
+            .Text(t) => .Some(t.clone()),
+            .List(fields) => .Some(arg_text(fields, 1)),
+            _ => .None,
+        }
+        answer = d_flag(m.host.request_browse_mod_homepage(url))
+    } else if what == "ISwiffHost.getVersionString" {
+        answer = d_list([d_flag(true), d_text(Host.get_version_string())])
+    } else if what == "ISwiffHost.getVersionStringValue" {
+        answer = d_text(Host.get_version_string_value())
+    } else if what == "ISwiffHost.isGameLogicServer" {
+        answer = d_flag(m.host.is_game_logic_server())
+    } else if what == "ISwiffHost.setEndOfRoundInfo" {
+        let ok = m.host.set_end_of_round_info(arg_text(args, 0), arg_number(args, 1).to_f32())
+        answer = d_flag(ok)
+    } else if what == "ISwiffHost.resetEndOfRoundInfo" {
+        answer = d_whole(m.host.reset_end_of_round_info())
+    } else if what == "ISwiffHost.getEndOfRoundInfo" {
+        answer = encode_end_of_round(m.host.get_end_of_round_info())
+    } else if what == "ISwiffHost.getTeamName" {
+        answer = d_text(m.host.get_team_name(arg_whole(args, 0)))
+    } else if what == "ISwiffHost.getJoinPassword" {
+        answer = d_text(m.host.get_join_password())
+    } else if what == "ISwiffHost.setJoinPassword" {
+        m.host.set_join_password(arg_text(args, 0))
+    } else if what == "ISwiffHost.playSound" {
+        answer = d_flag(m.host.play_sound(arg_text(args, 0)))
+    } else if what == "ISwiffHost.getEndOfRoundSummary" {
+        answer = d_list([d_flag(true), encode_summary(m.host.get_end_of_round_summary())])
+    } else if what == "ISwiffHost.getRankName" {
+        answer = d_text(m.host.get_rank_name(arg_whole(args, 0)))
+    } else if what == "ISwiffHost.getRankB" {
+        answer = d_whole(m.host.get_rank_b(arg_whole(args, 0)))
+    } else if what == "ISwiffHost.getRankC" {
+        answer = d_whole(m.host.get_rank_c(arg_whole(args, 0)))
+    } else if what == "ISwiffHost.getRankCount" {
+        answer = d_whole(m.host.get_rank_count())
+    } else if what == "ISwiffHost.setViewportSize" {
+        m.host.viewport_width = arg_whole(args, 0)
+        m.host.viewport_height = arg_whole(args, 1)
+    } else if what == "ISwiffHost.getViewportSize" {
+        answer = d_list([.Nothing, d_whole(m.host.viewport_width), d_whole(m.host.viewport_height)])
+    } else if what == "ISwiffHost.postMessage" {
+        let kind = 0
+        let code = 0
+        let text = ""
+        if args.len() >= 3 {
+            kind = arg_whole(args, 0)
+            text = arg_text(args, 1)
+            code = arg_whole(args, 2)
+        } else if arg_at(args, 0) is .List(fields) {
+            kind = arg_whole(fields, 0)
+            code = arg_whole(fields, 1)
+            text = arg_text(fields, 2)
+        }
+        answer = d_flag(m.host.post_message(kind, text, code))
+    } else if what == "ISwiffHost.getMessageCount" {
+        answer = d_whole(m.host.get_message_count())
+    } else if what == "ISwiffHost.getMessageByType" {
+        let at = m.host.get_message_by_type_index(arg_whole(args, 0), arg_whole(args, 1))
+        if at < 0 {
+            answer = d_list([d_whole(0), d_whole(0), d_text("")])
+        } else {
+            let msg = m.host.messages[at.to_u64()]
+            answer = d_list([d_whole(msg.kind), d_whole(msg.code), d_text(msg.text.clone())])
+        }
+    } else if what == "ISwiffHost.getMessage" {
+        let index = arg_whole(args, 0)
+        if index >= 0 && index.to_u64() < m.host.messages.len() {
+            let msg = m.host.messages[index.to_u64()]
+            answer = d_list([d_whole(msg.kind), d_whole(msg.code), d_text(msg.text.clone())])
+        } else {
+            answer = d_list([d_whole(0), d_whole(0), d_text("")])
+        }
+    } else if what == "ISwiffHost.removeMessageByType" {
+        answer = d_flag(m.host.remove_message_by_type(arg_whole(args, 0), arg_whole(args, 1)))
+    } else if what == "ISwiffHost.removeMessage" {
+        answer = d_flag(m.host.remove_message(arg_whole(args, 0)))
+    } else if what == "ISwiffHost.clearMessages" {
+        m.host.clear_messages()
+    } else if what == "ISwiffHost.countMessagesByType" {
+        answer = d_whole(m.host.count_messages_by_type(arg_whole(args, 0)))
+    } else if what == "ISwiffHost.popLastMessage" {
+        let (found, kind, code, text) = m.host.pop_last_message(arg_flag(args, 0))
+        answer = d_list([d_flag(found), d_list([d_whole(kind), d_whole(code), d_text(text)])])
+    } else if what == "ISwiffHost.removeLastMessage" {
+        answer = d_flag(m.host.remove_last_message())
+    } else if what == "ISwiffHost.setMessagesEnabled" {
+        answer = d_flag(m.host.set_messages_enabled(arg_flag(args, 0)))
+    } else if what == "ISwiffHost.areMessagesEnabled" {
+        answer = d_flag(m.host.are_messages_enabled())
+    } else if what == "ISwiffHost.getPendingRecord" {
+        let empty = !m.host.get_pending_enabled()
+        answer = d_list([d_flag(!empty), d_whole(m.host.get_pending_code()),
+            d_text(m.host.get_pending_text())])
+    } else if what == "ISwiffHost.setPendingRecord" {
+        m.host.set_pending_record(arg_whole(args, 0), arg_text(args, 1))
+    } else if what == "ISwiffHost.getSelectedPlayerId" {
+        answer = d_whole(m.host.get_selected_player_id())
+    } else if what == "ISwiffHost.setSelectedPlayerId" {
+        m.host.set_selected_player_id(arg_whole(args, 0))
+    } else if what == "ISwiffHost.getSelectedPlayerName" {
+        answer = d_text(m.host.get_selected_player_name())
+    } else if what == "ISwiffHost.formatDate" {
+        answer = d_text(format_date(arg_whole(args, 0).to_i64()))
+    } else if what == "ISwiffHost.formatDuration" {
+        answer = d_text(format_duration(arg_whole(args, 0)))
+    } else if what == "ISwiffHost.getStorageString" {
+        answer = d_text(m.host.get_storage_string(arg_text(args, 0), arg_text(args, 1)))
+    } else if what == "ISwiffHost.setStorageString" {
+        m.host.set_storage_string(arg_text(args, 0), arg_text(args, 1))
+    } else if what == "ISwiffHost.removeStorageString" {
+        m.host.remove_storage_string(arg_text(args, 0))
+    } else if what == "ISwiffHost.handleProfileTransition" {
+        m.host.handle_profile_transition(arg_text(args, 0))
+    } else if what == "ISwiffHost.isDottedQuad" {
+        answer = d_flag(is_dotted_quad(arg_text(args, 0)))
+    } else if what == "ISwiffHost.setJoinAddress" {
+        m.host.set_join_address(arg_text(args, 0))
+    } else if what == "ISwiffHost.getJoinAddress" {
+        answer = d_text(m.host.get_join_address())
+    } else if what == "ISwiffHost.setIntE58" {
+        m.host.set_int_e58(arg_whole(args, 0))
+    } else if what == "ISwiffHost.getIntE58" {
+        answer = d_whole(m.host.get_int_e58())
+    } else if what == "ISwiffHost.requestRestartMenu" {
+        m.host.request_restart_menu()
+    } else if what == "ISwiffHost.validateProfileName" {
+        let (ok, error) = validate_profile_name(arg_text(args, 0))
+        answer = d_list([d_flag(ok), d_text(error)])
+    } else if what == "ISwiffHost.setFlagE80" {
+        m.host.set_flag_e80(arg_flag(args, 0))
+    } else if what == "ISwiffHost.getFlagE80OrNotE81" {
+        answer = d_flag(m.host.get_flag_e80_or_not_e81())
+    } else if what == "ISwiffHost.setFlagE81" {
+        m.host.set_flag_e81(arg_flag(args, 0))
+    } else if what == "ISwiffHost.getFlagE81" {
+        answer = d_flag(m.host.get_flag_e81())
+    } else if what == "ISwiffHost.clearLastFetchId" {
+        m.host.unlock_field4 = 0
+    } else if what == "ISwiffHost.getIntE94" {
+        answer = d_whole(m.host.get_int_e94())
+    } else if what == "ISwiffHost.setIntE94" {
+        m.host.set_int_e94(arg_whole(args, 0))
+    } else if what == "ISwiffHost.requestBrowseUrl" {
+        answer = d_flag(m.host.request_browse_url(arg_text(args, 0)))
+    } else if what == "ISwiffHost.addRank" {
+        m.host.add_rank(arg_whole(args, 0), arg_whole(args, 1), arg_whole(args, 2),
+            arg_whole(args, 3), arg_text(args, 4))
+    } else if what == "ISwiffHost.getFlagEA8" {
+        answer = d_flag(m.host.get_flag_ea8())
+    } else if what == "ISwiffHost.setFlagEA8" {
+        m.host.set_flag_ea8(arg_flag(args, 0))
+    } else if what == "ISwiffHost.setBusy" {
+        answer = d_flag(m.host.set_busy(arg_whole(args, 0)))
+    } else if what == "ISwiffHost.clearBusy" {
+        m.host.clear_busy()
+    } else if what == "ISwiffHost.getBusy" {
+        answer = d_whole(m.host.get_busy())
+    } else if what == "ISwiffHost.getPage" {
+        answer = d_whole(m.host.get_page())
+    } else if what == "ISwiffHost.setPage" {
+        m.host.set_page(arg_whole(args, 0))
+    } else if what == "ISwiffHost.getFlagEC4" {
+        answer = d_flag(m.host.get_flag_ec4())
+    } else if what == "ISwiffHost.setFlagEC4" {
+        m.host.set_flag_ec4(arg_flag(args, 0))
+    } else if what == "ISwiffHost.checkDisc" {
+        answer = d_flag(m.host.check_disc())
+    } else if what == "ISwiffHost.reportNoDisc" {
+        m.host.report_no_disc()
+    } else if what == "ISwiffHost.addEntryEC8" {
+        m.host.add_entry_ec8(arg_text(args, 0), arg_whole(args, 1))
+    } else if what == "ISwiffHost.setStringED8" {
+        m.host.set_string_ed8(arg_text(args, 0))
+    } else if what == "ISwiffHost.getFlagF04" {
+        answer = d_flag(m.host.get_flag_f04())
+    } else if what == "ISwiffHost.setFlagF04" {
+        m.host.set_flag_f04(arg_flag(args, 0))
+    } else if what == "ISwiffHost.setStringE5C" {
+        m.host.set_string_e5c(arg_text(args, 0))
+    } else if what == "ISwiffHost.getStringE5C" {
+        answer = d_text(m.host.get_string_e5c())
+    } else if what == "ISwiffHost.getConnectToIpPort" {
+        answer = d_whole(m.host.get_connect_to_ip_port())
+    } else if what == "ISwiffHost.setConnectToIpPort" {
+        m.host.set_connect_to_ip_port(arg_whole(args, 0))
+    } else if what == "ISwiffHost.getConnectToIpHost" {
+        answer = d_text(m.host.get_connect_to_ip_host())
+    } else if what == "ISwiffHost.setConnectToIpHost" {
+        m.host.set_connect_to_ip_host(arg_text(args, 0))
+    } else if what == "ISwiffHost.getIntF08" {
+        answer = d_whole(m.host.get_int_f08())
+    } else if what == "ISwiffHost.setIntF08" {
+        m.host.set_int_f08(arg_whole(args, 0))
+    } else if what == "ISwiffHost.isRunningWithUnsupportedDrivers" {
+        answer = d_flag(false)
+    } else if what == "ISwiffHost.getFloatF0C" {
+        answer = d_num(m.host.get_float_f0c())
+    } else if what == "ISwiffHost.setFloatF0C" {
+        m.host.set_float_f0c(arg_number(args, 0).to_f32())
+    } else if what == "ISwiffHost.setFlagF10" {
+        m.host.set_flag_f10(arg_flag(args, 0))
+    } else if what == "ISwiffHost.getFlagF10" {
+        answer = d_flag(m.host.get_flag_f10())
+    } else if what == "ISwiffHost.getIntF14" {
+        answer = d_whole(m.host.get_int_f14())
+    } else if what == "ISwiffHost.setIntF14" {
+        m.host.set_int_f14(arg_whole(args, 0))
+    } else if what == "ISwiffHost.setFlagF18" {
+        m.host.set_flag_f18(arg_flag(args, 0))
+    } else if what == "ISwiffHost.getFlagF18" {
+        answer = d_flag(m.host.get_flag_f18())
+    } else if what == "ISwiffHost.getRect" {
+        let r = m.host.get_rect()
+        answer = d_list([.Nothing, d_list([d_whole(r[0]), d_whole(r[1]),
+            d_whole(r[2]), d_whole(r[3])])])
+    } else if what == "ISwiffHost.setRect" {
+        m.host.set_rect(arg_whole(args, 0), arg_whole(args, 1), arg_whole(args, 2), arg_whole(args, 3))
+    } else if what == "ISwiffHost.setServerMod" {
+        m.host.set_server_mod(arg_text(args, 0))
+    } else if what == "ISwiffHost.getServerMod" {
+        answer = d_text(m.host.get_server_mod())
+    } else if what == "ISwiffHost.getIntF4C" {
+        answer = d_whole(m.host.get_int_f4c())
+    } else if what == "ISwiffHost.setIntF4C" {
+        m.host.set_int_f4c(arg_whole(args, 0))
+    } else if what == "ISwiffHost.isPlayingDemo" {
+        answer = d_flag(m.host.is_playing_demo())
+    } else if what == "ISwiffHost.getModName" {
+        answer = d_text(m.host.get_mod_name())
+    } else if what == "ISwiffHost.slot368" {
+        answer = d_flag(m.host.slot368())
+    } else if what == "ISwiffHost.getExpansionPack" {
+        answer = d_whole(m.host.get_expansion_pack(arg_text(args, 0)))
+    } else if what == "ISwiffHost.getLanguageSetting" {
+        answer = d_text(m.host.get_language_setting())
+    } else if what == "ISwiffHost.parseResolution" {
+        let (w, h, hz) = parse_resolution(arg_text(args, 0))
+        answer = d_list([.Nothing, d_whole(w), d_whole(h), d_whole(hz)])
+    } else if what == "ISwiffHost.getFlagF2C" {
+        answer = d_flag(m.host.get_flag_f2c())
+    } else if what == "ISwiffHost.setFlagF2C" {
+        m.host.set_flag_f2c(arg_flag(args, 0))
+    } else if what == "ISwiffHost.getServerInfoNoVehicles" {
+        answer = d_flag(m.host.get_server_info_no_vehicles())
+    } else if what == "ISwiffHost.getServerInfoAlwaysTrue" {
+        answer = d_flag(m.host.get_server_info_always_true())
+    } else if what == "ISwiffHost.getServerInfoRoundsPerMap" {
+        answer = d_whole(m.host.get_server_info_rounds_per_map())
+    } else if what == "ISwiffHost.getServerInfoSpawnTime" {
+        answer = d_whole(m.host.get_server_info_spawn_time())
+    } else if what == "ISwiffHost.getServerInfoTimeLimit" {
+        answer = d_whole(m.host.get_server_info_time_limit())
+    } else if what == "ISwiffHost.getServerInfoTicketRatio" {
+        answer = d_whole(m.host.get_server_info_ticket_ratio())
+    } else if what == "ISwiffHost.getServerInfoTeamRatioPercent" {
+        answer = d_whole(m.host.get_server_info_team_ratio_percent())
+    } else if what == "ISwiffHost.getServerInfoAutoBalanceTeam" {
+        answer = d_flag(m.host.get_server_info_auto_balance_team())
+    } else if what == "ISwiffHost.getServerInfoUseGlobalUnlocks" {
+        answer = d_flag(m.host.get_server_info_use_global_unlocks())
+    } else if what == "ISwiffHost.getServerInfoCoopBotRatio" {
+        answer = d_num(m.host.get_server_info_coop_bot_ratio())
+    } else if what == "ISwiffHost.getServerInfoCoopBotCount" {
+        answer = d_whole(m.host.get_server_info_coop_bot_count())
+    } else if what == "ISwiffHost.getServerInfoCoopBotDifficulty" {
+        answer = d_num(m.host.get_server_info_coop_bot_difficulty())
+    } else if what == "ISwiffHost.checkGameConnected" {
+        answer = d_flag(m.host.check_game_connected())
+    } else if what == "ISwiffHost.getCurrentMapName" {
+        answer = d_text(m.host.get_current_map_name())
+    } else if what == "ISwiffHost.getCurrentMapGameMode" {
+        answer = d_text(m.host.get_current_map_game_mode())
+    } else if what == "ISwiffHost.getCurrentMapMaxPlayers" {
+        answer = d_whole(m.host.get_current_map_max_players())
+    } else if what == "ISwiffHost.getCurrentMapSize" {
+        answer = d_whole(m.host.get_current_map_size())
+    } else if what == "ISwiffHost.isLocalPlayerName" {
+        answer = d_flag(m.host.is_local_player_name(arg_text(args, 0)))
+    } else {
+        unbuilt(what)
+    }
+}
