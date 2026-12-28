@@ -1,9 +1,6 @@
-/// Smoke and fire: the sprites that effect bundles give off, those the level places and those that a shot or an
-/// explosion starts, as ParticleInstanceType0*.inl in Code/BF2/Geom/ParticleSystem moves them and Project Reality's
-/// particles.fx shades them.
-///
-/// Each sprite's state follows from its number and the time alone, so any moment can be drawn without the ones
-/// before it. The random numbers are therefore not the engine's own series.
+/// Smoke, fire, sparks and stones: what effect bundles give off, those the level places and those that a shot or an
+/// explosion starts. `particles.blood` and `trails.blood` move them, and here they are drawn as Project Reality's
+/// particles.fx, nonscreenalignedparticles.fx, meshparticlemesh.fx and trail.fx shade them.
 namespace scene
 
 /// The four numbers of a script's graph: a cubic in the sprite's age as a share of its life.
@@ -274,17 +271,22 @@ pub fn emitters(trace: [u8], names: Set<str>) -> Map<str, Emitter> {
     out
 }
 
-/// The most sprites one level may have at a time; Gaza has about 480.
+/// The most particles one level's own emitters may have at a time; Gaza has about 480.
 const MOST_SPRITES: u64 = 2048
 
-/// Whether the script gave an emitter a picture, a rate and a life that can be drawn. A damaged script may not have.
-pub fn Emitter.usable(e: Emitter) -> bool {
-    !e.picture.is_empty() && e.frequency > 0.0 && e.life > 0.0 && e.random_life >= 0.0 && e.most() <= MOST_SPRITES
-}
+/// The most particles an emitter can have at once.
+pub fn Emitter.most(e: Emitter) -> u64 { std.f32.ceil((e.life + e.random_life) * std.num.max(e.frequency, 0.0)).to_u64() + 2 }
 
-/// Whether an emitter that something starts can be drawn. It may live by lot alone, and may stand still in time.
+/// Whether the script gave an emitter a look, a rate and a life that can be drawn. A damaged script may not have.
+/// Something may live by lot alone when it is started, but not when it stands in the level.
+pub fn Emitter.usable(e: Emitter) -> bool { e.life > 0.0 && e.startable() }
+
 pub fn Emitter.startable(e: Emitter) -> bool {
-    !e.picture.is_empty() && e.frequency > 0.0 && e.life >= 0.0 && e.random_life >= 0.0 && e.life + e.random_life > 0.0 && e.most() <= MOST_SPRITES
+    let look = if e.kind == MESH { e.geometry.is_empty() } else { e.picture.is_empty() }
+    if look || e.frequency <= 0.0 || e.life < 0.0 || e.random_life < 0.0 || e.life + e.random_life <= 0.0 { return false }
+    // One that is over before its own head start would start over without end.
+    if e.loops && e.emit_time > 0.0 && e.head_start >= e.emit_time { return false }
+    e.most() <= MOST_SPRITES
 }
 
 /// The emitters below the effect bundles of a template that stands at `place`, by name.
@@ -315,176 +317,47 @@ priv fn Tree.find_effects(
 
 /// An emitter at work: one standing in the level, or one that something started.
 pub struct Plume {
-    emitter: Emitter
-    place: [f32; 16]
-    picture: u32
-    /// Picks its random numbers.
-    seed: u32 = 0
-    /// When it was started, on the clock that `Renderer.seconds` counts, and for how long it gives off sprites.
-    /// 0 seconds is one that was always there.
-    start: f64 = 0.0
+    system: System
+    /// The mesh of its particles, by its place in `Assets.pieces`.
+    piece: u32 = 0
+    /// For how long its effect lets it go on, or 0 for one that was always there.
     seconds: f32 = 0.0
+    priv started: bool = false
 }
 
-/// The time that a plume's sprites are counted from.
-fn Plume.count_from(p: Plume) -> f64 {
-    if p.seconds <= 0.0 { return 0.0 }
-    p.start + p.emitter.delay.to_f64() - p.emitter.head_start.to_f64()
+/// Whether nothing of it is left and nothing more will come.
+pub fn Plume.over(p: Plume) -> bool { p.started && p.system.over() }
+
+/// Starts it when it has not been, and moves it on by `dt` seconds.
+pub fn Plume.run(mut p: Plume, dt: f32, mut air: Air) {
+    if !p.started { p.started = true; p.system.start(mut air) }
+    p.system.tick(dt, mut air)
+    if p.seconds <= 0.0 { return }
+    p.seconds -= dt
+    if p.seconds <= 0.0 { p.seconds = 0.0; p.system.stop() }
 }
 
-/// The numbers of the sprites that may be alive at `now`, first and one past the last.
-pub fn Plume.alive(p: Plume, now: f64) -> (i64, i64) {
-    if p.seconds <= 0.0 { return p.emitter.alive(now) }
-    if now < p.start + p.emitter.delay.to_f64() { return (0, 0) }
-    let (first, end) = p.emitter.alive(now - p.count_from())
-    // The engine gives off its first sprite one interval after the start, and none at the moment it stops.
-    let stop = std.f32.ceil(p.seconds * p.emitter.frequency).to_i64()
-    (std.num.max(first, 1), std.num.min(end, stop))
-}
-
-/// Whether its last sprite is gone.
-pub fn Plume.over(p: Plume, now: f64) -> bool {
-    p.seconds > 0.0 && now > p.start + (p.emitter.delay + p.seconds + p.emitter.life + p.emitter.random_life).to_f64()
-}
-
-/// Random numbers from a counter, mixed as in Chris Wellons' hash-prospector.
-@derive(Copy)
-priv struct Dice { state: u32 }
-
-/// A number from 0 up to 1.
-@overflow(wrap)
-priv fn Dice.next(mut d: Dice) -> f32 {
-    d.state += 0x9E3779B9u32
-    let x = d.state
-    x ^= x >> 16
-    x *= 0x7FEB352Du32
-    x ^= x >> 15
-    x *= 0x846CA68Bu32
-    x ^= x >> 16
-    (x >> 8).to_f32() / 16777216.0
-}
-
-/// A number from -1 up to 1.
-priv fn Dice.either(mut d: Dice) -> f32 { d.next() * 2.0 - 1.0 }
-
-@overflow(wrap)
-priv fn dice(seed: u32, number: i64) -> Dice { Dice { state: seed * 0x01000193u32 + number.to_u32() * 0x2545F491u32 } }
-
-priv fn Dice.draw(mut d: Dice, l: Lot) -> f32 {
-    let x = if l.kind == 1 { l.a + (l.b - l.a) * d.next() }
-        else if l.kind == 2 { 0.0 - std.f32.ln(1.0 - d.next()) * l.a }
-        else if l.kind == 3 { l.a + l.b * std.f32.sqrt(-2.0 * std.f32.ln(1.0 - d.next())) * std.f32.cos(d.next() * 360.0 * RADIANS) }
-        else { l.a }
-    if l.either_sign && d.next() <= 0.5 { 0.0 - x } else { x }
-}
-
-/// Where a sprite begins and which way it goes, on the emitter's own axes.
-priv fn Emitter.outset(e: Emitter, mut d: Dice) -> (V3, V3) {
-    if e.shape == AROUND {
-        let round = d.next() * 360.0 * RADIANS
-        let tip = d.next() * 180.0 * RADIANS
-        let ring = std.f32.sin(tip)
-        let p = v3(
-            std.f32.cos(round) * ring * d.next() * e.radius.x,
-            std.f32.sin(round) * ring * d.next() * e.radius.y,
-            std.f32.cos(tip) * d.next() * e.radius.z,
-        )
-        return (p, e.direction)
+/// An emitter with its pictures on the card, or `.None` when no archive holds them.
+fn Assets.plume(mut s: Assets, a: archives.Archives, move e: Emitter, place: [f32; 16], seconds: f32) -> Option<Plume>
+    needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    if e.kind == MESH {
+        let .Some(piece) = s.piece(a, e.geometry)? else { return .None }
+        let picture = s.pieces[piece.to_u64()].picture
+        let system = System.new(e, place)
+        system.picture = picture
+        return .Some(Plume { system, piece, seconds })
     }
-    let p = v3(d.draw(e.range[0]), d.draw(e.range[1]), d.draw(e.range[2]))
-    if e.shape == BOX { return (p, e.direction) }
-    let (sine, cosine) = std.f32.sin_cos((d.either() * e.random_ring + e.ring) * RADIANS)
-    let along: u8 = if e.radius.z > std.num.max(e.radius.x, e.radius.y) { 2 } else if e.radius.y > e.radius.x { 1 } else { 0 }
-    let out = v3(0.0, 0.0, 0.0)
-    if along == 0 { p = v3(p.x, p.y * sine, p.z * cosine); out = v3(0.0, p.y, p.z) }
-    else if along == 1 { p = v3(p.x * sine, p.y, p.z * cosine); out = v3(p.x, 0.0, p.z) }
-    else { p = v3(p.x * sine, p.y * cosine, p.z); out = v3(p.x, p.y, 0.0) }
-    (p, if e.shape == RING_OUTWARD { unit(out) } else { e.direction })
+    let .Some(picture) = s.picture(a, e.picture)? else { return .None }
+    // A trail's picture repeats along it.
+    if e.kind != TRAIL { s.textures[picture.to_u64()].set_sampling(window.Sampling { repeat: false })? }
+    let system = System.new(e, place)
+    system.picture = picture
+    .Some(Plume { system, seconds })
 }
 
-/// One sprite at one moment.
+/// A particle, or a whole trail, waiting to be drawn, and its corners among `Smoke.corners`.
 @derive(Copy)
-pub struct Sprite {
-    at: V3
-    /// Half the side of its square.
-    size: f32
-    /// How far it is turned, in radians.
-    turn: f32
-    color: V3
-    alpha: f32
-    /// Added to the colour after `low_edge` has dimmed it.
-    extra: f32
-    /// Age as a share of its life.
-    age: f32
-    frame: f32
-}
-
-/// The engine moves a sprite in steps of 0.01 s. Here its whole age is this many steps, each of which solves the
-/// drag exactly; that keeps the roadblock's smoke within half a percent of the engine's way.
-const STEPS: u32 = 24
-
-/// Sprite `number` of an emitter, counted from time 0, or `.None` when it is not alive at `now`.
-pub fn Emitter.sprite(e: Emitter, place: [f32; 16], seed: u32, number: i64, now: f64) -> Option<Sprite> {
-    let d = dice(seed, number)
-    let life = e.life + d.next() * e.random_life
-    let age = (now - number.to_f64() / e.frequency.to_f64()).to_f32()
-    if age < 0.0 || age >= life { return .None }
-    let luck = d.either()
-    let (p, out) = e.outset(mut d)
-    let zero = v3(0.0, 0.0, 0.0)
-    let aim = transform(out, world_matrix(zero, 0.0, d.either() * e.spread.x, 0.0))
-    aim = transform(aim, world_matrix(zero, d.either() * e.spread.y, 0.0, 0.0))
-    aim = transform(aim, world_matrix(zero, 0.0, 0.0, d.either() * e.spread.z))
-    // An emitter that never stops stays at the start of its speed graph, and one that starts over begins it again.
-    let turns = if e.emit_time > 0.0 { number.to_f32() / e.frequency / e.emit_time } else { 0.0 }
-    let v = scaled(aim, (e.speed - luck * e.random_speed) * share(curve(e.speed_curve, turns - std.f32.floor(turns))))
-    if !e.local {
-        p = transform(p, place)
-        v = sub(transform(v, place), transform(zero, place))
-    }
-    let extra = d.either() * e.random_intensity
-    let turn = d.either() * e.random_turn
-    let frame = if e.random_frame { std.f32.floor(d.next() * (e.frames - 1).to_f32()) } else { 0.0 }
-    let rate = if e.play_once && e.life > 0.0 { e.frames.to_f32() / e.life } else { e.frame_rate }
-    let step = age / STEPS.to_f32()
-    for i in 0..STEPS {
-        let t = (i.to_f32() + 0.5) * step / life
-        let pull = share(curve(e.gravity_curve, t)) * e.gravity * step
-        let drag = share(curve(e.drag_curve, t)) * e.drag
-        let fast = length(v)
-        // Under drag alone the speed after a time s is v / (1 + drag v s), and the way made is its integral.
-        let slowed = 1.0 + drag * fast * step
-        let way = if drag * fast * step > 0.001 { std.f32.ln(slowed) / (drag * fast) } else { step }
-        p = add(p, scaled(v, way))
-        v = scaled(v, 1.0 / slowed)
-        p.y += pull * step * 0.5
-        v.y += pull
-        frame += share(curve(e.turn_curve, t)) * rate * step
-    }
-    if e.local { p = transform(p, place) }
-    let t = age / life
-    let blend = std.num.min(curve(e.color_curve, t), 1.0)
-    .Some(Sprite {
-        at: p, size: std.num.min(curve(e.size_curve, t), 1.0) * e.size + luck * e.random_size, turn,
-        color: add(e.color_1, scaled(sub(e.color_2, e.color_1), blend)),
-        alpha: share(curve(e.alpha_curve, t)), extra, age: t, frame,
-    })
-}
-
-/// The numbers of the sprites that may be alive at `now`, first and one past the last.
-pub fn Emitter.alive(e: Emitter, now: f64) -> (i64, i64) {
-    if e.frequency <= 0.0 { return (0, 0) }
-    let per_second = e.frequency.to_f64()
-    let oldest = std.f64.floor((now - (e.life + e.random_life).to_f64()) * per_second).to_i64()
-    (oldest, std.f64.floor(now * per_second).to_i64() + 1)
-}
-
-/// The most sprites an emitter can have at once.
-pub fn Emitter.most(e: Emitter) -> u64 { std.f32.ceil((e.life + e.random_life) * std.num.max(e.frequency, 0.0)).to_u64() + 2 }
-
-/// A sprite waiting to be drawn.
-@derive(Copy)
-struct Flake { distance: f32, picture: u32, additive: bool, sprite: Sprite, plume: u32 }
+struct Flake { distance: f32, picture: u32, additive: bool, plume: u32, grain: u32, alpha: f32, first: u32 = 0, corners: u32 = 0 }
 
 /// The sprites' program, their corners on the graphics card, and the lists behind them, which keep their memory.
 struct Smoke {
@@ -496,6 +369,13 @@ struct Smoke {
     glowing: i32
     vao: u32
     vbo: u32
+    effect_sun: V3
+    /// What stands in the level, from the first frame on, and the time it shows.
+    standing: Vec<Plume>
+    burning: bool
+    clock: f64
+    /// One for everything in the air, because the engine lets all effects share the same room.
+    air: Air
     flakes: Vec<Flake>
     corners: Vec<f32>
     /// How many of `flakes` cover what is behind them. They come first, the farthest before the nearer ones;
@@ -525,7 +405,7 @@ fn Smoke.new(p: window.Program, effect_sun: V3) -> Smoke needs { window.Gl } fai
     let out = Smoke {
         program: p, view: p.location("view_projection")?, eye: p.location("eye")?, fog_color: p.location("fog_color")?,
         fog_range: p.location("fog_range")?, glowing: p.location("glowing")?, vao: 0, vbo: 0,
-        flakes: [], corners: [], covering: 0,
+        effect_sun, standing: [], burning: false, clock: 0.0, air: Air.new(), flakes: [], corners: [], covering: 0,
     }
     let vao: u32 = 0
     let vbo: u32 = 0
@@ -553,12 +433,16 @@ fn Smoke.free(s: Smoke) needs { window.Gl } fails { window.Error } {
     no_error("glDeleteBuffers(sprites)")?
 }
 
-/// How much of a sprite is left at a distance ahead of the eye, as ParticleRendererActive.inl fades it with the
-/// view distance and close to the eye.
-pub fn Emitter.fade(e: Emitter, ahead: f32, age: f32, c: Camera) -> f32 {
+/// How much of a particle is left at a distance ahead of the eye.
+fn Emitter.far_fade(e: Emitter, ahead: f32, c: Camera) -> f32 {
     let end = e.reach * c.far
     let gone = share((ahead - end * 0.85) / (end * 0.15))
-    let left = (1.0 - gone) * (1.0 - gone)
+    (1.0 - gone) * (1.0 - gone)
+}
+
+/// How much of a sprite is left, as ParticleRendererActive.inl fades it with the view distance and close to the eye.
+pub fn Emitter.fade(e: Emitter, ahead: f32, age: f32, c: Camera) -> f32 {
+    let left = e.far_fade(ahead, c)
     let near = ahead - c.near
     if e.near_fade && near < 6.0 && age > 0.15 {
         let old = share((age - 0.15) * 4.0)
@@ -568,26 +452,41 @@ pub fn Emitter.fade(e: Emitter, ahead: f32, age: f32, c: Camera) -> f32 {
     if left < e.alpha_cull { 0.0 } else { left }
 }
 
-/// Finds the sprites in view at `now` and puts them in the order they are drawn in.
-fn Smoke.gather(mut m: Smoke, plumes: Vec<Plume>, c: Camera, seen: Frustum, now: f64) {
+/// Half the side of a sprite, or how many times its mesh is enlarged.
+pub fn Emitter.size_of(e: Emitter, g: Grain) -> f32 { std.num.min(curve(e.size_curve, g.share), 1.0) * e.size + g.luck }
+
+/// A particle's colour, before the light.
+pub fn Emitter.color_of(e: Emitter, g: Grain) -> V3 {
+    add(e.color_1, scaled(sub(e.color_2, e.color_1), std.num.min(curve(e.color_curve, g.share), 1.0)))
+}
+
+/// Finds the particles in view and puts them in the order they are drawn in.
+fn Smoke.gather(mut m: Smoke, plumes: Vec<Plume>, pieces: Vec<Piece>, c: Camera, seen: Frustum) {
     m.flakes.clear()
     m.covering = 0
     let ahead_of = unit(c.forward)
     for i in 0..plumes.len() {
-        let plume: view Plume = plumes[i]
-        let e: view Emitter = plume.emitter
-        let (first, end) = plume.alive(now)
-        for number in first..end {
-            let .Some(sprite) = e.sprite(plume.place, plume.seed, number, now - plume.count_from()) else { continue }
-            if sprite.size <= 0.0 || !seen.sees(sprite.at, sprite.size * 1.4143) { continue }
-            let from_eye = sub(sprite.at, c.eye)
+        let s: view System = plumes[i].system
+        let e: view Emitter = s.emitter
+        let before = m.flakes.len()
+        if e.kind == TRAIL {
+            if s.grains.len() < 3 { continue }
+            let from_eye = length(sub(s.grains[s.grains.len() - 1].world, c.eye))
+            m.flakes.push(Flake { distance: from_eye, picture: s.picture, additive: e.additive, plume: i.to_u32(), grain: 0, alpha: 1.0 })
+        }
+        let reach: f32 = if e.kind == MESH { pieces[plumes[i].piece.to_u64()].reach } else { 1.4143 }
+        for n in 0..(if e.kind == TRAIL { 0 } else { s.grains.len() }) {
+            let g: view Grain = s.grains[n]
+            let size = e.size_of(g)
+            if !(size > 0.0) || !seen.sees(g.world, size * reach * std.num.max(e.stretch * length(g.way), 1.0)) { continue }
+            let from_eye = sub(g.world, c.eye)
             let ahead = dot(from_eye, ahead_of)
             if ahead < c.near { continue }
-            sprite.alpha *= e.fade(ahead, sprite.age, c)
-            if sprite.alpha <= 0.0 { continue }
-            m.flakes.push(Flake { distance: length(from_eye), picture: plume.picture, additive: e.additive, sprite, plume: i.to_u32() })
-            if !e.additive { m.covering += 1 }
+            let alpha = share(curve(e.alpha_curve, g.share)) * e.fade(ahead, g.share, c)
+            if !(alpha > 0.0) { continue }
+            m.flakes.push(Flake { distance: length(from_eye), picture: s.picture, additive: e.additive, plume: i.to_u32(), grain: n.to_u32(), alpha })
         }
+        if !e.additive { m.covering += m.flakes.len() - before }
     }
     m.flakes.sort_unstable_by({ a, b =>
         if a.additive != b.additive { if b.additive { .Less } else { .Greater } }
@@ -598,45 +497,83 @@ fn Smoke.gather(mut m: Smoke, plumes: Vec<Plume>, c: Camera, seen: Frustum, now:
 
 priv const SQUARE: [[f32; 2]; 6] = [[-1.0, 1.0], [1.0, 1.0], [-1.0, -1.0], [-1.0, -1.0], [1.0, 1.0], [1.0, -1.0]]
 
-/// The six corners of every sprite, turned to face the camera, as the vertex shader of particles.fx places them.
-fn Smoke.fill(mut m: Smoke, plumes: Vec<Plume>, c: Camera) {
+/// Adds one corner in the order that `CORNER` names. `uv` holds its place in two of the picture's frames.
+fn put_corner(mut out: Vec<f32>, p: V3, uv: [f32; 4], later: f32, color: V3, alpha: f32) {
+    for x in [p.x, p.y, p.z, uv[0], uv[1], uv[2], uv[3], later, color.x, color.y, color.z, alpha] { out.push(x) }
+}
+
+/// The places of a frame and the one after it in the picture, from the top left.
+fn Emitter.frames_at(e: Emitter, frame: f32) -> [f32; 4] {
+    if e.frames == 0 { return [0.0; 4] }
+    let now = std.f32.floor(frame).to_u32() % e.frames
+    let next = (now + 1) % e.frames
+    [
+        (now % e.columns).to_f32() * e.frame_width, (now / e.columns).to_f32() * e.frame_height,
+        (next % e.columns).to_f32() * e.frame_width, (next / e.columns).to_f32() * e.frame_height,
+    ]
+}
+
+/// The corners of everything in `flakes`, as the vertex shaders of the four .fx files place them.
+fn Smoke.fill(mut m: Smoke, plumes: Vec<Plume>, pieces: Vec<Piece>, c: Camera) {
     m.corners.clear()
     let facing_right = unit(cross(v3(0.0, 1.0, 0.0), unit(c.forward)))
     let facing_up = cross(unit(c.forward), facing_right)
     for i in 0..m.flakes.len() {
-        let plume: view Plume = plumes[m.flakes[i].plume.to_u64()]
-        let e: view Emitter = plume.emitter
-        let right = if e.kind == FLAT { v3(plume.place[0], plume.place[1], plume.place[2]) } else { facing_right }
-        let up = if e.kind == FLAT { v3(plume.place[8], plume.place[9], plume.place[10]) } else { facing_up }
-        let s = m.flakes[i].sprite
-        let whole = std.f32.floor(s.frame)
-        let now = whole.to_u32() % e.frames
-        let next = (now + 1) % e.frames
-        let (sine, cosine) = std.f32.sin_cos(s.turn)
-        for corner in SQUARE {
-            let p = add(s.at, add(scaled(right, corner[0] * s.size), scaled(up, corner[1] * s.size)))
-            // The middle of the frame, turned; at any turn its corners stay inside the frame.
-            let u = ((corner[0] * cosine - corner[1] * sine) * 0.70710678 + 1.0) * 0.5
-            let v = (1.0 - (corner[0] * sine + corner[1] * cosine) * 0.70710678) * 0.5
-            let lit: f32 = if corner[1] > 0.0 { 1.0 } else { e.low_edge }
-            for x in [
-                p.x, p.y, p.z,
-                ((now % e.columns).to_f32() + u) * e.frame_width, ((now / e.columns).to_f32() + v) * e.frame_height,
-                ((next % e.columns).to_f32() + u) * e.frame_width, ((next / e.columns).to_f32() + v) * e.frame_height,
-                s.frame - whole,
-                s.color.x * lit + s.extra, s.color.y * lit + s.extra, s.color.z * lit + s.extra, s.alpha,
-            ] { m.corners.push(x) }
+        let flake = m.flakes[i]
+        let first = m.corners.len() / CORNER_NUMBERS
+        let plume: view Plume = plumes[flake.plume.to_u64()]
+        let e: view Emitter = plume.system.emitter
+        if e.kind == TRAIL { plume.system.ribbons(c, mut m.corners) }
+        else if e.kind == MESH {
+            let g: view Grain = plume.system.grains[flake.grain.to_u64()]
+            pieces[plume.piece.to_u64()].stand(g, e, flake.alpha, m.effect_sun, mut m.corners)
+        } else {
+            let g: view Grain = plume.system.grains[flake.grain.to_u64()]
+            let right = if e.kind == FLAT { v3(g.axes[0], g.axes[1], g.axes[2]) } else { facing_right }
+            let up = if e.kind == FLAT { v3(g.axes[6], g.axes[7], g.axes[8]) } else { facing_up }
+            let size = e.size_of(g)
+            let color = e.color_of(g)
+            let frame = e.frames_at(g.frame)
+            let (sine, cosine) = std.f32.sin_cos(g.turn)
+            for corner in SQUARE {
+                let p = add(g.world, add(scaled(right, corner[0] * size), scaled(up, corner[1] * size)))
+                // The middle of the frame, turned; at any turn its corners stay inside the frame.
+                let u = ((corner[0] * cosine - corner[1] * sine) * 0.70710678 + 1.0) * 0.5 * e.frame_width
+                let v = (1.0 - (corner[0] * sine + corner[1] * cosine) * 0.70710678) * 0.5 * e.frame_height
+                let lit = scaled(color, if corner[1] > 0.0 { 1.0 } else { e.low_edge })
+                put_corner(
+                    mut m.corners, p, [frame[0] + u, frame[1] + v, frame[2] + u, frame[3] + v], g.frame - std.f32.floor(g.frame),
+                    add(lit, v3(g.extra, g.extra, g.extra)), flake.alpha,
+                )
+            }
         }
+        m.flakes[i].first = first.to_u32()
+        m.flakes[i].corners = (m.corners.len() / CORNER_NUMBERS - first).to_u32()
     }
 }
 
-/// Puts the sprites in view into `r.smoke` and on the graphics card, and returns how many there are.
-fn Renderer.load_sprites(mut r: Renderer, s: Scene, plumes: Vec<Plume>, c: Camera, view: [f32; 16], now: f64) -> u64
+/// `view` with the depth that the engine's own matrix gives, 0 at the near end instead of -1.
+fn engine_view(view: [f32; 16]) -> [f32; 16] {
+    let out = view
+    for i in 0..4 { out[i * 4 + 2] = (view[i * 4 + 2] + view[i * 4 + 3]) * 0.5 }
+    out
+}
+
+/// The most seconds that one frame moves the effects on, for a computer that stood still.
+priv const LONGEST: f32 = 0.25
+
+/// Puts the particles in view into `r.smoke` and on the graphics card, and returns how many there are.
+fn Renderer.load_sprites(mut r: Renderer, s: Scene, mut plumes: Vec<Plume>, c: Camera, view: [f32; 16], dt: f32) -> u64
     needs { window.Gl } fails { window.Error } {
-    r.smoke.gather(plumes, c, frustum(view), now)
+    let seen_by = engine_view(view)
+    for i in 0..plumes.len() {
+        plumes[i].run(std.num.min(dt, LONGEST), mut r.smoke.air)
+        plumes[i].system.show(dt, seen_by)
+    }
+    r.smoke.gather(plumes, s.assets.pieces, c, frustum(view))
     let count = r.smoke.flakes.len()
     if count == 0 { return 0 }
-    r.smoke.fill(plumes, c)
+    r.smoke.fill(plumes, s.assets.pieces, c)
     window.Gl.bind_buffer(0x8892, r.smoke.vbo)
     window.Gl.buffer_f32(0x8892, (r.smoke.corners.len() * 4).to_i64(), r.smoke.corners, 0x88E0)
     no_error("glBufferData(sprites)")?
@@ -649,13 +586,40 @@ fn Renderer.load_sprites(mut r: Renderer, s: Scene, plumes: Vec<Plume>, c: Camer
     count
 }
 
-/// Draws what shots and explosions started, `now` on the clock of `Plume.start`. It goes over a frame that already
-/// holds everything solid, because it hides behind that and hides nothing itself.
-pub fn Renderer.bursts(mut r: Renderer, s: Scene, plumes: Vec<Plume>, c: Camera, size: window.Size, now: f64) -> Counts
+/// Does the same for what stands in the level, which has burnt for as long as one of its particles lives before it is
+/// first seen.
+fn Renderer.load_standing(mut r: Renderer, s: Scene, c: Camera, view: [f32; 16]) -> u64
+    needs { window.Gl } fails { window.Error } {
+    let dt = std.num.max((r.seconds - r.smoke.clock).to_f32(), 0.0)
+    r.smoke.clock = r.seconds
+    if !r.smoke.burning {
+        r.smoke.burning = true
+        dt = 0.0
+        for p in s.plumes {
+            let e: view Emitter = p.system.emitter
+            let plume = p.clone()
+            let left = std.num.min(e.delay + e.life + e.random_life, 60.0)
+            while left > 0.0 {
+                plume.run(0.05, mut r.smoke.air)
+                plume.system.show(0.05, engine_view(view))
+                left -= 0.05
+            }
+            r.smoke.standing.push(move plume)
+        }
+    }
+    let standing = std.mem.take(mut r.smoke.standing)
+    let count = try r.load_sprites(s, mut standing, c, view, dt)
+    r.smoke.standing = move standing
+    count?
+}
+
+/// Moves what shots and explosions started on by `dt` seconds and draws it. It goes over a frame that already holds
+/// everything solid, because it hides behind that and hides nothing itself.
+pub fn Renderer.bursts(mut r: Renderer, s: Scene, mut plumes: Vec<Plume>, c: Camera, size: window.Size, dt: f32) -> Counts
     needs { window.Gl } fails { window.Error } {
     let counts = Counts {}
     if size.is_empty() || plumes.is_empty() { return counts }
-    let count = r.load_sprites(s, plumes, c, view_projection(c, size.width.to_f32() / size.height.to_f32()), now)?
+    let count = r.load_sprites(s, mut plumes, c, view_projection(c, size.width.to_f32() / size.height.to_f32()), dt)?
     if count == 0 { return counts }
     // Others may have bound pictures of their own since the frame.
     for i in 0..16 { r.bound[i] = std.u32.MAX }
@@ -667,22 +631,26 @@ pub fn Renderer.bursts(mut r: Renderer, s: Scene, plumes: Vec<Plume>, c: Camera,
     counts
 }
 
-/// Draws sprites `from` up to `end` with one call for each run of the same picture. Leaves its own program bound.
+/// Draws `flakes` from `from` up to `end` with one call for each run of the same picture. Leaves its own program bound.
 fn Renderer.draw_sprites(mut r: Renderer, s: Scene, from: u64, end: u64, mut counts: Counts)
     needs { window.Gl } fails { window.Error } {
     let at = from
     while at < end {
         let first = r.smoke.flakes[at]
         let next = at
-        while next < end && r.smoke.flakes[next].picture == first.picture && r.smoke.flakes[next].additive == first.additive { next += 1 }
+        let corners: u32 = 0
+        while next < end && r.smoke.flakes[next].picture == first.picture && r.smoke.flakes[next].additive == first.additive {
+            corners += r.smoke.flakes[next].corners
+            next += 1
+        }
         r.smoke.program.set_f32(r.smoke.glowing, flag(first.additive))?
         window.set_blend(if first.additive { .Additive } else { .Alpha })?
         r.bind(s, 0, first.picture)?
         window.Gl.bind_vertex_array(r.smoke.vao)
-        window.Gl.draw_arrays(4, (at * 6).to_i32(), ((next - at) * 6).to_i32())
+        window.Gl.draw_arrays(4, first.first.to_i32(), corners.to_i32())
         no_error("glDrawArrays(sprites)")?
         counts.draws += 1
-        counts.triangles += (next - at) * 2
+        counts.triangles += corners.to_u64() / 3
         at = next
     }
 }

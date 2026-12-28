@@ -120,10 +120,10 @@ fn Blasts.prepare(mut b: Blasts, mut s: scene.Scene, mut a: Actors) -> bool need
 }
 
 /// Forgets what has burnt out.
-priv fn sweep(mut plumes: Vec<scene.Plume>, now: f64) {
+priv fn sweep(mut plumes: Vec<scene.Plume>) {
     let i: u64 = 0
     while i < plumes.len() {
-        if !plumes[i].over(now) { i += 1; continue }
+        if !plumes[i].over() { i += 1; continue }
         let last = plumes.len() - 1
         if i < last { plumes.swap(i, last) }
         let _ = plumes.pop() ?? { break }
@@ -131,19 +131,19 @@ priv fn sweep(mut plumes: Vec<scene.Plume>, now: f64) {
 }
 
 /// Starts the effects of one shot of `weapon`, whose first part stands at `place`.
-priv fn Blasts.flash(mut b: Blasts, a: Actors, weapon: u64, place: [f32; 16], own_hands: bool, now: f64) {
+priv fn Blasts.flash(mut b: Blasts, a: Actors, weapon: u64, place: [f32; 16], own_hands: bool) {
     b.shots += 1
     for f in a.weapons[weapon].flashes {
         let at = scene.multiply(f.place, place)
-        if own_hands { b.effects.start(f.effect, at, true, now, mut b.hands) } else { b.effects.start(f.effect, at, false, now, mut b.world) }
+        if own_hands { b.effects.start(f.effect, at, true, mut b.hands) } else { b.effects.start(f.effect, at, false, mut b.world) }
     }
 }
 
 /// Starts the flashes of every weapon that has fired since the last frame. `own` counts the player's own shots,
 /// seen through his own eyes.
-fn Blasts.fire(mut b: Blasts, mut a: Actors, p: Playback, own: u32, view: View, now: f64) {
-    sweep(mut b.world, now)
-    sweep(mut b.hands, now)
+fn Blasts.fire(mut b: Blasts, mut a: Actors, p: Playback, own: u32, view: View) {
+    sweep(mut b.world)
+    sweep(mut b.hands)
     for id in std.mem.take(mut a.shots) {
         for i in 0..a.bodies.len() {
             if a.bodies[i].id != id || b.world.len() >= MOST_PLUMES { continue }
@@ -151,17 +151,17 @@ fn Blasts.fire(mut b: Blasts, mut a: Actors, p: Playback, own: u32, view: View, 
             let bones: view Vec<soldiers.Mat4> = a.bodies[i].soldier.pose.world
             if bones.len() <= WEAPON_BONE { continue }
             let at = scene.world_matrix(scene.v3(spot.position.x, spot.position.y, spot.position.z), spot.yaw, 0.0, 0.0)
-            b.flash(a, a.bodies[i].weapon, scene.multiply(bones[WEAPON_BONE].m, at), false, now)
+            b.flash(a, a.bodies[i].weapon, scene.multiply(bones[WEAPON_BONE].m, at), false)
         }
     }
     if own == 0 || !view.own_eyes || a.arms.is_empty() { return }
     let bones: view Vec<soldiers.Mat4> = a.arms[0].soldier.pose.world
     if bones.len() <= OWN_WEAPON_BONE { return }
-    b.flash(a, a.arms[0].weapon, scene.multiply(bones[OWN_WEAPON_BONE].m, scene.world_matrix(view.camera.eye, view.yaw, view.pitch, 0.0)), true, now)
+    b.flash(a, a.arms[0].weapon, scene.multiply(bones[OWN_WEAPON_BONE].m, scene.world_matrix(view.camera.eye, view.yaw, view.pitch, 0.0)), true)
 }
 
 /// Starts what the server said landed or blew up.
-fn Blasts.land(mut b: Blasts, mut a: Actors, impacts: Vec<bridge.Impact>, names: bridge.Tables, now: f64) needs { std.sys.Fs } {
+fn Blasts.land(mut b: Blasts, mut a: Actors, impacts: Vec<bridge.Impact>, names: bridge.Tables) needs { std.sys.Fs } {
     for i in impacts {
         if b.world.len() >= MOST_PLUMES { return }
         let place = scene.landing(
@@ -173,9 +173,9 @@ fn Blasts.land(mut b: Blasts, mut a: Actors, impacts: Vec<bridge.Impact>, names:
             let r = b.round(mut a, bridge.name_of(names, i.round))
             if r.ends_as.is_empty() { continue }
             b.explosions += 1
-            b.effects.start(r.ends_as, place, false, now, mut b.world)
+            b.effects.start(r.ends_as, place, false, mut b.world)
             if !r.by_ground { continue }
         } else { b.impacts += 1 }
-        b.effects.start(by_ground, place, false, now, mut b.world)
+        b.effects.start(by_ground, place, false, mut b.world)
     }
 }
