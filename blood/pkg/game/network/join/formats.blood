@@ -1,0 +1,166 @@
+/// The parcels that the server and the client send each other when somebody joins. After Game/GameServer/ServerInfo.cpp,
+/// ClientInfo.cpp, Game/MapInfo.cpp and MapList.cpp.
+///
+/// A damaged one is none; the C++ game would go on with what it could read of it.
+namespace game.network.join
+
+/// What a parcel's number says it is.
+pub const SERVER: u32 = 0
+pub const CLIENT: u32 = 1
+pub const MAP: u32 = 2
+pub const MAPS: u32 = 5
+pub const PYTHON: u32 = 6
+pub const CONSOLE: u32 = 7
+pub const RESULTS: u32 = 8
+pub const DEMO: u32 = 9
+
+/// The most bytes the C++ client makes room for.
+const CLIENT_BYTES: u32 = 198
+
+pub struct ServerInfo {
+    name: str = ""
+    welcome: Vec<str> = []
+    /// The server wants to know who we are.
+    asks: bool = false
+    voice: bool = false
+    nose_camera: bool = false
+    hit_indicator: bool = false
+    punish_team_kills: bool = false
+    free_camera: bool = false
+    outside_views: bool = false
+    voice_address: u32 = 0
+    voice_port: u32 = 0
+    voice_client_port: u32 = 0
+    voice_quality: i32 = 0
+    query_port: u32 = 0
+    /// The rule against too many radio messages, as `game.rules.players.RadioLimit`.
+    radio_interval: i32 = 0
+    radio_most: i32 = 0
+    radio_blocked: i32 = 0
+    checks_content: bool = false
+    votes: bool = false
+    players_to_start: u32 = 0
+    mines_hurt_friends: bool = false
+    votes_by_team: bool = false
+    no_vehicles: bool = false
+    always_true: bool = false
+    rounds: i32 = 0
+    spawn_time: i32 = 0
+    time_limit: i32 = 0
+    ticket_ratio: i32 = 0
+    team_ratio: i32 = 0
+    balances_teams: bool = false
+    global_unlocks: bool = false
+    bot_ratio: i32 = 0
+    bot_count: i32 = 0
+    bot_difficulty: i32 = 0
+}
+
+pub struct MapInfo {
+    game_mode: str = ""
+    level_path: str = ""
+    /// Empty when the server is between two maps.
+    name: str = ""
+    players: i32 = 0
+    commander: bool = false
+    /// Which blocks of the archives to check, 0 to 9.
+    check_from: i32 = 0
+    unknown: [bool; 2] = [false; 2]
+}
+
+pub struct ListedMap { name: str, game_mode: str, size: u32 }
+pub struct MapList { now: u32 = 0, maps: Vec<ListedMap> = [] }
+
+/// Who we are, as the server is told.
+pub struct ClientInfo {
+    /// Without the clan tag.
+    name: str = "player"
+    clan_tag: str = ""
+    name_hash: u32 = 0
+    profile: i32 = 0
+    /// Proof of the online account; empty without one.
+    account: str = ""
+    voice: bool = false
+}
+
+pub fn read_server(bytes: Vec<u8>) -> Option<ServerInfo> {
+    let s = opened(bytes)
+    let name = text(mut s)
+    let count = s.take(16)
+    let welcome: Vec<str> = []
+    for _ in 0..count {
+        if s.error { break }
+        welcome.push(text(mut s))
+    }
+    let info = ServerInfo {
+        name, welcome, asks: yes(mut s), voice: yes(mut s), nose_camera: yes(mut s), hit_indicator: yes(mut s)
+        punish_team_kills: yes(mut s), free_camera: yes(mut s), outside_views: yes(mut s), voice_address: s.take(32)
+        voice_port: s.take(16), voice_client_port: s.take(16), voice_quality: signed(mut s), query_port: s.take(16)
+        radio_interval: signed(mut s), radio_most: signed(mut s), radio_blocked: signed(mut s), checks_content: yes(mut s)
+        votes: yes(mut s), players_to_start: s.take(16), mines_hurt_friends: yes(mut s), votes_by_team: yes(mut s)
+        no_vehicles: yes(mut s), always_true: yes(mut s), rounds: signed(mut s), spawn_time: signed(mut s)
+        time_limit: signed(mut s), ticket_ratio: signed(mut s), team_ratio: signed(mut s), balances_teams: yes(mut s)
+        global_unlocks: yes(mut s), bot_ratio: signed(mut s), bot_count: signed(mut s), bot_difficulty: signed(mut s)
+    }
+    if s.error { .None } else { .Some(move info) }
+}
+
+pub fn read_map(bytes: Vec<u8>) -> Option<MapInfo> {
+    let s = opened(bytes)
+    let info = MapInfo {
+        game_mode: text(mut s), level_path: text(mut s), name: text(mut s), players: signed(mut s), commander: yes(mut s)
+        check_from: signed(mut s), unknown: [yes(mut s), yes(mut s)]
+    }
+    if s.error { .None } else { .Some(move info) }
+}
+
+pub fn read_maps(bytes: Vec<u8>) -> Option<MapList> {
+    let s = opened(bytes)
+    let count = s.take(16)
+    let list = MapList { now: s.take(16), maps: [] }
+    for _ in 0..count {
+        list.maps.push(ListedMap { name: text(mut s), game_mode: text(mut s), size: s.take(16) })
+        if s.error { return .None }
+    }
+    if s.error { .None } else { .Some(move list) }
+}
+
+pub fn write_client(c: ClientInfo) -> Vec<u8> {
+    let s = net.stream(CLIENT_BYTES)
+    put_text(mut s, game.network.events.bytes_of(c.name), 64)
+    let _ = s.put(c.name_hash, 32)
+    let below = c.profile < 0
+    let _ = s.put(if below { 1 } else { 0 }, 1)
+    let _ = s.put((if below { -c.profile } else { c.profile }).to_u32(), 31)
+    put_text(mut s, game.network.events.bytes_of(c.clan_tag), 32)
+    // These three letters mean something in a console line.
+    let account = [match b { '+' => '[', '/' => ']', '=' => '_', _ => b } for b in game.network.events.bytes_of(c.account)]
+    put_text(mut s, account, 92)
+    let _ = s.put(if c.voice { 1 } else { 0 }, 1)
+    s.bytes.slice(0, s.byte_count().to_u64())
+}
+
+priv fn opened(bytes: Vec<u8>) -> net.BitStream {
+    let s = net.stream(1)
+    s.open(bytes.view_of())
+    s
+}
+priv fn yes(mut s: net.BitStream) -> bool { s.take(1) == 1 }
+@overflow(wrap)
+priv fn signed(mut s: net.BitStream) -> i32 {
+    let below = yes(mut s)
+    let n = s.take(31).to_i32()
+    if below { -n } else { n }
+}
+priv fn text(mut s: net.BitStream) -> str {
+    let n = s.take(16)
+    if s.error || n == 0 { return "" }
+    let bytes = Vec.filled(n.to_u64(), 0u8)
+    let _ = s.read_bits(mut bytes, n * 8)
+    game.network.events.letters(bytes)
+}
+priv fn put_text(mut s: net.BitStream, text: Vec<u8>, most: u64) {
+    let n = std.num.min(text.len(), most)
+    let _ = s.put(n.to_u32(), 16)
+    let _ = s.write_bits(text.view_of()[0..n], n.to_u32() * 8)
+}

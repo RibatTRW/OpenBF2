@@ -1,0 +1,138 @@
+/// Events that must arrive, in order and once, over packets that may get lost. After Game/Common/GameEventManager.cpp.
+///
+/// The events of one packet form a block with a number from 0 to 31. A block that got lost is sent again whole, with its
+/// number; one that came too early waits for those before it.
+namespace game.network.join
+
+/// Bits before a block's events: that there is one, how many events, its number, and whether it was sent before.
+const HEADER: u32 = 15
+const MOST_EVENTS: u64 = 255
+/// So many blocks may be on their way before nothing new is sent.
+const MOST_OPEN: u32 = 15
+
+struct Block { index: u32, events: Vec<game.network.events.Event> }
+
+pub struct Queue {
+    waiting: Vec<game.network.events.Event>
+    /// Sent, and what became of them is not known. The oldest first.
+    flying: Vec<Block>
+    /// Lost. They go out before anything new.
+    again: Vec<Block>
+    arrived: [bool; 32]
+    /// The last block that arrived together with all before it.
+    confirmed: u32
+    next_out: u32
+    next_in: u32
+    /// Came before one that is still missing.
+    early: Vec<Block>
+    received: Vec<game.network.events.Event>
+}
+
+pub fn Queue.new() -> Queue {
+    Queue { waiting: [], flying: [], again: [], arrived: [false; 32], confirmed: 31, next_out: 0, next_in: 0, early: [], received: [] }
+}
+
+/// Writes the next block, or the bit that says there is none. `any` is set when there was one. False when a lost block
+/// does not fit any more; it is then gone, as shipped.
+@overflow(wrap)
+pub fn Queue.write(mut q: Queue, mut s: net.BitStream, mut any: bool) -> bool {
+    let start = s.high
+    let mark = s.mark()
+    if !s.skip(HEADER) {
+        let _ = s.set_position(mark)
+        s.clear_error()
+        s.high = start
+        let _ = s.put(0, 1)
+        return true
+    }
+    let block = Block { index: q.next_out & 31, events: [] }
+    let again = !q.again.is_empty()
+    if again {
+        block = q.again.remove(0) catch { _ => Block { index: 0, events: [] } }
+        for e in block.events { if !write_whole(mut s, e) { return false } }
+    } else if ((q.next_out & 31) - q.confirmed) & 31 < MOST_OPEN {
+        let n: u64 = 0
+        while n < q.waiting.len() && n < MOST_EVENTS && write_whole(mut s, q.waiting[n]) { n += 1 }
+        for i in 0..n { block.events.push(q.waiting[i].clone()) }
+        q.waiting.drop_front(n)
+        if n > 0 { q.next_out += 1 }
+    }
+    if block.events.is_empty() {
+        let _ = s.set_position(mark)
+        s.set_bit_size(start)
+        let _ = s.put(0, 1)
+        return true
+    }
+    any = true
+    let _ = s.set_write_position(mark)
+    let _ = s.put(1, 1)
+    let _ = s.put(block.events.len().to_u32(), 8)
+    let _ = s.put(block.index, 5)
+    let _ = s.put(if again { 1 } else { 0 }, 1)
+    let _ = s.reset_write_position()
+    q.arrived[block.index.to_u64()] = false
+    q.flying.push(move block)
+    true
+}
+
+/// Writes an event, or leaves the stream as it was when it does not fit.
+priv fn write_whole(mut s: net.BitStream, e: game.network.events.Event) -> bool {
+    let start = s.high
+    let mark = s.mark()
+    if game.network.events.write(e, mut s) { return true }
+    let _ = s.set_position(mark)
+    s.high = start
+    false
+}
+
+/// Takes in whether the oldest block on its way arrived.
+pub fn Queue.settle(mut q: Queue, arrived: bool) {
+    if q.flying.is_empty() { return }
+    let block = q.flying.remove(0) catch { e => return }
+    if !arrived {
+        q.again.push(move block)
+        return
+    }
+    q.arrived[block.index.to_u64()] = true
+    loop {
+        let next = (q.confirmed + 1) & 31
+        if next == q.next_out & 31 || !q.arrived[next.to_u64()] { break }
+        q.arrived[next.to_u64()] = false
+        q.confirmed = next
+    }
+}
+
+/// Reads the events of a packet and adds to `received` what is next in order. False when the packet is damaged.
+@overflow(wrap)
+pub fn Queue.read(mut q: Queue, mut s: net.BitStream) -> bool {
+    if s.take(1) != 1 {
+        s.clear_error()
+        return true
+    }
+    let count = s.take(8)
+    let index = s.take(5)
+    let _ = s.take(1)
+    if s.error {
+        s.clear_error()
+        return false
+    }
+    if count == 0 { return true }
+    let block = Block { index, events: [] }
+    for _ in 0..count {
+        let .Some(e) = game.network.events.read(mut s) else { return false }
+        block.events.push(move e)
+    }
+    for b in q.early { if b.index == index { return false } }
+    q.early.push(move block)
+    while place_in(q.early, q.next_in & 31) is .Some(i) {
+        let next = q.early.remove(i) catch { e => return false }
+        for e in next.events { q.received.push(e.clone()) }
+        q.next_in += 1
+    }
+    true
+}
+
+priv fn place_in(blocks: Vec<Block>, index: u32) -> Option<u64> {
+    for i in 0..blocks.len() { if blocks[i].index == index { return .Some(i) } }
+    .None
+}

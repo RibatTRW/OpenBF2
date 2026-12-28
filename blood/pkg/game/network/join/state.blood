@@ -1,6 +1,57 @@
-/// Joining, loading, map changes, leaving and coming back.
+/// Joining, loading, map changes, leaving and coming back. After Game/GameClient/GameClient.cpp and
+/// Game/Common/ClientConnection.cpp.
+///
+/// The connection itself is a `Session` (session.blood), which belongs to the program and not to the world. Here is what
+/// the rest of the client has to see of it, and what the player wants to tell the server.
 namespace game.network.join
 
-pub struct State {}
+pub struct State {
+    /// The server and its maps, as it described them.
+    server: ServerInfo
+    map: MapInfo
+    maps: MapList
+    votes: Votes
+    /// What was said, the oldest first. The display empties the list.
+    chats: Vec<Chat>
+    /// Lines for the console, from the server.
+    console: Vec<str>
+    /// The results of the round as they came, for `game.rules.voices`, and where a recording can be fetched.
+    results: Option<Vec<u8>>
+    demo: Option<Vec<u8>>
+    /// What the client wants to tell the server, the oldest first. The session sends it and empties the list.
+    outbox: Vec<game.network.events.Event>
+}
 
-pub fn State.new() -> State { State {} }
+pub fn State.new() -> State {
+    State {
+        server: ServerInfo {}, map: MapInfo {}, maps: MapList {}, votes: Votes {}, chats: [], console: [], results: .None, demo: .None
+        outbox: []
+    }
+}
+
+// The numbers of the network events that carry a choice. The server knows them by the same names.
+const SPAWN_GROUP: u32 = 6
+const TEAM: u32 = 7
+const KIT: u32 = 8
+const SUICIDE: u32 = 12
+
+// What the player chooses. Each is sent, and counts once the server says so.
+
+pub fn ask_team(mut w: game.World, team: i32) { w.network.join.outbox.push(network(TEAM, .Some(team))) }
+pub fn ask_spawn_group(mut w: game.World, group: i32) { w.network.join.outbox.push(network(SPAWN_GROUP, .Some(group))) }
+/// `unlock` is the level of the unlocked weapon that the kit shall have, 0 for the usual one.
+pub fn ask_kit(mut w: game.World, kit: i32, unlock: i32) { w.network.join.outbox.push(network(KIT, .Some((unlock << 4) | (kit & 15)))) }
+/// Does nothing before the player is in the game.
+pub fn ask_suicide(mut w: game.World) { if w.players.local.is_some() { w.network.join.outbox.push(network(SUICIDE, .None)) } }
+pub fn ask_name(mut w: game.World, name: str) {
+    let .Some(local) = w.players.local else { return }
+    w.network.join.outbox.push(.ChangePlayerName { player: game.rules.players.number_of(w, local), name: name.clone() })
+}
+
+/// An event for the server's own network code, with a number or nothing.
+@overflow(wrap)
+pub fn network(id: u32, number: Option<i32>) -> game.network.events.Event {
+    let data: Vec<u8> = []
+    if number is .Some(n) { for i in 0..4i32 { data.push(((n >> (i * 8)) & 255).to_u8()) } }
+    .Post { category: 6, id, delay: 0.0, data }
+}

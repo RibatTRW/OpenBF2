@@ -1,0 +1,111 @@
+/// What is too long for one event goes in parts of 63 bytes: the server's descriptions of itself and the map, and chat.
+/// After Game/Common/DataBlockManager.cpp and StringManager.cpp.
+namespace game.network.join
+
+/// Parts sent with one packet.
+const PARTS_AT_ONCE: u64 = 3
+/// No honest server sends more. The C++ game has the same limit.
+const MOST_BYTES: u32 = 0x100000
+/// A chat message is followed by this: channel and kind of four bytes, then sender, target, flags and an unused byte.
+const CHAT_TAIL: u64 = 12
+
+/// The number says what is inside: MapInfo and so on in formats.blood.
+pub struct Parcel { number: u32, bytes: Vec<u8> }
+
+/// What somebody said. `text` is not UTF-8: every byte is a letter.
+pub struct Chat { channel: i32 = 0, kind: i32 = 0, sender: i32 = 0, target: u32 = 0, flags: u32 = 0, text: Vec<u8> = [] }
+
+struct Coming { number: u32, size: u64, bytes: Vec<u8> }
+
+pub struct Parcels {
+    /// The first of each is being sent; `sent` says how much of it.
+    blocks: Vec<Parcel>
+    blocks_sent: u64
+    chats: Vec<Parcel>
+    chats_sent: u64
+    block: Option<Coming>
+    chat: Option<Coming>
+}
+
+pub fn Parcels.new() -> Parcels { Parcels { blocks: [], blocks_sent: 0, chats: [], chats_sent: 0, block: .None, chat: .None } }
+
+/// An empty one is not sent.
+pub fn Parcels.send(mut p: Parcels, number: u32, bytes: Vec<u8>) {
+    if !bytes.is_empty() { p.blocks.push(Parcel { number, bytes: bytes.clone() }) }
+}
+
+/// False for an empty text, and for one too long to be counted in a byte, which breaks the C++ game.
+pub fn Parcels.say(mut p: Parcels, chat: Chat) -> bool {
+    if chat.text.is_empty() || chat.text.len() + CHAT_TAIL > 255 { return false }
+    let bytes = chat.text.clone()
+    for word in [chat.channel, chat.kind] { for i in 0..4i32 { bytes.push(((word >> (i * 8)) & 255).to_u8()) } }
+    bytes.push(if chat.sender == -1 { 0 } else { (chat.sender & 255).to_u8() })
+    bytes.push((chat.target & 255).to_u8())
+    bytes.push((chat.flags & 255).to_u8())
+    bytes.push(0)
+    p.chats.push(Parcel { number: 0, bytes })
+    true
+}
+
+/// Puts the next parts into the queue. Called once for each packet.
+pub fn Parcels.update(mut p: Parcels, mut q: Queue) {
+    send_parts(mut p.blocks, mut p.blocks_sent, mut q, false)
+    send_parts(mut p.chats, mut p.chats_sent, mut q, true)
+}
+
+priv fn send_parts(mut parcels: Vec<Parcel>, mut sent: u64, mut q: Queue, is_chat: bool) {
+    if parcels.is_empty() { return }
+    let size = parcels[0].bytes.len()
+    if sent == 0 {
+        let length = size.to_u32()
+        q.waiting.push(if is_chat { .StringBlock { is_new: true, length } } else { .DataBlock { is_new: true, block: parcels[0].number, length } })
+    }
+    for _ in 0..PARTS_AT_ONCE {
+        if sent >= size { break }
+        let end = std.num.min(size, sent + game.network.events.PART.to_u64())
+        let data = parcels[0].bytes.slice(sent, end)
+        q.waiting.push(if is_chat { .StringBlock { is_new: false, data } } else { .DataBlock { is_new: false, data } })
+        sent = end
+    }
+    if sent >= size {
+        parcels.drop_front(1)
+        sent = 0
+    }
+}
+
+/// Takes in an event of a data block. Gives the block once it is complete. Another one that is announced before is
+/// ignored, and so is a part that is too long.
+pub fn Parcels.take_block(mut p: Parcels, is_new: bool, number: u32, length: u32, data: Vec<u8>) -> Option<Parcel> {
+    if is_new && length > MOST_BYTES { return .None }
+    let .Some(done) = take(mut p.block, is_new, number, length.to_u64(), data) else { return .None }
+    .Some(Parcel { number: done.number, bytes: done.bytes.clone() })
+}
+
+/// The same for chat.
+@overflow(wrap)
+pub fn Parcels.take_chat(mut p: Parcels, is_new: bool, length: u32, data: Vec<u8>) -> Option<Chat> {
+    // The C++ game reads before the start of a shorter one.
+    if is_new && length.to_u64() < CHAT_TAIL { return .None }
+    let .Some(done) = take(mut p.chat, is_new, 0, length.to_u64(), data) else { return .None }
+    let at = done.size - CHAT_TAIL
+    let words: [u32; 2] = [0; 2]
+    for i in 0..8u64 { words[i / 4] |= done.bytes[at + i].to_u32() << ((i % 4) * 8).to_u32() }
+    .Some(Chat {
+        channel: words[0].to_i32(), kind: words[1].to_i32(), sender: done.bytes[at + 8].to_i32()
+        target: done.bytes[at + 9].to_u32(), flags: done.bytes[at + 10].to_u32(), text: done.bytes.slice(0, at)
+    })
+}
+
+priv fn take(mut coming: Option<Coming>, is_new: bool, number: u32, size: u64, data: Vec<u8>) -> Option<Coming> {
+    if is_new {
+        if coming.is_none() { coming = .Some(Coming { number, size, bytes: [] }) }
+        return .None
+    }
+    let .Some(now) = std.mem.replace(mut coming, .None) else { return .None }
+    if now.bytes.len() + data.len() <= now.size {
+        for b in data { now.bytes.push(b) }
+        if now.bytes.len() == now.size { return .Some(move now) }
+    }
+    coming = .Some(move now)
+    .None
+}

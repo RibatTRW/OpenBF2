@@ -1,0 +1,317 @@
+/// Votes on the map, on throwing a player out and on the commander. After Game/Common/ClientVoteManager.cpp.
+namespace game.network.join
+
+// What is voted on.
+pub const MAP_VOTE: i32 = 1
+pub const KICK_VOTE: i32 = 2
+pub const MUTINY: i32 = 3
+
+// What a vote event says.
+const BEGINS: i32 = 0
+const FAILED: i32 = 1
+const BROKEN_OFF: i32 = 2
+const PASSED: i32 = 3
+const BALLOT: i32 = 4
+const NO_SUCH_PLAYER: i32 = 5
+const NOT_NOW: i32 = 6
+const TOO_FEW: i32 = 7
+const TAKES_PART: i32 = 8
+const ASKS: i32 = 9
+
+/// The caster of an event that the server fills in by itself.
+const SERVER_KNOWS: i32 = 254
+
+/// What the display says about a vote. The numbers are the C++ ClientVoteMessage.
+@derive(Copy, Eq)
+pub enum Saying {
+    MustWait, NotNow, NotYourself, NoSuchPlayer, NotTheHost, TooFew, Begins, Standing, Passed, Failed, YourVote, PlayerGone, CommanderGone
+}
+
+/// One of these for the display, with the numbers and names its text needs.
+pub struct Said {
+    what: Saying
+    kind: i32
+    item: i32
+    caster: str
+    target: str
+    /// How long the vote still lasts, or how long until this player may ask for one. Rounded up.
+    minutes: i32
+    yes: i32
+    needed: i32
+    /// The player is asked for a vote. Otherwise it is only told, and an open question is taken back.
+    asks: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Vote { None, Caster, Yes, No }
+
+/// What is known of one player's part in votes.
+@derive(Copy, Eq)
+struct Voter { player: game.rules.players.PlayerId, vote: Vote = .None, takes_part: bool = true, is_target: bool = false }
+
+pub struct Votes {
+    on: bool = true
+    /// 0 while there is no vote.
+    kind: i32 = 0
+    /// The map's place in the list, or the player's number.
+    item: i32 = 254
+    caster: i32 = 0
+    caster_name: str = ""
+    target_name: str = ""
+    needed: i32 = 0
+    /// Seconds left of the vote, and until this player may ask for another.
+    left: f32 = 0.0
+    wait: f32 = 0.0
+    /// This player voted, or need not.
+    answered: bool = false
+    /// Seconds since the vote was last asked for, and since its state was last told.
+    since_asked: f32 = 0.0
+    since_told: f32 = 0.0
+    team: i32 = 0
+    voters: Vec<Voter> = []
+    /// Set by the player's own settings: wants nothing to do with votes.
+    stays_out: bool = false
+    /// The oldest first. The display empties the list.
+    said: Vec<Said> = []
+}
+
+/// A `Vote` event of the server.
+pub fn hear_vote(mut w: game.World, e: game.network.events.Event) {
+    let .Vote { item_again: item, option, needed, caster, status, kind, time, .. } = e else { return }
+    let own = local_number(w) is .Some(n) && n == caster
+    let by = game.rules.players.from_number(w, caster)
+    let about = game.rules.players.from_number(w, item)
+    match status {
+        BEGINS => {
+            if !concerns_us(w, kind, about) { return }
+            forget_vote(mut w)
+            w.network.join.votes.kind = kind
+            w.network.join.votes.item = item
+            w.network.join.votes.target_name = ""
+            w.network.join.votes.left = time
+            w.network.join.votes.caster = caster
+            w.network.join.votes.needed = needed
+            if (kind == KICK_VOTE || kind == MUTINY) && about is .Some(id) {
+                let i = voter(mut w, id)
+                w.network.join.votes.voters[i].is_target = true
+                w.network.join.votes.target_name = game.rules.players.get(w, id).name.clone()
+            }
+            if own { w.network.join.votes.wait = 300.0 }
+            let .Some(id) = by else { return }
+            w.network.join.votes.caster_name = game.rules.players.get(w, id).name.clone()
+            say_vote(mut w, .Begins, true)
+            set_vote(mut w, id, .Caster)
+        }
+        FAILED => {
+            say_vote(mut w, .Failed, true)
+            forget_vote(mut w)
+        }
+        BROKEN_OFF => {
+            if w.network.join.votes.kind == MUTINY && about is .Some(id) {
+                w.players.list[game.rules.players.at(w, id)].reapply_wait = 5.0
+                say_vote(mut w, .CommanderGone, true)
+            } else { say_vote(mut w, .PlayerGone, true) }
+            forget_vote(mut w)
+        }
+        PASSED => {
+            if w.network.join.votes.kind == MUTINY && about is .Some(id) { w.players.list[game.rules.players.at(w, id)].reapply_wait = 5.0 }
+            say_vote(mut w, .Passed, true)
+            forget_vote(mut w)
+        }
+        BALLOT => {
+            let .Some(id) = by else { return }
+            if option == 0 { set_vote(mut w, id, .Yes) } else if option == 1 { set_vote(mut w, id, .No) } else if option == 2 { return }
+            if own { say_vote(mut w, .YourVote, false) }
+        }
+        NO_SUCH_PLAYER => if own { say_vote(mut w, .NoSuchPlayer, false) }
+        NOT_NOW => if own { say_vote(mut w, .NotNow, false) }
+        TOO_FEW => if own { say_vote(mut w, .TooFew, false) }
+        TAKES_PART => if by is .Some(id) {
+            let i = voter(mut w, id)
+            w.network.join.votes.voters[i].takes_part = option == 0
+        }
+        _ => ()
+    }
+}
+
+/// A vote on a player of the other team is only shown when the server lets everybody vote.
+priv fn concerns_us(w: game.World, kind: i32, about: Option<game.rules.players.PlayerId>) -> bool {
+    if kind == MAP_VOTE { return true }
+    if kind != KICK_VOTE && kind != MUTINY { return false }
+    if kind == KICK_VOTE && !w.network.join.server.votes_by_team { return true }
+    let .Some(id) = about else { return false }
+    let .Some(local) = w.players.local else { return false }
+    game.rules.players.get(w, local).team == game.rules.players.get(w, id).team
+}
+
+pub fn forget_vote(mut w: game.World) {
+    w.network.join.votes.since_told = 0.0
+    w.network.join.votes.since_asked = 0.0
+    w.network.join.votes.kind = 0
+    for i in 0..w.network.join.votes.voters.len() {
+        w.network.join.votes.voters[i].vote = .None
+        w.network.join.votes.voters[i].is_target = false
+    }
+}
+
+/// Votes for it so far; whoever asked for the vote is one of them. And those against.
+pub fn count_yes(w: game.World) -> i32 { count(w, .Yes) + count(w, .Caster) }
+pub fn count_no(w: game.World) -> i32 { count(w, .No) }
+priv fn count(w: game.World, vote: Vote) -> i32 {
+    let n: i32 = 0
+    for v in w.network.join.votes.voters { if v.vote == vote && game.rules.players.is_there(w, v.player) { n += 1 } }
+    n
+}
+
+pub fn vote_of(w: game.World, id: game.rules.players.PlayerId) -> Vote {
+    for v in w.network.join.votes.voters { if v.player == id { return v.vote } }
+    .None
+}
+pub fn takes_part(w: game.World, id: game.rules.players.PlayerId) -> bool {
+    for v in w.network.join.votes.voters { if v.player == id { return v.takes_part } }
+    true
+}
+priv fn set_vote(mut w: game.World, id: game.rules.players.PlayerId, vote: Vote) {
+    let i = voter(mut w, id)
+    w.network.join.votes.voters[i].vote = vote
+}
+
+/// The place of a player in `voters`, whose places of players who left are used again.
+priv fn voter(mut w: game.World, id: game.rules.players.PlayerId) -> u64 {
+    let free = w.network.join.votes.voters.len()
+    for i in 0..w.network.join.votes.voters.len() {
+        let player = w.network.join.votes.voters[i].player
+        if player == id { return i }
+        if !game.rules.players.is_there(w, player) { free = i }
+    }
+    if free < w.network.join.votes.voters.len() { w.network.join.votes.voters[free] = Voter { player: id } } else {
+        w.network.join.votes.voters.push(Voter { player: id })
+    }
+    free
+}
+
+priv fn local_number(w: game.World) -> Option<i32> {
+    let .Some(id) = w.players.local else { return .None }
+    .Some(game.rules.players.number_of(w, id))
+}
+
+/// A player who takes no part in votes only hears what is said `to_all`.
+priv fn say_vote(mut w: game.World, what: Saying, to_all: bool) {
+    if !w.network.join.votes.on { return }
+    let .Some(local) = w.players.local else { return }
+    if !to_all && !takes_part(w, local) { return }
+    if what == .YourVote && vote_of(w, local) == .None { return }
+    let yes = count_yes(w)
+    let v = w.network.join.votes
+    let name = game.rules.players.get(w, local).name
+    let concerned = v.caster_name == name || v.target_name == name
+    let said = Said {
+        what, kind: v.kind, item: v.item, caster: v.caster_name.clone(), target: v.target_name.clone(), yes, needed: v.needed
+        minutes: minutes(if what == .MustWait { v.wait } else { v.left }), asks: what == .Begins && !concerned
+    }
+    if what == .Begins { w.network.join.votes.answered = concerned }
+    w.network.join.votes.said.push(move said)
+}
+priv fn minutes(seconds: f32) -> i32 { std.f32.ceil(seconds * (1.0 / 60.0)).to_i32() }
+
+/// Lets time pass. Called once a frame.
+pub fn update_votes(mut w: game.World, dt: f32) {
+    w.network.join.votes.on = w.network.join.server.votes
+    if !w.network.join.votes.on { return }
+    if w.players.local is .Some(id) {
+        let out = w.network.join.votes.stays_out
+        if out == takes_part(w, id) { take_part(mut w, !out) }
+        let team = game.rules.players.get(w, id).team
+        if w.network.join.votes.team != team {
+            w.network.join.votes.team = team
+            if w.network.join.votes.kind == MUTINY { forget_vote(mut w) }
+        }
+    }
+    let wait = w.network.join.votes.wait - dt
+    w.network.join.votes.wait = if wait > 0.0 { wait } else { 0.0 }
+    if w.network.join.votes.kind == 0 { return }
+    w.network.join.votes.left -= dt
+    w.network.join.votes.since_told += dt
+    w.network.join.votes.since_asked = if w.network.join.votes.answered { 0.0 } else { w.network.join.votes.since_asked + dt }
+    if w.network.join.votes.since_asked >= 5.0 {
+        w.network.join.votes.since_asked = 0.0
+        say_vote(mut w, .Begins, false)
+    }
+    if w.network.join.votes.since_told >= 30.0 {
+        w.network.join.votes.since_told = 0.0
+        say_vote(mut w, .Standing, false)
+    }
+}
+
+// What the player asks for.
+
+/// Asks for a vote on another map, by its place in the server's list. False when that cannot be now.
+pub fn ask_map_vote(mut w: game.World, map: i32) -> bool {
+    if !may_ask(w) { return false }
+    ask_vote(mut w, MAP_VOTE, map)
+}
+
+/// Asks for a vote on throwing a player out.
+pub fn ask_kick_vote(mut w: game.World, player: i32) -> bool {
+    if !may_ask(w) { return false }
+    if local_number(w) == .Some(player) {
+        say_vote(mut w, .NotYourself, false)
+        return false
+    }
+    if player == 255 || player == -1 {
+        say_vote(mut w, .NotTheHost, false)
+        return false
+    }
+    if game.rules.players.from_number(w, player) is .Some(id) && game.rules.players.get(w, id).is_bot { return false }
+    if !ask_vote(mut w, KICK_VOTE, player) { return false }
+    w.network.join.votes.answered = false
+    true
+}
+
+/// Asks for a vote on the commander of the player's team.
+pub fn ask_mutiny(mut w: game.World) -> bool {
+    if !may_ask(w) { return false }
+    let .Some(local) = w.players.local else { return false }
+    ask_vote(mut w, MUTINY, game.rules.players.squads.commander(w, game.rules.players.get(w, local).team))
+}
+
+priv fn may_ask(w: game.World) -> bool {
+    let .Some(local) = w.players.local else { return false }
+    takes_part(w, local) && w.network.join.votes.kind == 0
+}
+priv fn ask_vote(mut w: game.World, kind: i32, item: i32) -> bool {
+    if w.network.join.votes.wait > 0.0 {
+        say_vote(mut w, .MustWait, false)
+        return false
+    }
+    let .Some(caster) = local_number(w) else { return false }
+    w.network.join.outbox.push(.Vote { kind, status: BEGINS, caster, item, item_again: item })
+    true
+}
+
+/// Votes in the vote that runs. Nobody votes about themselves.
+pub fn vote(mut w: game.World, yes: bool) -> bool {
+    let .Some(local) = w.players.local else { return false }
+    let kind = w.network.join.votes.kind
+    let item = w.network.join.votes.item
+    if !takes_part(w, local) || ((kind == KICK_VOTE || kind == MUTINY) && local_number(w) == .Some(item)) { return false }
+    let option: i32 = if yes { 0 } else { 1 }
+    w.network.join.outbox.push(.Vote { kind, status: BALLOT, caster: SERVER_KNOWS, option, item, item_again: item })
+    w.network.join.votes.answered = true
+    true
+}
+
+pub fn take_part(mut w: game.World, on: bool) {
+    let .Some(local) = w.players.local else { return }
+    let item = game.rules.players.number_of(w, local)
+    let option: i32 = if on { 0 } else { 1 }
+    w.network.join.outbox.push(.Vote { kind: 0, status: TAKES_PART, caster: SERVER_KNOWS, option, item, item_again: item })
+    let i = voter(mut w, local)
+    w.network.join.votes.voters[i].takes_part = on
+}
+
+/// Asks the server which vote runs, for a player who has just changed teams.
+pub fn ask_votes(mut w: game.World, id: game.rules.players.PlayerId) {
+    let item = game.rules.players.number_of(w, id)
+    w.network.join.outbox.push(.Vote { kind: 0, status: ASKS, caster: SERVER_KNOWS, item, item_again: item })
+}
