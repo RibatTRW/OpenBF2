@@ -1,0 +1,230 @@
+/// Driver for the C++ comparison in this folder: calls the commander module with the same made-up
+/// inputs as oracle.cpp and writes one TSV line per observed value.
+namespace game.rules.commander
+
+priv fn put(mut out: std.bytes.Bytes, label: str, text: str) {
+    out.push_str(label)
+    out.push_str("\t")
+    out.push_str(text)
+    out.push_str("\n")
+}
+priv fn bit(v: bool) -> str { if v { "1" } else { "0" } }
+priv fn show_i(v: i32) -> str {
+    let s = ""
+    std.text.push_i64(mut s, v.to_i64())
+    s
+}
+priv fn show_u(v: u64) -> str {
+    let s = ""
+    std.text.push_u64(mut s, v)
+    s
+}
+priv fn show_f(v: f32) -> str {
+    let x = v.to_f64() * 1000.0
+    let r = if x >= 0.0 { (x + 0.5).to_i64() } else { (x - 0.5).to_i64() }
+    let s = ""
+    std.text.push_i64(mut s, r)
+    s
+}
+priv fn show_v3(x: f32, y: f32, z: f32) -> str {
+    let s = show_f(x)
+    s.push("\t")
+    s.push(show_f(y))
+    s.push("\t")
+    s.push(show_f(z))
+    s
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let out_path = if args.len() >= 1 { args[0] } else { "blood.tsv" }
+    let out = std.bytes.Bytes.new()
+
+    let s = State.new()
+
+    let tpl = TriggerTemplate {
+        events: 8 | 16, radius: 5.0, trigger_id: 7, chance: 0.5,
+        average_time_between_tests: 2.0, minimum_time_between_triggering: 1.0
+    }
+    put(mut out, "tpl.clamp0", bit(clamp_chance(-0.5) == 0.0))
+    put(mut out, "tpl.clamp1", bit(clamp_chance(2.5) == 1.0))
+
+    let p0 = game.Vec3 { x: 10.0, y: 2.0, z: -3.0 }
+    let id = add_trigger(mut s, tpl, p0)
+    let .Some(i) = index_of(s, id) else { return }
+    let pos = s.triggers[i].position
+    let rad = s.triggers[i].template.radius
+    put(mut out, "trig.in.centre", bit(in_area(pos, rad, game.Vec3 { x: 10.0, y: 2.0, z: -3.0 })))
+    put(mut out, "trig.in.inside", bit(in_area(pos, rad, game.Vec3 { x: 12.0, y: 2.0, z: -3.0 })))
+    put(mut out, "trig.in.boundary", bit(in_area(pos, rad, game.Vec3 { x: 15.0, y: 2.0, z: -3.0 })))
+    put(mut out, "trig.in.far", bit(in_area(pos, rad, game.Vec3 { x: 16.0, y: 2.0, z: -3.0 })))
+    put(mut out, "trig.in.diag", bit(in_area(pos, rad, game.Vec3 { x: 13.0, y: 6.0, z: -3.0 })))
+
+    s.clock.tick = 0
+    s.clock.time = TICK_TIME
+    put(mut out, "roll.t0.04", bit(try_random_trigger(mut s, id, 0.4)))
+    s.clock.tick = 1
+    s.clock.time = TICK_TIME
+    put(mut out, "roll.t1.04", bit(try_random_trigger(mut s, id, 0.4)))
+    s.clock.tick = 100
+    s.clock.time = TICK_TIME
+    put(mut out, "roll.t100.04", bit(try_random_trigger(mut s, id, 0.4)))
+    put(mut out, "roll.t100.038", bit(try_random_trigger(mut s, id, 0.38)))
+    s.clock.tick = 7
+    s.clock.time = TICK_TIME
+    put(mut out, "roll.t7.1", bit(try_random_trigger(mut s, id, 1.0)))
+    put(mut out, "roll.t7.0", bit(try_random_trigger(mut s, id, 0.0)))
+    let rr = s.triggers[i].last_random
+    put(mut out, "roll.last", show_i(rr))
+
+    s.triggers[i].last_test_tick = 0
+    s.triggers[i].last_trigger_tick = 0
+    s.triggers[i].last_random = 0
+    s.clock.tick = 30
+    s.clock.time = TICK_TIME
+    handle_trigger(mut s, id, Source.Nobody, game.Vec3 { x: 1.0, y: 0.0, z: 2.0 })
+    let st = s.triggers[i].last_trigger_tick
+    let hr = s.triggers[i].last_random
+    put(mut out, "handle.stamp", show_i(st))
+    put(mut out, "handle.random", show_i(hr))
+
+    s.triggers[i].objects_in_area = []
+    s.triggers[i].last_test_tick = 0
+    s.triggers[i].last_trigger_tick = 0
+    s.clock.tick = 30
+    s.clock.time = TICK_TIME
+    update_on_time(mut s, id)
+    let tg = s.triggers[i].last_test_tick
+    put(mut out, "time.gated", show_i(tg))
+    s.triggers[i].last_trigger_tick = 0
+    s.clock.tick = 60
+    s.clock.time = TICK_TIME
+    update_on_time(mut s, id)
+    let ts = s.triggers[i].last_test_tick
+    put(mut out, "time.stamp", show_i(ts))
+
+    s.triggers[i].template.minimum_time_between_triggering = 1000.0
+    s.triggers[i].last_trigger_tick = 60
+    s.clock.tick = 61
+    s.clock.time = TICK_TIME
+    update_on_event(mut s, id, Source.Nobody, game.Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+    let eg = s.triggers[i].last_trigger_tick
+    put(mut out, "event.gated.stamp", show_i(eg))
+
+    let m = State.new()
+    let base = m.triggers.len()
+    let _ = add_trigger(mut m, TriggerTemplate {}, game.Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+    let _ = add_trigger(mut m, TriggerTemplate {}, game.Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+    let _ = add_trigger(mut m, TriggerTemplate {}, game.Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+    let _ = add_trigger(mut m, TriggerTemplate {}, game.Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+    let added = m.triggers.len() - base
+    put(mut out, "mgr.added", show_u(added))
+    let nid = m.triggers[base + 1].id
+    remove_trigger(mut m, nid)
+    let rem = m.triggers.len() - base
+    put(mut out, "mgr.removed.by.pointer", show_u(rem))
+    remove_all(mut m)
+    let cl = m.triggers.len() - base
+    put(mut out, "mgr.cleared", show_u(cl))
+    handle_update(mut m, 0.033)
+    let up = m.triggers.len() - base
+    put(mut out, "mgr.update.empty", show_u(up))
+    handle_event(mut m, .Object, Source.Nobody, game.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, -1)
+    let ev = m.triggers.len() - base
+    put(mut out, "mgr.event.null", show_u(ev))
+
+    let at = AmbientTemplate {}
+    put(mut out, "amb.tpl.trigger", show_i(at.trigger_id))
+    put(mut out, "amb.tpl.radius", show_f(at.radius))
+    put(mut out, "amb.tpl.project", bit(at.project_on_heightmap))
+    put(mut out, "amb.tpl.attach", bit(at.attach_to_event_object))
+    let zero = game.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let a0 = create_area(mut s, 0, .None, zero)
+    let a1 = create_area(mut s, 0, .None, zero)
+    let a2 = create_area(mut s, 0, .None, zero)
+    let .Some(ai0) = area_index(s, a0) else { return }
+    let .Some(ai1) = area_index(s, a1) else { return }
+    let .Some(ai2) = area_index(s, a2) else { return }
+    let aid0 = s.areas[ai0].id
+    let aid1 = s.areas[ai1].id
+    let aid2 = s.areas[ai2].id
+    put(mut out, "amb.id.0", show_i(aid0))
+    put(mut out, "amb.id.1", show_i(aid1))
+    put(mut out, "amb.id.2", show_i(aid2))
+    let anext = s.next_area
+    put(mut out, "amb.next", show_i(anext))
+    let alast = s.areas[ai0].last_random
+    put(mut out, "amb.last.random", show_i(alast))
+    remove_all_areas(mut s)
+    let areset = s.next_area
+    put(mut out, "amb.next.reset", show_i(areset))
+
+    s.rand_seed = SEED
+    let rs = s.rand_seed
+    put(mut out, "rand.raw.0", show_u(raw_random(mut rs).to_u64()))
+    put(mut out, "rand.raw.1", show_u(raw_random(mut rs).to_u64()))
+    s.rand_seed = SEED
+    let u0 = unit_random(mut s).to_f32()
+    let u1 = unit_random(mut s).to_f32()
+    put(mut out, "rand.unit.0", show_f(u0))
+    put(mut out, "rand.unit.1", show_f(u1))
+    s.rand_seed = SEED
+    s.normal_valid = false
+    let n0 = normal_draw(mut s)
+    let n1 = normal_draw(mut s)
+    let n2 = normal_draw(mut s)
+    let n3 = normal_draw(mut s)
+    put(mut out, "rand.norm.0", show_f(n0))
+    put(mut out, "rand.norm.1", show_f(n1))
+    put(mut out, "rand.norm.2", show_f(n2))
+    put(mut out, "rand.norm.3", show_f(n3))
+
+    let t = State.new()
+    put(mut out, "state.ready.uav.init", bit(uav_is_ready(t, 1)))
+    put(mut out, "state.uav.time.init", show_f(t.tools.teams[0].uav_active_time))
+    t.tools.teams[0].uav_count = 1
+    t.tools.teams[0].uav_armor = 1.0
+    t.tools.teams[0].uav_reload_time = 0.0
+    t.tools.teams[0].satellite_count = 1
+    t.tools.teams[0].satellite_armor = 1.0
+    t.tools.teams[0].scan_reload_time = 0.0
+    put(mut out, "state.ready.uav", bit(uav_is_ready(t, 1)))
+    put(mut out, "state.ready.scan", bit(scan_is_ready(t, 1)))
+    t.tools.teams[0].uav_active_time = 10.0
+    t.tools.teams[0].scan_active_time = 3.0
+    t.tools.teams[0].uav_position = game.Vec3 { x: 5.0, y: 20.0, z: -7.0 }
+    let upos = uav_active(t, 1).unwrap_or(game.Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+    put(mut out, "state.uav.active", "1")
+    put(mut out, "state.uav.pos", show_v3(upos.x, upos.y, upos.z))
+    put(mut out, "state.scan.active", bit(scan_active(t, 1)))
+    let toys: Vec<RemoteToy> = [
+        RemoteToy { kind: 3, team: 1, hit_points: 1.0, max_hit_points: 1.0 },
+        RemoteToy { kind: 2, team: 1, hit_points: 1.0, max_hit_points: 1.0 }
+    ]
+    update_tools(mut t, 2.0, toys)
+    put(mut out, "state.uav.after2", show_f(t.tools.teams[0].uav_active_time))
+    put(mut out, "state.scan.after2", show_f(t.tools.teams[0].scan_active_time))
+    update_tools(mut t, 1.5, toys)
+    put(mut out, "state.scan.negative", show_f(t.tools.teams[0].scan_active_time))
+    put(mut out, "state.scan.ready.neg", bit(scan_is_ready(t, 1)))
+    let act = t.tools.teams[0].uav_active_time
+    put(mut out, "state.uav.active.after", bit(act > 0.0))
+    update_tools(mut t, 8.0, toys)
+    put(mut out, "state.uav.negative", show_f(t.tools.teams[0].uav_active_time))
+
+    t.tools.rand_state = 1
+    let d0 = drop_deviation(mut t, 3, 4)
+    put(mut out, "dev.0", show_v3(d0.x, d0.y, d0.z))
+    let d1 = drop_deviation(mut t, 3, 4)
+    put(mut out, "dev.1", show_v3(d1.x, d1.y, d1.z))
+    let d2 = drop_deviation(mut t, 10, 4)
+    put(mut out, "dev.2", show_v3(d2.x, d2.y, d2.z))
+    let d3 = drop_deviation(mut t, 100, 4)
+    put(mut out, "dev.3", show_v3(d3.x, d3.y, d3.z))
+
+    let _ = a0
+    let _ = a1
+    let _ = a2
+    let _ = id
+    std.sys.Fs.write(out_path, std.bytes.Bytes.into_vec(move out))?
+}
