@@ -1,0 +1,117 @@
+/// What an event does to things that other parts of the client keep and that are not here yet: weapons, seats, kits, ropes,
+/// ghosts and spawn groups. Each function says who fills it and what the C++ does there. Until then it reports with
+/// `miss`; names and arguments stay.
+namespace game.network.events
+
+// The ghosts: game.network.ghosts.
+
+/// Nothing more is taken from the server about the object and everything below it, until it is sent again.
+/// `disableGhosting` and `removeActiveDescriptor`.
+pub fn stop_ghost(mut w: game.World, id: game.objects.ObjectId) { miss(mut w, "ghost stop", net_of(w, id)) }
+
+/// Whether the server never sends the object by its nearness, as with what a map destroys. Such an object is not switched
+/// off while it waits for its first update. A base priority below 0.
+pub fn is_always_sent(mut w: game.World, id: game.objects.ObjectId) -> bool {
+    miss(mut w, "ghost priority", net_of(w, id))
+    false
+}
+
+// Seats: game.vehicles.seats.
+
+/// `PlayerControlObject.setDefaultTeam`.
+pub fn set_default_team(mut w: game.World, seat: game.objects.ObjectId, team: i32) {
+    if w.check.on { game.check.note(mut w, "default team $team ", net_of(w, seat)) }
+    miss(mut w, "default team", net_of(w, seat))
+}
+
+/// A player takes a seat, or becomes the soldier `seat`. Besides what is done here, `GameClient.enterVehicle` takes the
+/// player off a ladder, tells the seat left behind, and for the local player chooses the controls and keeps the angle of
+/// the camera.
+pub fn sit(mut w: game.World, id: game.rules.players.PlayerId, seat: game.objects.ObjectId) {
+    w.players.list[game.rules.players.at(w, id)].vehicle = .Some(seat)
+    miss(mut w, "seat", net_of(w, seat))
+}
+
+/// A player gets up and is the soldier again. With `whole` the player leaves the vehicle, else only this seat.
+/// `internal_exitPlayerPco` and `internal_exitPco` also move the soldier to the exit and switch on what belongs to him.
+pub fn stand(mut w: game.World, id: game.rules.players.PlayerId, seat: game.objects.ObjectId, whole: bool) {
+    let i = game.rules.players.at(w, id)
+    let soldier = w.players.list[i].soldier
+    w.players.list[i].vehicle = if soldier == .Some(seat) { .None } else { soldier }
+    miss(mut w, if whole { "vehicle exit" } else { "seat exit" }, net_of(w, seat))
+}
+
+// Dying: game.damage.
+
+/// `GameLogic.killPlayer`: the player drops the kit, leaves the vehicle and falls.
+pub fn kill(mut w: game.World, id: game.rules.players.PlayerId) {
+    game.rules.players.set_living(mut w, id, false)
+    miss(mut w, "death", game.rules.players.number_of(w, id).to_i64().to_u64())
+}
+
+/// Where the shot hit that killed a soldier, for the way he falls. `IArmorGLComp.setLastHitBoneIndex` and `setLastHitDirection`.
+pub fn set_last_hit(mut w: game.World, soldier: game.objects.ObjectId, _bone: u32, _direction: game.Vec3) {
+    miss(mut w, "last hit", net_of(w, soldier))
+}
+
+// Kits and weapons: game.weapons.
+
+/// `GameLogic.handleDrop`.
+pub fn drop_kit(mut w: game.World, kit: game.objects.ObjectId, _by: game.rules.players.PlayerId, _from: game.objects.ObjectId) {
+    miss(mut w, "kit drop", net_of(w, kit))
+}
+/// `GameLogic.handlePickup`.
+pub fn take_kit(mut w: game.World, kit: game.objects.ObjectId, _by: game.rules.players.PlayerId, _into: game.objects.ObjectId) {
+    miss(mut w, "kit pickup", net_of(w, kit))
+}
+/// Which unlocked weapons a kit holds. `Kit.updateUnlockStatus`.
+pub fn set_kit_unlock(mut w: game.World, kit: game.objects.ObjectId, _level: i32) { miss(mut w, "kit unlock", net_of(w, kit)) }
+
+/// A missile that the server made flies off: the rest of `MissileInitEvent.executeClient`. `slot` is the weapon it comes
+/// from, in the player's vehicle, or in the soldier's hands.
+pub fn start_missile(mut w: game.World, missile: game.objects.ObjectId, _player: i32, _slot: u32, _from_soldier: bool) {
+    miss(mut w, "missile start", net_of(w, missile))
+}
+/// `StickyProjectileEvent.executeClient`, once the projectile is found. `target` is a network id, or 0 for a place.
+pub fn stick(
+    mut w: game.World, projectile: game.objects.ObjectId, _target: u32, _part: u32, _child: u32, _place: game.Mat4, _player: i32
+) {
+    miss(mut w, "projectile stick", net_of(w, projectile))
+}
+/// The first weapon of a gun fires at a tick, for the team's commander.
+pub fn fire_artillery(mut w: game.World, gun: game.objects.ObjectId, _team: i32, _tick: i32) { miss(mut w, "artillery", net_of(w, gun)) }
+
+/// The smoke, water or fire of an area of the map, by the area's number. `AmbientEffectArea.playEffect`.
+pub fn play_area(mut w: game.World, area: u32, _at: game.Vec3, _team: i32, _on: Option<game.objects.ObjectId>) {
+    miss(mut w, "effect area", area.to_u64())
+}
+
+// Ropes: game.movement.rope. The bodies are the five GrapplingHook events' executeClient.
+
+pub fn throw_hook(mut w: game.World, rope: game.objects.ObjectId, _by: game.rules.players.PlayerId, _length: f32, _from: game.Vec3, _ahead: game.Vec3) {
+    miss(mut w, "hook", net_of(w, rope))
+}
+/// Only for a rope of another player.
+pub fn move_hook(mut w: game.World, rope: game.objects.ObjectId, _segment: u32, _now: game.Vec3, _before: game.Vec3, _flag: bool) {
+    miss(mut w, "hook move", net_of(w, rope))
+}
+pub fn grab_rope(mut w: game.World, rope: game.objects.ObjectId, _by: game.rules.players.PlayerId, _segment: u32, _along: f32) {
+    miss(mut w, "rope grab", net_of(w, rope))
+}
+/// Never for the local player.
+pub fn climb_rope(mut w: game.World, by: game.rules.players.PlayerId, _segment: u32, _along: f32, _speed: f32) {
+    miss(mut w, "rope climb", game.rules.players.number_of(w, by).to_i64().to_u64())
+}
+pub fn let_go(mut w: game.World, by: game.rules.players.PlayerId, _at: game.Vec3) {
+    miss(mut w, "rope let go", game.rules.players.number_of(w, by).to_i64().to_u64())
+}
+
+// Spawn groups: game.rules.rounds.
+
+/// `SpawnManager.createClientSpawnGroup`. `x` and `z` are as sent, for the map.
+pub fn add_spawn_group(mut w: game.World, group: i32, _team: i32, _active: bool, _bots_only: bool, _has_points: bool, _x: u32, _z: u32) {
+    miss(mut w, "spawn group", group.to_i64().to_u64())
+}
+pub fn remove_spawn_group(mut w: game.World, group: i32) { miss(mut w, "spawn group removal", group.to_i64().to_u64()) }
+
+priv fn net_of(w: game.World, id: game.objects.ObjectId) -> u64 { (game.objects.get(w, id).net ?? 0).to_u64() }

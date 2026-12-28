@@ -1,6 +1,34 @@
-/// The game's events, as they are sent and received.
+/// The game's events, as they are sent and received, and what each does here.
 namespace game.network.events
 
-pub struct State {}
+pub struct State {
+    /// Events that somebody else has to show or say, and that hold more than `game.events.About` can carry, the oldest
+    /// first: who killed whom, a script's message, and what belongs to `game.rules.voices`: radio messages, the voice
+    /// session and the end of a round. Whoever shows them takes them out.
+    news: Vec<Event>
+    /// The names of players who left, for the chat. Whoever shows them empties the list.
+    left: Vec<str>
+    round: Round
+    /// What the server asked for and no part of the client does yet, and how often. `miss` adds to it.
+    missing: Vec<Missing>
+}
 
-pub fn State.new() -> State { State {} }
+/// What the server last said about the round.
+@derive(Copy, Eq)
+pub struct Round { state: i32 = 0, next_change: u32 = 0 }
+
+pub struct Missing { what: str, times: u32 }
+
+pub fn State.new() -> State { State { news: [], left: [], round: Round {}, missing: [] } }
+
+/// Says that something the server asked for is not done, so that it never goes unseen. `number` is what it was about.
+pub fn miss(mut w: game.World, what: str, number: u64) {
+    game.check.note(mut w, "missing $what ", number)
+    for i in 0..w.network.events.missing.len() {
+        if w.network.events.missing[i].what == what {
+            w.network.events.missing[i].times += 1
+            return
+        }
+    }
+    w.network.events.missing.push(Missing { what: what.clone(), times: 1 })
+}

@@ -1,0 +1,220 @@
+/// What each event does when the server sent it: `executeClient` of every C++ event class.
+namespace game.network.events
+
+// What the display is told, in the C++ numbers.
+const ASKED_TO_PUNISH: u32 = 61
+const HURT_BY_FRIEND: u32 = 62
+const KICKED: u32 = 68
+const ROUND_CHANGED: u32 = 72
+
+/// The command number that scripts use for messages on the screen.
+const SCREEN_COMMAND: i32 = 100
+
+/// Carries out an event. What belongs to the connection does nothing here: `game.network.join` takes it first.
+pub fn act(mut w: game.World, e: Event) {
+    match e {
+        // game.network.join
+        .Challenge { .. } | .DataBlock { .. } | .StringBlock { .. } | .Vote { .. } => ()
+        // Only the server does something with these, and a client that gets one ignores it.
+        .ChallengeResponse { .. } | .ConnectionType { .. } | .JoinSquad { .. } | .LeaveSquad { .. } | .Invite { .. } => ()
+        .Spotted { .. } | .CommanderCam { .. } | .SupplyDrop { .. } | .ToggleFreeCamera | .UAV { .. } => ()
+        .ContentCheck { .. } | .TargetDirection { .. } | .Request { .. } | .DropVehicle { .. } | .UpdateTrigger { .. } => ()
+        .PlayerTearGassed { .. } | .SetNightVision { .. } | .VerifyPlayerTeam { .. } => ()
+
+        .Post { category, id, delay, data } => post(mut w, category, id, delay, data)
+
+        // Players and squads.
+        .CreatePlayer { player, name, team, is_bot, remote, net, .. } => {
+            game.rules.players.hear(mut w, .Created { player, name: name.clone(), team, is_bot, remote, net })
+        }
+        .DestroyPlayer { player } => if game.rules.players.from_number(w, player) is .Some(id) { say_goodbye(mut w, id) }
+        .ChangePlayerName { player, name } => game.rules.players.hear(mut w, .Renamed { player, name: name.clone() })
+        .FixPlayerTeam { player_team, local_team, player, local } => {
+            game.rules.players.hear(mut w, .TeamFixed { player, team: player_team, local, local_team })
+        }
+        .ChangeSquadName { squad, team, name, .. } => game.rules.players.hear(mut w, .SquadNamed { team, squad, name: name.clone() })
+        .SetPrivateSquad { squad, team, private } => game.rules.players.hear(mut w, .SquadPrivate { team, squad, private })
+        .SetSquadLeader { team, player, squad } => game.rules.players.hear(mut w, .SquadLeader { team, squad, player })
+        .SetAcceptOrder { squad, team, accepted, from, order } => {
+            game.rules.players.hear(mut w, .OrderAccepted { team, squad, accepted, from, request: order })
+        }
+        .IssueSquadOrder { squad, team, order, target, points, from, accepted } => {
+            let at = [spot_of(points[0]), spot_of(points[1]), spot_of(points[2])]
+            let given = game.rules.players.squads.Order { kind: order, target, points: at, accepted }
+            game.rules.players.hear(mut w, .OrderGiven { team, squad, from, order: given })
+        }
+        .Commander { what, team, player } => if what == 3 { game.rules.players.hear(mut w, .Commander { team, player }) }
+        .Rank { kind, rank, player, .. } => if kind == 1 { game.rules.players.hear(mut w, .Rank { player, rank }) }
+        .Unlock { player, levels, .. } => game.rules.players.hear(mut w, .Unlocks { player, levels })
+        .Medal { medal, player, grade } => game.rules.players.hear(mut w, .Medal { player, medal, grade })
+        .VoipPlayerMute { muted, player, by } => game.rules.players.hear(mut w, .Muted { player, by, muted })
+        .VoipOnOff { player, on } => game.rules.players.hear(mut w, .Voice { player, on })
+        .KickBan { player, .. } => if game.rules.players.from_number(w, player).is_some() {
+            let _ = game.events.post(mut w, .Hud, KICKED, .Number(player), 0.0)
+        }
+        .KilledBy { victim, bone, direction, .. } => {
+            w.network.events.news.push(e.clone())
+            let about: game.events.About = match game.rules.players.from_number(w, victim) { .Some(id) => .Player(id), .None => .Number(victim) }
+            let _ = game.events.post(mut w, .Logic, 3, about, 0.0)
+            // Asked again: a listener may have taken the player away.
+            let .Some(id) = game.rules.players.from_number(w, victim) else { return }
+            let .Some(body) = game.rules.players.get(w, id).vehicle else { return }
+            if game.objects.is_there(w, body) && game.objects.class_of(w, body) == .Soldier { set_last_hit(mut w, body, bone, spot_of(direction)) }
+        }
+
+        // Objects.
+        .CreateObject { template, net, team, count, position, rotation } => {
+            if count <= 1 {
+                let _ = make(mut w, template, net, position, rotation, false)
+            } else {
+                for i in 0..count { let _ = make(mut w, template, (net + i) & 0xffff, net.Vec3 {}, net.Vec3 {}, false) }
+            }
+            if object_of(w, net) is .Some(id) && control_above(w, id) is .Some(seat) { set_default_team(mut w, seat, team) }
+        }
+        .CreateKit { template, net, position, unlock, .. } => {
+            if make(mut w, template, net, position, net.Vec3 {}, true) is .Some(kit) && unlock != -1 { set_kit_unlock(mut w, kit, unlock) }
+        }
+        .DestroyObject { net } => if object_of(w, net) is .Some(id) {
+            game.objects.destroy_object(mut w, id)
+            game.objects.delete_leaving(mut w)
+        }
+        .EnterVehicle { player, net, as_soldier } => {
+            let .Some(id) = game.rules.players.from_number(w, player) else { return }
+            if object_of(w, net) is .Some(into) { enter(mut w, id, into, as_soldier) }
+        }
+        .ExitVehicle { player, at_exit } => if game.rules.players.from_number(w, player) is .Some(id) { leave(mut w, id, at_exit) }
+        .HandleDrop { player, kit, vehicle, position } => {
+            let .Some(id) = game.rules.players.from_number(w, player) else { return }
+            let .Some(what) = object_of(w, kit) else { return }
+            let .Some(from) = object_of(w, vehicle) else { return }
+            drop_kit(mut w, what, id, from)
+            game.objects.set_position(mut w, what, spot_of(position))
+        }
+        .HandlePickup { player, kit, vehicle } => {
+            let .Some(id) = game.rules.players.from_number(w, player) else { return }
+            let .Some(what) = object_of(w, kit) else { return }
+            let .Some(into) = object_of(w, vehicle) else { return }
+            if game.rules.players.get(w, id).vehicle.is_some() { take_kit(mut w, what, id, into) }
+        }
+        .MissileInit { projectile, player, slot, from_soldier } => if object_of(w, projectile) is .Some(id) {
+            start_missile(mut w, id, player, slot, from_soldier)
+        }
+        .StickyProjectile { projectile, target, part, child, player, ahead, right, up, position } => {
+            if projectile != 0 && object_of(w, projectile) is .Some(id) {
+                let place = game.Mat4 { m: [
+                    right.x, right.y, right.z, 0.0, up.x, up.y, up.z, 0.0
+                    ahead.x, ahead.y, ahead.z, 0.0, position.x, position.y, position.z, 1.0
+                ] }
+                stick(mut w, id, target, part, child, place, player)
+            }
+        }
+        // 2 says that a gun fires; the C++ client only complains about any other.
+        .Artillery { kind, team, gun, tick, .. } => if kind == 2 && object_of(w, gun) is .Some(id) { fire_artillery(mut w, id, team, tick) }
+        .AmbientEffectArea { area, team, net, position } => {
+            let on: Option<game.objects.ObjectId> = if net == 0 { .None } else { object_of(w, net) }
+            play_area(mut w, area, spot_of(position), team, on)
+        }
+
+        // Ropes.
+        .HookCreate { rope, player, length, position, ahead } => {
+            let .Some(id) = rope_of(w, rope) else { return }
+            if player == -1 { return }
+            if game.rules.players.from_number(w, player) is .Some(by) { throw_hook(mut w, id, by, length, spot_of(position), spot_of(ahead)) }
+        }
+        .HookUpdate { rope, segment, now, before, flag } => if rope_of(w, rope) is .Some(id) {
+            move_hook(mut w, id, segment, spot_of(now), spot_of(before), flag)
+        }
+        .HookContainerCreate { player, rope, segment, along } => {
+            // The C++ takes the object for a rope without asking, and reads other memory when it is none.
+            let .Some(id) = rope_of(w, rope) else { return }
+            if player == -1 { return }
+            if game.rules.players.from_number(w, player) is .Some(by) { grab_rope(mut w, id, by, segment, along) }
+        }
+        .HookContainerUpdate { player, segment, along, speed } => if game.rules.players.from_number(w, player) is .Some(by) {
+            if w.players.local != .Some(by) { climb_rope(mut w, by, segment, along, speed) }
+        }
+        .HookContainerDetach { player, position } => if game.rules.players.from_number(w, player) is .Some(by) { let_go(mut w, by, spot_of(position)) }
+
+        // The round.
+        .CreateSpawnGroup { group, team, active, bots_only, has_points, x, z, .. } => {
+            add_spawn_group(mut w, group, team, active, bots_only, has_points, x, z)
+        }
+        .RemoveSpawnGroup { group, .. } => remove_spawn_group(mut w, group)
+        .BeginRound { state, tick } => {
+            w.network.events.round = Round { state, next_change: tick }
+            let _ = game.events.post(mut w, .Hud, ROUND_CHANGED, .Nothing, 0.0)
+        }
+        .PythonCommand { command, values, .. } => if command == SCREEN_COMMAND { show_command(mut w, e, values) }
+        // game.rules.voices
+        .RadioMessage { .. } | .VoipSession { .. } | .EndOfRound { .. } => w.network.events.news.push(e.clone())
+    }
+}
+
+/// Something that happened on the server is told here as if it had happened here. Of its bytes, `About` can carry the
+/// first four, as a number.
+priv fn post(mut w: game.World, category: u32, id: u32, delay: f32, data: Vec<u8>) {
+    let where: game.events.Category = match category {
+        0 => .Logic
+        1 => .Game
+        2 => .Hud
+        3 => .Bots
+        4 => .Sound
+        5 => .Core
+        6 => .Network
+        7 => .Seven
+        8 => .Editor
+        9 => .Physics
+        10 => .Ten
+        11 => .Eleven
+        // The C++ client looks for listeners past the end of its list.
+        _ => return
+    }
+    let about: game.events.About = if first_number(data) is .Some(n) { .Number(n) } else { .Nothing }
+    let _ = game.events.post(mut w, where, id, about, delay)
+}
+
+/// The first four bytes of what came with a `Post`, when there are as many.
+@overflow(wrap)
+pub fn first_number(data: Vec<u8>) -> Option<i32> {
+    if data.len() < 4 { return .None }
+    .Some((data[0].to_u32() | (data[1].to_u32() << 8) | (data[2].to_u32() << 16) | (data[3].to_u32() << 24)).to_i32())
+}
+
+/// A script's message for one of two players: about a hit on a friend, or whether to punish it.
+priv fn show_command(mut w: game.World, e: Event, values: [i32; 4]) {
+    let first = game.rules.players.from_number(w, values[1])
+    let second = game.rules.players.from_number(w, values[2])
+    if first.is_none() || second.is_none() { return }
+    let shown: Option<u32> = if values[0] == 0 || values[0] == 1 {
+        if first != second && second == w.players.local { .Some(HURT_BY_FRIEND) } else { .None }
+    } else if values[0] == 2 && first == w.players.local && second is .Some(id) && !game.rules.players.get(w, id).is_bot {
+        .Some(ASKED_TO_PUNISH)
+    } else { .None }
+    if shown is .Some(number) {
+        w.network.events.news.push(e.clone())
+        let _ = game.events.post(mut w, .Hud, number, .Number(values[0]), 0.0)
+    }
+}
+
+/// A player left the server. `GameClient.destroyPlayer`.
+priv fn say_goodbye(mut w: game.World, id: game.rules.players.PlayerId) {
+    if game.rules.players.get(w, id).vehicle.is_some() {
+        kill(mut w, id)
+        if game.rules.players.is_there(w, id) && game.rules.players.get(w, id).vehicle is .Some(still) && game.objects.is_there(w, still) {
+            game.objects.destroy_object(mut w, still)
+        }
+    }
+    if !game.rules.players.is_there(w, id) { return }
+    let name = game.rules.players.get(w, id).name.clone()
+    w.network.events.left.push(name)
+    let player = game.rules.players.number_of(w, id)
+    game.rules.players.hear(mut w, .Gone { player })
+}
+
+priv fn rope_of(w: game.World, net: u32) -> Option<game.objects.ObjectId> {
+    if object_of(w, net) is .Some(id) && game.objects.class_of(w, id) == .GrapplingHookRope { .Some(id) } else { .None }
+}
+
+priv fn object_of(w: game.World, net: u32) -> Option<game.objects.ObjectId> { game.network.object_of(w, net) }
+
+priv fn spot_of(v: net.Vec3) -> game.Vec3 { game.Vec3 { x: v.x, y: v.y, z: v.z } }
