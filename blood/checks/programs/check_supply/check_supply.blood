@@ -1,0 +1,53 @@
+namespace check_supply
+
+priv fn num(s: str) -> i32 { (std.num.parse_i64(s) catch { _ => 0 }).to_i32() }
+priv fn real(s: str) -> f32 { (std.num.parse_f64(s) catch { _ => 0.0 }).to_f32() }
+priv fn bits(f: f32) -> u32 { std.f32.to_bits(f) }
+priv fn bit(b: bool) -> str { if b { "1" } else { "0" } }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
+    let template = game.damage.SupplyObjectTemplate {}
+    let state = game.damage.SupplyState {}
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let t = line.trim()
+        if t == "" { continue }
+        let f = t.split(" ")
+        let op = f[0]
+        if op == "tpl" {
+            template = game.damage.SupplyObjectTemplate {
+                heal_storage_size: real(f[1])
+                ammo_storage_size: real(f[2])
+                shared_storage_size: real(f[3])
+                heal_speed: real(f[4])
+                refill_ammo_speed: real(f[5])
+                work_on_vehicles: f[6] == "1"
+                work_on_soldiers: f[7] == "1"
+            }
+        } else if op == "new" {
+            state = game.damage.SupplyState {
+                heal_storage: real(f[1])
+                ammo_storage: real(f[2])
+                shared_storage: real(f[3])
+            }
+        } else if op == "set" {
+            state = game.damage.SupplyState {
+                heal_storage: real(f[1])
+                ammo_storage: real(f[2])
+                shared_storage: real(f[3])
+            }
+        } else if op == "subh" {
+            game.damage.supply_subtract_heal(mut state, real(f[1]))
+        } else if op == "suba" {
+            game.damage.supply_subtract_ammo(mut state, real(f[1]))
+        } else { continue }
+        if op != "tpl" {
+            out.push("S ${bits(state.heal_storage)} ${bits(state.ammo_storage)} ${bits(state.shared_storage)} ${bit(game.damage.supply_has_heal(template))} ${bit(game.damage.supply_has_ammo(template))} ${bit(game.damage.supply_empty_heal(template, state))} ${bit(game.damage.supply_empty_ammo(template, state))} ${bit(template.work_on_vehicles)} ${bit(template.work_on_soldiers)}")
+        }
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}

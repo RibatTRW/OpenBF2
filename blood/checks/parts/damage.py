@@ -23,6 +23,37 @@ SOURCES = [
 DAMAGE = ("pkg/game/damage/armor.blood", "w.damage.armors[i].byte188 = found_key == 0 || found_key == -100",
           "w.damage.armors[i].byte188 = false")
 WINDOWS_DAMAGE = ("pkg/game/damage/windows.blood", "b.broken[i] = !intact", "b.broken[i] = intact")
+EXPLOSION_DAMAGE = ("pkg/game/damage/explosion.blood",
+                   "result = 1.0 - (distance - inner_radius) / (radius - inner_radius)",
+                   "result = 1.0 + (distance - inner_radius) / (radius - inner_radius)")
+EXPLOSION_SOURCES = [
+    "Game/GameLogic/GameLogicExplosion.cpp", "Game/Utility/Vars.cpp",
+    *(f"Core/{f}.cpp" for f in ("StringUtil", "Debug", "System")),
+    "Math/Mat4.cpp", "Math/Vec3.cpp"]
+KIT_DAMAGE = ("pkg/game/damage/kit.blood",
+              "k.current_ability = if ability > 1.0 { 1.0 } else { ability }",
+              "k.current_ability = if ability > 1.0 { 2.0 } else { ability }")
+KIT_SOURCES = [
+    "Game/Objects/Game/Kit.cpp", "Game/Objects/Game/KitTemplate.cpp", "Game/Objects/Item.cpp",
+    "Game/Objects/ItemTemplate.cpp",
+    *(f"Game/Objects/{f}.cpp" for f in ("IObject", "IObjectComponent", "IObjectTemplate", "ObjectTemplate",
+                                         "Base/SimpleObject", "Base/SimpleObjectTemplate", "Base/Bundle",
+                                         "Base/BundleTemplate")),
+    *(f"Scene/Object/{f}.cpp" for f in ("Object", "ObjectUtil")),
+    *(f"Core/{f}.cpp" for f in ("System", "Debug", "StringUtil", "Globals", "EventManager", "SettingsRepostitory")),
+    "Math/Mat4.cpp", "Math/Vec3.cpp"]
+SUPPLY_DAMAGE = ("pkg/game/damage/supply.blood",
+                 "if state.ammo_storage > amount { state.ammo_storage = state.ammo_storage - amount }",
+                 "if state.heal_storage > amount { state.ammo_storage = state.ammo_storage - amount }")
+SUPPLY_SOURCES = [
+    "Game/Objects/Game/SupplyObject.cpp", "Game/Objects/PerClassTemplateBodies.cpp",
+    "Game/Objects/ItemTemplate.cpp",
+    *(f"Game/Objects/{f}.cpp" for f in ("IObject", "IObjectComponent", "IObjectTemplate", "ObjectTemplate",
+                                         "Base/SimpleObject", "Base/SimpleObjectTemplate", "Base/Bundle",
+                                         "Base/BundleTemplate")),
+    *(f"Scene/Object/{f}.cpp" for f in ("Object", "ObjectUtil")),
+    *(f"Core/{f}.cpp" for f in ("System", "Debug", "StringUtil", "Globals", "EventManager", "SettingsRepostitory")),
+    "Math/Mat4.cpp", "Math/Vec3.cpp"]
 SOURCES_WINDOWS = [
     "Game/Objects/Game/DestroyableWindowsBundle.cpp", "Game/Objects/Game/DestroyableWindow.cpp",
     "Game/Objects/TemplateLeaves.cpp",
@@ -186,9 +217,69 @@ def WindowsScript(seed):
     return "\n".join(lines) + "\n"
 
 
+def ExplosionScript(seed):
+    r = random.Random(seed)
+    lines = []
+    values = [0.0, 0.01, 0.1, 0.2, 0.5, 1.0, 2.0, 4.0, 10.0, -1.0, -0.5]
+    for _ in range(2000):
+        radius = r.choice([0.5, 1.0, 2.0, 4.0, 10.0])
+        distance = r.choice(values)
+        if r.random() < 0.4:
+            distance = r.uniform(-2.0, 14.0)
+        lines.append(f"{fl(radius)} {fl(distance)}")
+    return "\n".join(lines) + "\n"
+
+
+def KitScript(seed):
+    r = random.Random(seed)
+    lines = []
+    rates = [-1.0, 0.0, 0.01, 0.05, 0.15, 0.199999]
+    for _ in range(300):
+        lines.append(f"rate {fl(r.choice(rates))}")
+        lines.append(f"geom {r.randint(-2, 5)} {r.randint(-2, 5)}")
+        lines.append("new")
+        for _ in range(25):
+            op = r.choice(["update", "update", "update", "tax", "tax", "set"])
+            if op == "tax":
+                lines.append(f"tax {fl(r.uniform(-0.2, 1.5))}")
+            elif op == "set":
+                lines.append(f"set {fl(r.uniform(-1.5, 1.5))}")
+            else:
+                lines.append(op)
+    return "\n".join(lines) + "\n"
+
+
+def SupplyScript(seed):
+    r = random.Random(seed)
+    lines = []
+
+    def vals():
+        pairs = [-2.0, 0.0, 0.05, 0.1, 0.1000001, 0.2, 0.5, 1.0, 5.0, 10.0]
+        return " ".join(fl(r.choice(pairs) if r.random() < 0.6 else r.uniform(-1.0, 8.0)) for _ in range(3))
+
+    for _ in range(300):
+        lines.append(f"tpl {fl(r.choice([-1.0, 0.5, 10.0]))} {fl(r.choice([-1.0, 0.5, 10.0]))} "
+                     f"{fl(r.choice([-1.0, 0.0, 2.0, 5.0]))} {fl(r.choice([0.0, 0.5, 2.0]))} "
+                     f"{fl(r.choice([0.0, 1.0, 3.0]))} {r.randint(0, 1)} {r.randint(0, 1)}")
+        lines.append("new " + vals())
+        for _ in range(15):
+            op = r.choice(["set", "subh", "subh", "suba", "suba"])
+            lines.append("set " + vals() if op == "set" else f"{op} {fl(r.uniform(-1.0, 3.0))}")
+    return "\n".join(lines) + "\n"
+
+
 def check(ctx, damaged):
     return [objects.compare(ctx, NAME, "damage", SOURCES, "check_damage", [DAMAGE] if damaged else [], [()],
                             Script(41), "armour hit points, damage states, wrecks, effects, collisions and template properties"),
             objects.compare(ctx, "windows", "windows", SOURCES_WINDOWS, "check_windows",
                             [WINDOWS_DAMAGE] if damaged else [], [()], WindowsScript(43),
-                            "breakable-window masks, broken children and effect template names")]
+                            "breakable-window masks, broken children and effect template names"),
+            objects.compare(ctx, "explosion", "explosion", EXPLOSION_SOURCES, "check_explosion",
+                            [EXPLOSION_DAMAGE] if damaged else [], [()], ExplosionScript(47),
+                            "explosion radius falloff"),
+            objects.compare(ctx, "kit", "kit", KIT_SOURCES, "check_kit",
+                            [KIT_DAMAGE] if damaged else [], [()], KitScript(53),
+                            "kit ability meter and geometry defaults"),
+            objects.compare(ctx, "supply", "supply", SUPPLY_SOURCES, "check_supply",
+                            [SUPPLY_DAMAGE] if damaged else [], [()], SupplyScript(59),
+                            "supply crate gauges and ability flags")]
