@@ -1,2 +1,76 @@
-/// What the weapon and the hands show, after the animation components.
+/// The properties that the animation templates set, after the animation classes of ModuleWorldObjTemplGam.
 namespace game.weapons.moves
+
+@derive(Copy, Eq) pub enum Kind { Default, Thrown }
+
+pub struct Row {
+    kind: Kind
+    base: AnimTemplate
+    default: DefaultAnimTemplate
+}
+
+pub struct State {
+    rows: game.objects.templates.reader.Table<Row>
+    last_float: f32 = 0.0
+    last_int: i32 = 0
+    last_bool: bool = false
+}
+
+pub fn State.new() -> State {
+    State { rows: game.objects.templates.reader.Table.new(), last_float: 0.0, last_int: 0, last_bool: false }
+}
+
+pub fn add(mut s: State, template: u64, kind: Kind) {
+    let row = Row { kind, base: AnimTemplate {}, default: DefaultAnimTemplate { base: AnimTemplate {} } }
+    let i = s.rows.row(template, move row)
+    s.rows.rows[i].kind = kind
+}
+
+pub fn get(s: State, template: u64) -> Option<Row> {
+    let .Some(i) = s.rows.find(template) else { return .None }
+    .Some(s.rows.rows[i].clone())
+}
+
+priv fn read_float(mut s: State, words: Vec<str>, i: u64) -> f32 {
+    if game.objects.templates.reader.number(words, i) is .Some(v) { s.last_float = v }
+    s.last_float
+}
+
+priv fn read_bool(mut s: State, words: Vec<str>, i: u64) -> bool {
+    if game.objects.templates.reader.yes_or_no(words, i) is .Some(v) { s.last_bool = v }
+    s.last_bool
+}
+
+/// Sets one script property on a template's animation component. Answers false when the template has no
+/// animation component of a kind that knows the property, and changes nothing then.
+pub fn set(mut s: State, template: u64, property: str, words: Vec<str>) -> bool {
+    let .Some(index) = s.rows.find(template) else { return false }
+    let kind = s.rows.rows[index].kind
+
+    if property == "animation.animateonzoom" {
+        let v = read_bool(mut s, words, 0)
+        s.rows.rows[index].base.animate_on_zoom = v
+        s.rows.rows[index].default.base.animate_on_zoom = v
+        return true
+    }
+
+    if kind == .Default {
+        if property == "animation.useshiftanimation" {
+            let v = read_bool(mut s, words, 0)
+            s.rows.rows[index].default.use_shift_animation = v
+            return true
+        }
+        if property == "animation.shiftdelay" {
+            let v = read_float(mut s, words, 0)
+            set_shift_delay(mut s.rows.rows[index].default, v)
+            return true
+        }
+        if property == "animation.loopingfire" {
+            // The console takes any float and turns a non-zero one into true.
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].default.looping_fire = v != 0.0
+            return true
+        }
+    }
+    false
+}

@@ -1,2 +1,181 @@
-/// What a shot does to the aim, after the recoil components.
+/// The properties that the recoil templates set, after the recoil classes of ModuleWorldObjTemplGam.
 namespace game.weapons.recoil
+
+@derive(Copy, Eq) pub enum Kind { Weapon, Soldier }
+
+pub struct Row {
+    kind: Kind
+    weapon: WeaponBasedTemplate
+    soldier: SoldierBasedTemplate
+}
+
+pub struct State {
+    rows: game.objects.templates.reader.Table<Row>
+    last_float: f32 = 0.0
+    last_int: i32 = 0
+    last_bool: bool = false
+}
+
+pub fn State.new() -> State {
+    State { rows: game.objects.templates.reader.Table.new(), last_float: 0.0, last_int: 0, last_bool: false }
+}
+
+pub fn add(mut s: State, template: u64, kind: Kind) {
+    let row = Row { kind, weapon: WeaponBasedTemplate {}, soldier: SoldierBasedTemplate {} }
+    let i = s.rows.row(template, move row)
+    s.rows.rows[i].kind = kind
+}
+
+pub fn get(s: State, template: u64) -> Option<Row> {
+    let .Some(i) = s.rows.find(template) else { return .None }
+    .Some(s.rows.rows[i].clone())
+}
+
+priv fn read_float(mut s: State, words: Vec<str>, i: u64) -> f32 {
+    if game.objects.templates.reader.number(words, i) is .Some(v) { s.last_float = v }
+    s.last_float
+}
+
+priv fn read_whole(mut s: State, words: Vec<str>, i: u64) -> i32 {
+    if game.objects.templates.reader.whole(words, i) is .Some(v) { s.last_int = v }
+    s.last_int
+}
+
+priv fn read_bool(mut s: State, words: Vec<str>, i: u64) -> bool {
+    if game.objects.templates.reader.yes_or_no(words, i) is .Some(v) { s.last_bool = v }
+    s.last_bool
+}
+
+/// A RandomDistribution word as its stream reader takes it: `CRD_UNIFORM/1/2/0`, or a bare name.
+priv fn read_distribution(words: Vec<str>, i: u64) -> Distribution {
+    let token = words.get_cloned(i) ?? ""
+    let parts = token.split("/")
+    let name = parts.get_cloned(0) ?? ""
+    let kind = if name == "CRD_UNIFORM" { DistKind.Uniform }
+        else if name == "CRD_EXPONENTIAL" { DistKind.Exponential }
+        else if name == "CRD_NORMAL" { DistKind.Normal }
+        else { DistKind.None }
+    let value: f32 = 1.0
+    let variation: f32 = 0.0
+    let relative = false
+    if parts.len() > 1 { value = parse(parts[1]) }
+    if parts.len() > 2 { variation = parse(parts[2]) }
+    if parts.len() > 3 { relative = parse(parts[3]) != 0.0 }
+    Distribution { kind, value, variation, relative }
+}
+
+priv fn parse(s: str) -> f32 {
+    let from = start(s)
+    let at = digits(s, sign(s, from))
+    let end = at
+    if end < s.len() && s.byte(end) == 46 { end = digits(s, end + 1) }
+    if end == at && (end >= s.len() || s.byte(end) != 46) { return 0.0 }
+    if end < s.len() && (s.byte(end) == 101 || s.byte(end) == 69) {
+        let more = digits(s, sign(s, end + 1))
+        if more > sign(s, end + 1) { end = more }
+    }
+    (std.num.parse_f64(s[from..end].clone()) catch { _ => 0.0 }).to_f32()
+}
+
+priv fn start(s: str) -> u64 {
+    let i: u64 = 0
+    while i < s.len() && (s.byte(i) == 32 || (s.byte(i) >= 9 && s.byte(i) <= 13)) { i += 1 }
+    i
+}
+priv fn sign(s: str, i: u64) -> u64 { if i < s.len() && (s.byte(i) == 43 || s.byte(i) == 45) { i + 1 } else { i } }
+priv fn digits(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) >= 48 && s.byte(i) <= 57 { i += 1 }
+    i
+}
+
+/// Sets one script property on a template's recoil component. Answers false when the template has no recoil
+/// component of a kind that knows the property, and changes nothing then.
+pub fn set(mut s: State, template: u64, property: str, words: Vec<str>) -> bool {
+    let .Some(index) = s.rows.find(template) else { return false }
+    let kind = s.rows.rows[index].kind
+
+    if kind == .Weapon {
+        if property == "recoil.recoilsize" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].weapon.recoil_size = v
+            return true
+        }
+        if property == "recoil.recoilspeed" {
+            let v = read_float(mut s, words, 0)
+            weapon_set_speed(mut s.rows.rows[index].weapon, v)
+            return true
+        }
+        if property == "recoil.recoilspeedgb" {
+            let v = read_float(mut s, words, 0)
+            weapon_set_speed_gb(mut s.rows.rows[index].weapon, v)
+            return true
+        }
+        if property == "recoil.recoilforce" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].weapon.recoil_force = v
+            return true
+        }
+        if property == "recoil.camerarecoilspeed" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].weapon.camera_recoil_speed = v
+            return true
+        }
+        if property == "recoil.camerarecoilsize" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].weapon.camera_recoil_size = v
+            return true
+        }
+    }
+
+    if kind == .Soldier {
+        if property == "recoil.hasrecoilforce" {
+            let v = read_bool(mut s, words, 0)
+            s.rows.rows[index].soldier.has_recoil_force = v
+            return true
+        }
+        if property == "recoil.gobackonrecoil" {
+            let v = read_bool(mut s, words, 0)
+            s.rows.rows[index].soldier.go_back_on_recoil = v
+            return true
+        }
+        if property == "recoil.recoilforceup" {
+            s.rows.rows[index].soldier.recoil_force_up = read_distribution(words, 0)
+            return true
+        }
+        if property == "recoil.recoilforceleftright" {
+            s.rows.rows[index].soldier.recoil_force_left_right = read_distribution(words, 0)
+            return true
+        }
+        if property == "recoil.zoommodifier" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].soldier.zoom_modifier = v
+            return true
+        }
+        if property == "recoil.recoilgraphframecount" {
+            let v = read_whole(mut s, words, 0)
+            s.rows.rows[index].soldier.recoil_graph_frame_count = v
+            return true
+        }
+        if property == "recoil.recoilgraphexponent" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].soldier.recoil_graph_exponent = v
+            return true
+        }
+        if property == "recoil.recoilgraphtotalmovement" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].soldier.recoil_graph_total_movement = v
+            return true
+        }
+    }
+    false
+}
+
+/// Rebuilds the recoil graph of a soldier template, as the C++ template does when it is set after the
+/// script lines.
+pub fn build_vectors(mut s: State, template: u64) {
+    let .Some(index) = s.rows.find(template) else { return }
+    if s.rows.rows[index].kind == .Soldier {
+        calc_recoil_vectors(mut s.rows.rows[index].soldier)
+    }
+}

@@ -1,0 +1,79 @@
+/// How far shots stray, after the deviation components.
+/// Each component is its own struct; what it needs from the gun and the world is passed in as arguments.
+namespace game.weapons.spread
+
+/// One random word, after Core/Random.cpp and Random::getRaw in ParticleTemplate.cpp.
+@derive(Copy, Eq) pub struct Random { seed: u32 }
+
+pub const DEFAULT_SEED: u32 = 0x759DC150
+
+/// The shared second normal sample. C++ keeps this in one static pair for every Random; in Blood it travels as
+/// an argument so there is no mutable global.
+pub struct NormalCache { valid: bool, second: f32 }
+
+pub fn NormalCache.new() -> NormalCache { NormalCache { valid: false, second: 0.0 } }
+
+priv fn lehmer_step(x: u32, factor: u32) -> u32 {
+    let lo = (x & 0xFFFF).to_u64() * factor.to_u64()
+    let hi = (x.to_i32() >> 16) * factor.to_i32()
+    let carry = (lo >> 16).to_u32().to_i32() + hi
+    let r = (lo.to_u32() & 0xFFFF)
+        | ((carry.to_u32() & 0x7FFF) << 16)
+        | (carry >> 15).to_u32()
+    let reduced = (r.to_i64() - 0x7FFFFFFF).to_i32()
+    if reduced < 0 { r } else { reduced.to_u32() }
+}
+
+pub fn get_raw(mut r: Random) -> u32 {
+    r.seed = lehmer_step(r.seed, 24112)
+    r.seed = lehmer_step(r.seed, 26143)
+    r.seed
+}
+
+/// Marsaglia's polar Box-Muller sample. The second sample is cached across calls, as in C++.
+pub fn get_normal(mut r: Random, mut cache: NormalCache) -> f32 {
+    if cache.valid {
+        cache.valid = false
+        return cache.second
+    }
+    let first_unit: f32 = 0.0
+    let second_unit: f32 = 0.0
+    let radius_squared: f32 = 0.0
+    while radius_squared <= 1.0 {
+        let first_raw = ((get_raw(mut r) >> 7) | 1) + 1
+        let a = first_raw.to_i32().to_f32() * 0.000000059604645
+        first_unit = a + a - 1.0
+        let second_raw = ((get_raw(mut r) >> 7) | 1) + 1
+        let b = second_raw.to_i32().to_f32() * 0.000000059604645
+        second_unit = b + b - 1.0
+        radius_squared = first_unit * first_unit + second_unit * second_unit
+    }
+    let scale = std.f32.sqrt(std.f32.ln(radius_squared) * -2.0 / radius_squared)
+    cache.valid = true
+    cache.second = second_unit * scale
+    first_unit * scale
+}
+
+/// A uniform 0..1 from one draw, as the recoil distributions read it.
+pub fn random_unit(mut r: Random) -> f32 {
+    let raw = ((get_raw(mut r) >> 7) | 1) + 1
+    raw.to_i32().to_f32() * 0.000000059604645
+}
+
+/// The process-wide normal table of DeviationComp, filled once with a seed of 135150.
+pub struct NormalTable { values: Vec<f32>, ready: bool }
+
+pub fn NormalTable.new() -> NormalTable { NormalTable { values: [], ready: false } }
+
+pub fn normal_table(mut t: NormalTable) -> Vec<f32> {
+    if !t.ready {
+        let r = Random { seed: 135150 }
+        let cache = NormalCache.new()
+        for _ in 0..1024 { t.values.push(get_normal(mut r, mut cache)) }
+        t.ready = true
+    }
+    t.values.clone()
+}
+
+/// A 32-bit float's bits as an unsigned number, for comparing exact results.
+pub fn bits(x: f32) -> u32 { std.f32.to_bits(x) }

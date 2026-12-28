@@ -1,0 +1,298 @@
+/// The four deviation strategies, after DeviationComp.cpp, SimpleDeviationComp.cpp, SoldierDeviationComp.cpp
+/// and TargetDeviationComp.cpp. The gun's values are arguments: the transform, the speed, the velocity and
+/// the player's input.
+namespace game.weapons.spread
+
+/// What every deviation template sets.
+pub struct DeviationTemplate {
+    fire_dev_add: f32 = 0.0
+    fire_dev_sub: f32 = 0.0
+    fire_dev_max: f32 = 0.0
+    min_dev: f32 = 0.0
+    sub_projectile_dev: f32 = 0.0
+}
+
+pub struct SimpleDeviationTemplate { base: DeviationTemplate }
+
+pub struct SoldierDeviationTemplate {
+    base: DeviationTemplate
+    turn_dev_add_pitch: f32 = 0.0
+    turn_dev_add_yaw: f32 = 0.0
+    turn_dev_sub: f32 = 0.0
+    turn_dev_max: f32 = 0.0
+    speed_dev_add_forward: f32 = 0.0
+    speed_dev_add_strafe: f32 = 0.0
+    speed_dev_sub: f32 = 0.0
+    speed_dev_max: f32 = 0.0
+    misc_dev_add_jump: f32 = 0.0
+    misc_dev_sub: f32 = 0.0
+    misc_dev_max: f32 = 0.0
+    dev_mod_stand: f32 = 1.0
+    dev_mod_crouch: f32 = 1.0
+    dev_mod_lie: f32 = 1.0
+    dev_mod_zoom: f32 = 1.0
+}
+
+pub struct TargetDeviationTemplate {
+    base: DeviationTemplate
+    radius: f32 = 0.0
+}
+
+/// The common runtime fields of DeviationComp.
+pub struct Deviation {
+    deviation: f32 = 0.0
+    fire_deviation: f32 = 0.0
+    cached_deviation_x: f32 = 0.0
+    cached_deviation_y: f32 = 0.0
+}
+
+/// What the common class answers.
+pub fn get_min_deviation(d: Deviation, t: DeviationTemplate) -> f32 { t.min_dev }
+pub fn get_max_deviation(d: Deviation) -> f32 { 0.0 }
+pub fn get_deviation(d: Deviation) -> f32 { d.deviation }
+
+/// The common postFire spread: velocity-relative spread along the projectile's up and right axes, then a
+/// growing fire deviation capped at the template's maximum. `coop_difficulty` is Some only in gpm_coop for an
+/// AI player. Returns the new speed of the projectile.
+pub fn post_fire_fan(
+    mut d: Deviation,
+    t: DeviationTemplate,
+    transform: game.Mat4,
+    speed_in: game.Vec3,
+    projectile_index: i32,
+    input_index: u32,
+    dummy_projectile: bool,
+    gun_velocity: f32,
+    coop_difficulty: Option<f32>,
+    normal: Vec<f32>,
+) -> game.Vec3 {
+    let speed = speed_in
+    let deviation = if dummy_projectile { t.sub_projectile_dev } else { d.deviation }
+    if coop_difficulty is .Some(difficulty) {
+        deviation = (100.0 - difficulty) * 0.1
+    }
+    if deviation > 0.01 {
+        let ni: u32 = normal.len().to_u32()
+        let table_index = (projectile_index.to_u32() + input_index) & 0x3FF
+        let i0 = table_index % ni
+        let i1 = ((table_index + 1) & 0x3FF) % ni
+        let deviation_x = deviation * normal[i0]
+        let deviation_y = deviation * normal[i1]
+        if dummy_projectile {
+            d.cached_deviation_x = deviation_x
+            d.cached_deviation_y = deviation_y
+        } else {
+            deviation_x += d.cached_deviation_x
+            deviation_y += d.cached_deviation_y
+        }
+        let scale_x = gun_velocity * 0.01
+        speed.x += (transform.m[4] * scale_x) * deviation_x
+        speed.y += (transform.m[5] * scale_x) * deviation_x
+        speed.z += (transform.m[6] * scale_x) * deviation_x
+        let scale_y = gun_velocity * 0.01
+        speed.x += (transform.m[0] * scale_y) * deviation_y
+        speed.y += (transform.m[1] * scale_y) * deviation_y
+        speed.z += (transform.m[2] * scale_y) * deviation_y
+    }
+    d.fire_deviation += t.fire_dev_add
+    if d.fire_deviation > t.fire_dev_max { d.fire_deviation = t.fire_dev_max }
+    speed
+}
+
+// SimpleDeviationComp.
+
+pub struct SimpleDeviation {
+    base: Deviation
+    ai_deviation: f32 = 0.0
+}
+
+pub fn SimpleDeviation.new() -> SimpleDeviation { SimpleDeviation { base: Deviation {} } }
+
+/// `has_object` is whether the weapon object exists and `player_is_ai` whether its player is an AI.
+pub fn simple_update_deviation(mut s: SimpleDeviation, t: SimpleDeviationTemplate, firing: bool, has_object: bool, player_is_ai: bool) {
+    if !firing {
+        s.base.fire_deviation -= t.base.fire_dev_sub
+        if s.base.fire_deviation < 0.0 { s.base.fire_deviation = 0.0 }
+    }
+    s.base.deviation = s.base.fire_deviation + t.base.min_dev
+    if has_object && player_is_ai { s.base.deviation += s.ai_deviation }
+}
+
+pub fn simple_get_max_deviation(s: SimpleDeviation, t: SimpleDeviationTemplate) -> f32 {
+    t.base.fire_dev_max + t.base.min_dev
+}
+
+pub fn set_ai_deviation(mut s: SimpleDeviation, deviation: f32) { s.ai_deviation = deviation }
+
+// SoldierDeviationComp.
+
+/// A pose name as SoldierDeviationComp reads it. Stand and Swim share the standing modifier; an unknown
+/// pose keeps the modifier it had.
+@derive(Copy, Eq) pub enum Pose { Stand, Crouch, Prone, Swim, Other }
+
+pub struct SoldierDeviation {
+    base: Deviation
+    turn_deviation: f32 = 0.0
+    speed_deviation: f32 = 0.0
+    misc_deviation: f32 = 0.0
+    pose_modifier: f32 = 1.0
+    zoom_modifier: f32 = 1.0
+    zoomed: bool = false
+    ai_deviation: f32 = 0.0
+}
+
+pub fn SoldierDeviation.new() -> SoldierDeviation { SoldierDeviation { base: Deviation {} } }
+
+pub fn soldier_set_zoom(mut s: SoldierDeviation, zoom: i32) { s.zoomed = zoom > 0 }
+pub fn soldier_disable(mut s: SoldierDeviation) { s.zoomed = false }
+pub fn soldier_reset(mut s: SoldierDeviation) { s.zoomed = false }
+
+pub fn soldier_get_min_deviation(t: SoldierDeviationTemplate) -> f32 { t.base.min_dev * t.dev_mod_lie }
+
+pub fn soldier_get_max_deviation(t: SoldierDeviationTemplate) -> f32 {
+    (t.base.fire_dev_max + t.base.min_dev + t.turn_dev_max + t.speed_dev_max + t.misc_dev_max) * t.dev_mod_stand
+}
+
+pub fn set_soldier_ai_deviation(mut s: SoldierDeviation, deviation: f32) { s.ai_deviation = deviation }
+
+priv fn decay_to_zero(value: f32, decrement: f32) -> f32 {
+    let v = value - decrement
+    if v < 0.0 { 0.0 } else { v }
+}
+
+/// Turn and misc deviation subtract their decay in the rising arm; at or above the ceiling they decay and
+/// snap back up to the ceiling when the decay crossed it.
+priv fn update_decaying(value: f32, addition: f32, decrement: f32, maximum: f32) -> f32 {
+    let v = value
+    if addition == 0.0 {
+        v = decay_to_zero(v, decrement)
+    } else if v >= maximum {
+        v -= decrement
+        if v < maximum { v = maximum }
+    } else {
+        v += addition - decrement
+        if v > maximum { v = maximum }
+        if v < 0.0 { v = 0.0 }
+    }
+    v
+}
+
+/// The soldier's per-tick deviation, after SoldierDeviationComp::updateDeviation. `is_soldier_parent` is
+/// whether the closest parent with a networkable is a Soldier; `grounded` is the response physics byte at
+/// +0xFA (false means the pose is forced to Stand); `player_is_ai` adds the AI deviation at the end.
+pub fn soldier_update_deviation(
+    mut s: SoldierDeviation,
+    t: SoldierDeviationTemplate,
+    yaw: f32,
+    throttle: f32,
+    mouse_x: f32,
+    mouse_y: f32,
+    firing: bool,
+    movement_state: bool,
+    is_soldier_parent: bool,
+    pose: Pose,
+    grounded: bool,
+    has_object: bool,
+    player_is_ai: bool,
+) {
+    if is_soldier_parent {
+        let speed_addition: f32 = 0.0
+        if std.f32.abs(throttle) > 0.0099999998 { speed_addition += t.speed_dev_add_forward }
+        if std.f32.abs(yaw) > 0.0099999998 { speed_addition += t.speed_dev_add_strafe }
+        // Unlike turn and misc, speed does not subtract its decay while rising below the ceiling.
+        if speed_addition == 0.0 {
+            s.speed_deviation = decay_to_zero(s.speed_deviation, t.speed_dev_sub)
+        } else if s.speed_deviation >= t.speed_dev_max {
+            s.speed_deviation -= t.speed_dev_sub
+            if s.speed_deviation < t.speed_dev_max { s.speed_deviation = t.speed_dev_max }
+        } else {
+            s.speed_deviation += speed_addition
+            if s.speed_deviation > t.speed_dev_max { s.speed_deviation = t.speed_dev_max }
+        }
+
+        let turn_addition: f32 = 0.0
+        if std.f32.abs(mouse_y) > 0.0099999998 { turn_addition += std.f32.abs(mouse_y) * t.turn_dev_add_pitch }
+        if std.f32.abs(mouse_x) > 0.0099999998 { turn_addition += std.f32.abs(mouse_x) * t.turn_dev_add_yaw }
+        s.turn_deviation = update_decaying(s.turn_deviation, turn_addition, t.turn_dev_sub, t.turn_dev_max)
+
+        let misc_addition = if movement_state { t.misc_dev_add_jump } else { 0.0 }
+        s.misc_deviation = update_decaying(s.misc_deviation, misc_addition, t.misc_dev_sub, t.misc_dev_max)
+
+        let shown = pose
+        if !grounded { shown = .Stand }
+        match shown {
+            .Stand | .Swim => { s.pose_modifier = t.dev_mod_stand }
+            .Crouch => { s.pose_modifier = t.dev_mod_crouch }
+            .Prone => { s.pose_modifier = t.dev_mod_lie }
+            .Other => {}
+        }
+
+        s.zoom_modifier = if s.zoomed { t.dev_mod_zoom } else { 1.0 }
+    }
+
+    if !firing { s.base.fire_deviation = decay_to_zero(s.base.fire_deviation, t.base.fire_dev_sub) }
+
+    let fire_and_minimum = s.base.fire_deviation + t.base.min_dev
+    s.base.deviation = (fire_and_minimum + s.speed_deviation + s.turn_deviation + s.misc_deviation)
+        * s.pose_modifier * s.zoom_modifier
+
+    if has_object && player_is_ai { s.base.deviation += s.ai_deviation }
+}
+
+// TargetDeviationComp.
+
+pub struct FixedDirection { sequence: i32, direction: game.Vec3 }
+
+pub struct TargetDeviation {
+    base: Deviation
+    ai_deviation: f32 = 0.0
+    fixed: Vec<FixedDirection> = []
+}
+
+pub fn TargetDeviation.new() -> TargetDeviation { TargetDeviation { base: Deviation {} } }
+
+pub fn set_ai_deviation_target(mut s: TargetDeviation, deviation: f32) { s.ai_deviation = deviation }
+
+pub fn target_get_max_deviation(t: TargetDeviationTemplate) -> f32 { t.base.fire_dev_max + t.base.min_dev }
+
+pub fn set_projectile_deviation_fixed(mut s: TargetDeviation, direction: game.Vec3, projectile_index: i32) {
+    for i in 0..s.fixed.len() {
+        if s.fixed[i].sequence == projectile_index { s.fixed[i].direction = direction; return }
+    }
+    s.fixed.push(FixedDirection { sequence: projectile_index, direction })
+}
+
+/// The seed is rebuilt for each burst member from the caller's index, the tick and the object's id. The first
+/// sample chooses x on the radius, the second z within the circle chord; y is snapped to terrain at x/z.
+pub fn deviate_position(
+    mut s: TargetDeviation,
+    t: TargetDeviationTemplate,
+    position: game.Vec3,
+    projectile_index: i32,
+    object_id: u32,
+    tick: u32,
+    height_at: fn(f32, f32) -> f32,
+) -> game.Vec3 {
+    let seed = projectile_index.to_u32() + (tick & 0x3FF) + (object_id & 0x3FF) + 3323
+    let r = Random { seed: seed & 0x7FFFFFFF }
+    let raw_x = random_unit(mut r) * 2.0 - 1.0
+    let clamped_x = raw_x
+    if clamped_x < -1.0 { clamped_x = -1.0 } else if clamped_x > 1.0 { clamped_x = 1.0 }
+    let half_chord = std.f32.sin(std.f32.acos(clamped_x))
+    let chord_position = -half_chord + (half_chord * 2.0) * random_unit(mut r)
+    let radius = t.radius
+    let x = position.x + raw_x * radius
+    let z = position.z + chord_position * radius
+    let height_delta = height_at(x, z) - position.y
+    game.Vec3 { x, y: position.y + height_delta, z }
+}
+
+/// Redirects the projectile's speed along the fixed direction of this shot, keeping its speed.
+pub fn target_post_fire(s: TargetDeviation, velocity: game.Vec3, sequence: i32) -> game.Vec3 {
+    let speed = std.f32.sqrt(velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z)
+    let direction = game.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    for f in s.fixed {
+        if f.sequence == sequence { direction = f.direction }
+    }
+    game.Vec3 { x: direction.x * speed, y: direction.y * speed, z: direction.z * speed }
+}

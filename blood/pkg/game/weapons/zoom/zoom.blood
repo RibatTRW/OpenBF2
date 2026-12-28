@@ -1,0 +1,444 @@
+/// Sights, after ZoomComponents/ZoomComp.cpp, DefaultZoomComp.cpp and ToggleCameraComp.cpp.
+/// The zoom components keep their own fields; the player, camera and geometry answers arrive as arguments.
+namespace game.weapons.zoom
+
+@derive(Copy, Eq) pub enum ViewMode { FirstPerson, Inside, Nose, Chase, FrontChase, FlyBy, Trace, ExternTrace }
+
+/// What the gameplay code needs to know of a player, passed in rather than looked up.
+@derive(Copy, Eq) pub struct PlayerView {
+    present: bool
+    first_person: bool
+    local_human: bool
+    overhead: bool
+    vehicle_is_soldier: bool
+    prone: bool
+    end_fov: f32
+}
+
+pub const NO_PLAYER: PlayerView = PlayerView {
+    present: false, first_person: false, local_human: false, overhead: false
+    vehicle_is_soldier: false, prone: false, end_fov: 0.0
+}
+
+/// The calls a change of zoom makes on the player, the geometry and the HUD, recorded for the caller.
+pub struct ZoomCalls {
+    /// A player setFov call with the factor and the delay in seconds.
+    fov: Option<FovCall>
+    /// A geometry LOD change asked for.
+    lod: Option<i32>
+    /// The HUD recompute event ECHud 31.
+    hud_event: bool
+}
+
+@derive(Copy, Eq) pub struct FovCall { value: f32, delay: f32 }
+
+pub fn ZoomCalls.none() -> ZoomCalls { ZoomCalls { fov: .None, lod: .None, hud_event: false } }
+
+/// ZoomCompTemplate, shared by the default and toggle-camera leaves.
+pub struct ZoomTemplate {
+    camera_input: i32 = 31
+    only_zoom_when_prone: bool = false
+}
+
+pub fn can_zoom(t: ZoomTemplate, player: PlayerView, has_firearm: bool) -> bool {
+    if !t.only_zoom_when_prone { return true }
+    if !player.present { return false }
+    if !player.vehicle_is_soldier { return false }
+    player.prone
+}
+
+pub fn is_first_person(player: PlayerView, has_firearm: bool) -> bool {
+    if !has_firearm || !player.present { return false }
+    if !player.local_human { return false }
+    player.first_person
+}
+
+// DefaultZoomComp.
+
+pub struct DefaultZoomTemplate {
+    base: ZoomTemplate
+    zoom_factors: Vec<f32> = [0.0]
+    zoom_delay: f32 = 0.5
+    zoom_delay_in_ticks: i32 = 15
+    zoom_lod: i32 = 0
+    zoom_out_after_fire: bool = false
+    change_fov_delay: f32 = -1.0
+    change_fov_delay_in_ticks: i32 = -30
+    mouse_speed_mod: f32 = 1.0
+    disable_muzzle_when_zoomed: bool = false
+}
+
+pub fn stored_ticks(seconds: f32) -> i32 { (seconds * 30.0).to_i32() }
+
+pub fn add_zoom_factor(mut t: DefaultZoomTemplate, value: f32) {
+    for i in 0..t.zoom_factors.len() {
+        if t.zoom_factors[i] == value { return }
+    }
+    t.zoom_factors.push(value)
+}
+
+pub fn set_zoom_delay(mut t: DefaultZoomTemplate, value: f32) {
+    t.zoom_delay = value
+    t.zoom_delay_in_ticks = stored_ticks(value)
+}
+
+pub fn set_change_fov_delay(mut t: DefaultZoomTemplate, value: f32) {
+    t.change_fov_delay = value
+    t.change_fov_delay_in_ticks = stored_ticks(value)
+}
+
+pub struct DefaultZoom {
+    current_zoom: i32 = 0
+    change_tick: u32 = 0
+    pending_zoom_lod: bool = false
+    signal_toggle: bool = false
+    pending_fov: bool = false
+    dword28: i32 = 0
+    waiting_for_busy: bool = false
+    zoom_lod_now: i32 = 0
+}
+
+pub fn DefaultZoom.new() -> DefaultZoom { DefaultZoom {} }
+
+pub fn get_signal_toggle(mut s: DefaultZoom) -> bool {
+    let result = s.signal_toggle
+    s.signal_toggle = false
+    result
+}
+
+pub fn busy(s: DefaultZoom, t: DefaultZoomTemplate, tick: u32) -> bool {
+    if s.pending_zoom_lod || s.waiting_for_busy { return true }
+    s.change_tick + t.zoom_delay_in_ticks.to_u32() > tick
+}
+
+pub fn get_mouse_speed_mod(s: DefaultZoom, t: DefaultZoomTemplate) -> f32 {
+    if s.current_zoom > 0 { t.mouse_speed_mod } else { 1.0 }
+}
+
+pub fn get_zoom_factor(t: DefaultZoomTemplate, index: u32) -> f32 {
+    if index < t.zoom_factors.len() { t.zoom_factors[index] } else { -1.0 }
+}
+
+pub fn get_camera_nr(s: DefaultZoom) -> i32 { s.current_zoom }
+
+pub fn allow_effects(s: DefaultZoom, t: DefaultZoomTemplate, first_person: bool) -> bool {
+    if t.disable_muzzle_when_zoomed != true { return true }
+    if s.current_zoom == 0 { return true }
+    first_person != true
+}
+
+pub fn fire_complete(mut s: DefaultZoom, t: DefaultZoomTemplate) {
+    if t.zoom_out_after_fire && s.current_zoom != 0 { s.waiting_for_busy = true }
+}
+
+/// The geometry surface that setZoomLod reads and writes. Only what the class asks is here.
+pub struct Lods {
+    /// Whether the firearm has geometry and it is a whole one (subgeom == 0).
+    has_whole_geometry: bool
+    /// The geometry's template name is "insgr_rpg".
+    is_rpg: bool
+    /// The weapon state the firearm reports.
+    weapon_state: i32
+    lod_count: i32
+    current_lod: i32 = 0
+    /// How many setLod calls were made and the last value asked for, for the check.
+    calls: i32 = 0
+    last_lod: i32 = 0
+}
+
+pub fn set_zoom_lod(lod: i32, first_person: bool, mut lods: Lods) {
+    if lod != 0 && !first_person { return }
+    if !lods.has_whole_geometry { return }
+    if lod >= lods.lod_count { return }
+    let chosen = if lod == 0 && lods.is_rpg && lods.lod_count > 2 && lods.weapon_state <= 0 { 2 } else { lod }
+    lods.current_lod = chosen
+    lods.calls += 1
+    lods.last_lod = chosen
+}
+
+/// changeZoom: sets the current zoom index, asks for an FOV and a LOD, and tells the HUD when a first-person
+/// view has an alternate index. Calls accumulate in `calls`.
+pub fn change_zoom(
+    mut s: DefaultZoom,
+    t: DefaultZoomTemplate,
+    camera: i32,
+    immediate: bool,
+    tick: u32,
+    player: PlayerView,
+    has_firearm: bool,
+    has_alt_gui: bool,
+    mut lods: Lods,
+    mut calls: ZoomCalls,
+) {
+    if !player.present || camera == s.current_zoom { return }
+    s.change_tick = tick
+    let factors = t.zoom_factors.clone()
+    let index = camera.to_u64()
+    if immediate {
+        calls.fov = .Some(FovCall { value: factors[index], delay: 0.0 })
+    } else if t.change_fov_delay == -1.0 {
+        calls.fov = .Some(FovCall { value: factors[index], delay: t.zoom_delay })
+    } else if camera == 0 {
+        calls.fov = .Some(FovCall { value: factors[0], delay: 0.0 })
+    } else {
+        s.pending_fov = true
+    }
+    s.current_zoom = camera
+    if t.zoom_lod > 0 {
+        if camera != 0 {
+            if t.zoom_delay_in_ticks == 0 || immediate {
+                let before = lods.calls
+                set_zoom_lod(t.zoom_lod, is_first_person(player, has_firearm), mut lods)
+                if lods.calls != before { calls.lod = .Some(lods.last_lod) }
+            } else {
+                s.pending_zoom_lod = true
+            }
+        } else {
+            let before = lods.calls
+            set_zoom_lod(0, is_first_person(player, has_firearm), mut lods)
+            if lods.calls != before { calls.lod = .Some(lods.last_lod) }
+        }
+    }
+    if is_first_person(player, has_firearm) && has_alt_gui { calls.hud_event = true }
+}
+
+/// One updateComponent of DefaultZoomComp. `busy_except` is firearm()->busyExcept(self, false).
+pub fn update_component(
+    mut s: DefaultZoom,
+    t: DefaultZoomTemplate,
+    tick: u32,
+    player: PlayerView,
+    first_person: bool,
+    has_alt_gui: bool,
+    busy_except: bool,
+    mut lods: Lods,
+    mut calls: ZoomCalls,
+) {
+    let factors = t.zoom_factors.clone()
+    if s.pending_zoom_lod {
+        let completes_at = s.change_tick + t.zoom_delay_in_ticks.to_u32()
+        if completes_at <= tick {
+            let before = lods.calls
+            set_zoom_lod(t.zoom_lod, first_person, mut lods)
+            if lods.calls != before { calls.lod = .Some(lods.last_lod) }
+            s.pending_zoom_lod = false
+        }
+    }
+    if s.pending_fov {
+        let completes_at = s.change_tick + t.change_fov_delay_in_ticks.to_u32()
+        if completes_at <= tick {
+            if player.present {
+                calls.fov = .Some(FovCall { value: factors[s.current_zoom.to_u64()], delay: 0.0 })
+            }
+            s.pending_fov = false
+        }
+    }
+    if player.present && !player.overhead {
+        if !s.pending_fov && player.end_fov != factors[s.current_zoom.to_u64()] {
+            calls.fov = .Some(FovCall { value: factors[s.current_zoom.to_u64()], delay: 0.0 })
+        }
+        let lod = if lods.has_whole_geometry { lods.current_lod } else { -1 }
+        if !s.pending_zoom_lod && s.current_zoom != 0 && lod != -1 && lod != t.zoom_lod {
+            let before = lods.calls
+            set_zoom_lod(t.zoom_lod, first_person, mut lods)
+            if lods.calls != before { calls.lod = .Some(lods.last_lod) }
+        }
+    }
+    if s.waiting_for_busy {
+        if !busy_except {
+            s.signal_toggle = true
+            s.waiting_for_busy = false
+        }
+    }
+}
+
+pub fn default_reload(mut s: DefaultZoom, t: DefaultZoomTemplate, tick: u32, player: PlayerView, has_firearm: bool, has_alt_gui: bool, mut lods: Lods, mut calls: ZoomCalls) {
+    if s.current_zoom != 0 {
+        change_zoom(mut s, t, 0, false, tick, player, has_firearm, has_alt_gui, mut lods, mut calls)
+    }
+}
+
+pub fn default_reset(
+    mut s: DefaultZoom,
+    t: DefaultZoomTemplate,
+    player: PlayerView,
+    has_firearm: bool,
+    first_person: bool,
+    mut lods: Lods,
+    mut calls: ZoomCalls,
+) {
+    s.pending_zoom_lod = false
+    if !player.present || s.current_zoom == 0 { return }
+    s.current_zoom = 0
+    calls.fov = .Some(FovCall { value: t.zoom_factors[0], delay: t.zoom_delay })
+    if t.zoom_lod > 0 {
+        let before = lods.calls
+        set_zoom_lod(0, first_person, mut lods)
+        if lods.calls != before { calls.lod = .Some(lods.last_lod) }
+    }
+    if is_first_person(player, has_firearm) { calls.hud_event = true }
+}
+
+/// The TemplateMessage 7 toggle: scans the factors, changing zoom for each index that equals the current
+/// one; the C++ loop continues past the index just set, so it steps as the shipped code does.
+pub fn default_toggle(
+    mut s: DefaultZoom,
+    t: DefaultZoomTemplate,
+    message: i32,
+    tick: u32,
+    player: PlayerView,
+    has_firearm: bool,
+    has_alt_gui: bool,
+    mut lods: Lods,
+    mut calls: ZoomCalls,
+) {
+    if message != 7 { return }
+    let factors = t.zoom_factors.clone()
+    if factors.len() <= 1 { return }
+    let i: u64 = 0
+    while i < factors.len() {
+        if i.to_i32() == s.current_zoom {
+            i += 1
+            if i < factors.len() {
+                change_zoom(mut s, t, i.to_i32(), false, tick, player, has_firearm, has_alt_gui, mut lods, mut calls)
+            } else {
+                change_zoom(mut s, t, 0, false, tick, player, has_firearm, has_alt_gui, mut lods, mut calls)
+            }
+        }
+        i += 1
+    }
+}
+
+pub fn change_view_mode(mut s: DefaultZoom, t: DefaultZoomTemplate, tick: u32, player: PlayerView, has_firearm: bool, has_alt_gui: bool, mut lods: Lods, mut calls: ZoomCalls) {
+    if s.current_zoom != 0 && !is_first_person(player, has_firearm) {
+        change_zoom(mut s, t, 0, false, tick, player, has_firearm, has_alt_gui, mut lods, mut calls)
+    }
+}
+
+pub fn set_camera_nr(mut s: DefaultZoom, t: DefaultZoomTemplate, camera: i32, tick: u32, player: PlayerView, has_firearm: bool, has_alt_gui: bool, mut lods: Lods, mut calls: ZoomCalls) {
+    change_zoom(mut s, t, camera, true, tick, player, has_firearm, has_alt_gui, mut lods, mut calls)
+}
+
+// ToggleCameraComp.
+
+pub struct ToggleCameraTemplate {
+    base: ZoomTemplate
+    change_camera_id: i32 = -1
+    change_camera_view_mode: i32 = 2
+    start_camera_id: i32 = -1
+    start_camera_view_mode: i32 = 2
+    use_projectile_camera: bool = false
+    allow_untoggled_fire: bool = true
+}
+
+pub struct ToggleCamera {
+    prev_camera_id: i32 = 0
+    projectile: bool = false
+    in_projectile_camera: bool = false
+}
+
+pub fn ToggleCamera.new() -> ToggleCamera { ToggleCamera {} }
+
+/// fireAllowed: whether a player may fire while the toggle camera is not the active one.
+pub fn fire_allowed(t: ToggleCameraTemplate, has_pco: bool, active_camera_id: i32, player_is_ai: bool) -> bool {
+    let allowed = false
+    if t.change_camera_id == -1 {
+        allowed = true
+    } else if has_pco {
+        if t.change_camera_id == active_camera_id || player_is_ai { allowed = true }
+    }
+    allowed || t.allow_untoggled_fire
+}
+
+pub fn request_fire(t: ToggleCameraTemplate, s: ToggleCamera, released: bool, alternate: bool, has_pco: bool, active_camera_id: i32, player_is_ai: bool) -> bool {
+    if s.projectile && s.in_projectile_camera { return false }
+    fire_allowed(t, has_pco, active_camera_id, player_is_ai)
+}
+
+pub fn allow_target_seek(t: ToggleCameraTemplate, has_pco: bool, active_camera_id: i32, player_is_ai: bool) -> bool {
+    fire_allowed(t, has_pco, active_camera_id, player_is_ai)
+}
+
+pub fn get_change_camera_id(t: ToggleCameraTemplate, s: ToggleCamera, has_pco: bool, active_camera_id: i32) -> i32 {
+    if !s.projectile || !s.in_projectile_camera { return t.change_camera_id }
+    if !has_pco { return t.change_camera_id }
+    active_camera_id
+}
+
+pub fn get_camera_nr_camera() -> i32 { 0 }
+pub fn get_prev_camera_id(s: ToggleCamera) -> i32 { s.prev_camera_id }
+
+pub fn toggle_reset(mut s: ToggleCamera) { s.projectile = false; s.in_projectile_camera = false }
+
+/// A projectile event sets or clears the weak projectile the toggle camera follows.
+pub fn post_fire(mut s: ToggleCamera, has_projectile: bool, in_projectile_camera: bool) {
+    if has_projectile { s.projectile = true; s.in_projectile_camera = in_projectile_camera }
+}
+
+/// The camera side effects of enable/toggle/changeTarget, recorded as calls for the caller.
+pub struct CameraCalls {
+    set_camera: Option<i32>
+    set_view_mode: Option<(i32, i32)>
+    set_trace_object: Option<i32>
+    hud_event: bool
+}
+
+pub fn CameraCalls.none() -> CameraCalls {
+    CameraCalls { set_camera: .None, set_view_mode: .None, set_trace_object: .None, hud_event: false }
+}
+
+pub fn toggle_toggle(
+    mut s: ToggleCamera,
+    t: ToggleCameraTemplate,
+    message: i32,
+    has_pco: bool,
+    active_camera_id: i32,
+    first_person: bool,
+    has_alt_gui: bool,
+) -> CameraCalls {
+    let calls = CameraCalls.none()
+    if message != 7 { return calls }
+    if s.projectile && s.in_projectile_camera {
+        if has_pco { calls.set_camera = .Some(s.prev_camera_id) }
+        s.prev_camera_id = 0
+    } else if t.change_camera_id != -1 {
+        if has_pco {
+            if t.change_camera_id != active_camera_id {
+                s.prev_camera_id = active_camera_id
+                calls.set_camera = .Some(t.change_camera_id)
+                if t.change_camera_view_mode != 0 {
+                    calls.set_view_mode = .Some((t.change_camera_view_mode, 0))
+                }
+            } else {
+                calls.set_camera = .Some(s.prev_camera_id)
+                calls.set_view_mode = .Some((1, 0))
+                s.prev_camera_id = 0
+            }
+        }
+    }
+    if first_person && has_alt_gui { calls.hud_event = true }
+    calls
+}
+
+pub fn enable(t: ToggleCameraTemplate, has_pco: bool, first_person: bool, has_alt_gui: bool) -> CameraCalls {
+    let calls = CameraCalls.none()
+    if t.start_camera_id == -1 { return calls }
+    if !has_pco { return calls }
+    calls.set_camera = .Some(t.start_camera_id)
+    if t.start_camera_view_mode != -1 {
+        calls.set_view_mode = .Some((t.start_camera_view_mode, 0))
+    }
+    if first_person && has_alt_gui { calls.hud_event = true }
+    calls
+}
+
+pub fn change_target(t: ToggleCameraTemplate, target_id: i32, has_pco: bool, camera_exists: bool) -> CameraCalls {
+    let calls = CameraCalls.none()
+    let camera_id = t.change_camera_id
+    if camera_id == -1 { return calls }
+    if has_pco && camera_exists {
+        calls.set_trace_object = .Some(target_id)
+        calls.set_view_mode = .Some((6, 0))
+    }
+    calls
+}
