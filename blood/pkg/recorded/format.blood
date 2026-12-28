@@ -1,0 +1,253 @@
+/// The byte layout of a client recording, after Code/ClientRecord/Format.h and its README.
+///
+/// Every field is kept as an exact number or byte block so that reading a recording and writing it
+/// back gives the same bytes, including the bits of every float. Names are indexes into the file's
+/// name table; `Recording.name_of` resolves them.
+namespace recorded
+
+/// The 8 bytes a recording starts with.
+pub const MAGIC: [u8; 8] = b"BF2CLIEN"
+pub const VERSION: u16 = 1
+/// No object.
+pub const NOBODY: u32 = 0xFFFFFFFF
+/// No name or network id.
+pub const NO_NAME: u16 = 0xFFFF
+/// No tick (before the first tick).
+pub const NO_TICK: u32 = 0xFFFFFFFF
+/// One group number for each of the 14 groups, in the order they are written.
+pub const GROUPS: u8 = 14
+
+pub fn group_name(index: u8) -> str {
+    match index {
+        0 => "names"
+        1 => "received"
+        2 => "actions"
+        3 => "sent"
+        4 => "objects"
+        5 => "own"
+        6 => "weapons"
+        7 => "players"
+        8 => "squads"
+        9 => "round"
+        10 => "effects"
+        11 => "sounds"
+        12 => "display"
+        13 => "frames"
+        _ => "unknown"
+    }
+}
+
+/// A whole file that is not a recording, or a tick that is cut, has a wrong checksum or a bad row.
+/// `tick` is the tick being read; `after` is true when the failure lies after tick `tick` (between
+/// ticks or past the end mark). `at` is the byte offset in the file.
+pub struct Damaged {
+    pub tick: u32
+    pub after: bool
+    pub at: u64
+    pub why: str
+}
+
+/// One thing and its new value in a changes group; or the keys that are gone.
+pub struct ObjectChange { pub key: u32, pub row: ObjectRow }
+pub struct ObjectChanges { pub changed: Vec<ObjectChange>, pub gone: Vec<u32> }
+
+pub struct WeaponChange { pub key: u32, pub row: WeaponRow }
+pub struct WeaponChanges { pub changed: Vec<WeaponChange>, pub gone: Vec<u32> }
+
+pub struct PlayerChange { pub key: u32, pub row: PlayerRow }
+pub struct PlayerChanges { pub changed: Vec<PlayerChange>, pub gone: Vec<u32> }
+
+pub struct SquadChange { pub key: u32, pub row: SquadRow }
+pub struct SquadChanges { pub changed: Vec<SquadChange>, pub gone: Vec<u32> }
+
+pub struct DisplayChange { pub key: u32, pub value: DisplayValue }
+pub struct DisplayChanges { pub changed: Vec<DisplayChange>, pub gone: Vec<u32> }
+
+/// One display variable's value; the tag is the type byte of the format.
+pub enum DisplayValue {
+    Bool(u8)
+    Int(i32)
+    Float(f32)
+    Text(Vec<u8>)
+    WideText(Vec<u8>)
+}
+
+@derive(Copy, Eq)
+pub struct ObjectRow {
+    pub kind: u8
+    pub network: u16
+    pub name: u16
+    pub parent: u32
+    pub flags: u32
+    pub place: [f32; 12]
+    pub speed: [f32; 3]
+    pub turning: [f32; 3]
+    pub hit_points: f32
+    pub state: u8
+}
+
+@derive(Copy, Eq)
+pub struct OwnRow {
+    pub player: u32
+    pub soldier: u32
+    pub vehicle: u32
+    pub seat: i32
+    pub weapons: [u32; 3]
+    pub item: i32
+    pub stamina: f32
+    pub first_person: u8
+    pub opening_angle: f32
+}
+
+@derive(Copy, Eq)
+pub struct WeaponRow {
+    pub network: u16
+    pub name: u16
+    pub parent: u32
+    pub rounds: i32
+    pub magazines: i32
+    pub flags: u8
+    pub fire_at_tick: i32
+    pub heat: f32
+    pub deviation: f32
+    pub zoom: i32
+}
+
+@derive(Copy, Eq)
+pub struct PlayerRow {
+    pub name: u16
+    pub team: u8
+    pub squad: u8
+    pub flags: u16
+    pub kit: i32
+    pub spawn_group: i32
+    pub spawn_at_tick: u32
+    pub ping: u32
+    pub soldier: u32
+    pub vehicle: u32
+    pub score: i32
+    pub counts: [i32; 6]
+    pub rank: i32
+}
+
+pub struct SquadRow {
+    pub name: Vec<u8>
+    pub locked: u8
+    pub leader: i32
+    pub spawn_group: i32
+}
+
+@derive(Copy, Eq)
+pub struct FlagRow {
+    pub id: u32
+    pub team: u8
+    pub state: u8
+    pub counter: f32
+}
+
+pub struct RoundRow {
+    pub status: u8
+    pub begin: u8
+    pub next_change: f32
+    pub winner: u8
+    pub victory: u8
+    pub tickets: [u32; 2]
+    pub flags: Vec<FlagRow>
+}
+
+@derive(Copy, Eq)
+pub struct ActionRow {
+    pub index: i32
+    pub axis: [i16; 6]
+    pub buttons_low: u32
+    pub buttons_high: u32
+    pub flag: u8
+}
+
+@derive(Copy, Eq)
+pub struct EffectRow {
+    pub object: u32
+    pub name: u16
+    pub parent: u32
+    pub place: [f32; 12]
+}
+
+@derive(Copy, Eq)
+pub struct SoundRow {
+    pub file: u16
+    pub sample: i32
+    pub placed: u8
+    pub place: [f32; 3]
+}
+
+@derive(Copy, Eq)
+pub struct DrawnRow {
+    pub object: u32
+    pub network: u16
+    pub name: u16
+    pub place: [f32; 12]
+}
+
+pub struct FrameRow {
+    pub microseconds: u32
+    pub place: [f32; 12]
+    pub opening_angle: f32
+    pub aspect: f32
+    pub near_plane: f32
+    pub far_plane: f32
+    /// The raw byte after far_plane; nonzero when a list of drawn rows follows.
+    pub listed: u8
+    pub drawn: Vec<DrawnRow>
+}
+
+/// One tick as the file holds it.
+pub struct Tick {
+    pub number: u32
+    pub steps: u8
+    /// New names registered by this tick (group 0).
+    pub names: Vec<Vec<u8>>
+    pub received: Vec<Vec<u8>>
+    pub actions: Vec<ActionRow>
+    pub sent: Vec<Vec<u8>>
+    pub objects: ObjectChanges
+    pub own: Option<OwnRow>
+    pub weapons: WeaponChanges
+    pub players: PlayerChanges
+    pub squads: SquadChanges
+    pub round: Option<RoundRow>
+    pub effects: Vec<EffectRow>
+    pub sounds: Vec<SoundRow>
+    pub display: DisplayChanges
+    pub frames: Vec<FrameRow>
+}
+
+/// A recording in memory. `names` is the whole name table after the last tick.
+pub struct Recording {
+    pub ticks: Vec<Tick>
+    pub names: Vec<Vec<u8>>
+    /// False when the file stopped after a whole tick without its end mark; those ticks are used.
+    pub has_end_mark: bool
+}
+
+/// The text of a name by its index, or "" for NO_NAME or an index the file never registered.
+pub fn name_text(r: Recording, index: u16) -> str {
+    if index == NO_NAME || index.to_u64() >= r.names.len() { return "" }
+    std.text.from_utf8_lossy(r.names[index.to_u64()].view_of())
+}
+
+/// Names an index as text for messages.
+pub fn tick_text(tick: u32, after: bool) -> str {
+    if tick == NO_TICK { return "the start" }
+    if after { "after tick $tick" } else { "tick $tick" }
+}
+
+/// A tick with every group empty, for a program that fills only some groups.
+pub fn empty_tick(number: u32, steps: u8) -> Tick {
+    Tick {
+        number, steps, names: [], received: [], actions: [], sent: [],
+        objects: ObjectChanges { changed: [], gone: [] }, own: .None,
+        weapons: WeaponChanges { changed: [], gone: [] }, players: PlayerChanges { changed: [], gone: [] },
+        squads: SquadChanges { changed: [], gone: [] }, round: .None,
+        effects: [], sounds: [], display: DisplayChanges { changed: [], gone: [] }, frames: []
+    }
+}

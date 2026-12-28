@@ -1,0 +1,386 @@
+/// Checks of the recording layout: made-up recordings (no game file is used), the CRC-32, a full
+/// round trip of every group, a cut or damaged file refused at its tick, and a missing end mark.
+namespace recorded
+
+priv struct Refused { tick: u32, after: bool, why: str }
+
+priv fn refused(d: [u8]) -> Refused {
+    try {
+        let _ = read(d)?
+        Refused { tick: 0xFFFFFFFF, after: false, why: "accepted" }
+    } catch {
+        Damaged { tick, after, why, .. } => Refused { tick, after, why }
+    }
+}
+
+priv fn place12(base: f32) -> [f32; 12] {
+    let p: [f32; 12] = [0.0; 12]
+    for i in 0..12 { p[i] = base + i.to_f32() * 0.25 }
+    p
+}
+
+priv fn empty_objects() -> ObjectChanges { ObjectChanges { changed: [], gone: [] } }
+priv fn empty_weapons() -> WeaponChanges { WeaponChanges { changed: [], gone: [] } }
+priv fn empty_players() -> PlayerChanges { PlayerChanges { changed: [], gone: [] } }
+priv fn empty_squads() -> SquadChanges { SquadChanges { changed: [], gone: [] } }
+priv fn empty_display() -> DisplayChanges { DisplayChanges { changed: [], gone: [] } }
+
+pub fn base_tick(number: u32, steps: u8) -> Tick {
+    Tick {
+        number, steps, names: [], received: [], actions: [], sent: [],
+        objects: empty_objects(), own: .None, weapons: empty_weapons(), players: empty_players(),
+        squads: empty_squads(), round: .None, effects: [], sounds: [], display: empty_display(), frames: []
+    }
+}
+
+/// Two ticks that use every group and every row, including a NaN bit pattern and every display type.
+pub fn sample() -> Recording {
+    let nan = std.f32.from_bits(0x7FC00001)
+    let first = base_tick(100, 1)
+    first.names = [
+        bytes_of("soldier"), bytes_of("rifle"), bytes_of("place"), bytes_of("hud_a"),
+        bytes_of("hud_b"), bytes_of("hud_c"), bytes_of("hud_d")
+    ]
+
+    first.received = [bytes_of("one"), bytes_of("two")]
+    first.sent = [bytes_of("three")]
+    first.actions = [
+        ActionRow { index: 3, axis: [1, -2, 3, -4, 5, -6], buttons_low: 0x12345678, buttons_high: 0x9ABCDEF0, flag: 1 }
+    ]
+    first.objects = ObjectChanges {
+        changed: [
+            ObjectChange {
+                key: 10
+                row: ObjectRow {
+                    kind: 0, network: 7, name: 0, parent: NOBODY, flags: 0x11223344
+                    place: place12(1.0), speed: [1.5, 2.5, 3.5], turning: [4.5, 5.5, 6.5]
+                    hit_points: 77.25, state: 2
+                }
+            }
+            ObjectChange {
+                key: 11
+                row: ObjectRow {
+                    kind: 4, network: NO_NAME, name: NO_NAME, parent: 10, flags: 0
+                    place: place12(nan), speed: [0.0, 0.0, 0.0], turning: [0.0, 0.0, 0.0]
+                    hit_points: 0.0, state: 0
+                }
+            }
+        ]
+        gone: [99]
+    }
+    first.own = .Some(OwnRow {
+        player: 5, soldier: 10, vehicle: 10, seat: -1, weapons: [3, 4, 5], item: -2
+        stamina: 88.5, first_person: 1, opening_angle: 1.25
+    })
+    first.weapons = WeaponChanges {
+        changed: [
+            WeaponChange {
+                key: 20
+                row: WeaponRow {
+                    network: 8, name: 1, parent: 10, rounds: -3, magazines: 4, flags: 2
+                    fire_at_tick: -5, heat: 0.25, deviation: 0.5, zoom: 6
+                }
+            }
+        ]
+        gone: [21]
+    }
+    first.players = PlayerChanges {
+        changed: [
+            PlayerChange {
+                key: 30
+                row: PlayerRow {
+                    name: 0, team: 1, squad: 2, flags: 0x0041, kit: -4, spawn_group: 5, spawn_at_tick: 6
+                    ping: 7, soldier: 10, vehicle: 12, score: 13, counts: [-1, 2, -3, 4, -5, 6], rank: 8
+                }
+            }
+        ]
+        gone: [31]
+    }
+    first.squads = SquadChanges {
+        changed: [
+            SquadChange { key: 201, row: SquadRow { name: bytes_of("alpha"), locked: 1, leader: 3, spawn_group: -1 } }
+        ]
+        gone: [202]
+    }
+    first.round = .Some(RoundRow {
+        status: 2, begin: 1, next_change: 12.5, winner: 1, victory: 3, tickets: [150, 200]
+        flags: [
+            FlagRow { id: 1, team: 1, state: 2, counter: 3.5 }
+            FlagRow { id: 2, team: 0, state: 0, counter: -1.0 }
+        ]
+    })
+    first.effects = [
+        EffectRow { object: 40, name: 2, parent: 10, place: place12(2.0) }
+    ]
+    first.sounds = [
+        SoundRow { file: 1, sample: -9, placed: 1, place: [1.0, 2.0, 3.0] }
+        SoundRow { file: NO_NAME, sample: 0, placed: 0, place: [0.0, 0.0, 0.0] }
+    ]
+    first.display = DisplayChanges {
+        changed: [
+            DisplayChange { key: 0, value: .Bool(1) }
+            DisplayChange { key: 1, value: .Int(-123456) }
+            DisplayChange { key: 2, value: .Float(nan) }
+            DisplayChange { key: 3, value: .Text(bytes_of("hello")) }
+            DisplayChange { key: 4, value: .WideText(bytes_of("wide")) }
+        ]
+        gone: [6]
+    }
+    first.frames = [
+        FrameRow {
+            microseconds: 123456, place: place12(3.0), opening_angle: 1.5, aspect: 1.7777778
+            near_plane: 0.1, far_plane: 400.0, listed: 1
+            drawn: [DrawnRow { object: 10, network: 7, name: 0, place: place12(4.0) }]
+        }
+        FrameRow {
+            microseconds: 123500, place: place12(5.0), opening_angle: 1.6, aspect: 1.6
+            near_plane: 0.2, far_plane: 500.0, listed: 0, drawn: []
+        }
+    ]
+
+    let second = base_tick(100 + 1, 2)
+    second.names = [bytes_of("second")]
+    second.objects = ObjectChanges {
+        changed: [
+            ObjectChange {
+                key: 10
+                row: ObjectRow {
+                    kind: 1, network: 7, name: 2, parent: NOBODY, flags: 0
+                    place: place12(-7.0), speed: [0.0; 3], turning: [0.0; 3], hit_points: 1.0, state: 1
+                }
+            }
+        ]
+        gone: []
+    }
+    second.own = .Some(OwnRow {
+        player: 6, soldier: 11, vehicle: 12, seat: 0, weapons: [0, 0, 0], item: 0
+        stamina: 0.0, first_person: 0, opening_angle: 0.0
+    })
+    second.round = .Some(RoundRow {
+        status: 1, begin: 0, next_change: 0.0, winner: 0, victory: 0, tickets: [1, 2], flags: []
+    })
+    second.display = DisplayChanges { changed: [DisplayChange { key: 1, value: .Bool(0) }], gone: [] }
+    Recording { ticks: [first, second], names: [
+        bytes_of("soldier"), bytes_of("rifle"), bytes_of("place"), bytes_of("second"),
+        bytes_of("hud_a"), bytes_of("hud_b"), bytes_of("hud_c")
+    ], has_end_mark: true }
+}
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() { out.push(s.byte(i)) }
+    out
+}
+
+test "CRC-32 is zlib's" {
+    assert std.hash.crc32(b"123456789") == 0xCBF43926
+}
+
+test "an empty recording written by hand reads and writes back the same bytes" {
+    // Built from Format.h directly, without the writer, so a shared mistake cannot hide.
+    let file = std.bytes.Bytes.new()
+    file.push_bytes(MAGIC)
+    file.push_u16_le(VERSION)
+    let body = std.bytes.Bytes.new()
+    body.push_u32_le(7)
+    body.push_byte(3)
+    body.push_u32_le(std.hash.crc32(body.view_of()))
+    let lengths: [u64; 14] = [2, 4, 4, 4, 8, 0, 8, 8, 8, 0, 4, 4, 8, 4]
+    for g in 0..14u64 {
+        let content = std.bytes.Bytes.new()
+        if g == 0 { content.push_u16_le(0) }
+        if g == 1 || g == 2 || g == 3 || g == 10 || g == 11 || g == 13 { content.push_u32_le(0) }
+        if g == 4 || g == 6 || g == 7 || g == 8 || g == 12 {
+            content.push_u32_le(0)
+            content.push_u32_le(0)
+        }
+        assert content.len() == lengths[g]
+        body.push_byte(g.to_u8())
+        body.push_u32_le(content.len().to_u32())
+        body.push_bytes(content.view_of())
+        body.push_u32_le(std.hash.crc32(content.view_of()))
+    }
+    file.push_u32_le(body.len().to_u32())
+    file.push_bytes(body.view_of())
+    file.push_u32_le(0)
+    let whole = file.into_vec()
+    assert whole.len() == 219
+    let r = read(whole)?
+    assert r.ticks.len() == 1
+    assert r.ticks[0].number == 7
+    assert r.ticks[0].steps == 3
+    assert r.ticks[0].own.is_none()
+    assert r.ticks[0].round.is_none()
+    assert r.has_end_mark
+    assert write(r) == whole
+}
+
+test "a recording with every group reads and writes back the same bytes" {
+    let original = sample()
+    let whole = write(original)
+    let back = read(whole)?
+    let again = write(back)
+    assert again == whole
+    assert back.ticks.len() == 2
+    assert back.ticks[0].number == 100
+    assert back.ticks[0].steps == 1
+    assert back.ticks[1].number == 101
+    assert back.ticks[1].steps == 2
+    assert back.names.len() == 8
+    assert name_text(back, 1) == "rifle"
+    assert name_text(back, NO_NAME) == ""
+    // Floats keep their exact bits, a NaN included.
+    let nan = back.ticks[0].objects.changed[1].row.place[0]
+    assert std.f32.to_bits(nan) == 0x7FC00001
+    assert back.ticks[0].received.len() == 2
+    assert back.ticks[0].actions.len() == 1
+    assert back.ticks[0].actions[0].axis[1] == -2
+    assert back.ticks[0].own.is_some()
+    assert back.ticks[0].round.is_some()
+    match back.ticks[0].round {
+        .Some(round) => {
+            assert round.flags.len() == 2
+            assert round.flags[1].counter == -1.0
+        }
+        .None => assert false
+    }
+    assert back.ticks[0].frames.len() == 2
+    assert back.ticks[0].frames[0].drawn.len() == 1
+    assert back.ticks[0].frames[1].drawn.len() == 0
+    assert back.has_end_mark
+}
+
+test "each display type survives a round trip" {
+    let t = base_tick(5, 1)
+    t.names = [bytes_of("a"), bytes_of("b"), bytes_of("c"), bytes_of("d"), bytes_of("e")]
+    t.display = DisplayChanges {
+        changed: [
+            DisplayChange { key: 0, value: .Bool(1) }
+            DisplayChange { key: 1, value: .Int(-9) }
+            DisplayChange { key: 2, value: .Float(2.5) }
+            DisplayChange { key: 3, value: .Text(bytes_of("t")) }
+            DisplayChange { key: 4, value: .WideText(bytes_of("w")) }
+        ]
+        gone: []
+    }
+    let r = Recording { ticks: [t], names: [
+        bytes_of("a"), bytes_of("b"), bytes_of("c"), bytes_of("d"), bytes_of("e")
+    ], has_end_mark: true }
+    let back = read(write(r))?
+    assert back.ticks[0].display.changed.len() == 5
+    match back.ticks[0].display.changed[0].value {
+        .Bool(b) => assert b == 1
+        _ => assert false
+    }
+    match back.ticks[0].display.changed[4].value {
+        .WideText(b) => assert b.len() == 1 && b[0] == 'w'
+        _ => assert false
+    }
+}
+
+test "a file cut inside the second tick is refused at that tick" {
+    let whole = write(sample())
+    let size1 = std.bytes.load_u32_le(whole, 10).to_u64()
+    let second = 10 + 4 + size1
+    let cut = whole.slice(0, whole.len() - 12)
+    let e = refused(cut)
+    assert e.tick == 101
+    assert !e.after
+    assert e.why.contains("cut") || e.why.contains("ends")
+    // Cutting exactly after a whole tick leaves only the missing end mark.
+    let no_end = whole.slice(0, whole.len() - 4)
+    let r = read(no_end)?
+    assert r.ticks.len() == 2
+    assert !r.has_end_mark
+    // A byte after the end mark is refused.
+    let extra = whole.slice(0, whole.len())
+    extra.push(9)
+    let e2 = refused(extra)
+    assert e2.tick == 101
+    assert e2.why.contains("end mark")
+    // A cut inside the tick's own header, before its number, names the last whole tick.
+    let cut_head = whole.slice(0, second + 2)
+    let e3 = refused(cut_head)
+    assert e3.tick == 100 && e3.after
+    assert e3.why.contains("ends") || e3.why.contains("cut")
+}
+
+test "a damaged tick header or group is refused at that tick" {
+    let whole = write(sample())
+    let size1 = std.bytes.load_u32_le(whole, 10).to_u64()
+    let second = 10 + 4 + size1
+    // Flip the stored checksum of the second tick number.
+    let bad_head = whole.slice(0, whole.len())
+    bad_head[second + 9] = bad_head[second + 9] ^ 0xFF
+    let e = refused(bad_head)
+    assert e.tick == 101
+    assert e.why.contains("checksum of the tick number")
+
+    // Flip a byte of the second tick's last group (frames) content.
+    let bad_group = whole.slice(0, whole.len())
+    bad_group[whole.len() - 10] = bad_group[whole.len() - 10] ^ 0xFF
+    let e2 = refused(bad_group)
+    assert e2.tick == 101
+    assert e2.why.contains("checksum")
+
+    // Put another group in the first group's place.
+    let bad_group_no = whole.slice(0, whole.len())
+    bad_group_no[10 + 4 + 9] = 1
+    let e3 = refused(bad_group_no)
+    assert e3.tick == 100
+    assert e3.why.contains("another group")
+}
+
+test "bad header, wrong version trailing bytes and a name out of range are refused" {
+    let whole = write(sample())
+    let bad_magic = whole.slice(0, whole.len())
+    bad_magic[2] = 'X'
+    let e = refused(bad_magic)
+    assert e.tick == NO_TICK
+    assert e.why.contains("recording")
+
+    let bad_version = whole.slice(0, whole.len())
+    bad_version[8] = 2
+    let e2 = refused(bad_version)
+    assert e2.tick == NO_TICK
+    assert e2.why.contains("version")
+
+    let small = whole.slice(0, 6)
+    let e3 = refused(small)
+    assert e3.tick == NO_TICK
+
+    let t = base_tick(9, 1)
+    t.objects = ObjectChanges {
+        changed: [
+            ObjectChange {
+                key: 1
+                row: ObjectRow {
+                    kind: 0, network: 1, name: 4, parent: NOBODY, flags: 0
+                    place: [0.0; 12], speed: [0.0; 3], turning: [0.0; 3], hit_points: 0.0, state: 0
+                }
+            }
+        ]
+        gone: []
+    }
+    let r = Recording { ticks: [t], names: [], has_end_mark: true }
+    let e4 = refused(write(r))
+    assert e4.tick == 9
+    assert e4.why.contains("name index")
+}
+
+test "a damaged large file is refused before its end mark and at its tick" {
+    // A long tick with a big received block: the cut is far from the start.
+    let t = base_tick(55, 1)
+    let big: Vec<u8> = []
+    for i in 0..1000u64 { big.push((i % 251).to_u8()) }
+    t.received = [big]
+    let r = Recording { ticks: [t], names: [], has_end_mark: true }
+    let whole = write(r)
+    let cut = whole.slice(0, 400)
+    let e = refused(cut)
+    assert e.tick == 55
+    assert !e.after
+    let back = read(whole)?
+    assert back.ticks[0].received[0].len() == 1000
+    assert back.ticks[0].received[0][999] == (999u64 % 251).to_u8()
+}

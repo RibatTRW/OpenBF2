@@ -1,0 +1,313 @@
+/// What the object core keeps, after Scene/Object's ObjectManager, ObjectCache and Object.
+namespace game.objects
+
+/// Names an object. Once the object is deleted the id finds nothing, also after its place in the list is used again.
+@derive(Copy, Eq)
+pub struct ObjectId { at: u64, generation: u32 }
+
+/// An id for something that waits. It also finds nothing once the object has been put in the pool and got a new number.
+@derive(Copy, Eq)
+pub struct WeakId { id: ObjectId, stamp: u32 }
+
+/// What the game's scripts call an object. The object core only asks for the names below, by `Template.class`.
+@derive(Copy, Eq)
+pub enum Class {
+    Plain
+    Simple
+    Bundle
+    LightSource
+    Soldier
+    PlayerControlObject
+    Engine
+    GenericFireArm
+    EffectBundle
+    AirDraftEffectBundle
+    WheelEffectBundle
+    OverheadCamera
+    Zipline
+    GrapplingHookRope
+}
+
+/// The C++ subclasses. A later part adds its class here, with the fields only that class has, and the compiler
+/// then names every function that has to answer for it.
+pub enum Kind {
+    /// Object.cpp
+    Plain
+    /// Base/SimpleObject.cpp
+    Simple
+    /// Base/Bundle.cpp. `seat` is the template and the entry its place comes from, if it hangs on another bundle.
+    Bundle { seat: Option<Seat> }
+}
+
+@derive(Copy, Eq)
+pub struct Seat { template: u64, entry: u64 }
+
+/// A component of an object. A part adds a case to `What` for each of its components.
+pub struct Part { id: u32, what: What }
+
+@derive(Copy, Eq)
+pub enum What {
+    /// Tells blood/checks when it is called.
+    Check { updates: bool }
+}
+
+/// The spatial lists an object can be found in. The lists themselves are a drawing and collision matter; the object
+/// keeps which one it is in, and with what place and size.
+@derive(Copy, Eq)
+pub enum List { Still, Moving, StillUntouched, MovingUntouched }
+
+@derive(Copy, Eq)
+pub struct Spot { list: List, place: game.Vec3, radius: f32 }
+
+pub struct Object {
+    generation: u32
+    /// False once deleted, until its place in the list is used again.
+    alive: bool = true
+    stamp: u32 = 0
+    /// The C++ object id, given anew when the object goes to the pool. Every list of objects goes by it.
+    number: u32 = 0
+    /// The place of its template in `State.templates`.
+    template: u64
+    kind: Kind
+    flags: u32 = 0
+    parent: Option<ObjectId> = .None
+    sibling: Option<ObjectId> = .None
+    child: Option<ObjectId> = .None
+    /// The topmost parent, once somebody asked.
+    root: Option<ObjectId> = .None
+    /// Where it is in the world, right unless PLACE_OLD is set.
+    place: game.Mat4 = game.IDENTITY
+    /// The way back from the world, right unless BACK_OLD is set.
+    back: Option<game.Mat4> = .None
+    /// Where it is on its parent.
+    within: game.Mat4 = game.IDENTITY
+    second_place: game.Vec3 = game.ONES
+    second_turn: game.Vec3 = game.ONES
+    seen_radius: f32 = 0.0
+    hit_radius: f32 = 0.0
+    /// Components in the order of their ids.
+    parts: Vec<Part> = []
+    name: str = ""
+    update_frequency: i32 = 0
+    update_group: i32 = 0
+    /// Not 0 when it belongs to the pool: the same number for everything that was made in one go.
+    cache_id: u32 = 0
+    /// The flags it had when it was made, to put back when it leaves the pool.
+    cache_flags: u32 = 0
+    input_id: i8 = -1
+    child_id: i8 = -1
+    layer_id: i8 = -1
+    layer: u8 = 0
+    group: u8 = 0
+    destroyed: bool = false
+    leaving: bool = false
+    overgrowth: bool = false
+    not_in_ai: bool = false
+    children_off: bool = false
+    created_on_load: bool = false
+    waits_for_grid: bool = false
+    spot: Option<Spot> = .None
+    /// The numbers under which other systems know it.
+    node: Option<u64> = .None
+    response: Option<u64> = .None
+    /// Its network id, 0 while it has none. `game.network.object_of` finds the object by it.
+    net: Option<u32> = .None
+    armour: Option<u64> = .None
+    /// The largest radius of its collision mesh, if it has one.
+    mesh: Option<f32> = .None
+}
+
+/// The templates that the scripts declare: ObjectTemplate.cpp, SimpleObjectTemplate.cpp and BundleTemplate.cpp.
+@derive(Copy, Eq)
+pub enum TemplateKind { Plain, Simple, Bundle }
+
+pub struct Template {
+    name: str
+    /// The number that pools go by.
+    number: u32
+    class: Class
+    kind: TemplateKind
+    flags: u32 = 0
+    /// The components that every object of it gets, in the order of their ids.
+    parts: Vec<Part> = []
+    // What Simple and Bundle add.
+    physics_flags: u8 = 0
+    /// Bit 2: lines go through it.
+    special_materials: u8 = 0
+    update_frequency: i32 = 0
+    collision_part: i32 = 0
+    floater: f32 = 1.0
+    offset: game.Vec3 = game.NOWHERE
+    has_node: bool = false
+    has_response: bool = false
+    mesh: Option<f32> = .None
+    // What only Bundle adds.
+    entries: Vec<Entry> = []
+    explode_part: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Found { NotYet, Missing, At(u64) }
+
+/// One child that a bundle makes, and where it sits.
+pub struct Entry {
+    name: str
+    /// Looked up by name the first time only: a template that is declared later stays missing, as shipped.
+    found: Found = .NotYet
+    input_id: i32 = -1
+    place: game.Mat4 = game.IDENTITY
+    /// The child's own offset has been added to `place`.
+    settled: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct Numbered { number: u32, id: ObjectId }
+
+/// Something told to an object after a delay.
+@derive(Copy, Eq)
+pub struct Message { due: f64, to: WeakId, what: i32 }
+
+pub struct Named { name: str, id: ObjectId }
+
+/// Objects of one template that wait to be used again.
+pub struct Pool { template: u32, waiting: Vec<Numbered> }
+
+pub struct State {
+    list: Vec<Object>
+    free: Vec<u64>
+    templates: Vec<Template>
+    last_number: u32
+    // The four lists below are in the order of the objects' numbers, which is the order C++ walks them in.
+    registered: Vec<Numbered>
+    updating: Vec<Numbered>
+    framing: Vec<Numbered>
+    in_update: bool
+    in_frame: bool
+    leave_updating: Vec<ObjectId>
+    join_framing: Vec<ObjectId>
+    leave_framing: Vec<ObjectId>
+    /// Objects whose spatial list has to be looked at again.
+    refresh: Vec<WeakId>
+    /// Objects to delete. Two lists, because deleting one object may add others.
+    leaving: Vec<Vec<ObjectId>>
+    leaving_at: u64
+    clock: f64
+    messages: Vec<Message>
+    names: Vec<Named>
+    pools: Vec<Pool>
+    last_cache_id: u32
+    /// The server setting that lets objects be used again.
+    use_pool: bool
+    /// True while templates are only being tried out.
+    precaching: bool
+    client_tick: u32
+    active: Option<ObjectId>
+    still_lists_closed: bool
+    deleting_all: bool
+    /// What the client's camera sees, for leaving out updates of what is far away.
+    camera: game.Vec3
+    view_distance: f32
+}
+
+pub fn State.new() -> State {
+    State {
+        list: [], free: [], templates: [], last_number: 0, registered: [], updating: [], framing: []
+        in_update: false, in_frame: false, leave_updating: [], join_framing: [], leave_framing: [], refresh: []
+        leaving: [[], []], leaving_at: 0, clock: 0.0, messages: [], names: [], pools: [], last_cache_id: 0
+        use_pool: true, precaching: false, client_tick: 0, active: .None, still_lists_closed: false
+        deleting_all: false, camera: game.NOWHERE, view_distance: 1.0
+    }
+}
+
+pub const DISABLED: u32 = 1
+pub const VISIBLE: u32 = 2
+/// It moves by physics.
+pub const MOBILE: u32 = 8
+pub const PARENT_MOBILE: u32 = 0x10
+/// It waits in the pool.
+pub const POOLED: u32 = 0x20
+pub const COLLIDES: u32 = 0x100
+pub const ALIVE: u32 = 0x200
+pub const IN_GRID: u32 = 0x400
+pub const UPDATES: u32 = 0x800
+pub const FRAMES: u32 = 0x2000
+pub const NAMED: u32 = 0x4000
+/// Its place in the world is not worked out from its parent's.
+pub const OWN_PLACE: u32 = 0x8000
+pub const SEEN_OLD: u32 = 0x40000
+pub const PLACE_OLD: u32 = 0x80000
+pub const RESIZED: u32 = 0x100000
+pub const PART_UPDATES: u32 = 0x400000
+pub const HAS_CHILD: u32 = 0x800000
+pub const ROOT: u32 = 0x1000000
+pub const BACK_OLD: u32 = 0x10000000
+pub const HIT_OLD: u32 = 0x20000000
+/// Flags that `update_flags` must never be asked to set.
+const RESERVED: u32 = 0x303c0000
+
+/// Whether the object still exists.
+pub fn is_there(w: game.World, id: ObjectId) -> bool {
+    id.at < w.objects.list.len() && w.objects.list[id.at].generation == id.generation && w.objects.list[id.at].alive
+}
+
+/// The place of an object in `State.list`. Stops the program if the object is deleted: C++ would read freed memory.
+pub fn at(w: game.World, id: ObjectId) -> u64 {
+    if !is_there(w, id) { game.stop("an object was used after it was deleted") }
+    id.at
+}
+
+pub fn get(w: game.World, id: ObjectId) -> view Object { w.objects.list[at(w, id)] }
+
+/// The object's number, or 0 when it is deleted.
+pub fn number_of(w: game.World, id: ObjectId) -> u32 { if is_there(w, id) { w.objects.list[id.at].number } else { 0 } }
+
+pub fn has(w: game.World, id: ObjectId, flags: u32) -> bool { get(w, id).flags & flags != 0 }
+pub fn class_of(w: game.World, id: ObjectId) -> Class { w.objects.templates[get(w, id).template].class }
+
+pub fn weak(w: game.World, id: ObjectId) -> WeakId { WeakId { id, stamp: get(w, id).stamp } }
+
+/// The object, unless it was deleted or got a new number since.
+pub fn find_weak(w: game.World, weak: WeakId) -> Option<ObjectId> {
+    if is_there(w, weak.id) && w.objects.list[weak.id.at].stamp == weak.stamp { return .Some(weak.id) }
+    .None
+}
+
+/// The first place in an ordered list whose number is not below `number`.
+priv fn place_in(list: Vec<Numbered>, number: u32) -> u64 {
+    let from: u64 = 0
+    let to = list.len()
+    while from < to {
+        let middle = (from + to) / 2
+        if list[middle].number < number { from = middle + 1 } else { to = middle }
+    }
+    from
+}
+
+pub fn put(mut list: Vec<Numbered>, number: u32, id: ObjectId) {
+    let i = place_in(list, number)
+    if i < list.len() && list[i].number == number {
+        list[i].id = id
+        return
+    }
+    list.insert(i, Numbered { number, id }) catch { _ => () }
+}
+
+pub fn drop_number(mut list: Vec<Numbered>, number: u32) {
+    let i = place_in(list, number)
+    if i < list.len() && list[i].number == number { let _ = list.remove(i) catch { _ => Numbered { number, id: ObjectId { at: 0, generation: 0 } } } }
+}
+
+pub fn find_number(list: Vec<Numbered>, number: u32) -> Option<ObjectId> {
+    let i = place_in(list, number)
+    if i < list.len() && list[i].number == number { return .Some(list[i].id) }
+    .None
+}
+
+/// The entry after `number`. Walking with it stays right when the walk itself changes the list.
+pub fn next_in(list: Vec<Numbered>, number: u32) -> Option<Numbered> {
+    let i = place_in(list, number)
+    if i < list.len() && list[i].number == number { i += 1 }
+    if i < list.len() { return .Some(list[i]) }
+    .None
+}
+pub fn first_in(list: Vec<Numbered>) -> Option<Numbered> { if list.is_empty() { .None } else { .Some(list[0]) } }

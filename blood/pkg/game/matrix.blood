@@ -1,0 +1,85 @@
+/// Places and turns of objects, after Math/Mat4.h as the client is built: in 32-bit floats.
+namespace game
+
+@derive(Copy, Eq)
+pub struct Vec3 { x: f32, y: f32, z: f32 }
+
+pub const NOWHERE: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+/// What the C++ calls the identity of a vector.
+pub const ONES: Vec3 = Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+
+/// Four rows of four, one after the other. The last row is the place, the fourth column is 0, 0, 0, 1.
+@derive(Copy, Eq)
+pub struct Mat4 { m: [f32; 16] }
+
+pub const IDENTITY: Mat4 = Mat4 { m: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+
+pub fn Mat4.place(t: Mat4) -> Vec3 { Vec3 { x: t.m[12], y: t.m[13], z: t.m[14] } }
+
+pub fn Mat4.moved(t: Mat4, p: Vec3) -> Mat4 {
+    let out = t
+    out.m[12] = p.x
+    out.m[13] = p.y
+    out.m[14] = p.z
+    out
+}
+
+/// Which product of each cell the C++ adds first, second and third, by row times three plus column.
+/// Another order rounds differently.
+const ORDER: [[u64; 3]; 12] = [
+    [0, 1, 2], [1, 0, 2], [0, 2, 1]
+    [2, 1, 0], [2, 1, 0], [0, 2, 1]
+    [2, 1, 0], [2, 1, 0], [0, 2, 1]
+    [2, 1, 0], [2, 1, 0], [0, 2, 1]
+]
+
+/// `left` followed by `right`: where something placed by `left` inside `right` is in the world.
+pub fn Mat4.then(left: Mat4, right: Mat4) -> Mat4 {
+    let out = IDENTITY
+    for row in 0..4 {
+        for col in 0..3 {
+            let order = ORDER[row * 3 + col]
+            let sum = left.m[row * 4 + order[0]] * right.m[order[0] * 4 + col]
+            sum = sum + left.m[row * 4 + order[1]] * right.m[order[1] * 4 + col]
+            sum = sum + left.m[row * 4 + order[2]] * right.m[order[2] * 4 + col]
+            if row == 3 { sum = sum + right.m[12 + col] }
+            out.m[row * 4 + col] = sum
+        }
+    }
+    out
+}
+
+/// The way back: right only for a turn and a place, without a change of size.
+pub fn Mat4.back(s: Mat4) -> Mat4 {
+    let a = s.m
+    Mat4 { m: [
+        a[0], a[4], a[8], 0.0
+        a[1], a[5], a[9], 0.0
+        a[2], a[6], a[10], 0.0
+        -((a[12] * a[0] + a[1] * a[13]) + a[14] * a[2])
+        -((a[14] * a[6] + a[5] * a[13]) + a[12] * a[4])
+        -((a[14] * a[10] + a[13] * a[9]) + a[12] * a[8])
+        1.0
+    ] }
+}
+
+/// A point of the space `t` starts from, in the space it leads to.
+pub fn Mat4.carry(t: Mat4, p: Vec3) -> Vec3 {
+    let m = t.m
+    Vec3 {
+        x: ((m[8] * p.z + m[4] * p.y) + m[0] * p.x) + m[12]
+        y: ((m[1] * p.x + m[9] * p.z) + m[5] * p.y) + m[13]
+        z: ((m[2] * p.x + m[10] * p.z) + m[6] * p.y) + m[14]
+    }
+}
+
+/// Whether two places are more than a hundredth of a metre apart.
+pub fn has_moved(a: Mat4, b: Mat4) -> bool {
+    let x: f32 = a.m[12] - b.m[12]
+    let y: f32 = a.m[13] - b.m[13]
+    let z: f32 = a.m[14] - b.m[14]
+    x * x + y * y + z * z > 0.0001
+}
+
+/// How far a child's sphere reaches from its parent's centre.
+pub fn reach(p: Vec3, radius: f32) -> f32 { std.f32.sqrt(p.x * p.x + p.y * p.y + p.z * p.z) + radius }
