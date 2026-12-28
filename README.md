@@ -7,7 +7,7 @@ still in C++.
 | Part of a running match | Language | Lines of source | Share |
 |---|---|---|---|
 | Client | Blood | 15,902 | 2% |
-| Server and bots | C++ | 690,095 | 98% |
+| Server and bots | C++ | 690,130 | 98% |
 
 **You bring your own game files.** This repository holds none. This project is not connected with EA,
 B2BF, kr4uzi or Project Reality. **AI agents write much of the code.**
