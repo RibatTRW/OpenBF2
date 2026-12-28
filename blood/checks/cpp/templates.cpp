@@ -16,6 +16,7 @@
 #include <list>
 #include <sstream>
 #include <string>
+#include <strings.h>
 #include <vector>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -29,6 +30,7 @@
 #include "Game/Objects/Base/BundleTemplate.h"
 #include "Game/Objects/IObjectTemplateComponent.h"
 #include "Game/Objects/ObjectTemplate.h"
+#include "Game/Objects/Game/SoldierTemplate.h"
 #include "IO/Console/Console.h"
 #include "IO/Network/NetworkableInfo.h"
 #include "Scene/Object/ObjectManager.h"
@@ -50,14 +52,18 @@ namespace world {
 std::list<ConsoleObject*>& objTemplFxConsoleObjects() { static std::list<ConsoleObject*> none; return none; }
 std::list<ConsoleObject*>& objTemplVehicleConsoleObjects() { static std::list<ConsoleObject*> none; return none; }
 std::list<ConsoleObject*>& objTemplGameConsoleObjects() { static std::list<ConsoleObject*> none; return none; }
+void addConstantHelper(const string&, unsigned) {}
+// The soldier's skeleton and poses are not part of the list of templates.
+void SoldierTemplate::initAnimation() {}
+void SoldierTemplate::releaseAnimation() {}
 std::list<ConsoleObject*>& objTemplBaseConsoleObjects();
 std::list<ConsoleObject*>& objectManagerConsoleObjects();
 }
 namespace tool { std::list<ConsoleObject*>& toolObjectConsoleObjects(); }
 namespace io {
+OldConsole* mainConsole;
 extern IBase* networkableInfoManager;
 std::list<ConsoleObject*>& networkConsoleObjects();
-void addConstantToAllConsoles(const string&, const string&) {}
 }
 }}
 
@@ -90,7 +96,10 @@ static void start()
     for (IClassServer* server : servers) classManager->registerServer(server);
     // In the order the client starts its modules, because a name with two bindings means the first.
     objectTemplateManager->registerTemplateClass(9986001u, "Sound");
-    mainConsoleObjects->registerConsoleObjects(bfSoundConsoleObjects());
+    // Of the sound lines only the one that makes a template: the others set properties of sounds.
+    static std::list<ConsoleObject*> sound;
+    for (ConsoleObject* binding : bfSoundConsoleObjects()) if (!strcasecmp(binding->getFunctionName(), "addSound")) sound.push_back(binding);
+    mainConsoleObjects->registerConsoleObjects(sound);
     objectTemplateManager->registerTemplateClass(CID_SpawnPointTemplate, "SpawnPoint");
     mainConsoleObjects->registerConsoleObjects(io::networkConsoleObjects());
     mainConsoleObjects->registerConsoleObjects(objectManagerConsoleObjects());

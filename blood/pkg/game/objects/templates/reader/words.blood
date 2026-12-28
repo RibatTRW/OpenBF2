@@ -6,24 +6,26 @@ namespace game.objects.templates.reader
 
 /// A float, up to the first character that does not belong to one.
 pub fn number(words: Vec<str>, i: u64) -> Option<f32> {
+    let read = float_at(words.get_cloned(i) ?? "", 0, 0.0)
+    if read.ok { .Some(read.value) } else { .None }
+}
+
+/// Three floats with one character between them. It never fails. After the first that does not read, the rest is the
+/// same as that one: 0 where something else stood in its place, and the one before it where nothing was left.
+pub fn vec3(words: Vec<str>, i: u64) -> game.Vec3 {
     let s = words.get_cloned(i) ?? ""
-    let from = start(s)
-    let at = digits(s, sign(s, from))
-    let some = at > sign(s, from)
-    if at < s.len() && s.byte(at) == 46 {
-        let more = digits(s, at + 1)
-        some = some || more > at + 1
-        at = more
+    let read = Float { value: 0.0, end: 0, ok: true }
+    let v: [f32; 3] = [0.0; 3]
+    for part in 0..3 {
+        if read.ok { read = float_at(s, read.end, read.value) }
+        v[part] = read.value
+        if read.ok {
+            let between = start(s, read.end)
+            if between == s.len() { read.ok = false }
+            read.end = between + 1
+        }
     }
-    if !some { return .None }
-    if at < s.len() && (s.byte(at) == 101 || s.byte(at) == 69) {
-        let more = sign(s, at + 1)
-        at = digits(s, more)
-        // C++ has taken the `e` by now and does not go back.
-        if at == more { return .None }
-    }
-    let v = std.num.parse_f64(s[from..at].clone()) catch { _ => return .None }
-    .Some(v.to_f32())
+    game.Vec3 { x: v[0], y: v[1], z: v[2] }
 }
 
 /// An int: `2.7` is 2, and what does not fit fails.
@@ -39,23 +41,46 @@ pub fn yes_or_no(words: Vec<str>, i: u64) -> Option<bool> {
     if v == 0 { .Some(false) } else if v == 1 { .Some(true) } else { .None }
 }
 
-/// Three floats with one character between them. It never fails: from the first that does not read, all are what was
-/// read last.
-pub fn vec3(words: Vec<str>, i: u64) -> game.Vec3 {
-    let v = scripts.parse_vec3(words.get_cloned(i) ?? "")
-    game.Vec3 { x: v.x, y: v.y, z: v.z }
+/// What `>>` makes of the text from `from` on, and where it stops.
+priv struct Float { value: f32, end: u64, ok: bool }
+
+/// `old` stays when nothing is left to read.
+priv fn float_at(s: str, from: u64, old: f32) -> Float {
+    let first = start(s, from)
+    if first == s.len() { return Float { value: old, end: first, ok: false } }
+    let at = digits(s, sign(s, first))
+    let some = at > sign(s, first)
+    if at < s.len() && s.byte(at) == 46 {
+        let more = digits(s, at + 1)
+        some = some || more > at + 1
+        at = more
+    }
+    if !some { return Float { value: 0.0, end: at, ok: false } }
+    if at < s.len() && (s.byte(at) == 101 || s.byte(at) == 69) {
+        let more = sign(s, at + 1)
+        at = digits(s, more)
+        // C++ has taken the `e` by now and does not go back.
+        if at == more { return Float { value: 0.0, end: at, ok: false } }
+    }
+    let v = std.num.parse_f64(s[first..at].clone()) catch { _ => return Float { value: 0.0, end: at, ok: false } }
+    if v > MOST { return Float { value: MOST.to_f32(), end: at, ok: false } }
+    if v < -MOST { return Float { value: (-MOST).to_f32(), end: at, ok: false } }
+    Float { value: v.to_f32(), end: at, ok: true }
 }
+/// The largest float, which C++ gives for anything larger.
+const MOST: f64 = 340282346638528859811704183484516925440.0
 
 priv fn long(words: Vec<str>, i: u64) -> Option<i64> {
     let s = words.get_cloned(i) ?? ""
-    let from = start(s)
+    let from = start(s, 0)
     let at = digits(s, sign(s, from))
     let v = std.num.parse_i64(s[from..at].clone()) catch { _ => return .None }
     .Some(v)
 }
 
-priv fn start(s: str) -> u64 {
-    let i: u64 = 0
+/// The first character from `from` on that is not white space.
+priv fn start(s: str, from: u64) -> u64 {
+    let i = from
     while i < s.len() && (s.byte(i) == 32 || (s.byte(i) >= 9 && s.byte(i) <= 13)) { i += 1 }
     i
 }

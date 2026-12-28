@@ -10,8 +10,13 @@ pub fn read(mut w: game.World, line: str, words: Vec<str>) -> bool {
     match object {
         "objecttemplate" => read_template(mut w, property, words)
         "networkableinfo" => game.objects.templates.order.read(mut w, property, words)
-        // It makes the object's template active, and the object itself is not the reader's.
-        "object" => property == "create" && words.len() <= 3 && activate_if_named(mut w, words, 0)
+        // It makes the object's template active, and the object itself is not the reader's. Without the name of one the
+        // active template stays.
+        "object" => {
+            if property != "create" || words.len() > 3 { return false }
+            if words.len() > 0 && find(mut w, first_word(words[0])) is .Some(t) { w.objects.reader.active = .Some(t) }
+            true
+        }
         "sound" => {
             if property != "addsound" || words.len() != 1 { return false }
             let _ = create(mut w, .Some(.Sound), "S_Game_${words[0]}")
@@ -242,7 +247,7 @@ priv fn drop_component(mut w: game.World, t: u64, id: u32) {
 
 /// Up to the first white space: C++ reads the name of a template that has to exist with `>>`.
 pub fn first_word(s: str) -> str {
-    let from = start(s)
+    let from = start(s, 0)
     let to = from
     while to < s.len() && s.byte(to) != 32 && (s.byte(to) < 9 || s.byte(to) > 13) { to += 1 }
     s[from..to].clone()
