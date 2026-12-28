@@ -20,15 +20,13 @@ pub enum BodyKind { Point, TurningPoint, Mesh }
 pub struct ProjectileTemplate {
     /// The components each projectile of it starts with.
     parts: game.weapons.projectiles.parts.Parts = game.weapons.projectiles.parts.Parts {}
-    body: Option<BodyKind> = .Some(.Point)
+    body: Option<BodyKind> = .None
     mass: f32 = 1.0
     gravity: f32 = 1.0
     drag: f32 = 0.0
     /// -1 leaves it to the kind of the body.
     other_collision_lod: i32 = -1
     material: i32 = 0
-    /// Its networkable info is not empty: the server tells the clients about it.
-    networked: bool = false
     has_geometry: bool = true
     time_to_live: Spread = Spread { draw: .Uniform, value: 3.0 }
     max_tracer_scale: f32 = 100.0
@@ -144,11 +142,11 @@ pub struct Projectile {
     hit_normal: game.Vec3 = game.NOWHERE
     hit_place: game.Vec3 = game.NOWHERE
     hit_object: Option<game.objects.WeakId> = .None
+    /// The tick in which the effect of its hit was last shown, set by who shows it.
     hit_effect_tick: u32 = 0
     counted_hit_tick: u32 = 0
     counts_hit: bool = false
     camera: Option<game.objects.ObjectId> = .None
-    camera_before: i32 = -1
     /// The visible round that flies with it, for a gun that shows only every so many.
     tracer: Option<game.objects.WeakId> = .None
     is_tracer: bool = false
@@ -172,9 +170,9 @@ pub const NEVER_HIT: i32 = -1000
 
 pub struct State {
     list: Vec<Projectile>
-    free: Vec<u64>
     templates: game.objects.templates.reader.Table<ProjectileTemplate>
-    /// For each place in the objects' list: one more than the place here, or 0.
+    /// For each place in the objects' list: one more than the place here, or 0. A later projectile in the same place of
+    /// the objects' list takes the place of the earlier one here.
     by_object: Vec<u64>
     materials: Materials
     random: Random
@@ -187,7 +185,7 @@ pub struct State {
 
 pub fn State.new() -> State {
     State {
-        list: [], free: [], templates: game.objects.templates.reader.Table.new(), by_object: [], materials: Materials.new(), random: Random.new()
+        list: [], templates: game.objects.templates.reader.Table.new(), by_object: [], materials: Materials.new(), random: Random.new()
         gravity: 0.0, exact_time: 0.0, round_time: 0.0
     }
 }
@@ -214,6 +212,11 @@ pub fn template_of(w: game.World, id: game.objects.ObjectId) -> view ProjectileT
     let s = w.weapons.projectiles
     s.templates.rows[s.templates.find(get(w, id).template) ?? 0]
 }
+/// The place of an object template's row in `State.templates.rows`, made if it has none yet.
+pub fn row(mut w: game.World, template: u64) -> u64 { w.weapons.projectiles.templates.row(template, ProjectileTemplate {}) }
+
+/// The server tells the clients about it.
+pub fn is_networked(w: game.World, id: game.objects.ObjectId) -> bool { w.objects.templates[get(w, id).template].net != "" }
 
 /// The projectile a weak id leads to, unless it was deleted since.
 pub fn still(w: game.World, weak: Option<game.objects.WeakId>) -> Option<game.objects.ObjectId> {
