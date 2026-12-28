@@ -169,7 +169,7 @@ void PythonHost::handleEvent(ScriptEvent, PyObject*) {}
 python::PythonHost* pythonHost() { return 0; }
 } }
 
-static bool in_play, level_loaded;
+static bool in_play, level_loaded, night, demo;
 static double clock_now;
 
 static Person* who(int number) { return static_cast<Person*>(playerManager->getPlayerFromId(number)); }
@@ -394,7 +394,7 @@ static void start_again()
     WorldPref::mTickCount = 0;
     WorldPref::resetWorldTime(0);
     clock_now = 0;
-    in_play = level_loaded = false;
+    in_play = level_loaded = night = demo = false;
     serverInfo->m_block.radioMaxSpamFlagCount = serverInfo->m_block.radioSpamInterval = 6;
     serverInfo->m_block.radioBlockedDuration = 30;
 }
@@ -415,6 +415,8 @@ static void run(const Words& w)
         return;
     }
     if (op == "level") { level_loaded = n(1); return; }
+    if (op == "night") { night = n(1); return; }
+    if (op == "demo") { demo = n(1); return; }
     if (op == "radio")
     {
         serverInfo->m_block.radioMaxSpamFlagCount = n(1);
@@ -543,6 +545,8 @@ static void run(const Words& w)
         return;
     }
     if (op == "spam") { note("= too many ", p->getIsThisASpam(n(2))); return; }
+    // As GameClient::stepWorld does for each other player.
+    if (op == "fires") { note("= fires ", p->getFiringState()); p->m_field204 = false; return; }
     if (op == "reloads") { note("= reloads ", p->getAndResetReloadState()); return; }
     if (op == "choose") return p->setChosenUnlockLevel(n(2), n(3), n(4));
     if (op != "set") { fprintf(stderr, "line %d: unknown step %s\n", line_number, op.c_str()); exit(2); }
@@ -587,8 +591,13 @@ int main(int, char** argv)
     classManager = as<ClassManager>(stand_in(class_table));
     // The renderer's view distance tells that the picture straight from above is set up or put back.
     renderer.on(&dx9rend::IRenderer::slot_0x78, +[](void*, float distance) { note("top down ", distance == 500); })
-        .on(&dx9rend::IRenderer::slot_0x7C, +[](void*) { return 1.0f; });
+        .on(&dx9rend::IRenderer::slot_0x7C, +[](void*) { return 1.0f; })
+        .on(&dx9rend::IRenderer::isExpansionPack, +[](void*) { return night; });
     g_renderer = as<IBase>(stand_in(renderer));
+    static Table render;
+    g_bf2Render = static_cast<BF2Render*>(calloc(1, sizeof(BF2Render)));
+    *reinterpret_cast<void***>(g_bf2Render) = render.slots;
+    g_bf2Render->m_renderer = as<dx9rend::IRenderer>(stand_in(renderer));
     logic.on(&IGameLogic::isLevelLoadedXP, +[](void*) { return level_loaded; })
         .on(&IGameLogic::getGameStatus, +[](void*) { return in_play ? 1 : 0; })
         .on(&IGameLogic::isVoipClientRunning, +[](void*) { note("voice asked ", 0); return false; })
@@ -615,6 +624,7 @@ int main(int, char** argv)
             return true;
         });
     the_game.on(&IGame::sendGameEvent, &send)
+        .on(&IGame::isPlayingDemo, +[](void*) { return demo; })
         .on(&IGame::sendGameEventIfConnected, &send)
         .on(&IGame::queryInterface, +[](void*, unsigned iid) { return iid == IID_IGameClient ? stand_in(client) : 0; });
     game = as<IGame>(stand_in(the_game));
@@ -626,6 +636,8 @@ int main(int, char** argv)
     bf2VoipClient = as<BF2VoipClient>(stand_in(voice));
     spawns.on(&SpawnManager::createDynamicSpawnGroup, +[](void*) { return -1; });
     spawnManager = as<IBase>(stand_in(spawns));
+    sound.on(static_cast<void (IBfSound::*)(const string&)>(&IBfSound::playSound), +[](void*, const string& s) { if (s == "S_HeavyBreathing") note("breathing ", 1); })
+        .on(static_cast<void (IBfSound::*)(const string&)>(&IBfSound::stopSound), +[](void*, const string& s) { if (s == "S_HeavyBreathing") note("breathing ", 0); });
     g_bfSound = as<IBfSound>(stand_in(sound));
     hudManager = as<hud::BF2HudManager>(stand_in(display));
     settings = new SettingsRepostitory;

@@ -124,6 +124,12 @@ pub fn set_firing(mut w: game.World, id: PlayerId, on: bool) {
     w.players.list[i].firing[0] = on
 }
 pub fn is_firing(p: Player) -> bool { p.firing[0] || p.fired }
+/// The same, asked once a tick by whoever fires for the other players. A tap between two updates then fires once.
+pub fn take_firing(mut w: game.World, id: PlayerId) -> bool {
+    let on = is_firing(get(w, id))
+    w.players.list[at(w, id)].fired = false
+    on
+}
 
 /// Whether the server said that the player reloads, once.
 pub fn take_reload(mut w: game.World, id: PlayerId) -> bool {
@@ -139,8 +145,11 @@ pub fn set_mask(mut w: game.World, id: PlayerId, mask: i32) {
     if mask < 0 || mask > 2 { return }
     let i = at(w, id)
     w.players.list[i].gas_mask = mask == 1
-    w.players.list[i].night_vision = mask == 0
+    set_night_vision(mut w, id, mask == 0)
     change_mask(mut w, id)
+}
+priv fn set_night_vision(mut w: game.World, id: PlayerId, on: bool) {
+    if w.players.night_vision_works { w.players.list[at(w, id)].night_vision = on }
 }
 
 // Unlocked weapons.
@@ -264,9 +273,10 @@ pub fn reset(mut w: game.World, id: PlayerId) {
     w.players.list[i].invited = []
     w.players.list[i].in_flag_area = false
     w.players.list[i].commander = false
-    if w.rules.level_loaded { w.players.list[i].night_vision = false }
-    w.players.list[i].gas_mask = false
     leave_vehicle(mut w, id)
+    if w.rules.level_loaded { set_night_vision(mut w, id, false) }
+    w.players.list[i].gas_mask = false
+    change_mask(mut w, id)
 }
 
 // What other systems do about it. Each is to be filled by its system and keeps its note, which the comparison reads.
@@ -293,9 +303,11 @@ pub fn set_view(mut w: game.World, id: PlayerId, view: i32) {
 pub fn look_from_free_camera(mut w: game.World, id: PlayerId) { note(mut w, "free camera ", id) }
 /// The local commander looks straight down, or no longer: angle of view, fog and distances change.
 pub fn look_top_down(mut w: game.World, on: bool) { game.check.note(mut w, "top down ", if on { 1 } else { 0 }) }
-/// A gas mask makes the soldier tire faster.
+/// The gas mask is on or off now. With it the local player breathes aloud and any soldier tires faster.
 pub fn change_mask(mut w: game.World, id: PlayerId) {
-    if get(w, id).soldier.is_some() { game.check.note(mut w, "mask ", if get(w, id).gas_mask { 1 } else { 0 }) }
+    let on: u64 = if get(w, id).gas_mask { 1 } else { 0 }
+    if w.players.local == .Some(id) { game.check.note(mut w, "breathing ", on) }
+    if get(w, id).soldier.is_some() { game.check.note(mut w, "mask ", on) }
 }
 /// The player's weapons get what the server says of them, for the triggers in the list.
 pub fn set_weapons(mut w: game.World, id: PlayerId, shots: [Shot; 3], which: [bool; 3]) {
