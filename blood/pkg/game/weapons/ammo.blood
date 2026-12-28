@@ -55,14 +55,23 @@ pub struct Ammo {
     linked: Option<GunId>
 }
 
+/// A weapon: its ammunition, what `game.weapons.gun` keeps for it, how it fires, and the parts that `gun/parts.blood`
+/// names.
 pub struct Gun {
     generation: u32
     name: str
     holder: Option<u64>
     ammo: Ammo
+    /// False for a weapon without ammunition, whose `ammo` nobody asks.
+    has_ammo: bool = true
     deploy_done: u32
     heat: f32
     awake: bool
+    /// What it is in the world.
+    object: Option<game.objects.ObjectId> = .None
+    arm: game.weapons.gun.Arm = game.weapons.gun.Arm {}
+    fire: game.weapons.fire.Fire = game.weapons.fire.Fire {}
+    parts: game.weapons.gun.Parts = game.weapons.gun.Parts {}
 }
 
 pub struct Holder { soldier: bool, guns: Vec<GunId> }
@@ -166,14 +175,6 @@ priv fn settle(mut w: game.World, id: GunId) {
 
 // The owner's side: GenericFireArm.
 
-/// Whether the weapon or another part of it is at work. `without_ammo` leaves out the part that asks.
-priv fn gun_busy(w: game.World, id: GunId, without_ammo: bool) -> bool {
-    let g = w.weapons.guns[at(w, id)]
-    if g.deploy_done > w.tick { return true }
-    if without_ammo { return false }
-    busy(g.ammo) || g.heat >= 1.0
-}
-
 pub fn set_loaded(mut w: game.World, id: GunId, rounds: i32) {
     if ammo_len(mut w, id) > 0 { w.weapons.guns[at(w, id)].ammo.magazines[0] = rounds }
 }
@@ -211,7 +212,7 @@ pub fn init(mut w: game.World, id: GunId) {
     w.weapons.guns[at(w, id)].ammo.linked = found
 }
 
-priv fn same_letters(a: str, b: str) -> bool {
+pub fn same_letters(a: str, b: str) -> bool {
     if a.len() != b.len() { return false }
     for i in 0..a.len() { if lower(a.byte(i)) != lower(b.byte(i)) { return false } }
     true
@@ -224,9 +225,9 @@ pub fn update(mut w: game.World, id: GunId) {
         if !w.weapons.guns[at(w, id)].ammo.swapped && w.weapons.guns[at(w, id)].ammo.change_mag <= now { reload_mag(mut w, id) }
         if w.weapons.guns[at(w, id)].ammo.reload_done <= now { reload_complete(mut w.weapons.guns[at(w, id)].ammo) }
     }
-    if w.weapons.guns[at(w, id)].ammo.state == .Requested && !gun_busy(w, id, true) { w.weapons.guns[at(w, id)].ammo.signal = true }
+    if w.weapons.guns[at(w, id)].ammo.state == .Requested && !game.weapons.gun.busy_but_ammo(mut w, id) { w.weapons.guns[at(w, id)].ammo.signal = true }
     let a = w.weapons.guns[at(w, id)].ammo
-    if a.template.automatic && a.accept_fire < now && rank(a.state) <= 1 && !gun_busy(w, id, false)
+    if a.template.automatic && a.accept_fire < now && rank(a.state) <= 1 && !game.weapons.gun.busy(mut w, id, false)
         && needs_reload(a) && can_reload(a) {
         w.weapons.guns[at(w, id)].ammo.auto_start = now
         w.weapons.guns[at(w, id)].ammo.signal = true

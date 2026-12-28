@@ -1,0 +1,347 @@
+/// The parts of a weapon that other folders write, and every call the gun makes to them, one function each.
+///
+/// A part that is there adds a case to its enum. The fields it changes go beside the enums into `Parts`, because a
+/// `match` cannot change what it looks at. `Check` answers from its bits and notes the call, for blood/checks.
+namespace game.weapons.gun
+
+@derive(Copy, Eq) pub enum Zoom { None, Check(u32) }
+@derive(Copy, Eq) pub enum Recoil { None, Check }
+@derive(Copy, Eq) pub enum Spread { None, Check }
+@derive(Copy, Eq) pub enum Target { None, Check(u32) }
+@derive(Copy, Eq) pub enum Moves { None, Check(u32) }
+@derive(Copy, Eq) pub enum Sound { None, Check(u32) }
+@derive(Copy, Eq) pub enum Radio { None, Check }
+
+pub struct Parts {
+    zoom: Zoom = .None
+    recoil: Recoil = .None
+    spread: Spread = .None
+    target: Target = .None
+    /// The weapon's own, and that of the object which can be shown in its place. `Arm.moves_at` says which one counts.
+    moves: [Moves; 2] = [.None; 2]
+    sound: [Sound; 2] = [.None; 2]
+    radio: Radio = .None
+}
+
+/// What a part hears of a shot: WeaponFireEvent. The last four lines are only right where the call says so.
+@derive(Copy, Eq)
+pub struct Shot {
+    /// How many projectiles the shot is, for the ammunition.
+    count: i32 = 0
+    /// Which shot of a burst it is, from 0.
+    sequence: i32 = 0
+    /// The weapon was already past its start when the shot was asked for.
+    later: bool = false
+    /// For the moves: it is being fired. For the sound: it only starts.
+    now: bool = false
+    rate: i32 = 0
+    strength: f32 = 1.0
+    start: game.Vec3 = game.NOWHERE
+    end: game.Vec3 = game.NOWHERE
+    /// Once for each projectile: which one it is, and whether it is only there to be seen.
+    index: i32 = 0
+    extra: bool = false
+    projectile: Option<game.objects.ObjectId> = .None
+    /// Only for the sound: how many shots will follow at most.
+    most: i32 = 0
+}
+
+/// Whether a weapon has the part.
+pub fn has_zoom(w: game.World, id: game.weapons.GunId) -> bool { zoom_of(w, id) != .None }
+pub fn has_recoil(w: game.World, id: game.weapons.GunId) -> bool { w.weapons.guns[game.weapons.at(w, id)].parts.recoil != .None }
+pub fn has_spread(w: game.World, id: game.weapons.GunId) -> bool { w.weapons.guns[game.weapons.at(w, id)].parts.spread != .None }
+pub fn has_target(w: game.World, id: game.weapons.GunId) -> bool { target_of(w, id) != .None }
+pub fn has_moves(w: game.World, id: game.weapons.GunId) -> bool { moves_of(w, id) != .None }
+pub fn has_sound(w: game.World, id: game.weapons.GunId) -> bool { sound_of(w, id) != .None }
+pub fn has_radio(w: game.World, id: game.weapons.GunId) -> bool { w.weapons.guns[game.weapons.at(w, id)].parts.radio != .None }
+
+priv fn zoom_of(w: game.World, id: game.weapons.GunId) -> Zoom { w.weapons.guns[game.weapons.at(w, id)].parts.zoom }
+priv fn target_of(w: game.World, id: game.weapons.GunId) -> Target { w.weapons.guns[game.weapons.at(w, id)].parts.target }
+priv fn moves_of(w: game.World, id: game.weapons.GunId) -> Moves {
+    let g = w.weapons.guns[game.weapons.at(w, id)]
+    g.parts.moves[g.arm.moves_at]
+}
+priv fn sound_of(w: game.World, id: game.weapons.GunId) -> Sound {
+    let g = w.weapons.guns[game.weapons.at(w, id)]
+    g.parts.sound[g.arm.sound_at]
+}
+
+priv fn tell(mut w: game.World, id: game.weapons.GunId, what: str) { game.check.note(mut w, "$what at gun ", id.at) }
+priv fn tell_moves(mut w: game.World, id: game.weapons.GunId, what: str) {
+    let which = w.weapons.guns[game.weapons.at(w, id)].arm.moves_at
+    tell(mut w, id, "moves$which $what")
+}
+priv fn tell_sound(mut w: game.World, id: game.weapons.GunId, what: str) {
+    let which = w.weapons.guns[game.weapons.at(w, id)].arm.sound_at
+    tell(mut w, id, "sound$which $what")
+}
+priv fn answer(bits: u32, n: u32) -> bool { (bits >> n) & 1 != 0 }
+priv fn sign(b: bool) -> str { if b { "1" } else { "0" } }
+priv fn signs(a: bool, b: bool) -> str { "${sign(a)}${sign(b)}" }
+
+/// The shot as blood/checks prints it. `each` adds what is only right for a single projectile.
+priv fn said(w: game.World, s: Shot, each: bool) -> str {
+    let out = "shot ${s.count} ${s.sequence} ${sign(s.later)} ${sign(s.now)} ${s.rate} ${std.f32.to_bits(s.strength)}"
+    for v in [s.start.x, s.start.y, s.start.z, s.end.x, s.end.y, s.end.z] { out = "$out ${std.f32.to_bits(v)}" }
+    if !each { return out }
+    let number: u32 = 0
+    if s.projectile is .Some(p) { number = game.objects.number_of(w, p) }
+    "$out ${s.index} ${sign(s.extra)} $number"
+}
+
+// The zoom: which camera looks through the weapon.
+
+pub fn zoom_busy(mut w: game.World, id: game.weapons.GunId) -> bool {
+    match zoom_of(w, id) { .None => false, .Check(bits) => { tell(mut w, id, "zoom busy"); answer(bits, 0) } }
+}
+pub fn zoom_request_fire(mut w: game.World, id: game.weapons.GunId, continuing: bool, second: bool) -> bool {
+    match zoom_of(w, id) { .None => true, .Check(bits) => { tell(mut w, id, "zoom may fire ${signs(continuing, second)}"); !answer(bits, 1) } }
+}
+pub fn zoom_allows_seeking(mut w: game.World, id: game.weapons.GunId) -> bool {
+    match zoom_of(w, id) { .None => true, .Check(bits) => { tell(mut w, id, "zoom may seek"); !answer(bits, 2) } }
+}
+pub fn zoom_allows_effects(mut w: game.World, id: game.weapons.GunId) -> bool {
+    match zoom_of(w, id) { .None => true, .Check(bits) => { tell(mut w, id, "zoom effects"); !answer(bits, 3) } }
+}
+pub fn zoom_request_reload(mut w: game.World, id: game.weapons.GunId, asked: bool) -> bool {
+    match zoom_of(w, id) { .None => true, .Check(bits) => { tell(mut w, id, "zoom may reload ${sign(asked)}"); !answer(bits, 4) } }
+}
+pub fn zoom_reload(mut w: game.World, id: game.weapons.GunId, state: i32) {
+    match zoom_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "zoom reload $state") }
+}
+pub fn zoom_fire_complete(mut w: game.World, id: game.weapons.GunId, tick: u32) {
+    match zoom_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "zoom fired $tick") }
+}
+pub fn zoom_update(mut w: game.World, id: game.weapons.GunId, dt: f32, flags: u32) {
+    match zoom_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "zoom update ${std.f32.to_bits(dt)} $flags") }
+}
+/// Whether the camera wants to change by itself. Asking takes the wish away.
+pub fn zoom_take_toggle(mut w: game.World, id: game.weapons.GunId) -> bool {
+    match zoom_of(w, id) { .None => false, .Check(bits) => { tell(mut w, id, "zoom wants to toggle"); answer(bits, 5) } }
+}
+/// The number of the camera in use, 0 for the plain view.
+pub fn zoom_camera(mut w: game.World, id: game.weapons.GunId) -> i32 {
+    match zoom_of(w, id) { .None => 0, .Check(bits) => { tell(mut w, id, "zoom camera"); ((bits >> 6) & 3).to_i32() } }
+}
+pub fn can_zoom(mut w: game.World, id: game.weapons.GunId) -> bool {
+    match zoom_of(w, id) { .None => false, .Check(bits) => { tell(mut w, id, "zoom can"); answer(bits, 8) } }
+}
+pub fn zoom_input(mut w: game.World, id: game.weapons.GunId) -> i32 {
+    match zoom_of(w, id) { .None => NO_BUTTON, .Check(bits) => { tell(mut w, id, "zoom input"); if answer(bits, 9) { ALT_FIRE } else { FIRE } } }
+}
+pub fn zoom_toggle(mut w: game.World, id: game.weapons.GunId, message: i32) {
+    match zoom_of(w, id) {
+        .None => ()
+        .Check(bits) => {
+            tell(mut w, id, "zoom toggle $message")
+            // The stand-in's camera follows, so that the gun sees it change.
+            w.weapons.guns[game.weapons.at(w, id)].parts.zoom = .Check(bits ^ 0x40)
+        }
+    }
+}
+pub fn zoom_set_camera(mut w: game.World, id: game.weapons.GunId, camera: i32) {
+    match zoom_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "zoom set $camera") }
+}
+pub fn zoom_post_fire(mut w: game.World, id: game.weapons.GunId, shot: Shot) {
+    match zoom_of(w, id) { .None => (), .Check(_) => { let s = said(w, shot, true); tell(mut w, id, "zoom $s") } }
+}
+pub fn zoom_enable(mut w: game.World, id: game.weapons.GunId) {
+    match zoom_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "zoom on") }
+}
+pub fn zoom_disable(mut w: game.World, id: game.weapons.GunId) {
+    match zoom_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "zoom off") }
+}
+pub fn zoom_change_view(mut w: game.World, id: game.weapons.GunId) {
+    match zoom_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "zoom view") }
+}
+
+// The recoil.
+
+priv fn tell_recoil(mut w: game.World, id: game.weapons.GunId, what: str) {
+    match w.weapons.guns[game.weapons.at(w, id)].parts.recoil { .None => (), .Check => tell(mut w, id, "recoil $what") }
+}
+pub fn recoil_init(mut w: game.World, id: game.weapons.GunId) { tell_recoil(mut w, id, "init") }
+pub fn recoil_update(mut w: game.World, id: game.weapons.GunId, dt: f32, flags: u32) { tell_recoil(mut w, id, "update ${std.f32.to_bits(dt)} $flags") }
+pub fn recoil_set_zoom(mut w: game.World, id: game.weapons.GunId, zoom: i32) { tell_recoil(mut w, id, "zoom $zoom") }
+pub fn recoil_post_fire(mut w: game.World, id: game.weapons.GunId, shot: Shot) { tell_recoil(mut w, id, said(w, shot, true)) }
+pub fn recoil_disable(mut w: game.World, id: game.weapons.GunId) { tell_recoil(mut w, id, "off") }
+
+// The spread.
+
+priv fn tell_spread(mut w: game.World, id: game.weapons.GunId, what: str) {
+    match w.weapons.guns[game.weapons.at(w, id)].parts.spread { .None => (), .Check => tell(mut w, id, "spread $what") }
+}
+/// How far a bot misses.
+pub fn spread_set_bot(mut w: game.World, id: game.weapons.GunId, spread: f32) { tell_spread(mut w, id, "bot ${std.f32.to_bits(spread)}") }
+pub fn spread_set_zoom(mut w: game.World, id: game.weapons.GunId, zoom: i32) { tell_spread(mut w, id, "zoom $zoom") }
+/// Turns the projectile of the shot and its speed away from where the weapon points.
+pub fn spread_post_fire(mut w: game.World, id: game.weapons.GunId, shot: Shot) { tell_spread(mut w, id, said(w, shot, true)) }
+
+// What the weapon has locked on to.
+
+pub fn target_init(mut w: game.World, id: game.weapons.GunId) {
+    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target init") }
+}
+pub fn target_reset(mut w: game.World, id: game.weapons.GunId) {
+    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target reset") }
+}
+pub fn target_enable(mut w: game.World, id: game.weapons.GunId) {
+    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target on") }
+}
+pub fn target_disable(mut w: game.World, id: game.weapons.GunId) {
+    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target off") }
+}
+pub fn target_request_fire(mut w: game.World, id: game.weapons.GunId, continuing: bool, second: bool) -> bool {
+    match target_of(w, id) { .None => true, .Check(bits) => { tell(mut w, id, "target may fire ${signs(continuing, second)}"); !answer(bits, 0) } }
+}
+pub fn target_request_reload(mut w: game.World, id: game.weapons.GunId, asked: bool) -> bool {
+    match target_of(w, id) { .None => true, .Check(bits) => { tell(mut w, id, "target may reload ${sign(asked)}"); !answer(bits, 1) } }
+}
+pub fn target_reload(mut w: game.World, id: game.weapons.GunId, state: i32) {
+    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target reload $state") }
+}
+pub fn target_post_fire(mut w: game.World, id: game.weapons.GunId, shot: Shot) {
+    match target_of(w, id) { .None => (), .Check(_) => { let s = said(w, shot, true); tell(mut w, id, "target $s") } }
+}
+pub fn target_fire_stop(mut w: game.World, id: game.weapons.GunId, second: bool) {
+    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target stop ${sign(second)}") }
+}
+pub fn target_set_zoom(mut w: game.World, id: game.weapons.GunId, zoom: i32) {
+    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target zoom $zoom") }
+}
+pub fn target_allow_seeking(mut w: game.World, id: game.weapons.GunId, allowed: bool) {
+    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target seek ${sign(allowed)}") }
+}
+pub fn target_update(mut w: game.World, id: game.weapons.GunId, dt: f32, flags: u32) {
+    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target update ${std.f32.to_bits(dt)} $flags") }
+}
+pub fn target_set_state(mut w: game.World, id: game.weapons.GunId, state: u32) {
+    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target set $state") }
+}
+pub fn target_state(mut w: game.World, id: game.weapons.GunId) -> u32 {
+    match target_of(w, id) { .None => 0, .Check(bits) => { tell(mut w, id, "target state"); (bits >> 2) & 1 } }
+}
+pub fn target_set_projectile(mut w: game.World, id: game.weapons.GunId, projectile: Option<game.objects.ObjectId>) {
+    match target_of(w, id) {
+        .None => ()
+        .Check(_) => {
+            let number: u32 = 0
+            if projectile is .Some(p) { number = game.objects.number_of(w, p) }
+            tell(mut w, id, "target projectile $number")
+        }
+    }
+}
+pub fn target_projectile_reset(mut w: game.World, id: game.weapons.GunId, projectile: game.objects.ObjectId) {
+    match target_of(w, id) { .None => (), .Check(_) => { let number = game.objects.number_of(w, projectile); tell(mut w, id, "target lost $number") } }
+}
+/// A speed for the projectile that the target asks for, or -1 to leave it to the template.
+pub fn target_velocity(mut w: game.World, id: game.weapons.GunId) -> f32 {
+    match target_of(w, id) { .None => -1.0, .Check(bits) => { tell(mut w, id, "target speed"); if answer(bits, 3) { 90.5 } else { -1.0 } } }
+}
+
+// How the weapon and the hands move.
+
+pub fn moves_busy(mut w: game.World, id: game.weapons.GunId) -> bool {
+    match moves_of(w, id) { .None => false, .Check(bits) => { tell_moves(mut w, id, "busy"); answer(bits, 0) } }
+}
+pub fn moves_request_fire(mut w: game.World, id: game.weapons.GunId, continuing: bool, second: bool) -> bool {
+    match moves_of(w, id) { .None => true, .Check(bits) => { tell_moves(mut w, id, "may fire ${signs(continuing, second)}"); !answer(bits, 1) } }
+}
+pub fn moves_zooming(mut w: game.World, id: game.weapons.GunId, zoom: i32) {
+    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "zooming $zoom") }
+}
+pub fn moves_firing(mut w: game.World, id: game.weapons.GunId, state: i32) {
+    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "firing $state") }
+}
+pub fn moves_reload(mut w: game.World, id: game.weapons.GunId, state: i32) {
+    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "reload $state") }
+}
+pub fn moves_post_reload(mut w: game.World, id: game.weapons.GunId) {
+    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "reloaded") }
+}
+pub fn moves_fire_complete(mut w: game.World, id: game.weapons.GunId, tick: u32) {
+    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "fired $tick") }
+}
+pub fn moves_update(mut w: game.World, id: game.weapons.GunId, dt: f32, flags: u32) {
+    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "update ${std.f32.to_bits(dt)} $flags") }
+}
+/// Whether the hands began to work the bolt. Asking takes it away.
+pub fn moves_take_bolt(mut w: game.World, id: game.weapons.GunId) -> bool {
+    match moves_of(w, id) { .None => false, .Check(bits) => { tell_moves(mut w, id, "bolt"); answer(bits, 2) } }
+}
+pub fn moves_enable(mut w: game.World, id: game.weapons.GunId) {
+    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "on") }
+}
+pub fn moves_disable(mut w: game.World, id: game.weapons.GunId) {
+    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "off") }
+}
+pub fn moves_set_ammo(mut w: game.World, id: game.weapons.GunId, left: i32) {
+    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "ammo $left") }
+}
+pub fn moves_post_fire(mut w: game.World, id: game.weapons.GunId, shot: Shot) {
+    match moves_of(w, id) { .None => (), .Check(_) => { let s = said(w, shot, false); tell_moves(mut w, id, s) } }
+}
+pub fn moves_fire_stop(mut w: game.World, id: game.weapons.GunId, second: bool) {
+    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "stop ${sign(second)}") }
+}
+pub fn moves_switch_rate(mut w: game.World, id: game.weapons.GunId, before: i32) {
+    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "rate was $before") }
+}
+
+// The sounds.
+
+pub fn sound_init(mut w: game.World, id: game.weapons.GunId) {
+    match sound_of(w, id) { .None => (), .Check(_) => tell_sound(mut w, id, "init") }
+}
+pub fn sound_stop(mut w: game.World, id: game.weapons.GunId) {
+    match sound_of(w, id) { .None => (), .Check(_) => tell_sound(mut w, id, "stop") }
+}
+pub fn sound_fire_stop(mut w: game.World, id: game.weapons.GunId, second: bool) {
+    match sound_of(w, id) { .None => (), .Check(_) => tell_sound(mut w, id, "fire stop ${sign(second)}") }
+}
+pub fn sound_post_reload(mut w: game.World, id: game.weapons.GunId) {
+    match sound_of(w, id) { .None => (), .Check(_) => tell_sound(mut w, id, "reloaded") }
+}
+/// `state` is that of the ammunition, or 7 for the bolt.
+pub fn sound_reload(mut w: game.World, id: game.weapons.GunId, state: i32) {
+    match sound_of(w, id) { .None => (), .Check(_) => tell_sound(mut w, id, "reload $state") }
+}
+pub fn sound_enable(mut w: game.World, id: game.weapons.GunId) {
+    match sound_of(w, id) { .None => (), .Check(_) => tell_sound(mut w, id, "on") }
+}
+pub fn sound_disable(mut w: game.World, id: game.weapons.GunId) {
+    match sound_of(w, id) { .None => (), .Check(_) => tell_sound(mut w, id, "off") }
+}
+pub fn sound_switch_rate(mut w: game.World, id: game.weapons.GunId, before: i32) {
+    match sound_of(w, id) { .None => (), .Check(_) => tell_sound(mut w, id, "rate was $before") }
+}
+pub fn sound_out_of_ammo(mut w: game.World, id: game.weapons.GunId, first: bool) {
+    match sound_of(w, id) { .None => (), .Check(_) => tell_sound(mut w, id, "empty ${sign(first)}") }
+}
+pub fn sound_post_fire(mut w: game.World, id: game.weapons.GunId, shot: Shot) {
+    match sound_of(w, id) { .None => (), .Check(_) => { let s = said(w, shot, false); tell_sound(mut w, id, "$s ${shot.most}") } }
+}
+/// Whether others can hear it.
+pub fn sound_is_noisy(mut w: game.World, id: game.weapons.GunId) -> bool {
+    match sound_of(w, id) { .None => false, .Check(bits) => { tell_sound(mut w, id, "noisy"); answer(bits, 0) } }
+}
+/// How many sounds a burst makes at most, below 0 for one with each shot.
+pub fn sound_most(mut w: game.World, id: game.weapons.GunId) -> i32 {
+    match sound_of(w, id) { .None => -1, .Check(bits) => { tell_sound(mut w, id, "most"); ((bits >> 1) & 7).to_i32() - 1 } }
+}
+pub fn sound_toggle_camera(mut w: game.World, id: game.weapons.GunId) {
+    match sound_of(w, id) { .None => (), .Check(_) => tell_sound(mut w, id, "camera") }
+}
+/// The sound of the object that can be shown in the weapon's place starts to work for the weapon.
+pub fn other_sound_init(mut w: game.World, id: game.weapons.GunId) {
+    match w.weapons.guns[game.weapons.at(w, id)].parts.sound[1] { .None => (), .Check(_) => { tell(mut w, id, "sound1 init"); tell(mut w, id, "sound1 parent") } }
+}
+
+// The commander's laser and such: a message over the radio with the shot.
+
+priv fn tell_radio(mut w: game.World, id: game.weapons.GunId, what: str) {
+    match w.weapons.guns[game.weapons.at(w, id)].parts.radio { .None => (), .Check => tell(mut w, id, "radio $what") }
+}
+pub fn radio_allow_use(mut w: game.World, id: game.weapons.GunId) { tell_radio(mut w, id, "allow 1") }
+pub fn radio_fail(mut w: game.World, id: game.weapons.GunId, first: bool) { tell_radio(mut w, id, "fail ${sign(first)}") }
+pub fn radio_use(mut w: game.World, id: game.weapons.GunId, first: bool) { tell_radio(mut w, id, "use ${sign(first)}") }

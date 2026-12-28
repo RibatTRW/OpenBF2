@@ -1,0 +1,235 @@
+/// Pulling the trigger, the shot, what the shot does to every other part, and the reload, after GenericFireArm.cpp.
+namespace game.weapons.gun
+
+/// Asks every part whether the weapon may fire. `continuing` while the trigger stays down.
+priv fn request_fire(mut w: game.World, id: game.weapons.GunId, continuing: bool, second: bool) -> bool {
+    let i = game.weapons.at(w, id)
+    let accepted = true
+    if w.weapons.guns[i].has_ammo && !game.weapons.request_fire(mut w.weapons.guns[i].ammo)
+        && game.weapons.fire.is_there(w, id) && game.weapons.fire.uses_ammo(w, id, if second { 1 } else { 0 }) {
+        let t = w.weapons.guns[i].fire.template
+        stop_firing(mut w, id, if second { t.second_button } else { t.button })
+        sound_out_of_ammo(mut w, id, !continuing)
+        radio_fail(mut w, id, !continuing)
+        accepted = false
+    }
+    // The first part that refuses is the last one asked.
+    if !game.weapons.fire.request_fire(mut w, id, continuing, second) || !zoom_request_fire(mut w, id, continuing, second)
+        || !target_request_fire(mut w, id, continuing, second) || !moves_request_fire(mut w, id, continuing, second) {
+        accepted = false
+    }
+    let can_fire = true
+    if soldier_of(w, id) is .Some(s) { can_fire = carrier(w, s).can_fire }
+    if can_fire { radio_use(mut w, id, !continuing) }
+    accepted
+}
+
+/// Fires, or starts the delay before the shot. `asked` is how far the last shot was when this one was asked for, and
+/// `again` is true for the next shot of a burst.
+priv fn fire(mut w: game.World, id: game.weapons.GunId, asked: i32, again: bool) {
+    let i = game.weapons.at(w, id)
+    let object = object_of(w, id)
+    let soldier = soldier_of(w, id)
+    if soldier is .Some(s) && rope_of(w, id) is .Some(rope) {
+        let looks = game.weapons.fire.is_there(w, id) && player_of(w, id) is .Some(p) && shooter(w, p).button == second_button(w, id)
+        if looks {
+            if asked == 0 {
+                show_rope(mut w, id, s, rope)
+                w.weapons.guns[i].arm.rope_shown = true
+            }
+            return
+        }
+        if !has_place_for_rope(mut w, id, s, rope) {
+            let _ = game.events.post(mut w, .Hud, 79, .Object(object), 0.0)
+            return
+        }
+    }
+    if soldier is .Some(s) && !carrier(w, s).can_fire && asked != game.weapons.fire.PULL && asked != game.weapons.fire.LAUNCH_WAIT {
+        sound_fire_stop(mut w, id, false)
+        return
+    }
+    let effects = zoom_allows_effects(mut w, id)
+    let most = 99
+    let spares = 99
+    if w.weapons.guns[i].has_ammo {
+        let rounds = loaded(mut w, id, 0)
+        if rounds != -1 { most = rounds }
+        let count = mags(w, id)
+        if count != -1 { spares = count }
+    }
+    let shots = 0
+    if game.weapons.fire.is_there(w, id) {
+        w.weapons.guns[i].fire.loaded = most
+        w.weapons.guns[i].fire.mags = spares
+        w.weapons.guns[i].fire.effects = effects
+        shots = game.weapons.fire.shoot(mut w, id)
+        if shots > 0 && !again && has_sound(w, id) && sound_is_noisy(mut w, id) { alert(mut w, object) }
+    }
+    after_shot(mut w, id, asked, shots)
+}
+
+priv fn second_button(w: game.World, id: game.weapons.GunId) -> i32 {
+    if game.weapons.fire.is_there(w, id) { game.weapons.fire.of(w, id).template.second_button } else { NO_BUTTON }
+}
+
+/// The screen shows whether a rope would reach from here.
+priv fn show_rope(mut w: game.World, id: game.weapons.GunId, soldier: game.objects.ObjectId, rope: u64) {
+    let from = game.weapons.fire.origin(mut w, id)
+    let feet = game.objects.position(mut w, soldier)
+    let fits = game.weapons.fire.rope_fits(mut w, rope, player_of(w, id), from, feet) && has_place_for_rope(mut w, id, soldier, rope)
+    let _ = game.events.post(mut w, .Hud, if fits { 81 } else { 80 }, .Object(object_of(w, id)), 0.0)
+}
+
+/// Whether the soldier stands where a rope can start: on the ground, with room above and no other rope near.
+priv fn has_place_for_rope(mut w: game.World, id: game.weapons.GunId, soldier: game.objects.ObjectId, rope: u64) -> bool {
+    let c = carrier(w, soldier)
+    if !c.on_ground && (!c.was_on_ground || game.weapons.fire.is_before_launch(w, id)) { return false }
+    let at = game.objects.position(mut w, soldier)
+    if c.on_object && at.y - game.weapons.fire.ground_at(w, at.x, at.z) > 1.5 { return false }
+    // A player who has gone meanwhile never gets here: only a weapon in use fires.
+    let .Some(p) = player_of(w, id) else { return false }
+    if shooter(w, p).soldier != shooter(w, p).vehicle { return false }
+    if game.weapons.fire.is_there(w, id) && c.pose != .Stand && game.weapons.fire.rope_blocked(w, rope, soldier) { return false }
+    if game.weapons.fire.below(w, at) is .Some(o) && is_target(w, o) { return false }
+    let radius = game.weapons.fire.rope_radius(w, rope)
+    for o in game.weapons.fire.near(w, at, radius) {
+        if game.objects.class_of(w, o) != .Zipline { continue }
+        let p = game.objects.position(mut w, o)
+        let x: f32 = p.x - at.x
+        let y: f32 = p.y - at.y
+        let z: f32 = p.z - at.z
+        if radius >= std.f32.sqrt((x * x + y * y) + z * z) { return false }
+    }
+    true
+}
+
+/// Tells the other parts about the shot: how it turns the projectiles, pushes the weapon, looks and sounds.
+priv fn after_shot(mut w: game.World, id: game.weapons.GunId, asked: i32, shots: i32) {
+    let i = game.weapons.at(w, id)
+    let f = w.weapons.guns[i].fire
+    let shot = Shot {
+        count: shots, sequence: f.sequence.to_i32(), later: asked > game.weapons.fire.PULL
+        start: f.from, end: f.to
+    }
+    let state = 0
+    if f.template.kind != .None {
+        shot.rate = f.rate
+        shot.strength = game.weapons.fire.strength(w, id)
+        state = f.state
+    }
+    // A launch delay already showed the weapon firing when it began.
+    let shown = asked != game.weapons.fire.LAUNCH_WAIT
+    if state == game.weapons.fire.FIRED {
+        w.weapons.guns[i].heat += w.weapons.guns[i].arm.template.heat_per_shot
+        if w.weapons.guns[i].heat > 1.0 && !w.weapons.guns[i].arm.template.heat_of_primary {
+            w.weapons.guns[i].heat = w.weapons.guns[i].arm.template.overheated
+            sound_fire_stop(mut w, id, false)
+        }
+        set_heat(mut w, id, w.weapons.guns[i].heat)
+        tell_each(mut w, id, shot, f)
+    }
+    if state > game.weapons.fire.START_WAIT && w.weapons.guns[i].has_ammo { game.weapons.post_fire(mut w, id, shots) }
+    if (state == game.weapons.fire.LAUNCH_WAIT || shown && state == game.weapons.fire.FIRED) && has_moves(w, id) {
+        shot.now = state == game.weapons.fire.PULL || state == game.weapons.fire.LAUNCH_WAIT
+        let left = 0
+        if w.weapons.guns[i].has_ammo {
+            let _ = game.weapons.ammo_len(mut w, id)
+            left = w.weapons.guns[i].ammo.magazines[0]
+        }
+        moves_set_ammo(mut w, id, left)
+        moves_post_fire(mut w, id, shot)
+    }
+    tell_sound_of(mut w, id, shot, asked == 0 && (state == game.weapons.fire.PULL || state == game.weapons.fire.FIRED), state)
+}
+
+/// Each projectile on its own. The extra ones of a batch turn, but push nothing and do not count.
+priv fn tell_each(mut w: game.World, id: game.weapons.GunId, shot: Shot, f: game.weapons.fire.Fire) {
+    let i = game.weapons.at(w, id)
+    let all = f.fired.len().to_i32()
+    let own = all - f.extra_shots
+    for n in 0..all {
+        let one = shot
+        one.index = n
+        // The C++ compares without a sign: more extra ones than projectiles make none of them extra.
+        one.extra = own >= 0 && n >= own
+        one.projectile = f.fired[n.to_u64()]
+        spread_post_fire(mut w, id, one)
+        if one.projectile is .Some(p) && game.weapons.fire.shell_of_object(w, p) is .Some(_) { game.weapons.fire.set_counts(mut w, p, !one.extra) }
+        if one.extra { continue }
+        recoil_post_fire(mut w, id, one)
+        target_post_fire(mut w, id, one)
+        zoom_post_fire(mut w, id, one)
+    }
+    if player_of(w, id) is .Some(p) {
+        count_bullets(mut w, p, w.objects.templates[game.objects.get(w, object_of(w, id)).template].number, own)
+    }
+}
+
+/// `starts` is true for a shot that was asked for at rest: it is heard even before the first round leaves.
+priv fn tell_sound_of(mut w: game.World, id: game.weapons.GunId, shot: Shot, starts: bool, state: i32) {
+    if !has_sound(w, id) || shot.count <= 0 && !starts { return }
+    let one = shot
+    one.most = shots_to_come(mut w, id, if starts && shot.count == 0 { 1 } else { shot.count })
+    let most = sound_most(mut w, id)
+    if most >= 0 {
+        if shot.sequence >= most { return }
+        if most <= one.most { one.most = most }
+    }
+    one.now = state == game.weapons.fire.PULL
+    sound_post_fire(mut w, id, one)
+}
+
+/// How many shots follow at most without another pull of the trigger, so that the sound knows how long it lasts.
+@overflow(wrap)
+priv fn shots_to_come(mut w: game.World, id: game.weapons.GunId, shots: i32) -> i32 {
+    let i = game.weapons.at(w, id)
+    if !w.weapons.guns[i].has_ammo || game.weapons.ammo_len(mut w, id) == 0 { return 0 }
+    let f = w.weapons.guns[i].fire
+    let rounds = w.weapons.guns[i].ammo.magazines[0]
+    let total = rounds + shots
+    let result = 0
+    if f.rate == game.weapons.fire.BURST {
+        result = f.template.burst
+    } else if f.rate == game.weapons.fire.SINGLE {
+        result = 1
+    } else if f.rate == game.weapons.fire.AUTOMATIC {
+        result = if total >= 0 { w.weapons.guns[i].ammo.template.size } else { 2147483647 }
+    }
+    if total >= shots && rounds >= 0 && total <= result { total } else { result }
+}
+
+/// The trigger with this number is let go, or the weapon cannot go on.
+priv fn stop_firing(mut w: game.World, id: game.weapons.GunId, button: i32) {
+    let i = game.weapons.at(w, id)
+    let t = w.weapons.guns[i].fire.template
+    if t.kind == .None || button != t.button && button != t.second_button { return }
+    let second = button == t.second_button
+    game.weapons.fire.stop(mut w, id, second)
+    if w.weapons.guns[i].has_ammo { game.weapons.fire_stop(mut w.weapons.guns[i].ammo) }
+    sound_fire_stop(mut w, id, second)
+    target_fire_stop(mut w, id, second)
+    moves_fire_stop(mut w, id, second)
+    radio_allow_use(mut w, id)
+}
+
+priv fn request_reload(mut w: game.World, id: game.weapons.GunId, asked: bool) -> bool {
+    let i = game.weapons.at(w, id)
+    if !w.weapons.guns[i].has_ammo || !others_can_reload(mut w, id, asked) { return false }
+    if game.weapons.request_reload(mut w.weapons.guns[i].ammo, asked) { return true }
+    moves_reload(mut w, id, reload_state(w, id))
+    false
+}
+priv fn others_can_reload(mut w: game.World, id: game.weapons.GunId, asked: bool) -> bool {
+    if game.weapons.fire.is_there(w, id) && !game.weapons.fire.request_reload(w, id) { return false }
+    zoom_request_reload(mut w, id, asked) && target_request_reload(mut w, id, asked)
+}
+
+priv fn reload(mut w: game.World, id: game.weapons.GunId) {
+    game.weapons.reload(mut w, id)
+    let state = reload_state(w, id)
+    game.weapons.fire.reload(mut w, id, state)
+    zoom_reload(mut w, id, state)
+    sound_reload(mut w, id, state)
+    moves_reload(mut w, id, state)
+    target_reload(mut w, id, state)
+}

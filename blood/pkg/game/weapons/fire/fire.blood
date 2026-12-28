@@ -1,0 +1,434 @@
+/// What all kinds of fire share, after FireComp.cpp, and the functions that are virtual in C++: each asks `kind`.
+namespace game.weapons.fire
+
+@overflow(wrap) pub fn plus(a: u32, b: i32) -> u32 { a + b.to_u32() }
+@overflow(wrap) pub fn minus(a: u32, b: u32) -> u32 { a - b }
+
+/// How the weapon fires. A view, so that a caller reads no old copy.
+pub fn of(w: game.World, id: game.weapons.GunId) -> view Fire { w.weapons.guns[game.weapons.at(w, id)].fire }
+
+pub fn is_there(w: game.World, id: game.weapons.GunId) -> bool { of(w, id).template.kind != .None }
+
+pub fn is_single(kind: Kind) -> bool { kind == .Single || kind == .Spawner }
+
+/// The weapon has been made: initComponent.
+pub fn init(mut w: game.World, id: game.weapons.GunId) {
+    match of(w, id).template.kind {
+        .None => ()
+        .Single | .Spawner | .Thrown | .Laser => init_base(mut w, id)
+        .Explosives => init_explosives(mut w, id)
+        .Multi => init_multi(mut w, id)
+    }
+}
+
+/// Finds where the camera is on the weapon. The last camera counts.
+pub fn init_base(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    if !w.weapons.guns[i].fire.template.from_camera || !w.weapons.guns[i].fire.template.locked { return }
+    let weapon = game.weapons.gun.object_of(w, id)
+    let .Some(row) = game.weapons.gun.carrier_above(w, .Some(weapon)) else { return }
+    let child = game.objects.get(w, w.weapons.gun.carriers.rows[row].id).child
+    while child is .Some(c) {
+        if game.weapons.gun.is_camera(w, c) {
+            let back = game.objects.placement(mut w, weapon).back()
+            w.weapons.guns[i].fire.camera_within = game.objects.placement(mut w, c).then(back)
+        }
+        child = game.objects.get(w, c).sibling
+    }
+}
+
+/// Whether the weapon can be taken now.
+pub fn is_selectable(mut w: game.World, id: game.weapons.GunId) -> bool {
+    match of(w, id).template.kind {
+        .None | .Single | .Thrown | .Explosives | .Multi | .Laser => true
+        .Spawner => spawner_selectable(mut w, id)
+    }
+}
+
+/// Whether the weapon gets into the hands. A soldier's object is put down at once instead.
+pub fn before_enable(mut w: game.World, id: game.weapons.GunId) -> bool {
+    match of(w, id).template.kind {
+        .None | .Single | .Thrown | .Explosives | .Multi | .Laser => true
+        .Spawner => {
+            let _ = shoot(mut w, id)
+            false
+        }
+    }
+}
+
+pub fn enable(mut w: game.World, id: game.weapons.GunId) {
+    match of(w, id).template.kind {
+        .None => ()
+        .Single | .Spawner => enable_single(mut w, id)
+        .Thrown => enable_thrown(mut w, id)
+        .Explosives => enable_explosives(mut w, id)
+        .Multi => enable_multi(mut w, id)
+        .Laser => enable_base(mut w, id)
+    }
+}
+pub fn enable_base(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    w.weapons.guns[i].fire.guess_tick = 0
+    w.weapons.guns[i].fire.starting = false
+}
+
+pub fn disable(mut w: game.World, id: game.weapons.GunId) {
+    match of(w, id).template.kind {
+        .None | .Single | .Spawner | .Multi | .Laser => ()
+        .Thrown => reset_thrown(mut w, id)
+        .Explosives => reset_explosives(mut w, id)
+    }
+}
+
+/// The soldier is leaving the weapon: message 27.
+pub fn leave(mut w: game.World, id: game.weapons.GunId) {
+    match of(w, id).template.kind {
+        .None | .Single | .Spawner | .Explosives | .Multi | .Laser => ()
+        .Thrown => {
+            if game.weapons.gun.player_of(w, id) is .Some(_) && of(w, id).state > PULL { reset_thrown(mut w, id) }
+        }
+    }
+}
+
+/// Another soldier picks the weapon up.
+pub fn pick_up(mut w: game.World, id: game.weapons.GunId) {
+    match of(w, id).template.kind {
+        .None | .Single | .Spawner | .Thrown | .Multi | .Laser => ()
+        .Explosives => pick_up_charges(mut w, id)
+    }
+}
+
+/// Whether the part is at work. Asking a charge also notes when.
+pub fn busy(mut w: game.World, id: game.weapons.GunId) -> bool {
+    match of(w, id).template.kind {
+        .None | .Laser => false
+        .Single | .Spawner => of(w, id).state > START_WAIT
+        .Thrown | .Multi => of(w, id).state != REST
+        .Explosives => busy_explosives(mut w, id)
+    }
+}
+
+/// Asked before the other parts: true when a delay is over and the weapon must fire now.
+pub fn before_update(mut w: game.World, id: game.weapons.GunId) -> bool {
+    match of(w, id).template.kind {
+        .None => false
+        .Laser => start_is_over(mut w, id)
+        .Single | .Spawner => before_update_single(mut w, id)
+        .Thrown => before_update_thrown(mut w, id)
+        .Explosives => before_update_explosives(mut w, id)
+        .Multi => before_update_multi(mut w, id)
+    }
+}
+/// The body of the C++ base class.
+pub fn start_is_over(mut w: game.World, id: game.weapons.GunId) -> bool {
+    let i = game.weapons.at(w, id)
+    if !w.weapons.guns[i].fire.starting { return false }
+    if added(w.weapons.guns[i].fire.fired_tick, w.weapons.guns[i].fire.start_ticks) >= w.tick { return false }
+    w.weapons.guns[i].fire.first = false
+    w.weapons.guns[i].fire.starting = false
+    w.weapons.guns[i].fire.state = PULL
+    true
+}
+@overflow(wrap) priv fn added(a: u32, b: u32) -> u32 { a + b }
+
+pub fn update(mut w: game.World, id: game.weapons.GunId, flags: u32) {
+    match of(w, id).template.kind {
+        .None | .Spawner => ()
+        .Single => update_single(mut w, id)
+        .Thrown => update_thrown(mut w, id)
+        .Explosives => update_explosives(mut w, id)
+        .Multi => {
+            if of(w, id).state == FIRED && of(w, id).complete_tick <= w.tick { complete(mut w, id) }
+        }
+        .Laser => update_laser(mut w, id, flags)
+    }
+}
+
+/// Whether the weapon may fire. `continuing` while the trigger stays down, `second` for the second trigger.
+pub fn request_fire(mut w: game.World, id: game.weapons.GunId, continuing: bool, second: bool) -> bool {
+    match of(w, id).template.kind {
+        .None => true
+        .Single | .Spawner => request_fire_single(mut w, id, continuing, second)
+        .Thrown => request_fire_thrown(mut w, id, continuing, second)
+        .Explosives => request_fire_explosives(mut w, id, continuing, second)
+        .Multi => {
+            // The kind looks at no other button, unlike the base.
+            let i = game.weapons.at(w, id)
+            if w.weapons.guns[i].fire.rate == AUTOMATIC {
+                w.weapons.guns[i].fire.first = !continuing
+                return true
+            }
+            if continuing { return false }
+            w.weapons.guns[i].fire.first = true
+            true
+        }
+        .Laser => {
+            w.weapons.guns[game.weapons.at(w, id)].fire.starting = !continuing
+            true
+        }
+    }
+}
+pub fn request_fire_base(mut w: game.World, id: game.weapons.GunId, continuing: bool) -> bool {
+    let i = game.weapons.at(w, id)
+    let ignored = w.weapons.guns[i].fire.template.ignored_button
+    if ignored != game.weapons.gun.NO_BUTTON && game.weapons.gun.player_of(w, id) is .Some(p) && ignored == game.weapons.gun.shooter(w, p).button {
+        return false
+    }
+    if w.weapons.guns[i].fire.rate == AUTOMATIC {
+        w.weapons.guns[i].fire.first = !continuing
+        return true
+    }
+    if continuing { return false }
+    w.weapons.guns[i].fire.first = true
+    true
+}
+
+/// Shoots, or starts the delay before the shot. Gives how many shots that takes from the magazine.
+pub fn shoot(mut w: game.World, id: game.weapons.GunId) -> i32 {
+    match of(w, id).template.kind {
+        .None => 0
+        .Single | .Spawner => shoot_single(mut w, id)
+        .Thrown => shoot_thrown(mut w, id)
+        .Explosives => shoot_explosives(mut w, id)
+        .Multi => shoot_multi(mut w, id)
+        .Laser => shoot_laser(mut w, id)
+    }
+}
+
+/// The shot is over and the weapon can fire again.
+pub fn complete(mut w: game.World, id: game.weapons.GunId) {
+    complete_base(mut w, id)
+    match of(w, id).template.kind {
+        .None | .Laser => ()
+        .Single | .Spawner => after_single(mut w, id)
+        .Thrown => reset_thrown(mut w, id)
+        .Explosives => after_explosives(mut w, id)
+        .Multi => after_multi(mut w, id)
+    }
+}
+pub fn complete_base(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    w.weapons.guns[i].fire.state = REST
+    let f = w.weapons.guns[i].fire
+    if f.rate == BURST {
+        if f.sequence >= minus(f.template.burst.to_u32(), 1) {
+            w.weapons.guns[i].fire.sequence = 0
+        } else {
+            w.weapons.guns[i].fire.sequence += 1
+            w.weapons.guns[i].fire.first = false
+            w.weapons.guns[i].fire.again = true
+        }
+    } else if f.rate == AUTOMATIC && f.held_tick == w.tick && f.template.ignored_button != f.template.button {
+        w.weapons.guns[i].fire.first = false
+        w.weapons.guns[i].fire.again = true
+    }
+    w.weapons.guns[i].fire.starting = false
+    w.weapons.guns[i].fire.done = true
+    w.weapons.guns[i].fire.done_tick = w.tick
+}
+
+/// The trigger is let go.
+pub fn stop(mut w: game.World, id: game.weapons.GunId, second: bool) {
+    let i = game.weapons.at(w, id)
+    match w.weapons.guns[i].fire.template.kind {
+        .None => ()
+        .Single | .Spawner => {
+            stop_base(mut w.weapons.guns[i].fire)
+            w.weapons.guns[i].fire.released = true
+        }
+        .Thrown => stop_thrown(mut w, id, second)
+        .Explosives | .Multi => stop_base(mut w.weapons.guns[i].fire)
+        .Laser => {
+            w.weapons.guns[i].fire.state = REST
+            w.weapons.guns[i].fire.radio_waits = false
+            w.weapons.guns[i].fire.done = true
+        }
+    }
+}
+pub fn stop_base(mut f: Fire) {
+    f.starting = false
+    if f.state == START_WAIT { f.state = REST }
+}
+
+pub fn request_reload(w: game.World, id: game.weapons.GunId) -> bool { of(w, id).state == REST }
+
+/// The ammunition begins or goes on with a reload. `state` is its state.
+pub fn reload(mut w: game.World, id: game.weapons.GunId, state: i32) {
+    let i = game.weapons.at(w, id)
+    match w.weapons.guns[i].fire.template.kind {
+        .None => ()
+        .Single | .Spawner => {
+            if state == 2 { return }
+            w.weapons.guns[i].fire.reload_tick = w.tick
+            switch_on(mut w.weapons.guns[i].fire, .Reload)
+        }
+        .Thrown | .Explosives => {
+            w.weapons.guns[i].fire.showing = true
+            w.weapons.guns[i].fire.show_tick = w.tick
+        }
+        .Multi | .Laser => { if state != 2 { w.weapons.guns[i].fire.reload_tick = w.tick } }
+    }
+}
+
+pub fn post_reload(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    match w.weapons.guns[i].fire.template.kind {
+        .None | .Laser => ()
+        .Single | .Spawner => {
+            w.weapons.guns[i].fire.until_tracer = 0
+            w.weapons.guns[i].fire.sequence = 0
+        }
+        .Thrown | .Explosives => { w.weapons.guns[i].fire.sequence = 0 }
+        .Multi => {
+            if !w.weapons.guns[i].fire.template.dummies { return }
+            for b in w.weapons.guns[i].fire.barrels { game.objects.update_flags(mut w, b, 2, 0) }
+        }
+    }
+}
+
+pub fn out_of_ammo(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    match w.weapons.guns[i].fire.template.kind {
+        .None | .Thrown => ()
+        .Single | .Spawner | .Explosives | .Multi | .Laser => {
+            w.weapons.guns[i].fire.sequence = minus(w.weapons.guns[i].fire.template.burst.to_u32(), 1)
+        }
+    }
+}
+
+/// Whether a pull of the first or the second trigger, or of any with -1, takes something out of the magazine.
+pub fn uses_ammo(w: game.World, id: game.weapons.GunId, which: i32) -> bool {
+    let f = of(w, id)
+    match f.template.kind {
+        .None | .Multi | .Laser => true
+        .Single | .Spawner => f.state <= LAUNCH_WAIT || f.complete_tick == 0 || !f.template.until_released || f.released
+        .Thrown => f.state == REST
+        .Explosives => {
+            if which == 1 { return false }
+            if which == 0 { return f.weapon != 2 }
+            f.weapon == 1
+        }
+    }
+}
+
+/// How long after a shot the server's word on the ammunition may still be old.
+pub fn accept_delay(w: game.World, id: game.weapons.GunId) -> f32 {
+    let t = of(w, id).template
+    if t.kind != .Thrown { return 0.0 }
+    let delay = t.launch_delay
+    if delay <= t.soft_delay { delay = t.soft_delay }
+    delay + t.show_delay
+}
+
+pub fn strength(w: game.World, id: game.weapons.GunId) -> f32 { if of(w, id).template.kind == .Thrown { of(w, id).strength } else { 1.0 } }
+
+/// Whether the shot would only start its launch delay now.
+pub fn is_before_launch(w: game.World, id: game.weapons.GunId) -> bool {
+    let f = of(w, id)
+    is_single(f.template.kind) && f.state <= PULL && !f.launching && f.template.launch_ticks != 0
+}
+
+/// 1 while the detonator is in the hand.
+pub fn weapon_state(w: game.World, id: game.weapons.GunId) -> u32 {
+    let f = of(w, id)
+    if f.template.kind == .Explosives && f.weapon == 2 { 1 } else { 0 }
+}
+pub fn set_weapon_state(mut w: game.World, id: game.weapons.GunId, state: u32) {
+    if of(w, id).template.kind != .Explosives { return }
+    let next = if state == 1 { 2 } else { 1 }
+    let i = game.weapons.at(w, id)
+    if next == w.weapons.guns[i].fire.weapon { return }
+    w.weapons.guns[i].fire.weapon = next
+    w.weapons.guns[i].fire.toggle_tick = 0
+    show_detonator(mut w, id, next == 2)
+}
+
+pub fn set_held(mut f: Fire, button: i32, tick: u32) {
+    if button == f.template.button { f.held_tick = tick } else if button == f.template.second_button { f.second_held_tick = tick }
+}
+
+pub fn take_again(mut f: Fire) -> bool {
+    let was = f.again
+    f.again = false
+    was
+}
+pub fn take_done(mut f: Fire) -> bool {
+    let was = f.done
+    f.done = false
+    was
+}
+
+pub fn is_rate_valid(f: Fire, rate: i32) -> bool {
+    if rate == f.rate { return true }
+    for r in f.template.rates { if r == rate { return true } }
+    false
+}
+
+/// Takes the next rate of the template. A template that names a rate twice skips on from the second one, as shipped.
+pub fn switch_rate(mut f: Fire) {
+    if f.template.kind == .Explosives || f.template.rates.len() <= 1 { return }
+    let n: u64 = 0
+    while n < f.template.rates.len() {
+        if f.template.rates[n] == f.rate {
+            n += 1
+            if n >= f.template.rates.len() { n = 0 }
+            f.rate = f.template.rates[n]
+        }
+        n += 1
+    }
+}
+
+/// Whether the client still waits for the server's word on the missile it guessed.
+@overflow(wrap)
+pub fn waits_for_server(f: Fire, now: u32) -> bool { f.guess_tick + 30 > now }
+
+/// A projectile of the weapon is gone.
+pub fn projectile_reset(mut w: game.World, id: game.weapons.GunId, projectile: game.objects.ObjectId) { let _ = release(mut w, id, projectile) }
+pub fn owns(w: game.World, id: game.weapons.GunId, projectile: game.objects.ObjectId) -> bool {
+    for p in of(w, id).planted { if p == projectile { return true } }
+    false
+}
+pub fn release(mut w: game.World, id: game.weapons.GunId, projectile: game.objects.ObjectId) -> bool {
+    if of(w, id).template.kind != .Explosives { return false }
+    let i = game.weapons.at(w, id)
+    let found = owns(w, id, projectile)
+    if found { w.weapons.guns[i].fire.planted = [p for p in w.weapons.guns[i].fire.planted if p != projectile] }
+    found
+}
+/// The server sent a projectile that this weapon put down.
+pub fn add_reference(mut w: game.World, id: game.weapons.GunId, projectile: game.objects.ObjectId) {
+    if of(w, id).template.kind == .Explosives { plant(mut w, id, projectile) }
+}
+
+/// The weapon is deleted: its projectiles go away a while later. Charges are forgotten at once.
+pub fn destroy(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    if w.weapons.guns[i].fire.template.kind == .Explosives {
+        w.weapons.guns[i].fire.planted.clear()
+        return
+    }
+    for weak in w.weapons.guns[i].fire.launched {
+        if game.objects.find_weak(w, weak) is .Some(o) { game.objects.post_message(mut w, o, 32, w.weapons.guns[i].arm.template.keep_projectiles) }
+    }
+}
+
+/// Ticks until the shot leaves the barrel. The same tick always gives the same number.
+@overflow(wrap)
+pub fn draw_start_delay(mut w: game.World, id: game.weapons.GunId) -> i32 {
+    let i = game.weapons.at(w, id)
+    let from = w.weapons.guns[i].arm.seed.to_u32()
+    if from == 0 { from = w.tick }
+    w.weapons.guns[i].fire.seed = (from + 3323) & 0x7FFFFFFF
+    let seconds = draw(mut w.weapons.guns[i].fire.seed, mut w.weapons.fire.second, w.weapons.guns[i].fire.template.start_delay)
+    let positive: f32 = if seconds >= 0.0 { seconds } else { 0.0 }
+    game.weapons.cut((positive * 30.0f32).to_f64())
+}
+
+/// Tells the weapon's children that it fires, so that the flash and the smoke start.
+pub fn tell_children(mut w: game.World, id: game.weapons.GunId) {
+    let child = game.objects.get(w, game.weapons.gun.object_of(w, id)).child
+    while child is .Some(c) {
+        game.objects.handle_message(mut w, c, 0)
+        child = game.objects.get(w, c).sibling
+    }
+}

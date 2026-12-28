@@ -1,0 +1,203 @@
+/// A grenade or another thing that is thrown by hand, after ThrownFireComp.cpp: the longer the trigger is held, the
+/// farther it flies.
+namespace game.weapons.fire
+
+/// Whether the hand may go on to `state`. Only `take` moves it.
+priv fn step_to(mut f: Fire, state: i32, take: bool) -> bool {
+    let valid = state == f.state + 1 || f.state == FIRED && state == REST || f.state == REST && state == PULL
+    if valid && take { f.state = state }
+    valid
+}
+
+priv fn before_update_thrown(mut w: game.World, id: game.weapons.GunId) -> bool {
+    let i = game.weapons.at(w, id)
+    let now = w.tick
+    if w.weapons.guns[i].fire.holding { return false }
+    if w.weapons.guns[i].fire.state == PULL && plus(w.weapons.guns[i].fire.pull_tick, w.weapons.guns[i].fire.template.pull_ticks) <= now
+        && step_to(mut w.weapons.guns[i].fire, LAUNCH_WAIT, true) {
+        w.weapons.guns[i].fire.throw_tick = now
+        return true
+    }
+    if w.weapons.guns[i].fire.state != LAUNCH_WAIT { return false }
+    if plus(w.weapons.guns[i].fire.throw_tick, w.weapons.guns[i].fire.template.launch_ticks) > now { return false }
+    step_to(mut w.weapons.guns[i].fire, FIRED, true)
+}
+
+priv fn update_thrown(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    let now = w.tick
+    if w.weapons.guns[i].fire.stop_later && game.weapons.gun.player_of(w, id) is .Some(p) {
+        let s = game.weapons.gun.shooter(w, p)
+        if !s.sprinting && !s.sprinting_before {
+            if w.weapons.guns[i].fire.second_held_tick < now { stop_thrown(mut w, id, true) }
+            w.weapons.guns[i].fire.stop_later = false
+        }
+    }
+    if w.weapons.guns[i].fire.holding {
+        draw_back(mut w, id)
+        return
+    }
+    if w.weapons.guns[i].fire.state > LAUNCH_WAIT && w.weapons.guns[i].fire.complete_tick <= now { complete(mut w, id) }
+    if w.weapons.guns[i].fire.showing && plus(w.weapons.guns[i].fire.show_tick, w.weapons.guns[i].fire.template.show_ticks) < now {
+        game.objects.update_flags(mut w, game.weapons.gun.object_of(w, id), 2, 0)
+        w.weapons.guns[i].fire.showing = false
+    }
+}
+
+priv fn request_fire_thrown(mut w: game.World, id: game.weapons.GunId, continuing: bool, second: bool) -> bool {
+    let i = game.weapons.at(w, id)
+    if continuing || !step_to(mut w.weapons.guns[i].fire, PULL, false) { return false }
+    w.weapons.guns[i].fire.holding = second
+    true
+}
+
+/// The first call draws the hand back, the call after the launch delay throws.
+priv fn shoot_thrown(mut w: game.World, id: game.weapons.GunId) -> i32 {
+    let i = game.weapons.at(w, id)
+    w.weapons.guns[i].fire.fired.clear()
+    let result = 0
+    if step_to(mut w.weapons.guns[i].fire, PULL, true) {
+        if w.weapons.guns[i].fire.template.pull_ticks > 0 {
+            w.weapons.guns[i].fire.pull_tick = w.tick
+            return 1
+        }
+        result = 1
+    }
+    if step_to(mut w.weapons.guns[i].fire, REST, false) {
+        throw(mut w, id)
+        w.weapons.guns[i].fire.fired_tick = w.tick
+        w.weapons.guns[i].fire.complete_tick = plus(w.tick, w.weapons.guns[i].fire.template.ticks_per_round)
+    }
+    result
+}
+
+/// Shows how strong the throw will be where other weapons show their heat, just below what would stop the weapon.
+priv fn draw_back(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    let strength: f32 = minus(w.tick, w.weapons.guns[i].fire.pull_tick).to_i32().to_f32() * w.weapons.guns[i].fire.template.per_tick
+    if strength > 1.0 { strength = 1.0 }
+    w.weapons.guns[i].fire.strength = strength
+    game.weapons.gun.set_heat(mut w, id, if strength > 0.99000001 { 0.99000001 } else { strength })
+    w.weapons.guns[i].arm.strength_shown = true
+}
+
+priv fn enable_thrown(mut w: game.World, id: game.weapons.GunId) {
+    let ends = of(w, id).complete_tick
+    if ends != 0 && ends <= w.tick { complete_base(mut w, id) }
+    reset_thrown(mut w, id)
+}
+
+priv fn reset_thrown(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    w.weapons.guns[i].fire.strength = 1.0
+    game.weapons.gun.set_heat(mut w, id, 0.0)
+    w.weapons.guns[i].arm.strength_shown = false
+    w.weapons.guns[i].fire.complete_tick = 0
+    w.weapons.guns[i].fire.stop_later = false
+}
+
+/// Nobody throws while running. The hand waits until the player walks again.
+priv fn stop_thrown(mut w: game.World, id: game.weapons.GunId, second: bool) {
+    let i = game.weapons.at(w, id)
+    if game.weapons.gun.player_of(w, id) is .Some(p) && game.weapons.gun.shooter(w, p).sprinting {
+        w.weapons.guns[i].fire.stop_later = true
+        return
+    }
+    stop_base(mut w.weapons.guns[i].fire)
+    if second { w.weapons.guns[i].fire.holding = false }
+}
+
+priv fn throw(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    let _ = launch(mut w, id)
+    let weapon = game.weapons.gun.object_of(w, id)
+    let fired = w.weapons.guns[i].fire.fired
+    let last: Option<game.objects.ObjectId> = .None
+    if !fired.is_empty() { last = fired[fired.len() - 1] }
+    if last is .Some(p) {
+        let place = game.objects.placement(mut w, p)
+        let speed = game.weapons.gun.velocity(mut w, id)
+        let strength = w.weapons.guns[i].fire.strength
+        let along = game.Vec3 { x: place.m[8] * speed, y: place.m[9] * speed, z: place.m[10] * speed }
+        let carried = game.NOWHERE
+        if game.objects.get(w, game.objects.root_of(mut w, weapon)).node is .Some(n) { carried = speed_of(w, n) }
+        // The way up and down of the soldier does not count.
+        let out = game.Vec3 { x: along.x * strength + carried.x, y: along.y * strength + 0.0, z: along.z * strength + carried.z }
+        let node = game.objects.get(w, p).node
+        if node is .Some(n) { move_node(mut w, n, out) }
+        let turn = w.weapons.guns[i].fire.template.turn
+        if turn.x * turn.x + turn.y * turn.y + turn.z * turn.z != 0.0 {
+            let before = game.objects.placement(mut w, p)
+            let at = game.objects.position(mut w, p)
+            game.objects.set_placement(mut w, p, turned(-turn.z, -turn.y, -turn.x).then(before).moved(at))
+        }
+        let spin = w.weapons.guns[i].fire.template.spin
+        if spin > 0.0 {
+            let seed = game.objects.number_of(w, p) & 0x7FFFFFFF
+            let first = std.f32.ceil(spin * unit(mut seed))
+            let second = std.f32.ceil(spin * unit(mut seed))
+            if node is .Some(n) { spin_node(mut w, n, game.Vec3 { x: 0.0, y: -first * strength, z: second * strength }) }
+        }
+    }
+    game.objects.update_flags(mut w, weapon, 0, 2)
+}
+
+/// From the camera of the soldier or the seat, without making its axes 1 long as the other kinds do.
+priv fn origin_of_thrown(mut w: game.World, id: game.weapons.GunId) -> game.Mat4 {
+    let from = game.weapons.gun.object_of(w, id)
+    if game.weapons.gun.carrier_above(w, .Some(from)) is .Some(row) {
+        let .Some(camera) = w.weapons.gun.carriers.rows[row].camera else {
+            game.stop("a thrower has no camera")
+            return game.IDENTITY
+        }
+        from = camera
+    }
+    shifted(game.objects.placement(mut w, from), of(w, id).template.start)
+}
+
+priv const NO_TURN: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+
+/// A turn about z, then x, then y, in degrees: setRotationZXY of Math/Mat4.cpp.
+pub fn turned(z: f32, x: f32, y: f32) -> game.Mat4 {
+    let about_z = NO_TURN
+    let about_x = NO_TURN
+    let about_y = NO_TURN
+    if z != 0.0 {
+        let (s, c) = sine_cosine(z)
+        about_z = [c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0]
+    }
+    if x != 0.0 {
+        let (s, c) = sine_cosine(x)
+        about_x = [1.0, 0.0, 0.0, 0.0, c, -s, 0.0, s, c]
+    }
+    if y != 0.0 {
+        let (s, c) = sine_cosine(y)
+        about_y = [c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c]
+    }
+    // The C++ leaves out a turn that is not there, so that no 0.0 is added to a -0.0.
+    let last = if x == 0.0 { about_y } else if y == 0.0 { about_x } else { product(about_x, about_y) }
+    let r = if z == 0.0 { last } else if x == 0.0 && y == 0.0 { about_z } else { product(about_z, last) }
+    let out = game.IDENTITY
+    for row in 0..3 { for col in 0..3 { out.m[row * 4 + col] = r[row * 3 + col] } }
+    out
+}
+
+priv fn sine_cosine(degrees: f32) -> (f32, f32) {
+    let r = (degrees * 0.017453292).to_f64()
+    (std.f64.sin(r).to_f32(), std.f64.cos(r).to_f32())
+}
+
+/// Which product of each cell the C++ adds first, second and third. Another order rounds differently.
+const CELL_ORDER: [[u64; 3]; 9] = [[0, 2, 1], [2, 1, 0], [0, 2, 1], [2, 1, 0], [2, 1, 0], [2, 1, 0], [1, 2, 0], [1, 0, 2], [1, 2, 0]]
+
+priv fn product(left: [f32; 9], right: [f32; 9]) -> [f32; 9] {
+    let out = left
+    for row in 0..3 {
+        for col in 0..3 {
+            let o = CELL_ORDER[row * 3 + col]
+            let sum: f32 = left[row * 3 + o[0]] * right[o[0] * 3 + col] + left[row * 3 + o[1]] * right[o[1] * 3 + col]
+            out[row * 3 + col] = sum + left[row * 3 + o[2]] * right[o[2] * 3 + col]
+        }
+    }
+    out
+}

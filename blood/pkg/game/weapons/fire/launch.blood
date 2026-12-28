@@ -1,0 +1,271 @@
+/// How a projectile leaves a weapon: where from, how fast, and whose it is. After the second half of FireComp.cpp.
+namespace game.weapons.fire
+
+/// The smallest step of a 32-bit float at 1: FLT_EPSILON.
+pub const SMALL: f32 = 1.1920929e-7
+
+/// Virtual in C++: where the next shot starts and points.
+pub fn origin(mut w: game.World, id: game.weapons.GunId) -> game.Mat4 {
+    match of(w, id).template.kind {
+        .None => {
+            game.stop("a weapon without fire has no place to fire from")
+            game.IDENTITY
+        }
+        .Single | .Explosives | .Laser => origin_of_base(mut w, id)
+        .Spawner => origin_of_spawner(mut w, id)
+        .Thrown => origin_of_thrown(mut w, id)
+        .Multi => origin_of_multi(mut w, id)
+    }
+}
+
+/// The same direction, 1 long. Nothing stays nothing.
+pub fn unit_of(v: game.Vec3) -> game.Vec3 {
+    let square: f32 = (v.x * v.x + v.y * v.y) + v.z * v.z
+    if std.f32.abs(square - 1.0) < SMALL { return v }
+    if !(std.f32.abs(square) >= SMALL) { return game.NOWHERE }
+    let inverse: f32 = 1.0 / std.f32.sqrt(square)
+    game.Vec3 { x: v.x * inverse, y: v.y * inverse, z: v.z * inverse }
+}
+
+/// The same place with axes that are 1 long.
+priv fn squared(t: game.Mat4) -> game.Mat4 {
+    let out = t
+    for row in 0..3 {
+        let axis = unit_of(game.Vec3 { x: t.m[row * 4], y: t.m[row * 4 + 1], z: t.m[row * 4 + 2] })
+        out.m[row * 4] = axis.x
+        out.m[row * 4 + 1] = axis.y
+        out.m[row * 4 + 2] = axis.z
+    }
+    out
+}
+
+/// Moves a place along its own axes, z first.
+priv fn shifted(t: game.Mat4, by: game.Vec3) -> game.Mat4 {
+    let out = t
+    for n in 0..3 { out.m[12 + n] = ((out.m[12 + n] + out.m[8 + n] * by.z) + out.m[4 + n] * by.y) + out.m[n] * by.x }
+    out
+}
+
+priv fn camera_place(mut w: game.World, camera: Option<game.objects.ObjectId>) -> game.Mat4 {
+    let .Some(c) = camera else {
+        game.stop("a player who fires has no camera")
+        return game.IDENTITY
+    }
+    game.objects.placement(mut w, c)
+}
+
+/// A soldier shoots from the eye and a vehicle's weapon from its own place, unless its template asks for the camera.
+priv fn origin_of_base(mut w: game.World, id: game.weapons.GunId) -> game.Mat4 {
+    let i = game.weapons.at(w, id)
+    let weapon = game.weapons.gun.object_of(w, id)
+    let player = game.weapons.gun.owner_of(w, id)
+    let vehicle: Option<game.objects.ObjectId> = .None
+    if player is .Some(p) {
+        vehicle = game.weapons.gun.shooter(w, p).vehicle
+        if game.weapons.gun.carrier_above(w, vehicle) is .Some(row) && w.weapons.gun.carriers.rows[row].soldier_active {
+            vehicle = w.weapons.gun.carriers.rows[row].occupant
+        }
+    }
+    let t = w.weapons.guns[i].fire.template
+    let on_foot = false
+    if vehicle is .Some(v) { on_foot = game.objects.class_of(w, v) == .Soldier }
+    let place = w.weapons.guns[i].fire.origin
+    if w.weapons.guns[i].arm.fires_alone || !on_foot && !t.from_camera {
+        place = game.objects.placement(mut w, weapon)
+    } else if !on_foot && t.locked {
+        place = w.weapons.guns[i].fire.camera_within.then(game.objects.placement(mut w, weapon))
+    } else {
+        let .Some(p) = player else {
+            game.stop("a weapon that fires from the camera has no player")
+            return place
+        }
+        let s = game.weapons.gun.shooter(w, p)
+        if !on_foot {
+            place = if s.outside_place is .Some(outside) { outside } else { camera_place(mut w, s.camera) }
+        } else if game.weapons.gun.carrier_above(w, .Some(weapon)) is .Some(row) {
+            // Without a camera the last place moves on once more, as shipped.
+            if w.weapons.gun.carriers.rows[row].camera is .Some(c) { place = game.objects.placement(mut w, c) }
+        } else {
+            place = camera_place(mut w, s.camera)
+        }
+    }
+    let out = shifted(squared(place), t.start)
+    w.weapons.guns[i].fire.origin = out
+    out
+}
+
+/// Whether the client shows its own projectile before the server sends one: only the player at this computer does, and
+/// only for templates that say so.
+pub fn is_guessed(w: game.World, id: game.weapons.GunId, template: u64) -> bool {
+    let .Some(shell) = shell_of(w, template) else { return false }
+    game.weapons.gun.owner_of(w, id) == game.weapons.gun.still_there(w, w.players.local) && is_networked(w, template) && shell.guessed
+}
+/// Whether only the server makes the projectile.
+pub fn is_left_to_server(w: game.World, id: game.weapons.GunId, template: u64) -> bool {
+    !is_guessed(w, id, template) && is_networked(w, template)
+}
+
+/// Virtual in C++: a charge is also remembered.
+priv fn make(mut w: game.World, id: game.weapons.GunId, template: Option<u64>, place: game.Mat4) -> Option<game.objects.ObjectId> {
+    let .Some(t) = template else { return .None }
+    // Every caller has left these out already.
+    if is_left_to_server(w, id, t) { return .None }
+    let made: game.objects.ObjectId = if is_guessed(w, id, t) {
+        let o = game.objects.construct(mut w, t)
+        game.objects.set_placement(mut w, o, place)
+        set_guess(mut w, o)
+        game.objects.init(mut w, o)
+        if game.objects.get(w, o).node is .Some(n) { wake_node(mut w, n) }
+        w.weapons.guns[game.weapons.at(w, id)].arm.guesses.push(game.objects.weak(w, o))
+        o
+    } else {
+        let o = game.objects.create(mut w, t, 0, .None)
+        game.objects.set_placement(mut w, o, place)
+        o
+    }
+    if game.weapons.gun.velocity(mut w, id) > 150.0 { game.objects.update_flags(mut w, made, 2, 1026) }
+    if of(w, id).template.kind == .Explosives && !is_guess(mut w, made) { plant(mut w, id, made) }
+    .Some(made)
+}
+
+/// Says whose projectile it is.
+priv fn sign_for(mut w: game.World, id: game.weapons.GunId, projectile: game.objects.ObjectId) {
+    let weapon = game.weapons.gun.object_of(w, id)
+    let player = game.weapons.gun.player_of(w, id)
+    set_player(mut w, projectile, player)
+    if player is .Some(p) { set_team(mut w, projectile, game.rules.players.get(w, p).team) }
+    set_weapon(mut w, projectile, weapon)
+    let vehicle: Option<game.objects.ObjectId> = .None
+    if game.weapons.gun.carrier_above(w, .Some(weapon)) is .Some(row) { vehicle = .Some(w.weapons.gun.carriers.rows[row].id) }
+    set_vehicle(mut w, projectile, vehicle)
+}
+
+/// Shoots all projectiles of one shot. False when none came of it.
+priv fn launch(mut w: game.World, id: game.weapons.GunId) -> bool {
+    let i = game.weapons.at(w, id)
+    let place = origin(mut w, id)
+    let along = game.weapons.gun.velocity(mut w, id)
+    let speed = game.Vec3 { x: place.m[8] * along, y: place.m[9] * along, z: place.m[10] * along }
+    let root = game.objects.root_of(mut w, game.weapons.gun.object_of(w, id))
+    if game.objects.get(w, root).node is .Some(n) {
+        let carried = speed_of(w, n)
+        speed = game.Vec3 { x: speed.x + carried.x, y: speed.y + carried.y, z: speed.z + carried.z }
+    }
+    let launched = false
+    w.weapons.guns[i].fire.extra_shots = 0
+    let batch = w.weapons.guns[i].fire.template.batch
+    for _ in 0..batch {
+        let template = game.weapons.gun.projectile_of(w, id)
+        if template is .Some(t) && is_left_to_server(w, id, t) {
+            w.weapons.guns[i].fire.fired.push(.None)
+        } else {
+            // The water slows the speed that the next one of the batch starts from, as shipped.
+            let .Some(o) = set_up(mut w, id, place, mut speed) else { continue }
+            if shell_of_object(w, o) is .Some(_) && is_guess(mut w, o) { w.weapons.guns[i].fire.guess_tick = w.tick }
+        }
+        launched = true
+    }
+    if w.weapons.guns[i].fire.effects { tell_children(mut w, id) }
+    if launched && batch > 0 { w.weapons.guns[i].fire.extra_shots = batch - 1 }
+    launched
+}
+
+/// Makes one projectile and sends it off.
+priv fn set_up(mut w: game.World, id: game.weapons.GunId, place: game.Mat4, mut speed: game.Vec3) -> Option<game.objects.ObjectId> {
+    let i = game.weapons.at(w, id)
+    let weapon = game.weapons.gun.object_of(w, id)
+    let player = game.weapons.gun.player_of(w, id)
+    if game.weapons.gun.rope_of(w, id) is .Some(rope) { make_zipline(mut w, rope, player, place, weapon) }
+    let template = game.weapons.gun.projectile_of(w, id)
+    if template is .Some(t) && w.objects.templates[t].class == .GrapplingHookRope {
+        return make_hook(mut w, t, player, place, std.f32.from_bits(w.weapons.guns[i].fire.complete_tick))
+    }
+    let .Some(o) = make(mut w, id, template, place) else { return .None }
+    let shell = shell_of_object(w, o)
+    if shell is .Some(facts) {
+        w.weapons.guns[i].fire.fired.push(.Some(o))
+        send_off(mut w, id, o, facts, place, mut speed)
+    }
+    keep_count(mut w, id, o)
+    .Some(o)
+}
+
+priv fn send_off(mut w: game.World, id: game.weapons.GunId, o: game.objects.ObjectId, facts: Shell, place: game.Mat4, mut speed: game.Vec3) {
+    let i = game.weapons.at(w, id)
+    let weapon = game.weapons.gun.object_of(w, id)
+    let root = game.objects.root_of(mut w, weapon)
+    let at = game.objects.position(mut w, o)
+    let above: f32 = at.y - water_at(w, at.x, at.z)
+    if above < 0.0 {
+        let slowed: f32 = facts.water_slows * std.f32.sqrt((speed.x * speed.x + speed.y * speed.y) + speed.z * speed.z)
+        let way = unit_of(speed)
+        speed = game.Vec3 { x: way.x * slowed, y: way.y * slowed, z: way.z * slowed }
+        set_under_water(mut w, o, -above)
+    }
+    let .Some(row) = game.weapons.gun.carrier_above(w, .Some(weapon)) else {
+        game.stop("a weapon that fires hangs on nobody")
+        return
+    }
+    set_team(mut w, o, w.weapons.gun.carriers.rows[row].team)
+    activate(mut w, o)
+    sign_for(mut w, id, o)
+    let node = game.objects.get(w, o).node
+    if node is .Some(n) {
+        wake_node(mut w, n)
+        move_node(mut w, n, speed)
+    }
+    begin_flight(mut w, o)
+    if game.weapons.gun.carrier_above(w, .Some(root)) is .Some(top) {
+        let helpers: Vec<Option<game.rules.players.PlayerId>> = []
+        let first = true
+        for seat in w.weapons.gun.carriers.rows[top].seats {
+            let who = game.weapons.gun.still_there(w, game.weapons.gun.carrier(w, seat).player)
+            if first && who.is_none() || who.is_some() && who != game.weapons.gun.player_of(w, id) { helpers.push(who) }
+            first = false
+        }
+        set_helpers(mut w, o, helpers)
+    }
+    if !facts.tracer { return }
+    w.weapons.guns[i].fire.until_tracer -= 1
+    if w.weapons.guns[i].fire.until_tracer > 0 { return }
+    w.weapons.guns[i].fire.until_tracer = facts.tracer_every
+    let .Some(t) = make(mut w, id, game.weapons.gun.projectile_of(w, id), place) else { return }
+    game.objects.set_placement(mut w, t, place)
+    make_tracer(mut w, t)
+    activate(mut w, t)
+    sign_for(mut w, id, t)
+    set_tracer(mut w, o, t)
+    if game.objects.get(w, t).node is .Some(n) {
+        wake_node(mut w, n)
+        move_node(mut w, n, speed)
+    }
+    if node is .Some(n) {
+        // The bullet itself flies behind the light that is seen.
+        let share: f32 = if facts.tracer_every <= 1 { 1.0 } else { 0.75 }
+        move_node(mut w, n, game.Vec3 { x: speed.x * share, y: speed.y * share, z: speed.z * share })
+    }
+    begin_flight(mut w, t)
+}
+
+/// Remembers what flies long, and takes the oldest away when the template allows only so many.
+priv fn keep_count(mut w: game.World, id: game.weapons.GunId, o: game.objects.ObjectId) {
+    let i = game.weapons.at(w, id)
+    let most = w.weapons.guns[i].fire.template.most_in_world
+    let .Some(template) = game.weapons.gun.projectile_of(w, id) else { return }
+    if !is_guessed(w, id, template) && most > 0 {
+        w.weapons.guns[i].fire.launched = [p for p in w.weapons.guns[i].fire.launched if game.objects.find_weak(w, p) is .Some(_)]
+        while w.weapons.guns[i].fire.launched.len().to_i32() >= most {
+            let oldest = w.weapons.guns[i].fire.launched.remove(0) catch { _ => return }
+            if game.objects.find_weak(w, oldest) is .Some(gone) { game.objects.destroy_object(mut w, gone) }
+        }
+    }
+    let lives: f32 = 9999.0
+    if shell_of(w, template) is .Some(facts) {
+        lives = match facts.time_to_live.draw {
+            .Fixed => facts.time_to_live.value + 1.0
+            .Uniform => facts.time_to_live.variation + 1.0
+            .Exponential | .Normal => 0.0
+        }
+    }
+    if most > 0 || lives > 10.0 { w.weapons.guns[i].fire.launched.push(game.objects.weak(w, o)) }
+}

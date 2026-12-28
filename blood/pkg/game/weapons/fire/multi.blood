@@ -1,0 +1,180 @@
+/// Several barrels that fire in turn, after MultiFireComp.cpp: rocket pods, and bombs under the wings.
+namespace game.weapons.fire
+
+priv fn init_multi(mut w: game.World, id: game.weapons.GunId) {
+    init_base(mut w, id)
+    let i = game.weapons.at(w, id)
+    let child = game.objects.get(w, game.weapons.gun.object_of(w, id)).child
+    while child is .Some(c) {
+        for name in w.weapons.guns[i].fire.template.barrels {
+            if game.weapons.gun.has_name(w, c, name) { w.weapons.guns[i].fire.barrels.push(c) }
+        }
+        child = game.objects.get(w, c).sibling
+    }
+    fit_waits(mut w.weapons.guns[i].fire)
+}
+
+priv fn fit_waits(mut f: Fire) {
+    let n = f.barrels.len()
+    f.waits.truncate(n)
+    f.wait_ticks.truncate(n)
+    while f.waits.len() < n { f.waits.push(false) }
+    while f.wait_ticks.len() < n { f.wait_ticks.push(0) }
+}
+
+priv fn before_update_multi(mut w: game.World, id: game.weapons.GunId) -> bool {
+    if start_is_over(mut w, id) { return true }
+    let i = game.weapons.at(w, id)
+    for n in 0..w.weapons.guns[i].fire.barrels.len() {
+        let f = w.weapons.guns[i].fire
+        if f.waits[n] && plus(f.wait_ticks[n], f.template.launch_ticks) < w.tick {
+            w.weapons.guns[i].fire.first = false
+            w.weapons.guns[i].fire.waits[n] = false
+            w.weapons.guns[i].fire.barrel = n.to_i32()
+            w.weapons.guns[i].fire.state = FIRED
+            return true
+        }
+    }
+    false
+}
+
+priv fn enable_multi(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    let ends = w.weapons.guns[i].fire.complete_tick
+    if ends != 0 && ends <= w.tick {
+        after_multi(mut w, id)
+        w.weapons.guns[i].fire.state = REST
+        w.weapons.guns[i].fire.done = true
+        w.weapons.guns[i].fire.done_tick = ends
+    }
+    enable_base(mut w, id)
+    fit_waits(mut w.weapons.guns[i].fire)
+}
+
+priv fn after_multi(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    fit_waits(mut w.weapons.guns[i].fire)
+    w.weapons.guns[i].fire.complete_tick = 0
+}
+
+priv fn shoot_multi(mut w: game.World, id: game.weapons.GunId) -> i32 {
+    let i = game.weapons.at(w, id)
+    let t = w.weapons.guns[i].fire.template
+    w.weapons.guns[i].fire.again = false
+    w.weapons.guns[i].fire.done = false
+    w.weapons.guns[i].fire.fired_tick = w.tick
+    w.weapons.guns[i].fire.complete_tick = plus(w.tick, t.ticks_per_round)
+    w.weapons.guns[i].fire.state = PULL
+    w.weapons.guns[i].fire.fired.clear()
+    let count = w.weapons.guns[i].fire.barrels.len().to_i32()
+    let at_once = t.launch_ticks == 0
+    let result = 0
+    if w.weapons.guns[i].fire.barrel != -1 {
+        // Counted when the delay began.
+        let _ = launch_barrel(mut w, id, w.weapons.guns[i].fire.barrel)
+        w.weapons.guns[i].fire.barrel = -1
+    } else if count <= 1 {
+        if !launch_barrel(mut w, id, count - 1) || at_once { result = 1 }
+    } else if t.in_turn {
+        if w.weapons.guns[i].fire.turn >= count { w.weapons.guns[i].fire.turn = 0 }
+        let launched = launch_barrel(mut w, id, w.weapons.guns[i].fire.turn)
+        w.weapons.guns[i].fire.turn += 1
+        if at_once || !launched { result = 1 }
+    } else {
+        let loaded = w.weapons.guns[i].fire.loaded
+        let salvo = if loaded == -1 || loaded >= count { count } else { std.num.max(loaded, 0) }
+        for n in 0..salvo { if !launch_barrel(mut w, id, n) || at_once { result = count } }
+    }
+    w.weapons.guns[i].fire.state = FIRED
+    if result == 0 && t.launch_delay != 0.0 { return if t.in_turn { 1 } else { count } }
+    result
+}
+
+/// Hides the rocket that is seen under the wing.
+priv fn hide_dummy(mut w: game.World, id: game.weapons.GunId, barrel: i32) {
+    let f = of(w, id)
+    if f.template.dummies && barrel < f.barrels.len().to_i32() { game.objects.update_flags(mut w, f.barrels[barrel.to_u64()], 0, 2) }
+}
+
+/// Fires one barrel or starts its launch delay. False when nothing left it yet.
+priv fn launch_barrel(mut w: game.World, id: game.weapons.GunId, barrel: i32) -> bool {
+    if barrel == -1 { return false }
+    let i = game.weapons.at(w, id)
+    let n = barrel.to_u64()
+    let delay = w.weapons.guns[i].fire.template.launch_ticks
+    if w.weapons.guns[i].fire.barrel == -1 && !w.weapons.guns[i].fire.waits[n] && delay != 0 {
+        w.weapons.guns[i].fire.wait_ticks[n] = w.weapons.guns[i].fire.fired_tick
+        w.weapons.guns[i].fire.waits[n] = true
+        let all = true
+        for wait in w.weapons.guns[i].fire.waits { if !wait { all = false } }
+        if all { w.weapons.guns[i].fire.state = LAUNCH_WAIT }
+        game.objects.handle_message(mut w, w.weapons.guns[i].fire.barrels[n], 0)
+        return false
+    }
+    if w.weapons.guns[i].fire.waits[n] { return false }
+    let weapon = game.weapons.gun.object_of(w, id)
+    // The server sends the rockets of a weapon that it sends.
+    if is_networked(w, game.objects.get(w, weapon).template) {
+        hide_dummy(mut w, id, barrel)
+        return true
+    }
+    if delay == 0 { game.objects.handle_message(mut w, w.weapons.guns[i].fire.barrels[n], 0) }
+    let .Some(shell) = game.weapons.gun.projectile_of(w, id) else { return true }
+    hide_dummy(mut w, id, barrel)
+    let place = origin(mut w, id)
+    let carried = game.NOWHERE
+    if game.objects.get(w, game.objects.root_of(mut w, weapon)).node is .Some(node) { carried = speed_of(w, node) }
+    let along = game.weapons.gun.velocity(mut w, id)
+    let speed = game.Vec3 { x: place.m[8] * along + carried.x, y: place.m[9] * along + carried.y, z: place.m[10] * along + carried.z }
+    if !is_left_to_server(w, id, shell) { let _ = set_up(mut w, id, place, mut speed) }
+    true
+}
+
+/// Where the shots of a barrel start, or of the weapon with -1.
+priv fn origin_of_barrel(mut w: game.World, id: game.weapons.GunId, barrel: i32) -> game.Mat4 {
+    let f = of(w, id)
+    let by = f.template.start
+    let from = if barrel == -1 { game.weapons.gun.object_of(w, id) } else { f.barrels[barrel.to_u64()] }
+    if f.template.from_camera && game.weapons.gun.owner_of(w, id) is .Some(p) {
+        let .Some(camera) = game.weapons.gun.shooter(w, p).camera else {
+            game.stop("a player who fires has no camera")
+            return game.IDENTITY
+        }
+        from = camera
+    }
+    let out = game.objects.placement(mut w, from)
+    if std.f32.abs(by.x) <= SMALL && std.f32.abs(by.y) <= SMALL && std.f32.abs(by.z) <= SMALL { return out }
+    let m = out.m
+    for n in 0..3 { out.m[12 + n] = ((m[8 + n] * by.z + m[4 + n] * by.y) + m[n] * by.x) + m[12 + n] }
+    out
+}
+
+priv fn origin_of_multi(mut w: game.World, id: game.weapons.GunId) -> game.Mat4 {
+    let f = of(w, id)
+    let count = f.barrels.len().to_i32()
+    let barrel = -1
+    if f.barrel != -1 {
+        barrel = f.barrel
+    } else if count == 1 {
+        barrel = 0
+    } else if count != 0 && f.template.in_turn {
+        barrel = if f.turn < count { f.turn } else { 0 }
+    }
+    let out = squared(origin_of_barrel(mut w, id, barrel))
+    w.weapons.guns[game.weapons.at(w, id)].fire.origin = out
+    out
+}
+
+/// The middle of all barrels, for the crosshair.
+pub fn middle_of_barrels(mut w: game.World, id: game.weapons.GunId) -> game.Mat4 {
+    let count = of(w, id).barrels.len().to_i32()
+    let out = game.IDENTITY
+    let sum = [0.0f32; 3]
+    for barrel in 0..count {
+        out = origin_of_barrel(mut w, id, barrel)
+        for n in 0..3 { sum[n] += out.m[12 + n] }
+    }
+    let share: f32 = 1.0 / count.to_f32()
+    for n in 0..3 { out.m[12 + n] = sum[n] * share }
+    squared(out)
+}

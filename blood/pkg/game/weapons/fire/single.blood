@@ -1,0 +1,231 @@
+/// One shot after another, after SingleFireComp.cpp, and a soldier's object that is put down, after
+/// SpawnObjectFireComp.cpp.
+namespace game.weapons.fire
+
+pub fn action_number(a: Action) -> u64 { match a { .Show => 0, .Hide => 1, .Drop => 2 } }
+
+priv fn before_update_single(mut w: game.World, id: game.weapons.GunId) -> bool {
+    if start_is_over(mut w, id) { return true }
+    launch_is_over(mut w, id)
+}
+
+/// Whether the launch delay is over, which is one tick after its last.
+priv fn launch_is_over(mut w: game.World, id: game.weapons.GunId) -> bool {
+    let i = game.weapons.at(w, id)
+    if !w.weapons.guns[i].fire.launching { return false }
+    if plus(w.weapons.guns[i].fire.launch_tick, w.weapons.guns[i].fire.template.launch_ticks) >= w.tick { return false }
+    w.weapons.guns[i].fire.first = false
+    w.weapons.guns[i].fire.launching = false
+    w.weapons.guns[i].fire.state = FIRED
+    true
+}
+
+priv fn update_single(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    if w.weapons.guns[i].fire.dropping && w.weapons.guns[i].fire.drop_tick < w.tick { drop_weapon(mut w, id) }
+    if w.weapons.guns[i].fire.state > LAUNCH_WAIT && w.weapons.guns[i].fire.complete_tick <= w.tick {
+        if w.weapons.guns[i].fire.template.until_released && !w.weapons.guns[i].fire.released {
+            game.weapons.gun.delay_sync(mut w, id, false)
+        } else if !game.weapons.gun.busy_but_fire(mut w, id) {
+            complete(mut w, id)
+        }
+    }
+    for e in w.weapons.guns[i].fire.template.events {
+        if !w.weapons.guns[i].fire.actions[action_number(e.action)] { continue }
+        let from = match e.trigger {
+            .Shot => w.weapons.guns[i].fire.fired_tick
+            .Reload => w.weapons.guns[i].fire.reload_tick
+            .Complete => continue
+        }
+        if plus(from, e.ticks) <= w.tick { act(mut w, id, e.action) }
+    }
+}
+
+/// The weapon falls out of the soldier's hands, as fast as they moved since it was marked.
+priv fn drop_weapon(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    let from = w.weapons.guns[i].fire.drop_place
+    let here = game.objects.position(mut w, game.weapons.gun.object_of(w, id))
+    let per_tick: f32 = 1.0 / minus(w.tick, w.weapons.guns[i].fire.drop_tick).to_f32()
+    let speed = game.Vec3 { x: (from.x - here.x) * per_tick, y: (from.y - here.y) * per_tick, z: (from.z - here.z) * per_tick }
+    if game.weapons.gun.player_of(w, id) is .Some(p) && game.weapons.gun.shooter(w, p).vehicle is .Some(v)
+        && game.objects.class_of(w, v) == .Soldier && game.weapons.gun.weapon_in_use(w, v, 0) == .Some(id) {
+        game.weapons.gun.drop_effect(mut w, v, speed, w.weapons.guns[i].fire.template.drop_lod)
+    }
+    w.weapons.guns[i].fire.dropping = false
+}
+
+priv fn act(mut w: game.World, id: game.weapons.GunId, action: Action) {
+    let i = game.weapons.at(w, id)
+    let weapon = game.weapons.gun.object_of(w, id)
+    let lod = w.weapons.guns[i].fire.template.hide_lod
+    match action {
+        .Show => {
+            if lod == 0 {
+                game.objects.update_flags(mut w, weapon, 2, 0)
+            } else if w.weapons.guns[i].arm.mesh_lods != 0 {
+                // One weapon stays without its rocket once the last one is gone. The C++ knows it by name.
+                let empty = lod < w.weapons.guns[i].arm.mesh_lods && game.weapons.gun.total_ammo(mut w, id) <= 0
+                    && w.weapons.guns[i].name == "insgr_rpg"
+                w.weapons.guns[i].arm.mesh_lod = if empty { lod } else { 0 }
+            }
+        }
+        .Hide => {
+            if lod == 0 {
+                game.objects.update_flags(mut w, weapon, 0, 2)
+            } else if lod < w.weapons.guns[i].arm.mesh_lods {
+                w.weapons.guns[i].arm.mesh_lod = lod
+            }
+        }
+        .Drop => {
+            if game.weapons.gun.player_of(w, id) is .Some(_) {
+                w.weapons.guns[i].fire.drop_place = game.objects.position(mut w, weapon)
+                w.weapons.guns[i].fire.drop_tick = w.tick
+                w.weapons.guns[i].fire.dropping = true
+            }
+        }
+    }
+    w.weapons.guns[i].fire.actions[action_number(action)] = false
+}
+
+priv fn switch_on(mut f: Fire, trigger: Trigger) {
+    for e in f.template.events { if e.trigger == trigger { f.actions[action_number(e.action)] = true } }
+}
+
+priv fn request_fire_single(mut w: game.World, id: game.weapons.GunId, continuing: bool, second: bool) -> bool {
+    let accepted = request_fire_base(mut w, id, continuing)
+    let i = game.weapons.at(w, id)
+    if w.weapons.guns[i].fire.template.only_prone && game.weapons.gun.player_of(w, id) is .Some(p)
+        && game.weapons.gun.shooter(w, p).vehicle is .Some(v) && game.objects.class_of(w, v) == .Soldier
+        && game.weapons.gun.carrier(w, v).pose != .Prone {
+        accepted = false
+    }
+    if !second && accepted { w.weapons.guns[i].fire.released = false }
+    accepted
+}
+
+priv fn enable_single(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    let ends = w.weapons.guns[i].fire.complete_tick
+    if ends != 0 && ends <= w.tick {
+        after_single(mut w, id)
+        w.weapons.guns[i].fire.state = REST
+        w.weapons.guns[i].fire.done = true
+        w.weapons.guns[i].fire.done_tick = ends
+    }
+    enable_base(mut w, id)
+    w.weapons.guns[i].fire.released = true
+    w.weapons.guns[i].fire.dropping = false
+    w.weapons.guns[i].fire.actions = [false; 3]
+    act(mut w, id, .Show)
+}
+
+/// The start delay of a shot: true while the shot has to wait for it. With `bursts` only the first shot of one waits.
+priv fn waits_for_start(mut w: game.World, id: game.weapons.GunId, bursts: bool) -> bool {
+    let i = game.weapons.at(w, id)
+    let f = w.weapons.guns[i].fire
+    if f.starting { return true }
+    if !f.first || bursts && f.sequence != 0 || f.template.start_delay.value == 0.0 { return false }
+    w.weapons.guns[i].fire.starting = true
+    w.weapons.guns[i].fire.fired_tick = w.tick
+    w.weapons.guns[i].fire.start_ticks = draw_start_delay(mut w, id).to_u32()
+    w.weapons.guns[i].fire.state = START_WAIT
+    true
+}
+
+/// The launch delay: true when it starts now.
+priv fn starts_launch(mut w: game.World, id: game.weapons.GunId) -> bool {
+    let i = game.weapons.at(w, id)
+    let f = w.weapons.guns[i].fire
+    if f.state > PULL || f.launching || f.template.launch_ticks == 0 { return false }
+    w.weapons.guns[i].fire.launch_tick = w.tick
+    w.weapons.guns[i].fire.launching = true
+    w.weapons.guns[i].fire.state = LAUNCH_WAIT
+    tell_children(mut w, id)
+    true
+}
+
+priv fn shoot_single(mut w: game.World, id: game.weapons.GunId) -> i32 {
+    let i = game.weapons.at(w, id)
+    w.weapons.guns[i].fire.again = false
+    w.weapons.guns[i].fire.done = false
+    w.weapons.guns[i].fire.fired.clear()
+    if waits_for_start(mut w, id, true) { return 0 }
+    if starts_launch(mut w, id) { return 1 }
+    w.weapons.guns[i].fire.fired_tick = w.tick
+    switch_on(mut w.weapons.guns[i].fire, .Shot)
+    w.weapons.guns[i].fire.complete_tick = plus(w.tick, w.weapons.guns[i].fire.template.ticks_per_round)
+    w.weapons.guns[i].fire.state = FIRED
+    let _ = launch(mut w, id)
+    if w.weapons.guns[i].fire.template.launch_ticks == 0 { 1 } else { 0 }
+}
+
+priv fn after_single(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    w.weapons.guns[i].fire.complete_tick = 0
+    w.weapons.guns[i].fire.launching = false
+    switch_on(mut w.weapons.guns[i].fire, .Complete)
+    w.weapons.guns[i].fire.released = false
+}
+
+// SpawnObjectFireComp.
+
+/// Only a soldier on foot who is two metres above the ground and does not fall fast can put the object down.
+priv fn spawner_selectable(mut w: game.World, id: game.weapons.GunId) -> bool {
+    let .Some(p) = game.weapons.gun.owner_of(w, id) else { return false }
+    let .Some(v) = game.weapons.gun.shooter(w, p).vehicle else { return false }
+    if game.objects.class_of(w, v) != .Soldier { return false }
+    let .Some(soldier) = game.weapons.gun.shooter(w, p).soldier else { return false }
+    let at = game.objects.position(mut w, soldier)
+    let ground = ground_at(w, at.x, at.z)
+    let water = water_at(w, at.x, at.z)
+    let surface = if ground < water { water } else { ground }
+    let limit: f32 = surface + 2.0
+    if limit > at.y { return false }
+    if below(w, at) is .Some(_) { return false }
+    let .Some(node) = game.objects.get(w, soldier).node else { return false }
+    let v = speed_of(w, node)
+    let speed: f32 = std.f32.sqrt((v.z * v.z + v.y * v.y) + v.x * v.x)
+    let way = unit_of(v)
+    let falling: f32 = speed * ((way.z * 0.0 + way.x * 0.0) + way.y)
+    !(falling > -10.0) || has_room(mut w, id)
+}
+
+/// Whether the object would touch nothing where it is put down.
+priv fn has_room(mut w: game.World, id: game.weapons.GunId) -> bool {
+    let i = game.weapons.at(w, id)
+    if !w.weapons.guns[i].fire.try_mesh { return true }
+    if !w.weapons.guns[i].fire.mesh_ready {
+        let .Some(template) = game.weapons.gun.projectile_of(w, id) else { return false }
+        w.weapons.guns[i].fire.mesh_ready = has_mesh(w, template)
+        if !w.weapons.guns[i].fire.mesh_ready {
+            w.weapons.guns[i].fire.try_mesh = false
+            return true
+        }
+    }
+    let place = origin(mut w, id)
+    let root = game.objects.root_of(mut w, game.weapons.gun.object_of(w, id))
+    for o in near(w, place.place(), 15.0) {
+        if o != root && game.objects.class_of(w, o) != .Soldier && touches(w, place, o) { return false }
+    }
+    w.weapons.guns[i].fire.mesh_ready = false
+    true
+}
+
+/// At the feet of the soldier, whatever the weapon points at.
+priv fn origin_of_spawner(mut w: game.World, id: game.weapons.GunId) -> game.Mat4 {
+    let i = game.weapons.at(w, id)
+    let .Some(p) = game.weapons.gun.owner_of(w, id) else {
+        game.stop("a weapon that puts an object down has no player")
+        return game.IDENTITY
+    }
+    let .Some(v) = game.weapons.gun.shooter(w, p).vehicle else {
+        game.stop("a player who puts an object down has no soldier")
+        return game.IDENTITY
+    }
+    let out = game.objects.placement(mut w, v)
+    let by = w.weapons.guns[i].fire.template.start
+    for n in 0..3 { out.m[12 + n] += (out.m[n] * by.x + out.m[4 + n] * by.y) + out.m[8 + n] * by.z }
+    w.weapons.guns[i].fire.origin = out
+    out
+}

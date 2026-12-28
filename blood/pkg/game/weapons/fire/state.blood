@@ -1,2 +1,206 @@
-/// How a weapon fires, after the fire components.
+/// How a weapon fires, after FireComponents/*.cpp: one shot after another, a thrown grenade, charges with a detonator,
+/// several barrels, a soldier's object that is put down, and the laser that marks a target.
+///
+/// The C++ has a base class and a class for each kind. Here each kind has its file, fire.blood holds what they share and
+/// the functions that are virtual in C++, and `Fire` has the fields of all kinds, because a `match` cannot change them.
 namespace game.weapons.fire
+
+@derive(Copy, Eq)
+pub enum Kind {
+    /// The weapon has no such part.
+    None
+    /// SingleFireComp.cpp
+    Single
+    /// SpawnObjectFireComp.cpp, a kind of `Single`.
+    Spawner
+    /// ThrownFireComp.cpp
+    Thrown
+    /// ExplosivesFireComp.cpp
+    Explosives
+    /// MultiFireComp.cpp
+    Multi
+    /// LPFireComp.cpp
+    Laser
+}
+
+/// How many shots a pull of the trigger gives, with the C++ numbers.
+pub const SINGLE: i32 = 0
+pub const BURST: i32 = 1
+pub const AUTOMATIC: i32 = 2
+
+/// How far a shot is, with the C++ numbers. They are compared by size.
+pub const REST: i32 = 0
+pub const START_WAIT: i32 = 1
+pub const PULL: i32 = 2
+pub const LAUNCH_WAIT: i32 = 3
+pub const FIRED: i32 = 4
+
+/// What the weapon does at a set time, with the C++ numbers.
+@derive(Copy, Eq)
+pub enum Action { Show, Hide, Drop }
+/// What the time counts from. Nothing happens `Complete` ticks after a shot is complete: the C++ switches these on and
+/// never looks at them.
+@derive(Copy, Eq)
+pub enum Trigger { Shot, Reload, Complete }
+@derive(Copy, Eq)
+pub struct TimeEvent { action: Action, trigger: Trigger, seconds: f32, ticks: i32 }
+
+/// What the template of any kind sets, its times also in ticks.
+pub struct Template {
+    kind: Kind = .None
+    start_delay: Spread = Spread {}
+    launch_delay: f32 = 0.0
+    launch_ticks: i32 = 0
+    rates: Vec<i32> = []
+    rounds_per_minute: i32 = 600
+    ticks_per_round: i32 = 3
+    /// It shoots from where the camera is, and if `locked` from the camera's place on the weapon.
+    from_camera: bool = false
+    locked: bool = false
+    batch: i32 = 1
+    burst: i32 = 3
+    button: i32 = 8
+    second_button: i32 = 64
+    ignored_button: i32 = 64
+    start: game.Vec3 = game.NOWHERE
+    turn: game.Vec3 = game.NOWHERE
+    most_in_world: i32 = 0
+    // Single and Spawner.
+    events: Vec<TimeEvent> = []
+    until_released: bool = false
+    only_prone: bool = false
+    hide_lod: i32 = 0
+    drop_lod: i32 = 0
+    // Thrown and Explosives.
+    show_delay: f32 = 0.0
+    show_ticks: i32 = 0
+    // Thrown.
+    soft_delay: f32 = 0.0
+    full_strength: f32 = 1.0
+    per_tick: f32 = 0.033333335
+    pull_ticks: i32 = 6
+    spin: f32 = 0.0
+    // Explosives.
+    toggle_ticks: i32 = 0
+    trigger_ticks: i32 = 0
+    detonator: str = ""
+    // Multi. `in_turn` is not set by any script.
+    barrels: Vec<str> = []
+    dummies: bool = false
+    in_turn: bool = true
+    // Laser.
+    radio_ticks: i32 = 0
+}
+
+pub struct Fire {
+    template: Template = Template {}
+    /// What it shot and what still flies, the oldest first.
+    launched: Vec<game.objects.WeakId> = []
+    rate: i32 = 2
+    fired_tick: u32 = 0
+    reload_tick: u32 = 0
+    /// Which shot of a burst comes next.
+    sequence: u32 = 0
+    loaded: i32 = 0
+    mags: i32 = 0
+    /// The start delay runs. For the laser: the trigger was pulled.
+    starting: bool = false
+    start_ticks: u32 = 0
+    /// How many shots until the next one that can be seen flying.
+    until_tracer: i32 = 0
+    /// The trigger was just pulled, so that a start delay counts.
+    first: bool = false
+    /// The next shot of a burst or of automatic fire is due.
+    again: bool = false
+    done: bool = false
+    done_tick: u32 = 0
+    /// The projectiles of the last shot. None for one that the server will send.
+    fired: Vec<Option<game.objects.ObjectId>> = []
+    seed: u32 = 0
+    extra_shots: i32 = 0
+    held_tick: u32 = 0
+    second_held_tick: u32 = 0
+    effects: bool = true
+    /// When it last shot a projectile that the server has not confirmed.
+    guess_tick: u32 = 0
+    state: i32 = 0
+    origin: game.Mat4 = game.IDENTITY
+    /// Where the camera is on the weapon.
+    camera_within: game.Mat4 = game.IDENTITY
+    /// All kinds but Laser: when the shot is over, or 0.
+    complete_tick: u32 = 0
+    // Single and Explosives.
+    launching: bool = false
+    launch_tick: u32 = 0
+    // Single and Spawner.
+    /// Which of the three actions are still to come, by their C++ numbers.
+    actions: [bool; 3] = [false; 3]
+    released: bool = true
+    dropping: bool = false
+    drop_place: game.Vec3 = game.NOWHERE
+    drop_tick: u32 = 0
+    // Spawner: whether the collision mesh of its object still has to be asked for, and whether it is there.
+    try_mesh: bool = true
+    mesh_ready: bool = false
+    // Thrown.
+    strength: f32 = 1.0
+    pull_tick: u32 = 0
+    throw_tick: u32 = 0
+    /// The hand is drawn back and waits for the trigger to be let go.
+    holding: bool = false
+    /// It threw while the player ran: it stops once they no longer run.
+    stop_later: bool = false
+    /// Thrown and Explosives: the next one is about to be shown.
+    showing: bool = false
+    show_tick: u32 = 0
+    // Explosives. 1 is the charge and 2 the detonator; `next` is 0 while neither is being taken.
+    weapon: i32 = 1
+    next: i32 = 0
+    /// The charges it put down, by number.
+    planted: Vec<game.objects.ObjectId> = []
+    toggle_tick: u32 = 0
+    then_detonator: bool = false
+    busy_tick: u32 = 0
+    trigger_tick: u32 = 0
+    triggering: bool = false
+    /// The detonator.
+    other: Option<game.objects.ObjectId> = .None
+    // Multi.
+    barrels: Vec<game.objects.ObjectId> = []
+    /// The barrel whose launch delay is over, or -1.
+    barrel: i32 = -1
+    waits: Vec<bool> = []
+    wait_ticks: Vec<u32> = []
+    turn: i32 = 0
+    // Laser.
+    radio_tick: u32 = 0
+    radio_waits: bool = false
+    from: game.Vec3 = game.NOWHERE
+    to: game.Vec3 = game.NOWHERE
+}
+
+/// A new part of a weapon with this template: FireComp's constructor.
+pub fn Fire.new(move template: Template) -> Fire {
+    let rate = if template.rates.is_empty() { AUTOMATIC } else { template.rates[0] }
+    Fire { template, rate }
+}
+
+pub struct State {
+    templates: game.objects.templates.reader.Table<Template>
+    /// The templates of projectiles, the templates that the server sends, and the projectiles by their place in the list
+    /// of objects.
+    shells: game.objects.templates.reader.Table<Shell>
+    networked: game.objects.templates.reader.Table<bool>
+    flying: game.objects.templates.reader.Table<Flying>
+    /// The second of two normal numbers, for whoever draws one next.
+    second: Option<f32>
+    around: Around
+}
+
+pub fn State.new() -> State {
+    State {
+        templates: game.objects.templates.reader.Table.new(), shells: game.objects.templates.reader.Table.new()
+        networked: game.objects.templates.reader.Table.new(), flying: game.objects.templates.reader.Table.new()
+        second: .None, around: Around.new()
+    }
+}

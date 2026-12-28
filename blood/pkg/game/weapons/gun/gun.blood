@@ -1,0 +1,366 @@
+/// Taking a weapon and putting it away, its heat, and what others ask it, after GenericFireArm.cpp.
+///
+/// Left out: what only the server, the bots and the C++ traces do.
+namespace game.weapons.gun
+
+@overflow(wrap) priv fn plus(a: u32, b: i32) -> u32 { a + b.to_u32() }
+@overflow(wrap) priv fn minus(a: u32, b: u32) -> u32 { a - b }
+
+pub fn has_ammo(w: game.World, id: game.weapons.GunId) -> bool { w.weapons.guns[game.weapons.at(w, id)].has_ammo }
+
+/// Makes a weapon ready for play once its object has its children: GenericFireArm::init after Bundle::init.
+pub fn init(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    init_parts(mut w, id)
+    if w.weapons.guns[i].arm.template.never_stops { tell_message(mut w, id, 8, .None) }
+}
+
+/// Gets every part of the weapon ready, in the order of the C++.
+pub fn init_parts(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    if game.weapons.fire.is_there(w, id) {
+        game.weapons.fire.init(mut w, id)
+        if w.weapons.guns[i].fire.other is .Some(o) {
+            w.weapons.guns[i].arm.other = .Some(o)
+            show_other(mut w, id, false, 1)
+        }
+    }
+    if has_ammo(w, id) { game.weapons.init(mut w, id) }
+    if has_sound(w, id) {
+        sound_init(mut w, id)
+        if w.weapons.guns[i].arm.other.is_some() { other_sound_init(mut w, id) }
+    }
+    target_init(mut w, id)
+    recoil_init(mut w, id)
+}
+
+/// The oldest of the client's guesses at a projectile that still flies. The server's one takes its place.
+pub fn take_guess(mut w: game.World, id: game.weapons.GunId) -> Option<game.objects.ObjectId> {
+    let i = game.weapons.at(w, id)
+    while !w.weapons.guns[i].arm.guesses.is_empty() {
+        let weak = w.weapons.guns[i].arm.guesses.remove(0) catch { _ => return .None }
+        let found = game.objects.find_weak(w, weak)
+        if found.is_some() { return found }
+    }
+    .None
+}
+
+/// The weapon goes away or into the pool: its guesses go with it.
+pub fn reset(mut w: game.World, id: game.weapons.GunId) {
+    while take_guess(mut w, id) is .Some(o) { game.objects.destroy_object(mut w, o) }
+    target_reset(mut w, id)
+}
+
+// Being at work.
+
+@derive(Copy, Eq)
+priv enum Without { Nothing, Ammo, Fire }
+
+/// Whether the weapon is at work, so that it hears nothing new.
+pub fn busy(mut w: game.World, id: game.weapons.GunId, but_deploying: bool) -> bool { at_work(mut w, id, .Nothing, but_deploying) }
+/// The same without the part that asks. Such a caller does not look at the heat either.
+pub fn busy_but_ammo(mut w: game.World, id: game.weapons.GunId) -> bool { at_work(mut w, id, .Ammo, false) }
+pub fn busy_but_fire(mut w: game.World, id: game.weapons.GunId) -> bool { at_work(mut w, id, .Fire, false) }
+
+priv fn at_work(mut w: game.World, id: game.weapons.GunId, without: Without, but_deploying: bool) -> bool {
+    let i = game.weapons.at(w, id)
+    if !but_deploying && w.weapons.guns[i].deploy_done > w.tick { return true }
+    if w.weapons.guns[i].has_ammo && without != .Ammo && game.weapons.busy(w.weapons.guns[i].ammo) { return true }
+    if without != .Fire && game.weapons.fire.busy(mut w, id) { return true }
+    if zoom_busy(mut w, id) { return true }
+    if moves_busy(mut w, id) { return true }
+    without == .Nothing && is_hot(w, id)
+}
+
+// Taking the weapon and putting it away.
+
+/// Whether the player can choose the weapon.
+pub fn is_selectable(mut w: game.World, id: game.weapons.GunId) -> bool {
+    let i = game.weapons.at(w, id)
+    if !w.weapons.guns[i].arm.template.selectable { return false }
+    if game.weapons.fire.is_there(w, id) && !game.weapons.fire.is_selectable(mut w, id) { return false }
+    if !w.weapons.guns[i].has_ammo || game.weapons.is_selectable(w.weapons.guns[i].ammo) { return true }
+    game.weapons.fire.is_there(w, id) && !game.weapons.fire.uses_ammo(w, id, -1)
+}
+/// Whether another weapon can be chosen now.
+pub fn can_be_left(w: game.World, id: game.weapons.GunId) -> bool {
+    let f = game.weapons.fire.of(w, id)
+    f.template.kind == .None || f.state <= game.weapons.fire.REST || f.state > game.weapons.fire.LAUNCH_WAIT
+}
+
+/// Takes the weapon. False when it is in use already or can not be taken now.
+pub fn enable(mut w: game.World, id: game.weapons.GunId) -> bool {
+    let i = game.weapons.at(w, id)
+    if w.weapons.guns[i].arm.enabled || !game.weapons.fire.is_there(w, id) || !game.weapons.fire.is_selectable(mut w, id) { return false }
+    if game.weapons.fire.before_enable(mut w, id) {
+        take(mut w, id)
+        return true
+    }
+    let passed: f32 = minus(w.tick, w.weapons.guns[i].arm.enable_tick).to_i32().to_f32() / 30.0
+    if has_sound(w, id) && passed > 2.0 {
+        sound_disable(mut w, id)
+        sound_enable(mut w, id)
+        w.weapons.guns[i].arm.enable_tick = w.tick
+    }
+    false
+}
+
+priv fn take(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    game.objects.update_flags(mut w, object_of(w, id), 0x800, 1)
+    w.weapons.guns[i].arm.rest = 10.0
+    w.weapons.guns[i].deploy_done = plus(w.tick, w.weapons.guns[i].arm.template.delay_ticks)
+    w.weapons.guns[i].arm.sync.waiting = false
+    if minus(w.tick, w.weapons.guns[i].arm.cooled_tick).to_i32() > 0 { cool(mut w, id) }
+    if w.weapons.guns[i].has_ammo { game.weapons.enable(mut w, id) }
+    target_enable(mut w, id)
+    game.weapons.fire.enable(mut w, id)
+    sound_enable(mut w, id)
+    zoom_enable(mut w, id)
+    moves_enable(mut w, id)
+    if !w.weapons.guns[i].arm.template.blocks_input_of.is_empty() { block_input(mut w, id, true) }
+    w.weapons.guns[i].arm.enabled = true
+    tell_screen(mut w, id)
+}
+
+/// The screen looks at the weapon again.
+priv fn tell_screen(mut w: game.World, id: game.weapons.GunId) {
+    if first_person(w, id) { let _ = game.events.post(mut w, .Hud, 31, .Object(object_of(w, id)), 0.0) }
+}
+
+/// Puts the weapon away.
+pub fn disable(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    if !w.weapons.guns[i].arm.enabled { return }
+    w.weapons.guns[i].arm.next = .None
+    let object = object_of(w, id)
+    if w.weapons.guns[i].arm.other.is_some() { show_other(mut w, id, false, 2) }
+    w.weapons.guns[i].arm.buttons = [0; 3]
+    stop_animation(mut w, object)
+    moves_disable(mut w, id)
+    let parent = game.objects.get(w, object).parent
+    if parent.is_none() || soldier_of(w, id).is_some() { game.objects.update_flags(mut w, object, 1, 0) }
+    sound_disable(mut w, id)
+    target_disable(mut w, id)
+    game.weapons.fire.disable(mut w, id)
+    if w.weapons.guns[i].has_ammo { game.weapons.disable(mut w, id) }
+    zoom_disable(mut w, id)
+    recoil_disable(mut w, id)
+    clear_lock(mut w, id)
+    if !w.weapons.guns[i].arm.template.blocks_input_of.is_empty() { block_input(mut w, id, false) }
+    w.weapons.guns[i].arm.cooled_tick = w.tick
+    // Afterwards only a bot counts as its player, so the screen hears nothing when a person puts it away, as shipped.
+    w.weapons.guns[i].arm.enabled = false
+    tell_screen(mut w, id)
+}
+
+/// The part of the vehicle that may not turn while the weapon is in use. The first of that name on the whole vehicle.
+priv fn block_input(mut w: game.World, id: game.weapons.GunId, blocked: bool) {
+    let i = game.weapons.at(w, id)
+    if w.weapons.guns[i].arm.blocked.is_none() {
+        let name = w.weapons.guns[i].arm.template.blocks_input_of
+        let root = game.objects.root_of(mut w, object_of(w, id))
+        for o in game.objects.family_of(mut w, root, .Any, .None) {
+            if has_name(w, o, name) {
+                w.weapons.guns[i].arm.blocked = .Some(o)
+                break
+            }
+        }
+    }
+    if w.weapons.guns[i].arm.blocked is .Some(part) { set_input_of(mut w, part, if blocked { owner_of(w, id) } else { .None }) }
+}
+
+/// Shows the other object of the weapon, such as a detonator, in its place, or the weapon again. `mode` is 0 while the
+/// weapon is in use, 1 while it is made and 2 while it is put away.
+pub fn show_other(mut w: game.World, id: game.weapons.GunId, other: bool, mode: i32) {
+    let i = game.weapons.at(w, id)
+    let object = object_of(w, id)
+    let .Some(o) = w.weapons.guns[i].arm.other else { return }
+    game.objects.update_flags(mut w, object, 2, 0)
+    if !other {
+        game.objects.update_flags(mut w, o, 1, 2)
+        if has_sound(w, id) && w.weapons.guns[i].arm.sound_at != 0 {
+            if mode != 1 { sound_disable(mut w, id) }
+            w.weapons.guns[i].arm.sound_at = 0
+            if mode == 0 { sound_enable(mut w, id) }
+        }
+        if has_moves(w, id) && w.weapons.guns[i].arm.moves_at != 0 {
+            if mode != 1 { moves_disable(mut w, id) }
+            w.weapons.guns[i].arm.moves_at = 0
+            if mode != 1 { moves_enable(mut w, id) }
+        }
+        stop_animation(mut w, o)
+        w.weapons.guns[i].arm.other_shown = false
+        return
+    }
+    game.objects.update_flags(mut w, o, 2, 1)
+    if w.weapons.guns[i].parts.sound[1] != .None {
+        if mode != 1 { sound_disable(mut w, id) }
+        w.weapons.guns[i].arm.sound_at = 1
+        if mode == 0 { sound_enable(mut w, id) }
+    }
+    if w.weapons.guns[i].parts.moves[1] != .None {
+        if mode != 1 { moves_disable(mut w, id) }
+        w.weapons.guns[i].arm.moves_at = 1
+        if mode != 1 { moves_enable(mut w, id) }
+    }
+    stop_animation(mut w, object)
+    w.weapons.guns[i].arm.other_shown = true
+}
+
+/// A soldier takes the weapon into the kit. The caller puts it into the soldier's list of things.
+pub fn pick_up(mut w: game.World, id: game.weapons.GunId, player: Option<game.rules.players.PlayerId>) {
+    w.weapons.guns[game.weapons.at(w, id)].arm.player = player
+    game.weapons.fire.pick_up(mut w, id)
+}
+/// The soldier loses it. The caller takes it out of the list of things.
+pub fn drop(mut w: game.World, id: game.weapons.GunId) {
+    spread_set_bot(mut w, id, 0.0)
+    sound_stop(mut w, id)
+    disable(mut w, id)
+    w.weapons.guns[game.weapons.at(w, id)].arm.player = .None
+}
+/// Another player sits at the weapon.
+pub fn set_player(mut w: game.World, id: game.weapons.GunId, player: Option<game.rules.players.PlayerId>) {
+    let i = game.weapons.at(w, id)
+    if has_sound(w, id) && still_there(w, player) != owner_of(w, id) { sound_stop(mut w, id) }
+    w.weapons.guns[i].arm.player = player
+}
+
+// The heat.
+
+/// How hot the weapon is, or the first weapon of its seat when it shares that one's heat. From 1 it cannot fire.
+pub fn heat(w: game.World, id: game.weapons.GunId) -> f32 {
+    let g = w.weapons.guns[game.weapons.at(w, id)]
+    if !g.arm.template.heat_of_primary { return g.heat }
+    if carrier_above(w, game.objects.get(w, object_of(w, id)).parent) is .Some(row) && w.weapons.gun.carriers.rows[row].weapons[0] is .Some(first) {
+        return heat(w, first)
+    }
+    0.0
+}
+pub fn is_hot(w: game.World, id: game.weapons.GunId) -> bool { heat(w, id) >= 1.0 }
+
+pub fn set_heat(mut w: game.World, id: game.weapons.GunId, heat: f32) {
+    let i = game.weapons.at(w, id)
+    w.weapons.guns[i].heat = heat
+    w.weapons.guns[i].arm.heat_set = heat
+    w.weapons.guns[i].arm.heat_tick = w.tick
+}
+
+/// The client works the heat out anew from when it was last set, so that it stays what the server says.
+priv fn cool(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    let passed: f32 = minus(w.tick, w.weapons.guns[i].arm.heat_tick).to_f32() / 30.0
+    let heat: f32 = w.weapons.guns[i].arm.heat_set - passed * w.weapons.guns[i].arm.template.cools_per_second
+    w.weapons.guns[i].heat = if heat < 0.0 { 0.0 } else { heat }
+}
+
+// What others ask and set.
+
+/// The rounds in one of the magazines, the first is the loaded one. -1 never runs out.
+pub fn loaded(mut w: game.World, id: game.weapons.GunId, mag: u32) -> i32 {
+    let i = game.weapons.at(w, id)
+    if !w.weapons.guns[i].has_ammo { return -1 }
+    let at = std.num.max(mag.to_i32(), 0).to_u64()
+    if at < game.weapons.ammo_len(mut w, id) { w.weapons.guns[i].ammo.magazines[at] } else { 0 }
+}
+pub fn mags(w: game.World, id: game.weapons.GunId) -> i32 {
+    let g = w.weapons.guns[game.weapons.at(w, id)]
+    if g.has_ammo { game.weapons.mag_count(g.ammo) } else { 0 }
+}
+pub fn most_mags(w: game.World, id: game.weapons.GunId) -> i32 {
+    let g = w.weapons.guns[game.weapons.at(w, id)]
+    if g.has_ammo { game.weapons.max_mags(g.ammo) } else { 0 }
+}
+pub fn mag_size(w: game.World, id: game.weapons.GunId) -> i32 {
+    let g = w.weapons.guns[game.weapons.at(w, id)]
+    if g.has_ammo { g.ammo.template.size } else { 0 }
+}
+pub fn total_ammo(mut w: game.World, id: game.weapons.GunId) -> i32 {
+    let count = mags(w, id)
+    if count == -1 { return -1 }
+    let total = 0
+    for n in 0..count {
+        let rounds = loaded(mut w, id, n.to_u32())
+        if rounds == -1 { return -1 }
+        total += rounds
+    }
+    total
+}
+
+pub fn set_loaded(mut w: game.World, id: game.weapons.GunId, rounds: i32) {
+    let i = game.weapons.at(w, id)
+    if !w.weapons.guns[i].has_ammo || game.weapons.ammo_len(mut w, id) == 0 { return }
+    w.weapons.guns[i].ammo.magazines[0] = rounds
+    moves_set_ammo(mut w, id, rounds)
+}
+
+/// How far the ammunition is with its reload, by the C++ numbers.
+pub fn reload_state(w: game.World, id: game.weapons.GunId) -> i32 {
+    let g = w.weapons.guns[game.weapons.at(w, id)]
+    if g.has_ammo { game.weapons.state_number(g.ammo.state) } else { 0 }
+}
+
+/// The two bits that the server and the client tell each other: a start delay runs, and the detonator is in the hand.
+pub fn flags(mut w: game.World, id: game.weapons.GunId) -> u32 {
+    let f = game.weapons.fire.of(w, id)
+    let out: u32 = if f.template.kind != .None && f.starting { 1 } else { 0 }
+    out | game.weapons.fire.weapon_state(w, id) << 1 | target_state(mut w, id) << 1
+}
+pub fn set_flags(mut w: game.World, id: game.weapons.GunId, flags: u32) {
+    set_fire_flags(mut w, id, flags)
+    set_target_flags(mut w, id, flags)
+}
+priv fn set_fire_flags(mut w: game.World, id: game.weapons.GunId, flags: u32) {
+    if !game.weapons.fire.is_there(w, id) { return }
+    w.weapons.guns[game.weapons.at(w, id)].fire.starting = flags & 1 != 0
+    game.weapons.fire.set_weapon_state(mut w, id, (flags & 2) >> 1)
+}
+priv fn set_target_flags(mut w: game.World, id: game.weapons.GunId, flags: u32) { target_set_state(mut w, id, (flags & 2) >> 1) }
+
+/// How fast a projectile leaves, in metres a second.
+pub fn velocity(mut w: game.World, id: game.weapons.GunId) -> f32 {
+    let asked = target_velocity(mut w, id)
+    if asked != -1.0 { asked } else { w.weapons.guns[game.weapons.at(w, id)].arm.template.velocity }
+}
+
+/// The template of what the weapon shoots. Looked up by name each time, so that scripts may name it before they declare
+/// it.
+pub fn projectile_of(w: game.World, id: game.weapons.GunId) -> Option<u64> {
+    let name = w.weapons.guns[game.weapons.at(w, id)].arm.template.projectile
+    if name.is_empty() { .None } else { game.objects.find_template(w, name) }
+}
+pub fn rope_of(w: game.World, id: game.weapons.GunId) -> Option<u64> {
+    let name = w.weapons.guns[game.weapons.at(w, id)].arm.template.second
+    if name.is_empty() { .None } else { game.objects.find_template(w, name) }
+}
+
+/// The player looks through the weapon with another camera, because a key was pressed or the zoom asks for it.
+priv fn toggle_camera(mut w: game.World, id: game.weapons.GunId, message: i32) {
+    if !has_zoom(w, id) { return }
+    let before = zoom_camera(mut w, id)
+    zoom_toggle(mut w, id, message)
+    if before != zoom_camera(mut w, id) { sound_toggle_camera(mut w, id) }
+}
+pub fn set_camera(mut w: game.World, id: game.weapons.GunId, camera: i32) {
+    if !has_zoom(w, id) || camera == zoom_camera(mut w, id) { return }
+    zoom_set_camera(mut w, id, camera)
+    sound_toggle_camera(mut w, id)
+}
+
+/// The projectile that the player steers or that the weapon follows.
+pub fn set_projectile(mut w: game.World, id: game.weapons.GunId, projectile: Option<game.objects.ObjectId>) {
+    target_set_projectile(mut w, id, projectile)
+    if game.weapons.fire.is_there(w, id) { w.weapons.guns[game.weapons.at(w, id)].fire.guess_tick = 0 }
+}
+/// A projectile of the weapon is gone.
+pub fn projectile_reset(mut w: game.World, id: game.weapons.GunId, projectile: game.objects.ObjectId) {
+    game.weapons.fire.projectile_reset(mut w, id, projectile)
+    target_projectile_reset(mut w, id, projectile)
+}
+
+/// The number under which the server knows the weapon.
+pub fn network_index(w: game.World, id: game.weapons.GunId) -> i32 {
+    let a = w.weapons.guns[game.weapons.at(w, id)].arm
+    if a.network_index != -1 { a.network_index } else { a.template.item_index }
+}

@@ -1,0 +1,74 @@
+/// What a shot has to know of the world around it, and what other systems will answer: the ground and the water, how fast
+/// a node moves, and the ropes. Each function here is the one place that changes when its system is there.
+namespace game.weapons.fire
+
+pub struct Around {
+    ground: f32 = -10000.0
+    water: f32 = -10000.0
+    /// What a line of two metres down from the soldier meets first, other than a soldier.
+    below: Option<game.objects.ObjectId> = .None
+    /// The objects near the soldier that are in the grid.
+    near: Vec<game.objects.ObjectId> = []
+    /// A rope can go from the weapon to where it points.
+    rope_fits: bool = false
+    /// Something above the soldier leaves no room for a rope.
+    rope_blocked: bool = false
+    /// How near another rope may start.
+    rope_radius: f32 = 0.0
+    /// The object that a soldier puts down has a collision mesh, and which objects it would touch.
+    mesh: bool = false
+    touched: Vec<game.objects.ObjectId> = []
+    /// The speed of a node, by its number.
+    speeds: game.objects.templates.reader.Table<game.Vec3>
+}
+
+pub fn Around.new() -> Around { Around { speeds: game.objects.templates.reader.Table.new() } }
+
+pub fn ground_at(w: game.World, _x: f32, _z: f32) -> f32 { w.weapons.fire.around.ground }
+pub fn water_at(w: game.World, _x: f32, _z: f32) -> f32 { w.weapons.fire.around.water }
+
+pub fn speed_of(w: game.World, node: u64) -> game.Vec3 {
+    if w.weapons.fire.around.speeds.find(node) is .Some(row) { return w.weapons.fire.around.speeds.rows[row] }
+    game.NOWHERE
+}
+
+priv fn bits(v: game.Vec3) -> str { "${std.f32.to_bits(v.x)} ${std.f32.to_bits(v.y)} ${std.f32.to_bits(v.z)}" }
+
+pub fn wake_node(mut w: game.World, node: u64) { game.check.note(mut w, "wake ", node) }
+/// Only the speed. `game.movement.set_speed` sets the turning too.
+pub fn move_node(mut w: game.World, node: u64, speed: game.Vec3) { game.check.note(mut w, "speed ${bits(speed)} of ", node) }
+pub fn spin_node(mut w: game.World, node: u64, turning: game.Vec3) { game.check.note(mut w, "spin ${bits(turning)} of ", node) }
+
+pub fn has_mesh(w: game.World, _template: u64) -> bool { w.weapons.fire.around.mesh }
+pub fn touches(w: game.World, _place: game.Mat4, other: game.objects.ObjectId) -> bool {
+    for o in w.weapons.fire.around.touched { if o == other { return true } }
+    false
+}
+
+// The ropes: ZiplineTemplate and GrapplingHookRopeTemplate.
+
+/// Puts the end of a rope where the weapon stands.
+pub fn make_zipline(mut w: game.World, template: u64, player: Option<game.rules.players.PlayerId>, place: game.Mat4, weapon: game.objects.ObjectId) {
+    if !w.check.on { return }
+    let who = game.weapons.gun.player_number(w, player)
+    game.check.note(mut w, "zipline $template of $who at ${bits(place.place())} from ", game.objects.number_of(w, weapon).to_u64())
+}
+
+/// Throws the hook of a rope. `complete` is the tick at which the shot is over, whose bits the C++ takes for a number
+/// with a fraction. Gives the rope, once ropes are there.
+pub fn make_hook(mut w: game.World, template: u64, player: Option<game.rules.players.PlayerId>, place: game.Mat4, complete: f32) -> Option<game.objects.ObjectId> {
+    if w.check.on {
+        let who = game.weapons.gun.player_number(w, player)
+        game.check.note(mut w, "hook $template of $who at ${bits(place.place())} after ", std.f32.to_bits(complete).to_u64())
+    }
+    .None
+}
+
+pub fn rope_fits(mut w: game.World, _template: u64, _player: Option<game.rules.players.PlayerId>, from: game.Mat4, feet: game.Vec3) -> bool {
+    if w.check.on { game.check.note(mut w, "rope from ${bits(from.place())} ${bits(feet)} ", 0) }
+    w.weapons.fire.around.rope_fits
+}
+pub fn rope_blocked(w: game.World, _template: u64, _soldier: game.objects.ObjectId) -> bool { w.weapons.fire.around.rope_blocked }
+pub fn rope_radius(w: game.World, _template: u64) -> f32 { w.weapons.fire.around.rope_radius }
+pub fn below(w: game.World, _from: game.Vec3) -> Option<game.objects.ObjectId> { w.weapons.fire.around.below }
+pub fn near(w: game.World, _middle: game.Vec3, _radius: f32) -> Vec<game.objects.ObjectId> { w.weapons.fire.around.near }
