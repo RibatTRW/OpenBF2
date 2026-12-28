@@ -1,0 +1,1155 @@
+/// Tests for flash.natives.player: each offered function with 100 random arguments
+/// against a recorder host, compared with the answers the C++ bodies give.
+namespace flash.natives.player
+
+struct Probe { asked: Vec<str> }
+
+fn find_native(mut m: flash.script.Machine<Probe>, path: str, name: str) -> flash.script.Value {
+    let at = flash.script.global_object(m)
+    let steps = "dice.$path"
+    for step in steps.split(".") {
+        match flash.script.get_member(mut m, at, step) {
+            .Some(.Object(id)) => { at = id },
+            _ => return .Undefined,
+        }
+    }
+    match flash.script.get_member(mut m, at, name) {
+        .Some(v) => v,
+        .None => .Undefined,
+    }
+}
+
+fn data_show(d: flash.script.Data) -> str {
+    match d {
+        .Nothing => "nothing",
+        .Flag(v) => "flag:$v",
+        .Whole(v) => "whole:$v",
+        .Number(v) => "number:$v",
+        .Text(v) => "text:$v",
+        .List(items) => {
+            let out = "list["
+            for item in items {
+                out.push(data_show(item))
+                out.push(",")
+            }
+            out.push("]")
+            out
+        },
+    }
+}
+
+fn value_show(m: flash.script.Machine<Probe>, v: flash.script.Value) -> str {
+    match v {
+        .Undefined => "undefined",
+        .Null => "null",
+        .Flag(b) => if b { "bool:true" } else { "bool:false" },
+        .Text(t) => "text:$t",
+        .Number(n) => { let nt = flash.script.number_text(n); "number:$nt" },
+        .Object(id) => { let at = id.at; "object:$at" },
+        .Native(at) => { let a = at; "native:$a" },
+        .Function(_) => "function",
+    }
+}
+
+fn pad(move items: Vec<flash.script.Data>, n: u64) -> Vec<flash.script.Data> {
+    let out = items
+    while out.len() < n { out.push(.Nothing) }
+    out.clone()
+}
+
+fn mk_player(local: bool) -> flash.script.Data {
+    let p: Vec<flash.script.Data> = []
+    p.push(.Text("p"))
+    p.push(.Whole(1))
+    p.push(.Whole(2))
+    p.push(.Whole(3))
+    p.push(.Whole(4))
+    p.push(.Whole(5))
+    p.push(.Whole(6))
+    p.push(.Flag(false))
+    p.push(.Flag(false))
+    p.push(.Flag(local))
+    .List(pad(p, 17))
+}
+
+fn mk_team(name: str, local: bool) -> flash.script.Data {
+    let players: Vec<flash.script.Data> = []
+    if local { players.push(mk_player(true)) }
+    let n = name.clone()
+    .List([.Text(n), .List(players), .Whole(0), .Text(""), .Nothing, .List([]), .Whole(5)])
+}
+
+fn mk_top() -> flash.script.Data {
+    let p: Vec<flash.script.Data> = []
+    p.push(.Text("top"))
+    p.push(.Whole(1))
+    p.push(.Whole(2))
+    p.push(.Whole(3))
+    p.push(.Whole(4))
+    p.push(.Whole(5))
+    p.push(.Whole(6))
+    p.push(.Flag(false))
+    p.push(.Flag(false))
+    p.push(.Flag(true))
+    p.push(.Whole(0))
+    p.push(.Whole(0))
+    p.push(.List([]))
+    p.push(.Number(50.0))
+    p.push(.Whole(10))
+    p.push(.Whole(5))
+    p.push(.Text("US"))
+    .List(pad(p, 17))
+}
+
+fn mk_summary_team(name: str) -> flash.script.Data {
+    let n = name.clone()
+    .List([.Text(n), .List([]), .Whole(5)])
+}
+
+fn mk_ticket() -> flash.script.Data {
+    let pair: Vec<flash.script.Data> = []
+    pair.push(.List([.Text("a"), .Whole(10)]))
+    pair.push(.List([.Text("b"), .Whole(20)]))
+    .List([.Text("map"), .Text("mode"), .Whole(64), .Whole(3), .Whole(2), .List(pair)])
+}
+
+fn mk_record() -> flash.script.Data {
+    let entry: Vec<flash.script.Data> = []
+    entry.push(.Text("1.2.3.4"))
+    entry.push(.Whole(29900))
+    entry.push(.Text("priv"))
+    entry.push(.Whole(29901))
+    entry.push(.Text("srv"))
+    entry = pad(entry, 25)
+    entry.push(.Whole(16567))
+    entry.push(.Flag(false))
+    let details: Vec<flash.script.Data> = []
+    details.push(.Text("US"))
+    details.push(.Text("MEC"))
+    details = pad(details, 11)
+    details.push(.Text("sponsor.png"))
+    details.push(.Text("community.png"))
+    .List([.Nothing, .List(entry), .List(details)])
+}
+
+fn mk_map() -> flash.script.Data {
+    let maptypes: Vec<flash.script.Data> = []
+    maptypes.push(.List([.Whole(64), .Text("t"), .Text(""), .Text("desc"), .Flag(false)]))
+    let gamemode: flash.script.Data = .List([.Text("gpm_cq"), .List(maptypes)])
+    let modes: Vec<flash.script.Data> = []
+    modes.push(gamemode)
+    .List([.Text("maps/gaza"), .Text("Gaza"), .Text("brief"), .Text("briefLoc"), .Text("music"), .List(modes), .Whole(1), .Flag(false), .Flag(false)])
+}
+
+fn mk_profile() -> flash.script.Data {
+    .List([.Text("dir"), .Text("Profile"), .Text("Nick"), .Text("gamespy"), .Text("e@x"), .Text("pw"), .Number(1.0), .Whole(2)])
+}
+
+fn probe_answer(mut m: flash.script.Machine<Probe>, what: str, args: Vec<flash.script.Data>, mut answer: flash.script.Data) {
+    let first = if args.len() > 0 { data_show(args[0].clone()) } else { "" }
+    let line = "$what|$first"
+    for i in 1..args.len() {
+        let shown = data_show(args[i].clone())
+        line = "$line|$shown"
+    }
+    m.host.asked.push(line)
+    answer = .Flag(true)
+    if what == "ISwiffHost.setPlayerRenderCapability1" { answer = flash.script.Data.List([.Flag(true), .Text("arrow")]) }
+    else if what == "ISwiffHost.getCommandLineFile" { answer = flash.script.Data.List([.Flag(true), .Text("cmdline")]) }
+    else if what == "ISwiffHost.getPlayerName" { answer = flash.script.Data.List([.Flag(true), .Text("soldier")]) }
+    else if what == "ISwiffHost.isGameRunning" { answer = flash.script.Data.List([.Flag(true), .Flag(true)]) }
+    else if what == "ISwiffHost.getLoadingProgress" { answer = .Number(0.25) }
+    else if what == "ISwiffHost.getGameStatus" { answer = .Whole(1) }
+    else if what == "ISwiffHost.getTimeUntilRestartMap" { answer = .Number(12.5) }
+    else if what == "ISwiffHost.getLoadingRecordString" { answer = .Text("load/level") }
+    else if what == "ISwiffHost.getVersionString" { answer = flash.script.Data.List([.Flag(true), .Text("1.5")]) }
+    else if what == "ISwiffHost.getLocalizedString" { answer = flash.script.Data.List([.Flag(true), .Text("loc")]) }
+    else if what == "ISwiffHost.getMessageId" { answer = .Whole(7) }
+    else if what == "ISwiffHost.getFrameLabel" { answer = .Text("menu") }
+    else if what == "ISwiffHost.getFlag7B8" { answer = .Flag(true) }
+    else if what == "ISwiffHost.getFlagEA8" { answer = .Flag(false) }
+    else if what == "ISwiffHost.getGameStarting" { answer = .Flag(true) }
+    else if what == "ISwiffHost.getFlagF04" { answer = .Flag(false) }
+    else if what == "ISwiffHost.getIntF4C" { answer = .Whole(3) }
+    else if what == "ISwiffHost.isPlayingDemo" { answer = .Flag(false) }
+    else if what == "ISwiffHost.getJoinPassword" { answer = .Text("") }
+    else if what == "ISwiffHost.getPasswordSetting" { answer = .Text("pw") }
+    else if what == "ISwiffHost.getPortSetting" { answer = .Whole(16567) }
+    else if what == "ISwiffHost.getJoinAddressSetting" { answer = .Text("1.2.3.4") }
+    else if what == "ISwiffHost.joinServer" { answer = .Flag(true) }
+    else if what == "ISwiffHost.getSpStartupMap" { answer = flash.script.Data.List([.Flag(true), .Text("gulf")]) }
+    else if what == "ISwiffHost.getStorageString" { answer = .Text("stored") }
+    else if what == "ISwiffHost.getMessageCount" { answer = .Whole(4) }
+    else if what == "ISwiffHost.playSound" { answer = .Flag(true) }
+    else if what == "ISwiffHost.getServerListKind" { answer = .Text("inet") }
+    else if what == "ISwiffHost.getServerList" { answer = .Flag(true) }
+    else if what == "ISwiffHost.getSelectedServer" { answer = flash.script.Data.List([.Nothing, .Text("1.2.3.4"), .Whole(29900), .Whole(16567)]) }
+    else if what == "ISwiffHost.getCurrentMapName" { answer = .Text("maps/gaza") }
+    else if what == "ISwiffHost.getCurrentMapGameMode" { answer = .Text("gpm_cq") }
+    else if what == "ISwiffHost.getCurrentMapSize" { answer = .Whole(64) }
+    else if what == "ISwiffHost.getCurrentMapMaxPlayers" { answer = .Whole(64) }
+    else if what == "ISwiffHost.getTeamName" { answer = .Text("US") }
+    else if what == "ISwiffHost.getModInfo" { answer = .Flag(true) }
+    else if what == "ISwiffHost.getServerNameString" { answer = .Text("hello|world") }
+    else if what == "ISwiffHost.getSelectedPlayerId" { answer = .Whole(42) }
+    else if what == "ISwiffHost.getPlayerStatsRecord" {
+        let fields: Vec<flash.script.Data> = []
+        for i in 0..40u64 {
+            if i == 19 { fields.push(.Whole(9)) } else { fields.push(.Nothing) }
+        }
+        answer = flash.script.Data.List([.Flag(true), .List(fields)])
+    }
+    else if what == "ISwiffHost.getEndOfRoundInfo" {
+        let fields: Vec<flash.script.Data> = []
+        fields.push(.Text("maps/gaza"))
+        fields.push(.Text("gpm_cq"))
+        fields.push(.Whole(64))
+        fields.push(.Whole(64))
+        let teams: Vec<flash.script.Data> = []
+        teams.push(mk_team("US", true))
+        teams.push(mk_team("MEC", false))
+        fields.push(.List(teams))
+        let tops: Vec<flash.script.Data> = []
+        tops.push(mk_top())
+        tops.push(mk_top())
+        tops.push(mk_top())
+        fields.push(.List(tops))
+        fields = pad(fields, 9)
+        fields.push(.Whole(2))
+        fields.push(.Whole(3))
+        answer = flash.script.Data.List(fields)
+    }
+    else if what == "ISwiffHost.getEndOfRoundSummary" {
+        let teams: Vec<flash.script.Data> = []
+        teams.push(mk_summary_team("US"))
+        teams.push(mk_summary_team("MEC"))
+        let tickets: Vec<flash.script.Data> = []
+        tickets.push(mk_ticket())
+        tickets.push(mk_ticket())
+        let history: flash.script.Data = .List([.List(tickets)])
+        let summary: flash.script.Data = .List([.List(teams), .Whole(2), history])
+        answer = flash.script.Data.List([.Flag(true), summary])
+    }
+    else if what == "ISwiffHost.getRankInfo" {
+        answer = flash.script.Data.List([.Flag(true), .List([.Whole(100), .Whole(0), .Whole(9), .Whole(1), .Whole(0)])])
+    }
+    else if what == "ISwiffHost.getJoinAddress" { answer = .Text("1.2.3.4") }
+    else if what == "ISwiffHost.getIntE58" { answer = .Whole(29000) }
+    else if what == "ISwiffHost.isGameLogicServer" { answer = .Flag(false) }
+    else if what == "IServerBrowser.fillLocalRecord" { answer = flash.script.Data.List([.Flag(true), mk_record()]) }
+    else if what == "IServerBrowser.getRecord" { answer = mk_record() }
+    else if what == "IServerBrowser.getRecords" {
+        answer = flash.script.Data.List([.List([]), .Whole(5), .Whole(-1)])
+    }
+    else if what == "IModInfo.findMapFromCurrentMod" { answer = mk_map() }
+    else if what == "IModInfo.getCurrentMod" {
+        let mod: Vec<flash.script.Data> = []
+        mod.push(.Text("mods/bf2"))
+        mod.push(.Text("bf2"))
+        mod = pad(mod, 10)
+        let modes: Vec<flash.script.Data> = []
+        modes.push(.Text("gpm_cq"))
+        mod.push(.List(modes))
+        mod.push(.Text("gulf"))
+        answer = flash.script.Data.List(mod)
+    }
+    else if what == "IModInfo.getNameFromGameMode" { answer = .Text("Conquest") }
+    else if what == "IProfileManager.isLoggedIn" { answer = .Flag(false) }
+    else if what == "IProfileManager.getProfileId" { answer = flash.script.Data.List([.Flag(true), .Whole(42)]) }
+    else if what == "ILocalProfileManager.getCurrentProfile" { answer = .Flag(true) }
+    else if what == "ILocalProfileManager.getLocalProfiles" {
+        let profiles: Vec<flash.script.Data> = []
+        profiles.push(mk_profile())
+        profiles.push(mk_profile())
+        answer = flash.script.Data.List([.Flag(true), .List(profiles)])
+    }
+    else if what == "IGlobalSettings.getNamePrefix" { answer = .Text("clan") }
+    else if what == "IVideoSettings.getTerrainQuality" || what == "IVideoSettings.getGeometryQuality" || what == "IVideoSettings.getLightingQuality" || what == "IVideoSettings.getDynamicLightingQuality" || what == "IVideoSettings.getDynamicShadowsQuality" || what == "IVideoSettings.getEffectsQuality" || what == "IVideoSettings.getTextureQuality" || what == "IVideoSettings.getTextureFilteringQuality" || what == "IVideoSettings.getVideoOptionScheme" {
+        answer = .Whole(2)
+    }
+    else if what == "IVideoSettings.getResolution" { answer = .Text("800x600@60Hz") }
+    else if what == "IVideoSettings.getAntialiasing" { answer = .Text("2Samples") }
+    else if what == "IVideoSettings.getViewDistanceScale" { answer = .Number(1.5) }
+    else if what == "IVideoSettings.getQualityLevelNames" { answer = flash.script.Data.List([.Text("Off"), .Text("Low"), .Text("Medium"), .Text("High"), .Text("UltraHigh")]) }
+    else if what == "IVideoSettings.getVideoOptionSchemeNames" { answer = flash.script.Data.List([.Text("Low"), .Text("Medium"), .Text("High"), .Text("Custom")]) }
+    else if what == "IVideoSettings.detectVideoOptionScheme" { answer = .Whole(1) }
+    else if what == "IVideoSettings.hasChanges" || what == "IVideoSettings.hasChangesInGame" || what == "IVideoSettings.needsRestart" { answer = .Flag(true) }
+    else if what == "IGeneralSettings.getLCDDisplayModes" { answer = .Flag(true) }
+    else if what == "IGeneralSettings.setLCDDisplayModes" { answer = .Nothing }
+    else if what == "ISwiffHost.isGameSpyAvailable" { answer = .Flag(true) }
+    else if what == "ISwiffHost.getConnectToIpPort" { answer = .Whole(16567) }
+    else if what == "ISwiffHost.getConnectToIpHost" { answer = .Text("remote") }
+    else if what == "ISwiffHost.isRunningWithUnsupportedDrivers" { answer = .Flag(false) }
+    else if what == "ISwiffHost.getRenderFlag" { answer = .Flag(true) }
+    else if what == "ISwiffHost.checkDisc" { answer = .Flag(true) }
+    else if what == "ISwiffHost.getCursor" { answer = .Whole(1) }
+}
+
+@overflow(wrap)
+fn next_rand(s: u32) -> u32 { s * 1664525 + 1013904223 }
+
+@overflow(wrap)
+fn hash_add(h: u32, b: u8) -> u32 { (h ^ b.to_u32()) * 16777619 }
+
+@overflow(wrap)
+fn hash_text(h: u32, text: str) -> u32 {
+    let x = h
+    for i in 0..text.len() { x = hash_add(x, text.byte(i)) }
+    x
+}
+
+fn hash_call(mut m: flash.script.Machine<Probe>, path: str, name: str) -> u32 {
+    let len_a = path.len().to_u32()
+    let len_b = name.len().to_u32()
+    let seed_start: u32 = 2166136261 ^ (len_a * 31 + len_b)
+    let seed: u32 = seed_start
+    let h: u32 = 2166136261
+    let func = find_native(mut m, path, name)
+    for iter in 0..100u32 {
+        seed = next_rand(seed)
+        let nargs = (seed % 5).to_u64()
+        let args: Vec<flash.script.Value> = []
+        for k in 0..nargs {
+            seed = next_rand(seed)
+            let kind = seed % 5
+            let v = seed % 190
+            if kind == 0 { args.push(.Number((v.to_f64()) - 95.0)) }
+            else if kind == 1 { let sv = "s$v"; args.push(.Text(sv)) }
+            else if kind == 2 { args.push(.Flag(v % 2 == 0)) }
+            else if kind == 3 { args.push(.Number((v.to_i64() - 95).to_f64())) }
+            else { args.push(.Undefined) }
+        }
+        m.host.asked = []
+        let result = flash.script.call_function(mut m, func, flash.script.no_object(), args)
+        let shown = value_show(m, result)
+        let line = "$iter:$shown:"
+        for a in m.host.asked {
+            line.push(a)
+            line.push(";")
+        }
+        h = hash_text(h, line)
+    }
+    h
+}
+
+test "bf2.Cursor.setCursor" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Cursor", "setCursor")
+    assert h == 2631384031u32
+}
+
+test "bf2.Cursor.getCursor" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Cursor", "getCursor")
+    assert h == 3941049765u32
+}
+
+test "bf2.Cursor.enableCursor" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Cursor", "enableCursor")
+    assert h == 3169519211u32
+}
+
+test "bf2.Client.getCommandlineOption" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Client", "getCommandlineOption")
+    assert h == 874086245u32
+}
+
+test "bf2.Client.setCommandlineOption" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Client", "setCommandlineOption")
+    assert h == 2754300664u32
+}
+
+test "bf2.Client.getPlayerName" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Client", "getPlayerName")
+    assert h == 4060348483u32
+}
+
+test "bf2.Client.setPlayerName" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Client", "setPlayerName")
+    assert h == 3619925055u32
+}
+
+test "bf2.Client.hasUserEscapedFromGame" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Client", "hasUserEscapedFromGame")
+    assert h == 641139751u32
+}
+
+test "bf2.Client.getLoadProgress" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Client", "getLoadProgress")
+    assert h == 3272734757u32
+}
+
+test "bf2.Client.getEORType" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Client", "getEORType")
+    assert h == 2949266807u32
+}
+
+test "bf2.Client.getTimeUntilRestart" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Client", "getTimeUntilRestart")
+    assert h == 3214215657u32
+}
+
+test "bf2.Client.getTotalTimeUntilRestart" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Client", "getTotalTimeUntilRestart")
+    assert h == 265041735u32
+}
+
+test "bf2.Client.getCurrentLoadFile" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Client", "getCurrentLoadFile")
+    assert h == 77054535u32
+}
+
+test "General.getHostVersion" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "General", "getHostVersion")
+    assert h == 2906742037u32
+}
+
+test "General.flushList" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "General", "flushList")
+    assert h == 628208233u32
+}
+
+test "General.setFilter" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "General", "setFilter")
+    assert h == 2228391155u32
+}
+
+test "General.setSortOrder" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "General", "setSortOrder")
+    assert h == 2228391155u32
+}
+
+test "General.cacheExtendedServerInfo" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "General", "cacheExtendedServerInfo")
+    assert h == 2668542375u32
+}
+
+test "General.getListRevision" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "General", "getListRevision")
+    assert h == 628208233u32
+}
+
+test "General.getListEntries" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "General", "getListEntries")
+    assert h == 1935966441u32
+}
+
+test "bf2.Logic.isGameRunning" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "isGameRunning")
+    assert h == 641139751u32
+}
+
+test "bf2.Logic.getActivateReason" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "getActivateReason")
+    assert h == 50598053u32
+}
+
+test "bf2.Logic.getFrameLabel" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "getFrameLabel")
+    assert h == 1204040443u32
+}
+
+test "bf2.Logic.getModVersion" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "getModVersion")
+    assert h == 2906742037u32
+}
+
+test "bf2.Logic.active" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "active")
+    assert h == 2339705139u32
+}
+
+test "bf2.Logic.setAsync" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "setAsync")
+    assert h == 2228391155u32
+}
+
+test "bf2.Logic.setDecimals" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "setDecimals")
+    assert h == 3449223908u32
+}
+
+test "bf2.Logic.disconnectGame" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "disconnectGame")
+    assert h == 2659511965u32
+}
+
+test "bf2.Logic.setIsLoading" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "setIsLoading")
+    assert h == 3794165709u32
+}
+
+test "bf2.Logic.getIsLoading" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "getIsLoading")
+    assert h == 719927393u32
+}
+
+test "bf2.Logic.isFirstTimeLoading" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "isFirstTimeLoading")
+    assert h == 3661316781u32
+}
+
+test "bf2.Logic.isAbortLoadLevel" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "isAbortLoadLevel")
+    assert h == 894681611u32
+}
+
+test "bf2.Logic.getNumRoundsLeft" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "getNumRoundsLeft")
+    assert h == 2557256523u32
+}
+
+test "bf2.Logic.isLoadingDemo" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "isLoadingDemo")
+    assert h == 1954233695u32
+}
+
+test "bf2.Logic.readyToPlay" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "readyToPlay")
+    assert h == 1954952019u32
+}
+
+test "bf2.Logic.joinCommandlineServer" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "joinCommandlineServer")
+    assert h == 1515213167u32
+}
+
+test "bf2.Logic.isCapsLockPressed" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "isCapsLockPressed")
+    assert h == 379002215u32
+}
+
+test "bf2.Logic.getStorageString" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "getStorageString")
+    assert h == 4140267661u32
+}
+
+test "bf2.Logic.setStorageString" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "setStorageString")
+    assert h == 678051137u32
+}
+
+test "bf2.Logic.eraseStorageString" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "eraseStorageString")
+    assert h == 3288412u32
+}
+
+test "bf2.Logic.getDefaultLevel" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "getDefaultLevel")
+    assert h == 1886176459u32
+}
+
+test "bf2.Logic.setFrameLabel" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "setFrameLabel")
+    assert h == 2954299121u32
+}
+
+test "bf2.Logic.enableScroller" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Logic", "enableScroller")
+    assert h == 1111223372u32
+}
+
+test "bf2.Locale.getString" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Locale", "getString")
+    assert h == 202781677u32
+}
+
+test "MessageHandler.getNumMessages" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "MessageHandler", "getNumMessages")
+    assert h == 299225653u32
+}
+
+test "bf2.Sound.playSound" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Sound", "playSound")
+    assert h == 3199920240u32
+}
+
+test "bf2.Sound.voipStopTest" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Sound", "voipStopTest")
+    assert h == 2228391155u32
+}
+
+test "bf2.VideoSettings.apply" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "apply")
+    assert h == 1118631597u32
+}
+
+test "bf2.VideoSettings.cancel" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "cancel")
+    assert h == 2899895461u32
+}
+
+test "bf2.VideoSettings.canApply" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "canApply")
+    assert h == 4229360975u32
+}
+
+test "bf2.VideoSettings.reset" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "reset")
+    assert h == 3305478731u32
+}
+
+test "bf2.VideoSettings.setTerrainQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "setTerrainQuality")
+    assert h == 3932078512u32
+}
+
+test "bf2.VideoSettings.setGeometryQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "setGeometryQuality")
+    assert h == 3715146579u32
+}
+
+test "bf2.VideoSettings.setLightingQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "setLightingQuality")
+    assert h == 3814436979u32
+}
+
+test "bf2.VideoSettings.setDynamicLightingQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "setDynamicLightingQuality")
+    assert h == 1971047094u32
+}
+
+test "bf2.VideoSettings.setDynamicShadowsQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "setDynamicShadowsQuality")
+    assert h == 794174534u32
+}
+
+test "bf2.VideoSettings.setEffectsQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "setEffectsQuality")
+    assert h == 4255126450u32
+}
+
+test "bf2.VideoSettings.setTextureQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "setTextureQuality")
+    assert h == 1950688232u32
+}
+
+test "bf2.VideoSettings.setResolution" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "setResolution")
+    assert h == 1536865636u32
+}
+
+test "bf2.VideoSettings.setAntialiasing" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "setAntialiasing")
+    assert h == 607020233u32
+}
+
+test "bf2.VideoSettings.setViewDistanceScale" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "setViewDistanceScale")
+    assert h == 35404958u32
+}
+
+test "bf2.VideoSettings.getViewDistanceScale" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getViewDistanceScale")
+    assert h == 2346117369u32
+}
+
+test "bf2.VideoSettings.setVideoOptionScheme" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "setVideoOptionScheme")
+    assert h == 321430348u32
+}
+
+test "bf2.VideoSettings.getVideoOptionScheme" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getVideoOptionScheme")
+    assert h == 2269395827u32
+}
+
+test "bf2.VideoSettings.detectVideoScheme" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "detectVideoScheme")
+    assert h == 1083884085u32
+}
+
+test "bf2.VideoSettings.setTextureFilteringQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "setTextureFilteringQuality")
+    assert h == 2596206674u32
+}
+
+test "bf2.VideoSettings.getSelectedResolution" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getSelectedResolution")
+    assert h == 4178740125u32
+}
+
+test "bf2.VideoSettings.getSelectedOverallQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getSelectedOverallQuality")
+    assert h == 2228391155u32
+}
+
+test "bf2.VideoSettings.getSelectedTerrainQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getSelectedTerrainQuality")
+    assert h == 1262046453u32
+}
+
+test "bf2.VideoSettings.getSelectedEffectsQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getSelectedEffectsQuality")
+    assert h == 3631807379u32
+}
+
+test "bf2.VideoSettings.getSelectedGeometryQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getSelectedGeometryQuality")
+    assert h == 1830322503u32
+}
+
+test "bf2.VideoSettings.getSelectedTexturequality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getSelectedTexturequality")
+    assert h == 2367912697u32
+}
+
+test "bf2.VideoSettings.getSelectedLightingQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getSelectedLightingQuality")
+    assert h == 1665208319u32
+}
+
+test "bf2.VideoSettings.getSelectedDynamicShadowsQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getSelectedDynamicShadowsQuality")
+    assert h == 1246876151u32
+}
+
+test "bf2.VideoSettings.getSelectedDynamicLightingQuality" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getSelectedDynamicLightingQuality")
+    assert h == 3554274173u32
+}
+
+test "bf2.VideoSettings.getSelectedVideoOptionScheme" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getSelectedVideoOptionScheme")
+    assert h == 3757309249u32
+}
+
+test "bf2.VideoSettings.getSelectedAntialias" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getSelectedAntialias")
+    assert h == 906265931u32
+}
+
+test "bf2.VideoSettings.getSelectedTextureFiltering" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getSelectedTextureFiltering")
+    assert h == 2589347645u32
+}
+
+test "bf2.VideoSettings.needsReboot" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "needsReboot")
+    assert h == 3133397829u32
+}
+
+test "bf2.VideoSettings.isRunningWithUnsupportedDrivers" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "isRunningWithUnsupportedDrivers")
+    assert h == 1093022083u32
+}
+
+test "bf2.VideoSettings.isOptimzingShaders" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "isOptimzingShaders")
+    assert h == 1538457173u32
+}
+
+test "bf2.VideoSettings.getLCDDisplayModes" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "getLCDDisplayModes")
+    assert h == 492109049u32
+}
+
+test "bf2.VideoSettings.setLCDDisplayModes" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.VideoSettings", "setLCDDisplayModes")
+    assert h == 2448755254u32
+}
+
+test "bf2.Multiplay.isGameSpyAvailable" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Multiplay", "isGameSpyAvailable")
+    assert h == 2363097601u32
+}
+
+test "bf2.Multiplay.getConnectToIpPort" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Multiplay", "getConnectToIpPort")
+    assert h == 1844958731u32
+}
+
+test "bf2.Multiplay.getConnectToIpHost" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Multiplay", "getConnectToIpHost")
+    assert h == 3316582289u32
+}
+
+test "bf2.Multiplay.setConnectToIpPort" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Multiplay", "setConnectToIpPort")
+    assert h == 791720199u32
+}
+
+test "bf2.Multiplay.setConnectToIpHost" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Multiplay", "setConnectToIpHost")
+    assert h == 472162361u32
+}
+
+test "bf2.Multiplay.stopBrowser" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Multiplay", "stopBrowser")
+    assert h == 114622717u32
+}
+
+test "bf2.Multiplay.browse" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Multiplay", "browse")
+    assert h == 3184811615u32
+}
+
+test "bf2.Profile.getLoginStatus" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Profile", "getLoginStatus")
+    assert h == 1663525805u32
+}
+
+test "bf2.Profile.getNumLocalProfiles" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Profile", "getNumLocalProfiles")
+    assert h == 2717019523u32
+}
+
+test "bf2.Profile.getNamePrefix" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Profile", "getNamePrefix")
+    assert h == 1595444889u32
+}
+
+test "bf2.Profile.logout" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Profile", "logout")
+    assert h == 1672831533u32
+}
+
+test "bf2.Profile.loginOnlineAccount" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Profile", "loginOnlineAccount")
+    assert h == 2968171823u32
+}
+
+test "bf2.Profile.loginOnlineAccountWithEmail" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Profile", "loginOnlineAccountWithEmail")
+    assert h == 609079564u32
+}
+
+test "bf2.Profile.loginOnlineAccountWithNick" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Profile", "loginOnlineAccountWithNick")
+    assert h == 1202335482u32
+}
+
+test "bf2.Profile.createOfflineAccount" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Profile", "createOfflineAccount")
+    assert h == 2125721693u32
+}
+
+test "bf2.Profile.createOnlineAccount" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Profile", "createOnlineAccount")
+    assert h == 3426659350u32
+}
+
+test "bf2.Profile.loginOfflineAccount" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Profile", "loginOfflineAccount")
+    assert h == 2303693327u32
+}
+
+test "bf2.Profile.getFirstCountry" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Profile", "getFirstCountry")
+    assert h == 3006200625u32
+}
+
+test "bf2.Profile.getCurrentRankId" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.Profile", "getCurrentRankId")
+    assert h == 210139529u32
+}
+
+test "bf2.EndOfRound.getMapName" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getMapName")
+    assert h == 3987057121u32
+}
+
+test "bf2.EndOfRound.getMapDescription" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getMapDescription")
+    assert h == 620590735u32
+}
+
+test "bf2.EndOfRound.getMapGameMode" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getMapGameMode")
+    assert h == 3882731125u32
+}
+
+test "bf2.EndOfRound.getMapGameModeDescription" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getMapGameModeDescription")
+    assert h == 3680834977u32
+}
+
+test "bf2.EndOfRound.getMapGameModeName" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getMapGameModeName")
+    assert h == 3911683177u32
+}
+
+test "bf2.EndOfRound.getTicketHistorySum" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getTicketHistorySum")
+    assert h == 3161598361u32
+}
+
+test "bf2.EndOfRound.getSquadTeamName" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getSquadTeamName")
+    assert h == 1656144228u32
+}
+
+test "bf2.EndOfRound.getPreviousMapName" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getPreviousMapName")
+    assert h == 2353151669u32
+}
+
+test "bf2.EndOfRound.getPreviousMapDescription" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getPreviousMapDescription")
+    assert h == 3175193763u32
+}
+
+test "bf2.EndOfRound.getPreviousMapGameMode" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getPreviousMapGameMode")
+    assert h == 2448379069u32
+}
+
+test "bf2.EndOfRound.getPreviousMapGameModeDescription" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getPreviousMapGameModeDescription")
+    assert h == 1625765485u32
+}
+
+test "bf2.EndOfRound.getPreviousMapGameModeName" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getPreviousMapGameModeName")
+    assert h == 2026939273u32
+}
+
+test "bf2.EndOfRound.getTeamNameOfPlayerAtPosition" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getTeamNameOfPlayerAtPosition")
+    assert h == 3589059285u32
+}
+
+test "bf2.EndOfRound.getMapPath" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getMapPath")
+    assert h == 932683327u32
+}
+
+test "bf2.EndOfRound.hasMap" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "hasMap")
+    assert h == 79903053u32
+}
+
+test "bf2.EndOfRound.getMapSize" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getMapSize")
+    assert h == 1014120635u32
+}
+
+test "bf2.EndOfRound.getMapMaxPlayers" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getMapMaxPlayers")
+    assert h == 1049258365u32
+}
+
+test "bf2.EndOfRound.getPreviousMapPath" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getPreviousMapPath")
+    assert h == 3110135291u32
+}
+
+test "bf2.EndOfRound.getPreviousMapSize" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getPreviousMapSize")
+    assert h == 2697018331u32
+}
+
+test "bf2.EndOfRound.getPreviousMapMaxPlayers" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getPreviousMapMaxPlayers")
+    assert h == 2697018331u32
+}
+
+test "bf2.EndOfRound.getWinningTeam" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getWinningTeam")
+    assert h == 4162809943u32
+}
+
+test "bf2.EndOfRound.getMyTeam" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getMyTeam")
+    assert h == 3748416813u32
+}
+
+test "bf2.EndOfRound.getKitNameFromId" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getKitNameFromId")
+    assert h == 1386139807u32
+}
+
+test "bf2.EndOfRound.getTeamName" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getTeamName")
+    assert h == 254192346u32
+}
+
+test "bf2.EndOfRound.getNumVictories" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getNumVictories")
+    assert h == 3600433939u32
+}
+
+test "bf2.EndOfRound.getPreviousTeamName" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.EndOfRound", "getPreviousTeamName")
+    assert h == 432251202u32
+}
+
+test "bf2.ServerInfo.getWelcomeMessage" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.ServerInfo", "getWelcomeMessage")
+    assert h == 1995874971u32
+}
+
+test "bf2.ServerInfo.getCommunityLogo" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.ServerInfo", "getCommunityLogo")
+    assert h == 370139899u32
+}
+
+test "bf2.ServerInfo.getSponsorLogo" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.ServerInfo", "getSponsorLogo")
+    assert h == 575027105u32
+}
+
+test "bf2.ServerInfo.getServerName" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.ServerInfo", "getServerName")
+    assert h == 2784953905u32
+}
+
+test "bf2.PlayerStats.getPromotedRank" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.PlayerStats", "getPromotedRank")
+    assert h == 1691600805u32
+}
+
+test "bf2.PlayerStats.getDemotedRank" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.PlayerStats", "getDemotedRank")
+    assert h == 46666303u32
+}
+
+test "bf2.PlayerStats.getNextPromotionRank" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.PlayerStats", "getNextPromotionRank")
+    assert h == 1409571082u32
+}
+
+test "bf2.PlayerStats.getNextDemomotionRank" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.PlayerStats", "getNextDemomotionRank")
+    assert h == 3213777721u32
+}
+
+test "bf2.PlayerStats.getRankString" {
+    let m = flash.script.new_machine(Probe { asked: [] }, probe_answer)
+    let h = hash_call(mut m, "bf2.PlayerStats", "getRankString")
+    assert h == 3470662307u32
+}

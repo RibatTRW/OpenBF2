@@ -1,5 +1,5 @@
-/// The functions the game offers to the menus for movie life, video and sound options, profiles and controls.
-/// Follows Code/BF2/External/gameswf/SwiffPlayer/SwiffPlayer.cpp lines 1-4500.
+/// The movie-called functions of SwiffPlayer.cpp from its start through line 4,522:
+/// movie life, profiles, video options, end-of-round and server info.
 namespace flash.natives.player
 
 fn host<H: Storable>(mut m: flash.script.Machine<H>, what: str, args: Vec<flash.script.Data>) -> flash.script.Data {
@@ -8,6 +8,21 @@ fn host<H: Storable>(mut m: flash.script.Machine<H>, what: str, args: Vec<flash.
 
 fn out_of(answer: flash.script.Data, n: u64) -> flash.script.Data {
     flash.script.data_at(answer, n)
+}
+
+fn bool_out(answer: flash.script.Data, n: u64) -> bool {
+    flash.script.data_flag(out_of(answer, n))
+}
+
+fn text_out(answer: flash.script.Data, n: u64) -> str {
+    flash.script.data_text(out_of(answer, n))
+}
+
+fn is_nothing(d: flash.script.Data) -> bool {
+    match d {
+        .Nothing => true,
+        _ => false,
+    }
 }
 
 fn busy_open<H: Storable>(mut m: flash.script.Machine<H>) {
@@ -20,6 +35,28 @@ fn busy_close<H: Storable>(mut m: flash.script.Machine<H>) {
     let _ = host(mut m, "ISwiffHost.clearBusy", [])
 }
 
+fn host_localise_always<H: Storable>(mut m: flash.script.Machine<H>, key: str) -> str {
+    let answer = host(mut m, "ISwiffHost.getLocalizedString", [.Text(key.clone())])
+    text_out(answer, 1)
+}
+
+fn host_localise<H: Storable>(mut m: flash.script.Machine<H>, key: str) -> str {
+    if key.len() == 0 { return "" }
+    host_localise_always(mut m, key)
+}
+
+fn streq_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        let lx = if x >= 'A' && x <= 'Z' { (x - 'A' + 'a') } else { x }
+        let ly = if y >= 'A' && y <= 'Z' { (y - 'A' + 'a') } else { y }
+        if lx != ly { return false }
+    }
+    true
+}
+
 // ---------------------------------------------------------------- Cursor
 
 fn set_cursor<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -29,9 +66,7 @@ fn set_cursor<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Ca
 
 fn get_cursor<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let answer = host(mut m, "ISwiffHost.setPlayerRenderCapability1", [])
-    let ok = flash.script.data_flag(out_of(answer, 0))
-    let text = flash.script.data_text(out_of(answer, 1))
-    result = .Text(if ok { text } else { "undefined" })
+    result = .Text(if bool_out(answer, 0) { text_out(answer, 1) } else { "undefined" })
 }
 
 fn enable_cursor<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -43,9 +78,7 @@ fn enable_cursor<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script
 
 fn client_get_commandline_option<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let answer = host(mut m, "ISwiffHost.getCommandLineFile", [])
-    let ok = flash.script.data_flag(out_of(answer, 0))
-    let text = flash.script.data_text(out_of(answer, 1))
-    result = .Text(if ok { text } else { "" })
+    result = .Text(if bool_out(answer, 0) { text_out(answer, 1) } else { "" })
 }
 
 fn client_set_commandline_option<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -56,8 +89,8 @@ fn client_set_commandline_option<H: Storable>(mut m: flash.script.Machine<H>, ca
 fn client_get_player_name<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let fallback = flash.script.arg_text(m, call, 0)
     let answer = host(mut m, "ISwiffHost.getPlayerName", [.Text(fallback)])
-    if flash.script.data_flag(out_of(answer, 0)) {
-        result = .Text(flash.script.data_text(out_of(answer, 1)))
+    if bool_out(answer, 0) {
+        result = .Text(text_out(answer, 1))
     }
 }
 
@@ -68,7 +101,7 @@ fn client_set_player_name<H: Storable>(mut m: flash.script.Machine<H>, call: fla
 
 fn client_has_user_escaped_from_game<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let answer = host(mut m, "ISwiffHost.isGameRunning", [])
-    result = .Flag(flash.script.data_flag(out_of(answer, 1)))
+    result = .Flag(bool_out(answer, 1))
 }
 
 fn client_get_load_progress<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -99,9 +132,7 @@ fn client_get_current_load_file<H: Storable>(mut m: flash.script.Machine<H>, cal
 
 fn general_get_host_version<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let answer = host(mut m, "ISwiffHost.getVersionString", [])
-    let ok = flash.script.data_flag(out_of(answer, 0))
-    let text = flash.script.data_text(out_of(answer, 1))
-    result = .Text(if ok { text } else { "Undefined Version" })
+    result = .Text(if bool_out(answer, 0) { text_out(answer, 1) } else { "Undefined Version" })
 }
 
 fn general_flush_list<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -113,11 +144,84 @@ fn general_flush_list<H: Storable>(mut m: flash.script.Machine<H>, call: flash.s
 fn general_set_filter<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { }
 fn general_set_sort_order<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { }
 
+fn general_get_list_revision<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let id = flash.script.arg_text(m, call, 0)
+    let kind = if id == "serverList" { "inet" } else if id == "serverListLAN" { "lan" } else if id == "favouriteServers" { "favourites" } else { "" }
+    if kind.len() == 0 {
+        result = .Number(-1.0)
+        return
+    }
+    let _ = host(mut m, "ISwiffHost.getServerList", [.Text(kind)])
+    let records = host(mut m, "IServerBrowser.getRecords", [])
+    result = .Number(flash.script.data_whole(flash.script.data_at(records, 1)).to_f64())
+}
+
+fn general_cache_extended_server_info<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    busy_open(mut m)
+    let sel = host(mut m, "ISwiffHost.getSelectedServer", [])
+    let address = text_out(sel, 1)
+    let query_port = flash.script.data_whole(out_of(sel, 2))
+    let kind_ans = host(mut m, "ISwiffHost.getServerListKind", [])
+    let _ = host(mut m, "ISwiffHost.getServerList", [.Text(flash.script.data_text(kind_ans))])
+    if query_port == 0 || address == "0.0.0.0" {
+        busy_close(mut m)
+        return
+    }
+    let found = host(mut m, "IServerBrowser.getRecord", [.Text(address), .Whole(query_port), .Flag(true), .Flag(false)])
+    if !is_nothing(found) {
+        let details = flash.script.data_at(found, 2)
+        m.player.team1 = flash.script.data_text(flash.script.data_at(details, 0))
+        m.player.team2 = flash.script.data_text(flash.script.data_at(details, 1))
+    }
+    busy_close(mut m)
+}
+
+fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = host(mut m, "ISwiffHost.getStorageString", [.Text("SelectedModFilter"), .Text("bf2")])
+    let _ = host(mut m, "IGeneralSettings.getLCDDisplayModes", [])
+    let id = flash.script.arg_text(m, call, 0)
+    let start = flash.script.arg_whole(m, call, 1)
+    let count = flash.script.arg_whole(m, call, 2)
+    let end = if count == -1 { start + 99999 } else { start + count }
+    let rows = flash.script.begin_rows(mut m)
+    if id == "localProfiles" {
+        let answer = host(mut m, "ILocalProfileManager.getLocalProfiles", [.Flag(true)])
+        let profiles = out_of(answer, 1)
+        let n = flash.script.data_len(profiles).to_i32()
+        let total: i32 = 0
+        for i in 0..n {
+            if i < start || i >= end { continue }
+            let rec = flash.script.data_at(profiles, i.to_u64())
+            flash.script.begin_row(mut m, mut rows, i)
+            flash.script.set_whole(mut m, rows, "gamespy", 1)
+            flash.script.set_text(mut m, rows, "profileName", flash.script.data_text(flash.script.data_at(rec, 1)))
+            flash.script.set_text(mut m, rows, "password", flash.script.data_text(flash.script.data_at(rec, 5)))
+            let word = host_localise(mut m, "ACCOUNT_online")
+            flash.script.push_wide(mut m, rows, word)
+            flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(rec, 3)))
+            total += 1
+        }
+        if total == 0 {
+            flash.script.begin_row(mut m, mut rows, 0)
+            flash.script.set_whole(mut m, rows, "disabled", 2)
+            let dash = host_localise(mut m, "-")
+            flash.script.push_wide(mut m, rows, dash)
+            flash.script.push_text(mut m, rows, " ")
+            total = 1
+        }
+        flash.script.set_total(mut m, rows, total)
+        result = .Object(rows.list)
+        return
+    }
+    flash.script.set_total(mut m, rows, 0)
+    result = .Object(rows.list)
+}
+
 // ---------------------------------------------------------------- Logic
 
 fn logic_is_game_running<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let answer = host(mut m, "ISwiffHost.isGameRunning", [])
-    result = .Flag(flash.script.data_flag(out_of(answer, 1)))
+    result = .Flag(bool_out(answer, 1))
 }
 
 fn logic_get_activate_reason<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -133,7 +237,7 @@ fn logic_get_frame_label<H: Storable>(mut m: flash.script.Machine<H>, call: flas
 
 fn logic_get_mod_version<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let answer = host(mut m, "ISwiffHost.getVersionString", [])
-    result = .Text(flash.script.data_text(out_of(answer, 1)))
+    result = .Text(text_out(answer, 1))
 }
 
 fn logic_active<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -146,21 +250,22 @@ fn logic_set_async<H: Storable>(mut m: flash.script.Machine<H>, call: flash.scri
 
 fn format_fixed(value: f64, decimals: i32) -> str {
     let d = if decimals < 0 { 0 } else if decimals > 9 { 9 } else { decimals }
-    let neg = value < 0.0
+    let neg = value < 0.0f64
     let a = if neg { -value } else { value }
     let scale: f64 = 10.0f64
-    let loop_n: i32 = 0
-    while loop_n < d { scale = scale * 10.0f64; loop_n += 1 }
+    let step: i32 = 0
+    while step < d { scale = scale * 10.0f64; step += 1 }
     let scaled: f64 = a * scale + 0.5f64
-    let whole_part = scaled / scale
-    let whole = if whole_part >= 9223372036854775808.0 { 9223372036854775807 } else { whole_part.to_i64() }
-    let frac = if d == 0 { 0 } else {
+    let whole_part: f64 = scaled / scale
+    let whole: i64 = if whole_part >= 9223372036854775808.0f64 { 9223372036854775807 } else { whole_part.to_i64() }
+    let frac: i64 = if d == 0 { 0 } else {
         let f: f64 = scaled - whole.to_f64() * scale
-        if f < 0.0 { 0 } else if f >= scale { (scale - 1.0).to_i64() } else { f.to_i64() }
+        if f < 0.0f64 { 0 } else if f >= scale { (scale - 1.0f64).to_i64() } else { f.to_i64() }
     }
     let out = ""
     if neg && (whole != 0 || frac != 0) { out.push("-") }
-    out.push(std.text.show(whole))
+    let ws = std.text.show(whole)
+    out.push(ws)
     if d > 0 {
         out.push(".")
         let fs = std.text.show(frac)
@@ -192,7 +297,7 @@ fn logic_get_is_loading<H: Storable>(mut m: flash.script.Machine<H>, call: flash
     let first = host(mut m, "ISwiffHost.getFlag7B8", [])
     let value = flash.script.data_flag(first)
     let second = host(mut m, "ISwiffHost.getFlagEA8", [])
-    result = .Flag(if value || flash.script.data_flag(second) { true } else { false })
+    result = .Flag(value || flash.script.data_flag(second))
 }
 
 fn logic_is_first_time_loading<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -216,7 +321,8 @@ fn logic_is_loading_demo<H: Storable>(mut m: flash.script.Machine<H>, call: flas
 }
 
 fn logic_ready_to_play<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    let _ = host(mut m, "ISwiffHost.pushEvent", [.Whole(15)])
+    let event = flash.script.Data.List([.Whole(15), .List([])])
+    let _ = host(mut m, "ISwiffHost.pushEvent", [event])
 }
 
 fn logic_join_commandline_server<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -232,7 +338,8 @@ fn logic_join_commandline_server<H: Storable>(mut m: flash.script.Machine<H>, ca
 }
 
 fn logic_is_caps_lock_pressed<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    result = .Flag(m.player.async_flag && false)
+    // The script machine has no keyboard state; a menu comparison sees Caps Lock up.
+    result = .Flag(false)
 }
 
 fn logic_get_storage_string<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -255,7 +362,7 @@ fn logic_erase_storage_string<H: Storable>(mut m: flash.script.Machine<H>, call:
 
 fn logic_get_default_level<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let answer = host(mut m, "ISwiffHost.getSpStartupMap", [])
-    result = .Text(flash.script.data_text(out_of(answer, 1)))
+    result = .Text(text_out(answer, 1))
 }
 
 fn logic_set_frame_label<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -273,7 +380,7 @@ fn logic_enable_scroller<H: Storable>(mut m: flash.script.Machine<H>, call: flas
 fn locale_get_string<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let key = flash.script.arg_text(m, call, 0)
     let answer = host(mut m, "ISwiffHost.getLocalizedString", [.Text(key)])
-    let words = flash.script.new_words(mut m, flash.script.data_text(out_of(answer, 1)))
+    let words = flash.script.new_words(mut m, text_out(answer, 1))
     result = .Object(words)
 }
 
@@ -322,48 +429,36 @@ fn video_bool<H: Storable>(mut m: flash.script.Machine<H>, getter: str, mut resu
     result = .Flag(flash.script.data_flag(answer))
 }
 
-fn video_text<H: Storable>(mut m: flash.script.Machine<H>, getter: str, mut result: flash.script.Value) {
-    let answer = host(mut m, "IVideoSettings.$getter", [])
-    result = .Text(flash.script.data_text(answer))
-}
-
-fn mark_custom_video_scheme<H: Storable>(mut m: flash.script.Machine<H>) {
-    let _ = host(mut m, "IVideoSettings.setCustomVideoOptionScheme", [])
-}
-
 fn video_set_int_owner_first<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, setter: str) {
     let value = flash.script.arg_whole(m, call, 0)
     let _ = host(mut m, "IVideoSettings.$setter", [.Whole(value.to_i64())])
-    mark_custom_video_scheme(mut m)
+    let _ = host(mut m, "IVideoSettings.setCustomVideoOptionScheme", [])
 }
 
 fn video_set_int_argument_first<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, setter: str) {
     let value = flash.script.arg_whole(m, call, 0)
     let _ = host(mut m, "IVideoSettings.$setter", [.Whole(value.to_i64())])
-    mark_custom_video_scheme(mut m)
+    let _ = host(mut m, "IVideoSettings.setCustomVideoOptionScheme", [])
 }
 
 fn video_localised<H: Storable>(mut m: flash.script.Machine<H>, key: str) -> flash.script.ObjectId {
     if key.len() == 0 { return flash.script.new_words(mut m, "") }
-    let answer = host(mut m, "ISwiffHost.getLocalizedString", [.Text(key.clone())])
-    flash.script.new_words(mut m, flash.script.data_text(out_of(answer, 1)))
+    let word = host_localise_always(mut m, key)
+    flash.script.new_words(mut m, word)
 }
 
 fn video_selected<H: Storable>(mut m: flash.script.Machine<H>, getter: str, list_getter: str, mut result: flash.script.Value) {
     let index = host(mut m, "IVideoSettings.$getter", [])
     let names = host(mut m, "IVideoSettings.$list_getter", [])
-    let i = flash.script.data_whole(index)
-    let name = if i >= 0 && i < flash.script.data_len(names).to_i64() {
-        flash.script.data_text(flash.script.data_at(names, i.to_u64()))
-    } else { "" }
+    let name = flash.script.data_text(flash.script.data_at(names, flash.script.data_whole(index).to_u64()))
     let key = "VIDEOSETTINGS_$name"
     result = .Object(video_localised(mut m, key))
 }
 
 fn video_selected_antialias<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    let aa = host(mut m, "IVideoSettings.getAntialiasing", [])
-    let aat = flash.script.data_text(aa)
-    let key = "VIDEOSETTINGS_$aat"
+    let aa_ans = host(mut m, "IVideoSettings.getAntialiasing", [])
+    let aa = flash.script.data_text(aa_ans)
+    let key = "VIDEOSETTINGS_$aa"
     result = .Object(video_localised(mut m, key))
 }
 
@@ -385,30 +480,19 @@ fn videosettings_reset<H: Storable>(mut m: flash.script.Machine<H>, call: flash.
     let _ = host(mut m, "IVideoSettings.setDefaults", [])
 }
 
-fn videosettings_get_terrain_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_int(mut m, "getTerrainQuality", mut result) }
 fn videosettings_set_terrain_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_set_int_owner_first(mut m, call, "setTerrainQuality") }
-fn videosettings_get_geometry_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_int(mut m, "getGeometryQuality", mut result) }
 fn videosettings_set_geometry_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_set_int_owner_first(mut m, call, "setGeometryQuality") }
-fn videosettings_get_lighting_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_int(mut m, "getLightingQuality", mut result) }
 fn videosettings_set_lighting_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_set_int_owner_first(mut m, call, "setLightingQuality") }
-fn videosettings_get_dynamic_lighting_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_int(mut m, "getDynamicLightingQuality", mut result) }
 fn videosettings_set_dynamic_lighting_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_set_int_argument_first(mut m, call, "setDynamicLightingQuality") }
-fn videosettings_get_dynamic_shadows_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_int(mut m, "getDynamicShadowsQuality", mut result) }
 fn videosettings_set_dynamic_shadows_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_set_int_argument_first(mut m, call, "setDynamicShadowsQuality") }
-fn videosettings_get_effects_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_int(mut m, "getEffectsQuality", mut result) }
 fn videosettings_set_effects_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_set_int_owner_first(mut m, call, "setEffectsQuality") }
-fn videosettings_get_texture_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_int(mut m, "getTextureQuality", mut result) }
 fn videosettings_set_texture_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_set_int_argument_first(mut m, call, "setTextureQuality") }
-
-fn videosettings_get_resolution<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_text(mut m, "getResolution", mut result) }
 
 fn videosettings_set_resolution<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let value = flash.script.arg_text(m, call, 0)
     let _ = host(mut m, "IVideoSettings.setResolution", [.Text(value)])
-    mark_custom_video_scheme(mut m)
+    let _ = host(mut m, "IVideoSettings.setCustomVideoOptionScheme", [])
 }
-
-fn videosettings_get_antialiasing<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_text(mut m, "getAntialiasing", mut result) }
 
 fn videosettings_set_antialiasing<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let value = flash.script.arg_text(m, call, 0)
@@ -433,9 +517,12 @@ fn videosettings_set_video_option_scheme<H: Storable>(mut m: flash.script.Machin
 
 fn videosettings_get_video_option_scheme<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_int(mut m, "getVideoOptionScheme", mut result) }
 fn videosettings_detect_video_scheme<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_int(mut m, "detectVideoOptionScheme", mut result) }
-fn videosettings_get_texture_filtering_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_int(mut m, "getTextureFilteringQuality", mut result) }
 fn videosettings_set_texture_filtering_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_set_int_argument_first(mut m, call, "setTextureFilteringQuality") }
-fn videosettings_get_selected_resolution<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_text(mut m, "getResolution", mut result) }
+
+fn videosettings_get_selected_resolution<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let answer = host(mut m, "IVideoSettings.getResolution", [])
+    result = .Text(flash.script.data_text(answer))
+}
 
 fn videosettings_get_selected_overall_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { }
 
@@ -450,7 +537,6 @@ fn videosettings_get_selected_video_option_scheme<H: Storable>(mut m: flash.scri
 fn videosettings_get_selected_antialias<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_selected_antialias(mut m, call, mut result) }
 fn videosettings_get_selected_texture_filtering<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_selected(mut m, "getTextureFilteringQuality", "getQualityLevelNames", mut result) }
 
-fn videosettings_needs_restart<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_bool(mut m, "hasChangesInGame", mut result) }
 fn videosettings_needs_reboot<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) { video_bool(mut m, "needsRestart", mut result) }
 
 fn videosettings_is_running_with_unsupported_drivers<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -509,12 +595,10 @@ fn multiplay_stop_browser<H: Storable>(mut m: flash.script.Machine<H>, call: fla
 }
 
 fn multiplay_browse<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    let _ = host(mut m, "ISwiffHost.getCursor", [.Whole(1)])
-    let _ = host(mut m, "ISwiffHost.setBusy", [.Whole(1)])
+    busy_open(mut m)
     let url = flash.script.arg_text(m, call, 0)
     let _ = host(mut m, "ISwiffHost.requestBrowseUrl", [.Text(url)])
-    let _ = host(mut m, "ISwiffHost.getCursor", [.Whole(0)])
-    let _ = host(mut m, "ISwiffHost.clearBusy", [])
+    busy_close(mut m)
 }
 
 // ---------------------------------------------------------------- Profile
@@ -537,8 +621,7 @@ fn profile_get_login_status<H: Storable>(mut m: flash.script.Machine<H>, call: f
 
 fn profile_get_num_local_profiles<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let answer = host(mut m, "ILocalProfileManager.getLocalProfiles", [.Flag(true)])
-    let list = out_of(answer, 1)
-    result = .Number(flash.script.data_len(list).to_f64())
+    result = .Number(flash.script.data_len(out_of(answer, 1)).to_f64())
 }
 
 fn profile_get_name_prefix<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -548,7 +631,8 @@ fn profile_get_name_prefix<H: Storable>(mut m: flash.script.Machine<H>, call: fl
 
 fn profile_logout<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     busy_open(mut m)
-    let _ = host(mut m, "ISwiffHost.pushEvent", [.Whole(13)])
+    let event = flash.script.Data.List([.Whole(13), .List([])])
+    let _ = host(mut m, "ISwiffHost.pushEvent", [event])
     busy_close(mut m)
 }
 
@@ -603,6 +687,52 @@ fn profile_create_offline_account<H: Storable>(mut m: flash.script.Machine<H>, c
     busy_close(mut m)
 }
 
+fn profile_create_online_account<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    busy_open(mut m)
+    let ok = false
+    let disc = host(mut m, "ISwiffHost.checkDisc", [])
+    if !flash.script.data_flag(disc) {
+        let _ = host(mut m, "ISwiffHost.reportNoDisc", [])
+    } else {
+        let nick = flash.script.arg_text(m, call, 0)
+        let email = flash.script.arg_text(m, call, 1)
+        let password = flash.script.arg_text(m, call, 2)
+        let confirm = flash.script.arg_text(m, call, 3)
+        let remember = flash.script.arg_flag(m, call, 4)
+        let first = flash.script.arg_text(m, call, 5)
+        let last = flash.script.arg_text(m, call, 6)
+        let birth_year = flash.script.arg_whole(m, call, 7)
+        let birth_month = flash.script.arg_whole(m, call, 8)
+        let birth_day = flash.script.arg_whole(m, call, 9)
+        let country = flash.script.arg_text(m, call, 10)
+        let sex = flash.script.arg_whole(m, call, 11)
+        if password != confirm {
+            let msg = flash.script.Data.List([.Whole(1), .Text("password does not match"), .Whole(0)])
+            let _ = host(mut m, "ISwiffHost.postMessage", [msg])
+        } else {
+            let online = host(mut m, "IProfileManager.createOnlineAccount", [.Text(nick.clone()), .Text(email.clone()), .Text(password.clone()), .Text(country.clone())])
+            if flash.script.data_flag(online) {
+                let profile = host(mut m, "ILocalProfileManager.createProfile", [.Text(nick.clone()), .Text(nick.clone())])
+                if flash.script.data_flag(profile) {
+                    let _ = host(mut m, "ILocalProfileManager.setEmail", [.Text(email.clone())])
+                    let _ = host(mut m, "ILocalProfileManager.setGamespyNick", [.Text(nick.clone())])
+                    let _ = host(mut m, "ILocalProfileManager.setPassword", [.Text(if remember { password.clone() } else { "" }), .Flag(false)])
+                    let _ = host(mut m, "ILocalProfileManager.saveCurrentProfile", [])
+                    let info = flash.script.Data.List([
+                        .Whole(0), .Text(""), .Text(""), .Text(email.clone()), .Text(first),
+                        .Text(last), .Text(country.clone()), .Whole(sex.to_i64()),
+                        .Whole(birth_year.to_i64()), .Whole(birth_month.to_i64()), .Whole(birth_day.to_i64()),
+                    ])
+                    let _ = host(mut m, "IProfileManager.setProfileInformation", [info])
+                    ok = true
+                }
+            }
+        }
+    }
+    result = .Flag(ok)
+    busy_close(mut m)
+}
+
 fn profile_login_offline_account<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     busy_open(mut m)
     let number = flash.script.arg_whole(m, call, 0)
@@ -613,18 +743,65 @@ fn profile_login_offline_account<H: Storable>(mut m: flash.script.Machine<H>, ca
 
 fn profile_get_first_country<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let answer = host(mut m, "ISwiffHost.getLocalizedString", [.Text("COUNTRY_US")])
-    result = .Text(flash.script.data_text(out_of(answer, 1)))
+    result = .Text(text_out(answer, 1))
 }
 
 fn profile_get_current_rank_id<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let id = host(mut m, "ISwiffHost.getSelectedPlayerId", [])
     let record = host(mut m, "ISwiffHost.getPlayerStatsRecord", [.Whole(flash.script.data_whole(id))])
     let fields = out_of(record, 1)
-    let rank = flash.script.data_whole(flash.script.data_at(fields, 19))
-    result = .Number(rank.to_f64())
+    result = .Number(flash.script.data_whole(flash.script.data_at(fields, 19)).to_f64())
 }
 
 // ---------------------------------------------------------------- EndOfRound
+
+// SwiffEndOfRoundInfo fields: 0 mapName, 1 gameMode, 2 maxPlayers, 3 mapSize, 4 teams,
+// 5 topPlayers, 9 winner, 10 victoryType.
+fn eor_info<H: Storable>(mut m: flash.script.Machine<H>) -> flash.script.Data {
+    host(mut m, "ISwiffHost.getEndOfRoundInfo", [])
+}
+
+fn eor_map<H: Storable>(mut m: flash.script.Machine<H>, path: str) -> flash.script.Data {
+    let _ = host(mut m, "ISwiffHost.getModInfo", [])
+    host(mut m, "IModInfo.findMapFromCurrentMod", [.Text(path.clone())])
+}
+
+// IModInfo::Map: 0 path, 1 name, 2 briefing, 3 briefingLocId, 4 music, 5 gameModes.
+fn map_field(map: flash.script.Data, n: u64) -> flash.script.Data {
+    flash.script.data_at(map, n)
+}
+
+fn mod_first_game_mode<H: Storable>(mut m: flash.script.Machine<H>) -> str {
+    let _ = host(mut m, "ISwiffHost.getModInfo", [])
+    let mod = host(mut m, "IModInfo.getCurrentMod", [])
+    let modes = flash.script.data_at(mod, 10)
+    flash.script.data_text(flash.script.data_at(modes, 0))
+}
+
+fn map_mode_description<H: Storable>(mut m: flash.script.Machine<H>, map: flash.script.Data, mode: str, size: i64) -> str {
+    let modes = map_field(map, 5)
+    let found = ""
+    let done = false
+    for i in 0..flash.script.data_len(modes) {
+        if done { break }
+        let gm = flash.script.data_at(modes, i)
+        let gm_name = flash.script.data_text(flash.script.data_at(gm, 0))
+        if !streq_ci(gm_name, mode) { continue }
+        let types = flash.script.data_at(gm, 1)
+        for j in 0..flash.script.data_len(types) {
+            let mt = flash.script.data_at(types, j)
+            if flash.script.data_whole(flash.script.data_at(mt, 0)) == size {
+                let loc = flash.script.data_text(flash.script.data_at(mt, 2))
+                let desc = flash.script.data_text(flash.script.data_at(mt, 3))
+                let key = if loc.len() != 0 { loc } else { desc }
+                found = host_localise_always(mut m, key)
+                done = true
+                break
+            }
+        }
+    }
+    found
+}
 
 fn endofround_get_map_path<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let answer = host(mut m, "ISwiffHost.getCurrentMapName", [])
@@ -634,6 +811,16 @@ fn endofround_get_map_path<H: Storable>(mut m: flash.script.Machine<H>, call: fl
 fn endofround_has_map<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let answer = host(mut m, "ISwiffHost.getCurrentMapName", [])
     result = .Flag(flash.script.data_text(answer).len() != 0)
+}
+
+fn endofround_get_map_name<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let path = host(mut m, "ISwiffHost.getCurrentMapName", [])
+    let map = eor_map(mut m, flash.script.data_text(path))
+    if is_nothing(map) {
+        result = .Text("Unknown Map")
+    } else {
+        result = .Text(flash.script.data_text(map_field(map, 1)))
+    }
 }
 
 fn endofround_get_map_size<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -646,46 +833,55 @@ fn endofround_get_map_max_players<H: Storable>(mut m: flash.script.Machine<H>, c
     result = .Number(flash.script.data_whole(answer).to_f64())
 }
 
-fn endofround_get_previous_map_path<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    let answer = host(mut m, "ISwiffHost.getEndOfRoundInfo", [])
-    result = .Text(flash.script.data_text(flash.script.data_at(answer, 0)))
-}
-
-fn endofround_get_previous_map_size<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    let answer = host(mut m, "ISwiffHost.getEndOfRoundInfo", [])
-    result = .Number(flash.script.data_whole(flash.script.data_at(answer, 3)).to_f64())
-}
-
-fn endofround_get_previous_map_max_players<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    let answer = host(mut m, "ISwiffHost.getEndOfRoundInfo", [])
-    result = .Number(flash.script.data_whole(flash.script.data_at(answer, 2)).to_f64())
-}
-
-fn endofround_get_winning_team<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    let answer = host(mut m, "ISwiffHost.getEndOfRoundInfo", [])
-    let victory = flash.script.data_whole(flash.script.data_at(answer, 15))
-    let winner = flash.script.data_whole(flash.script.data_at(answer, 14))
-    result = .Number(if victory == 3 { (winner - 1).to_f64() } else { -1.0 })
-}
-
-fn endofround_get_my_team<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    let answer = host(mut m, "ISwiffHost.getEndOfRoundInfo", [])
-    result = .Number(if flash.script.data_whole(flash.script.data_at(answer, 16)) == 0 { 0.0 } else { 1.0 })
-}
-
-fn endofround_get_kit_name_from_id<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    let id = flash.script.arg_whole(m, call, 0)
-    let name = match id {
-        0 => "antitank",
-        1 => "assault",
-        2 => "engineer",
-        3 => "medic",
-        4 => "specops",
-        5 => "support",
-        6 => "sniper",
-        _ => "",
+fn endofround_get_map_description<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let path = host(mut m, "ISwiffHost.getCurrentMapName", [])
+    let map = eor_map(mut m, flash.script.data_text(path))
+    let text = ""
+    if !is_nothing(map) {
+        let loc = flash.script.data_text(map_field(map, 3))
+        let brief = flash.script.data_text(map_field(map, 2))
+        let key = if loc.len() != 0 { loc } else { brief }
+        text = host_localise_always(mut m, key)
     }
-    result = .Text(name)
+    result = .Object(flash.script.new_words(mut m, text))
+}
+
+fn endofround_get_map_game_mode<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "ISwiffHost.getCurrentMapGameMode", [])
+    let mode = flash.script.data_text(ans)
+    if streq_ci(mode, "sp2") || streq_ci(mode, "sp3") {
+        result = .Text(mod_first_game_mode(mut m))
+    } else {
+        result = .Text(mode)
+    }
+}
+
+fn endofround_get_map_game_mode_description<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let m_ans = host(mut m, "ISwiffHost.getCurrentMapGameMode", [])
+    let mode = flash.script.data_text(m_ans)
+    if streq_ci(mode, "sp1") || streq_ci(mode, "sp2") || streq_ci(mode, "sp3") { mode = "gpm_cq" }
+    let size_ans = host(mut m, "ISwiffHost.getCurrentMapSize", [])
+    let size = flash.script.data_whole(size_ans)
+    let path_ans = host(mut m, "ISwiffHost.getCurrentMapName", [])
+    let map = eor_map(mut m, flash.script.data_text(path_ans))
+    let text = ""
+    if !is_nothing(map) {
+        text = map_mode_description(mut m, map, mode, size)
+    }
+    result = .Object(flash.script.new_words(mut m, text))
+}
+
+fn endofround_get_map_game_mode_name<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "ISwiffHost.getCurrentMapGameMode", [])
+    let mode = flash.script.data_text(ans)
+    let _ = host(mut m, "ISwiffHost.getModInfo", [])
+    let name = host(mut m, "IModInfo.getNameFromGameMode", [.Text(mode)])
+    result = .Text(flash.script.data_text(name))
+}
+
+fn endofround_get_previous_map_path<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = eor_info(mut m)
+    result = .Text(flash.script.data_text(flash.script.data_at(rec, 0)))
 }
 
 fn endofround_get_team_name<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -703,42 +899,290 @@ fn endofround_get_num_victories<H: Storable>(mut m: flash.script.Machine<H>, cal
     result = .Number(flash.script.data_whole(flash.script.data_at(row, 2)).to_f64())
 }
 
+fn endofround_get_ticket_history_sum<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let team = flash.script.arg_whole(m, call, 0)
+    let answer = host(mut m, "ISwiffHost.getEndOfRoundSummary", [])
+    if !bool_out(answer, 0) {
+        result = .Number(0.0)
+        return
+    }
+    let summary = out_of(answer, 1)
+    let history = flash.script.data_at(summary, 2)
+    let tickets = flash.script.data_at(history, 0)
+    let sum: i64 = 0
+    for i in 0..flash.script.data_len(tickets) {
+        let ticket = flash.script.data_at(tickets, i)
+        let pair = flash.script.data_at(ticket, 5)
+        let p = flash.script.data_at(pair, team.to_u64())
+        sum += flash.script.data_whole(flash.script.data_at(p, 1))
+    }
+    result = .Number(sum.to_f64())
+}
+
+fn endofround_get_winning_team<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = eor_info(mut m)
+    let victory = flash.script.data_whole(flash.script.data_at(rec, 10))
+    let winner = flash.script.data_whole(flash.script.data_at(rec, 9))
+    result = .Number(if victory == 3 { (winner - 1).to_f64() } else { -1.0 })
+}
+
+fn endofround_get_my_team<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = eor_info(mut m)
+    let teams = flash.script.data_at(rec, 4)
+    let found: i64 = -1
+    for t in 0..2u64 {
+        let team = flash.script.data_at(teams, t)
+        let players = flash.script.data_at(team, 1)
+        for i in 0..flash.script.data_len(players) {
+            let p = flash.script.data_at(players, i)
+            if flash.script.data_flag(flash.script.data_at(p, 9)) {
+                found = t.to_i64()
+                break
+            }
+        }
+        if found >= 0 { break }
+    }
+    result = .Number(found.to_f64())
+}
+
 fn endofround_get_previous_team_name<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let team = flash.script.arg_whole(m, call, 0)
-    let answer = host(mut m, "ISwiffHost.getEndOfRoundInfo", [])
-    let teams = flash.script.data_at(answer, 4)
+    let rec = eor_info(mut m)
+    let teams = flash.script.data_at(rec, 4)
     let row = flash.script.data_at(teams, team.to_u64())
     result = .Text(flash.script.data_text(flash.script.data_at(row, 0)))
 }
 
-// ---------------------------------------------------------------- ServerInfo and PlayerStats
+fn endofround_get_squad_team_name<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let team = flash.script.arg_whole(m, call, 0)
+    let rec = eor_info(mut m)
+    let teams = flash.script.data_at(rec, 4)
+    let row = flash.script.data_at(teams, team.to_u64())
+    let name = flash.script.data_text(flash.script.data_at(row, 0))
+    let key = ""
+    if name == "US" { key = "EOR_bestussquad" }
+    else if name == "MEC" { key = "EOR_bestmecsquad" }
+    else if name == "CH" { key = "EOR_bestchinesesquad" }
+    else if name.len() != 0 {
+        let base = "EOR_best"
+        let suffix = "squad"
+        let mid = name
+        key = "$base$mid$suffix"
+    }
+    let text = host_localise_always(mut m, key)
+    result = .Object(flash.script.new_words(mut m, text))
+}
 
-fn serverinfo_get_welcome_message<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+fn endofround_get_previous_map_name<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = eor_info(mut m)
+    let path = flash.script.data_text(flash.script.data_at(rec, 0))
+    let map = eor_map(mut m, path)
+    if is_nothing(map) {
+        result = .Text("Unknown Map")
+    } else {
+        result = .Text(flash.script.data_text(map_field(map, 1)))
+    }
+}
+
+fn endofround_get_previous_map_size<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = eor_info(mut m)
+    result = .Number(flash.script.data_whole(flash.script.data_at(rec, 3)).to_f64())
+}
+
+fn endofround_get_previous_map_max_players<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = eor_info(mut m)
+    result = .Number(flash.script.data_whole(flash.script.data_at(rec, 2)).to_f64())
+}
+
+fn endofround_get_previous_map_description<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = eor_info(mut m)
+    let path = flash.script.data_text(flash.script.data_at(rec, 0))
+    let map = eor_map(mut m, path)
+    let text = ""
+    if !is_nothing(map) {
+        let loc = flash.script.data_text(map_field(map, 3))
+        let brief = flash.script.data_text(map_field(map, 2))
+        let key = if loc.len() != 0 { loc } else { brief }
+        text = host_localise_always(mut m, key)
+    }
+    result = .Object(flash.script.new_words(mut m, text))
+}
+
+fn endofround_get_previous_map_game_mode<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = eor_info(mut m)
+    let mode = flash.script.data_text(flash.script.data_at(rec, 1))
+    if streq_ci(mode, "sp1") || streq_ci(mode, "sp2") || streq_ci(mode, "sp3") {
+        result = .Text(mod_first_game_mode(mut m))
+    } else {
+        result = .Text(mode)
+    }
+}
+
+fn endofround_get_previous_map_game_mode_description<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = eor_info(mut m)
+    let mode = flash.script.data_text(flash.script.data_at(rec, 1))
+    if streq_ci(mode, "sp1") || streq_ci(mode, "sp2") || streq_ci(mode, "sp3") { mode = "gpm_cq" }
+    let size = flash.script.data_whole(flash.script.data_at(rec, 3))
+    let path = flash.script.data_text(flash.script.data_at(rec, 0))
+    let map = eor_map(mut m, path)
+    let text = ""
+    if !is_nothing(map) {
+        text = map_mode_description(mut m, map, mode, size)
+    }
+    result = .Object(flash.script.new_words(mut m, text))
+}
+
+fn endofround_get_previous_map_game_mode_name<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = eor_info(mut m)
+    let mode = flash.script.data_text(flash.script.data_at(rec, 1))
+    let _ = host(mut m, "ISwiffHost.getModInfo", [])
+    let name = host(mut m, "IModInfo.getNameFromGameMode", [.Text(mode)])
+    result = .Text(flash.script.data_text(name))
+}
+
+fn endofround_get_kit_name_from_id<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let id = flash.script.arg_whole(m, call, 0)
+    let name = match id {
+        0 => "antitank",
+        1 => "assault",
+        2 => "engineer",
+        3 => "medic",
+        4 => "specops",
+        5 => "support",
+        6 => "sniper",
+        _ => "",
+    }
+    result = .Text(name)
+}
+
+fn endofround_get_team_name_of_player_at_position<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let position = flash.script.arg_whole(m, call, 0)
+    let rec = eor_info(mut m)
+    let tops = flash.script.data_at(rec, 5)
+    let top = flash.script.data_at(tops, position.to_u64())
+    let name = flash.script.data_text(flash.script.data_at(top, 0))
+    if name != "" {
+        let rec2 = eor_info(mut m)
+        let tops2 = flash.script.data_at(rec2, 5)
+        let top2 = flash.script.data_at(tops2, position.to_u64())
+        result = .Text(flash.script.data_text(flash.script.data_at(top2, 16)))
+    } else {
+        result = .Text("")
+    }
+}
+
+// ---------------------------------------------------------------- ServerInfo
+
+// ServerBrowserRecord: 0 server, 1 entry, 2 details.
+fn server_record_default() -> flash.script.Data {
+    .List([.Nothing, .List([]), .List([])])
+}
+
+fn fetch_ingame_record<H: Storable>(mut m: flash.script.Machine<H>) -> flash.script.Data {
+    let addr_ans = host(mut m, "ISwiffHost.getJoinAddress", [])
+    let address = flash.script.data_text(addr_ans)
+    let port_ans = host(mut m, "ISwiffHost.getIntE58", [])
+    let port = flash.script.data_whole(port_ans)
+    let _ = host(mut m, "ISwiffHost.getServerList", [.Text("serverInfo")])
+    let local = host(mut m, "ISwiffHost.isGameLogicServer", [])
+    if flash.script.data_flag(local) {
+        let fill = host(mut m, "IServerBrowser.fillLocalRecord", [])
+        return out_of(fill, 1).clone()
+    }
+    if address == "0.0.0.0" || port == 0 || address.len() == 0 { return server_record_default() }
+    if m.player.ingame_address_b != address {
+        let _ = host(mut m, "IServerBrowser.reset", [])
+        let _ = host(mut m, "IServerBrowser.queryAddress", [.Text(address.clone()), .Whole(port), .Flag(false)])
+        let found = host(mut m, "IServerBrowser.getRecord", [.Text(address.clone()), .Whole(port), .Flag(true), .Flag(true)])
+        if is_nothing(found) { return server_record_default() }
+        m.player.ingame_address_b = address
+        m.player.ingame_record_b = found.clone()
+        return found
+    }
+    m.player.ingame_record_b.clone()
+}
+
+fn endofround_get_community_logo<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = fetch_ingame_record(mut m)
+    let details = flash.script.data_at(rec, 2)
+    result = .Text(flash.script.data_text(flash.script.data_at(details, 12)))
+}
+
+fn endofround_get_sponsor_logo<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = fetch_ingame_record(mut m)
+    let details = flash.script.data_at(rec, 2)
+    result = .Text(flash.script.data_text(flash.script.data_at(details, 11)))
+}
+
+fn serverinfo_get_server_name<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = fetch_ingame_record(mut m)
+    let entry = flash.script.data_at(rec, 1)
+    let host_name = flash.script.data_text(flash.script.data_at(entry, 4))
+    let address = flash.script.data_text(flash.script.data_at(entry, 0))
+    let port = flash.script.data_whole(flash.script.data_at(entry, 25))
+    let ps = std.text.show(port)
+    let text = "$host_name ($address:$ps)"
+    result = .Text(text)
+}
+
+fn endofround_get_welcome_message<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let answer = host(mut m, "ISwiffHost.getServerNameString", [])
     let text = flash.script.data_text(answer)
     let out = ""
     for i in 0..text.len() {
-        if text.byte(i) == '|' { out.push("\n") } else { out.push(text[i .. i + 1]) }
+        let ch = text[i .. i + 1]
+        if ch == "|" { out.push("\n") } else { out.push(ch) }
     }
     result = .Text(out)
 }
 
-fn playerstats_get_next_promotion_rank<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    let rank = if call.args.len() >= 1 { flash.script.arg_whole(m, call, 0) } else { 0 }
+// ---------------------------------------------------------------- PlayerStats
+
+fn playerstats_rank_change<H: Storable>(mut m: flash.script.Machine<H>, promoted: bool, mut result: flash.script.Value) {
+    let id_ans = host(mut m, "IProfileManager.getProfileId", [])
+    let pid = flash.script.data_whole(out_of(id_ans, 1))
+    let info_ans = host(mut m, "ISwiffHost.getRankInfo", [.Whole(pid), .List([.Whole(0), .Whole(0), .Whole(0), .Whole(0), .Whole(0)])])
+    let ok = flash.script.data_flag(out_of(info_ans, 0))
+    let info = out_of(info_ans, 1)
+    let rank = flash.script.data_whole(flash.script.data_at(info, 2))
+    let change = flash.script.data_whole(flash.script.data_at(info, 3))
+    let decrease = flash.script.data_whole(flash.script.data_at(info, 4))
+    let value = 0.0
+    if ok && (if promoted { change >= 1 } else { decrease >= 1 }) {
+        value = rank.to_f64()
+    }
+    result = .Number(value)
+}
+
+fn playerstats_get_promoted_rank<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    playerstats_rank_change(mut m, true, mut result)
+}
+
+fn playerstats_get_demoted_rank<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    playerstats_rank_change(mut m, false, mut result)
+}
+
+fn playerstats_next_rank<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let has = call.args.len() >= 1
+    let rank = if has { flash.script.arg_whole(m, call, 0) } else { 0 }
     let answer = host(mut m, "ISwiffHost.getRankC", [.Whole(rank.to_i64())])
     result = .Number(flash.script.data_whole(answer).to_f64())
+}
+
+fn playerstats_get_next_promotion_rank<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    playerstats_next_rank(mut m, call, mut result)
 }
 
 fn playerstats_get_next_demomotion_rank<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    let rank = if call.args.len() >= 1 { flash.script.arg_whole(m, call, 0) } else { 0 }
-    let answer = host(mut m, "ISwiffHost.getRankC", [.Whole(rank.to_i64())])
-    result = .Number(flash.script.data_whole(answer).to_f64())
+    playerstats_next_rank(mut m, call, mut result)
 }
 
 fn playerstats_get_rank_string<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    let rank = if call.args.len() >= 1 { flash.script.arg_whole(m, call, 0) } else { 0 }
-    let key = host(mut m, "ISwiffHost.getRankName", [.Whole(rank.to_i64())])
-    let answer = host(mut m, "ISwiffHost.getLocalizedString", [.Text(flash.script.data_text(key))])
-    let words = flash.script.new_words(mut m, flash.script.data_text(out_of(answer, 1)))
+    let has = call.args.len() >= 1
+    let rank = if has { flash.script.arg_whole(m, call, 0) } else { 0 }
+    let key_ans = host(mut m, "ISwiffHost.getRankName", [.Whole(rank.to_i64())])
+    let key = flash.script.data_text(key_ans)
+    let answer = host(mut m, "ISwiffHost.getLocalizedString", [.Text(key)])
+    let words = flash.script.new_words(mut m, text_out(answer, 1))
     result = .Object(words)
 }

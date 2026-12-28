@@ -6,9 +6,19 @@ pub struct State {
     pub async_flag: bool,
     pub voip_test_running: bool,
     pub voip_threshold: f64,
+    pub team1: str,
+    pub team2: str,
+    pub ingame_address_b: str,
+    pub ingame_record_b: flash.script.Data,
 }
 
-pub fn new_state() -> State { State { async_flag: false, voip_test_running: false, voip_threshold: 0.0 } }
+pub fn new_state() -> State {
+    State {
+        async_flag: false, voip_test_running: false, voip_threshold: 0.0,
+        team1: "", team2: "", ingame_address_b: "",
+        ingame_record_b: flash.script.Data.List([.Nothing, .List([]), .List([])]),
+    }
+}
 
 /// Offers every function of this folder, in the C++ order.
 pub fn offer_all<H: Storable>(mut m: flash.script.Machine<H>) {
@@ -29,6 +39,9 @@ pub fn offer_all<H: Storable>(mut m: flash.script.Machine<H>) {
     flash.script.offer(mut m, "General", "flushList", general_flush_list)
     flash.script.offer(mut m, "General", "setFilter", general_set_filter)
     flash.script.offer(mut m, "General", "setSortOrder", general_set_sort_order)
+    flash.script.offer(mut m, "General", "cacheExtendedServerInfo", general_cache_extended_server_info)
+    flash.script.offer(mut m, "General", "getListRevision", general_get_list_revision)
+    flash.script.offer(mut m, "General", "getListEntries", general_get_list_entries)
     flash.script.offer(mut m, "bf2.Logic", "isGameRunning", logic_is_game_running)
     flash.script.offer(mut m, "bf2.Logic", "getActivateReason", logic_get_activate_reason)
     flash.script.offer(mut m, "bf2.Logic", "getFrameLabel", logic_get_frame_label)
@@ -60,30 +73,20 @@ pub fn offer_all<H: Storable>(mut m: flash.script.Machine<H>) {
     flash.script.offer(mut m, "bf2.VideoSettings", "cancel", videosettings_cancel)
     flash.script.offer(mut m, "bf2.VideoSettings", "canApply", videosettings_can_apply)
     flash.script.offer(mut m, "bf2.VideoSettings", "reset", videosettings_reset)
-    flash.script.offer(mut m, "bf2.VideoSettings", "getTerrainQuality", videosettings_get_terrain_quality)
     flash.script.offer(mut m, "bf2.VideoSettings", "setTerrainQuality", videosettings_set_terrain_quality)
-    flash.script.offer(mut m, "bf2.VideoSettings", "getGeometryQuality", videosettings_get_geometry_quality)
     flash.script.offer(mut m, "bf2.VideoSettings", "setGeometryQuality", videosettings_set_geometry_quality)
-    flash.script.offer(mut m, "bf2.VideoSettings", "getLightingQuality", videosettings_get_lighting_quality)
     flash.script.offer(mut m, "bf2.VideoSettings", "setLightingQuality", videosettings_set_lighting_quality)
-    flash.script.offer(mut m, "bf2.VideoSettings", "getDynamicLightingQuality", videosettings_get_dynamic_lighting_quality)
     flash.script.offer(mut m, "bf2.VideoSettings", "setDynamicLightingQuality", videosettings_set_dynamic_lighting_quality)
-    flash.script.offer(mut m, "bf2.VideoSettings", "getDynamicShadowsQuality", videosettings_get_dynamic_shadows_quality)
     flash.script.offer(mut m, "bf2.VideoSettings", "setDynamicShadowsQuality", videosettings_set_dynamic_shadows_quality)
-    flash.script.offer(mut m, "bf2.VideoSettings", "getEffectsQuality", videosettings_get_effects_quality)
     flash.script.offer(mut m, "bf2.VideoSettings", "setEffectsQuality", videosettings_set_effects_quality)
-    flash.script.offer(mut m, "bf2.VideoSettings", "getTextureQuality", videosettings_get_texture_quality)
     flash.script.offer(mut m, "bf2.VideoSettings", "setTextureQuality", videosettings_set_texture_quality)
-    flash.script.offer(mut m, "bf2.VideoSettings", "getResolution", videosettings_get_resolution)
     flash.script.offer(mut m, "bf2.VideoSettings", "setResolution", videosettings_set_resolution)
-    flash.script.offer(mut m, "bf2.VideoSettings", "getAntialiasing", videosettings_get_antialiasing)
     flash.script.offer(mut m, "bf2.VideoSettings", "setAntialiasing", videosettings_set_antialiasing)
     flash.script.offer(mut m, "bf2.VideoSettings", "setViewDistanceScale", videosettings_set_view_distance_scale)
     flash.script.offer(mut m, "bf2.VideoSettings", "getViewDistanceScale", videosettings_get_view_distance_scale)
     flash.script.offer(mut m, "bf2.VideoSettings", "setVideoOptionScheme", videosettings_set_video_option_scheme)
     flash.script.offer(mut m, "bf2.VideoSettings", "getVideoOptionScheme", videosettings_get_video_option_scheme)
     flash.script.offer(mut m, "bf2.VideoSettings", "detectVideoScheme", videosettings_detect_video_scheme)
-    flash.script.offer(mut m, "bf2.VideoSettings", "getTextureFilteringQuality", videosettings_get_texture_filtering_quality)
     flash.script.offer(mut m, "bf2.VideoSettings", "setTextureFilteringQuality", videosettings_set_texture_filtering_quality)
     flash.script.offer(mut m, "bf2.VideoSettings", "getSelectedResolution", videosettings_get_selected_resolution)
     flash.script.offer(mut m, "bf2.VideoSettings", "getSelectedOverallQuality", videosettings_get_selected_overall_quality)
@@ -97,7 +100,6 @@ pub fn offer_all<H: Storable>(mut m: flash.script.Machine<H>) {
     flash.script.offer(mut m, "bf2.VideoSettings", "getSelectedVideoOptionScheme", videosettings_get_selected_video_option_scheme)
     flash.script.offer(mut m, "bf2.VideoSettings", "getSelectedAntialias", videosettings_get_selected_antialias)
     flash.script.offer(mut m, "bf2.VideoSettings", "getSelectedTextureFiltering", videosettings_get_selected_texture_filtering)
-    flash.script.offer(mut m, "bf2.VideoSettings", "needsRestart", videosettings_needs_restart)
     flash.script.offer(mut m, "bf2.VideoSettings", "needsReboot", videosettings_needs_reboot)
     flash.script.offer(mut m, "bf2.VideoSettings", "isRunningWithUnsupportedDrivers", videosettings_is_running_with_unsupported_drivers)
     flash.script.offer(mut m, "bf2.VideoSettings", "isOptimzingShaders", videosettings_is_optimzing_shaders)
@@ -118,9 +120,23 @@ pub fn offer_all<H: Storable>(mut m: flash.script.Machine<H>) {
     flash.script.offer(mut m, "bf2.Profile", "loginOnlineAccountWithEmail", profile_login_online_account_with_email)
     flash.script.offer(mut m, "bf2.Profile", "loginOnlineAccountWithNick", profile_login_online_account_with_nick)
     flash.script.offer(mut m, "bf2.Profile", "createOfflineAccount", profile_create_offline_account)
+    flash.script.offer(mut m, "bf2.Profile", "createOnlineAccount", profile_create_online_account)
     flash.script.offer(mut m, "bf2.Profile", "loginOfflineAccount", profile_login_offline_account)
     flash.script.offer(mut m, "bf2.Profile", "getFirstCountry", profile_get_first_country)
     flash.script.offer(mut m, "bf2.Profile", "getCurrentRankId", profile_get_current_rank_id)
+    flash.script.offer(mut m, "bf2.EndOfRound", "getMapName", endofround_get_map_name)
+    flash.script.offer(mut m, "bf2.EndOfRound", "getMapDescription", endofround_get_map_description)
+    flash.script.offer(mut m, "bf2.EndOfRound", "getMapGameMode", endofround_get_map_game_mode)
+    flash.script.offer(mut m, "bf2.EndOfRound", "getMapGameModeDescription", endofround_get_map_game_mode_description)
+    flash.script.offer(mut m, "bf2.EndOfRound", "getMapGameModeName", endofround_get_map_game_mode_name)
+    flash.script.offer(mut m, "bf2.EndOfRound", "getTicketHistorySum", endofround_get_ticket_history_sum)
+    flash.script.offer(mut m, "bf2.EndOfRound", "getSquadTeamName", endofround_get_squad_team_name)
+    flash.script.offer(mut m, "bf2.EndOfRound", "getPreviousMapName", endofround_get_previous_map_name)
+    flash.script.offer(mut m, "bf2.EndOfRound", "getPreviousMapDescription", endofround_get_previous_map_description)
+    flash.script.offer(mut m, "bf2.EndOfRound", "getPreviousMapGameMode", endofround_get_previous_map_game_mode)
+    flash.script.offer(mut m, "bf2.EndOfRound", "getPreviousMapGameModeDescription", endofround_get_previous_map_game_mode_description)
+    flash.script.offer(mut m, "bf2.EndOfRound", "getPreviousMapGameModeName", endofround_get_previous_map_game_mode_name)
+    flash.script.offer(mut m, "bf2.EndOfRound", "getTeamNameOfPlayerAtPosition", endofround_get_team_name_of_player_at_position)
     flash.script.offer(mut m, "bf2.EndOfRound", "getMapPath", endofround_get_map_path)
     flash.script.offer(mut m, "bf2.EndOfRound", "hasMap", endofround_has_map)
     flash.script.offer(mut m, "bf2.EndOfRound", "getMapSize", endofround_get_map_size)
@@ -134,7 +150,12 @@ pub fn offer_all<H: Storable>(mut m: flash.script.Machine<H>) {
     flash.script.offer(mut m, "bf2.EndOfRound", "getTeamName", endofround_get_team_name)
     flash.script.offer(mut m, "bf2.EndOfRound", "getNumVictories", endofround_get_num_victories)
     flash.script.offer(mut m, "bf2.EndOfRound", "getPreviousTeamName", endofround_get_previous_team_name)
-    flash.script.offer(mut m, "bf2.ServerInfo", "getWelcomeMessage", serverinfo_get_welcome_message)
+    flash.script.offer(mut m, "bf2.ServerInfo", "getWelcomeMessage", endofround_get_welcome_message)
+    flash.script.offer(mut m, "bf2.ServerInfo", "getCommunityLogo", endofround_get_community_logo)
+    flash.script.offer(mut m, "bf2.ServerInfo", "getSponsorLogo", endofround_get_sponsor_logo)
+    flash.script.offer(mut m, "bf2.ServerInfo", "getServerName", serverinfo_get_server_name)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getPromotedRank", playerstats_get_promoted_rank)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getDemotedRank", playerstats_get_demoted_rank)
     flash.script.offer(mut m, "bf2.PlayerStats", "getNextPromotionRank", playerstats_get_next_promotion_rank)
     flash.script.offer(mut m, "bf2.PlayerStats", "getNextDemomotionRank", playerstats_get_next_demomotion_rank)
     flash.script.offer(mut m, "bf2.PlayerStats", "getRankString", playerstats_get_rank_string)
