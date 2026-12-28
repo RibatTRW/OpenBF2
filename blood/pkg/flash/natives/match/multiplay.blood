@@ -1,0 +1,362 @@
+/// Multiplay, Logic, Locale, Mod and DemoLibrary natives, as SwiffPlayer.cpp 7557..8140 and
+/// scattered later rows. Every call is `flash.script.ask` on the C++ interface it reaches.
+namespace flash.natives.match
+
+fn busy_open<H: Storable>(mut m: flash.script.Machine<H>) -> bool {
+    let cursor = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getCursor", [.Whole(1)]))
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.setBusy", [.Whole(1)]))
+    cursor != 0
+}
+
+fn busy_close<H: Storable>(mut m: flash.script.Machine<H>, open: bool) {
+    if open {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.getCursor", [.Whole(0)]))
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.clearBusy", []))
+    }
+}
+
+fn host_text<H: Storable>(mut m: flash.script.Machine<H>, method: str) -> str {
+    flash.script.data_text(flash.script.ask(mut m, "ISwiffHost.$method", []))
+}
+
+fn host_whole<H: Storable>(mut m: flash.script.Machine<H>, method: str) -> i64 {
+    flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.$method", []))
+}
+
+fn host_flag<H: Storable>(mut m: flash.script.Machine<H>, method: str) -> bool {
+    flash.script.data_flag(flash.script.ask(mut m, "ISwiffHost.$method", []))
+}
+
+fn join_address<H: Storable>(mut m: flash.script.Machine<H>, id: str) -> (str, i64, i64) {
+    let parts = id.split(" ")
+    let address = parts[0].clone()
+    let query = if parts.len() > 1 { std.num.parse_i64(parts[1]) ?? 0 } else { 0 }
+    let host = if parts.len() > 2 { std.num.parse_i64(parts[2]) ?? 0 } else { 0 }
+    (address, query, host)
+}
+
+/// `as_multiplay_clearMapList`: clearServerEntries inside a busy bracket, no result.
+pub fn as_multiplay_clearMapList<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.clearServerEntries", []))
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_addMapToMapList(path, mode, size)`: an empty path does nothing; with GeneralSettings
+/// bots enabled the mode becomes sp1/sp2/sp3 by size, except gpm_coop stays.
+pub fn as_multiplay_addMapToMapList<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let path = flash.script.arg_text(m, call, 0)
+    if path != "" {
+        let mode = flash.script.arg_text(m, call, 1)
+        let size = flash.script.arg_whole(m, call, 2)
+        let count = size.to_u32().to_i64()
+        let bots = flash.script.data_flag(flash.script.ask(mut m, "IGeneralSettings.getUseBots", []))
+        let layer = mode.clone()
+        if bots {
+            if mode.lower() == "gpm_coop" {
+                layer = "gpm_coop"
+            } else if count <= 32 {
+                layer = if count <= 16 { "sp1" } else { "sp2" }
+            } else {
+                layer = "sp3"
+            }
+        }
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.addServerEntry", [.Text(path), .Text(layer), .Whole(size.to_i64())]))
+    }
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_createServer`: loopback selection and hostServer inside a busy bracket.
+pub fn as_multiplay_createServer<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let running = flash.script.data_at(flash.script.ask(mut m, "ISwiffHost.isGameRunning", []), 1)
+    if flash.script.data_flag(running) {
+        busy_close(mut m, open)
+        return
+    }
+    if !host_flag(mut m, "checkDisc") {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.reportNoDisc", []))
+        result = .Flag(false)
+    } else if flash.script.data_whole(flash.script.ask(mut m, "IGameServerSettings.getRoundsPerMap", [])) == 0 {
+        let msg: flash.script.Data = .List([.Whole(1), .Whole(0), .Text("Number of rounds must be greater than 0")])
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.postMessage", [msg]))
+        result = .Flag(false)
+    } else {
+        let info = flash.script.ask(mut m, "ISwiffHost.getServerSettingsInfo", [])
+        if !flash.script.data_flag(flash.script.data_at(info, 0)) {
+            result = .Flag(false)
+        } else {
+            let query = flash.script.data_whole(flash.script.data_at(info, 2))
+            let port = flash.script.data_whole(flash.script.data_at(info, 3))
+            let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.setSelectedServer", [.Text("127.0.0.1"), .Whole(query), .Whole(port)]))
+            result = .Flag(host_flag(mut m, "hostServer"))
+        }
+    }
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_setCurrentMap`: fetches the host and drops it, ignoring its argument.
+pub fn as_multiplay_setCurrentMap<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+}
+
+/// `as_multiplay_setMapList`: shipped as a bare return.
+pub fn as_multiplay_setMapList<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = m
+    let _ = call
+    let _ = result
+}
+
+/// `as_multiplay_removeMapfromMapList(index)`: busy bracket around removeServerEntry.
+pub fn as_multiplay_removeMapfromMapList<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let index = flash.script.arg_whole(m, call, 0)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.removeServerEntry", [.Whole(index.to_i64())]))
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_moveMapInList(index, up)`: moveServerEntry, then always true.
+pub fn as_multiplay_moveMapInList<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let index = flash.script.arg_whole(m, call, 0)
+    let up = flash.script.arg_flag(m, call, 1)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.moveServerEntry", [.Whole(index.to_i64()), .Flag(up)]))
+    result = .Flag(true)
+}
+
+/// `as_multiplay_getCurrentMapName`.
+pub fn as_multiplay_getCurrentMapName<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(host_text(mut m, "getCurrentMapName"))
+}
+
+/// `as_multiplay_getCurrentMapGameMode`.
+pub fn as_multiplay_getCurrentMapGameMode<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(host_text(mut m, "getCurrentMapGameMode"))
+}
+
+/// `as_multiplay_getCurrentMapMaxPlayers`.
+pub fn as_multiplay_getCurrentMapMaxPlayers<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Number(host_whole(mut m, "getCurrentMapMaxPlayers").to_f64())
+}
+
+/// `as_multiplay_getCurrentMapSize`.
+pub fn as_multiplay_getCurrentMapSize<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Number(host_whole(mut m, "getCurrentMapSize").to_f64())
+}
+
+/// `as_logic_startCommandlineServer`: loopback selection and hostServer inside a busy bracket.
+pub fn as_logic_startCommandlineServer<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let info = flash.script.ask(mut m, "ISwiffHost.getServerSettingsInfo", [])
+    if flash.script.data_flag(flash.script.data_at(info, 0)) {
+        let query = flash.script.data_whole(flash.script.data_at(info, 2))
+        let port = flash.script.data_whole(flash.script.data_at(info, 3))
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.setSelectedServer", [.Text("127.0.0.1"), .Whole(query), .Whole(port)]))
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.hostServer", []))
+    }
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_getGameModeFromId(mode)`: sp1..sp3 are Singleplayer, gpm_coop is Co-op, else Conquest.
+pub fn as_multiplay_getGameModeFromId<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let mode = flash.script.arg_text(m, call, 0).lower()
+    let answer = "Conquest"
+    if mode == "sp1" || mode == "sp2" || mode == "sp3" {
+        answer = "Singleplayer"
+    } else if host_text(mut m, "getGameMode").lower() == "gpm_coop" {
+        answer = "Co-op"
+    }
+    result = .Text(answer)
+}
+
+/// `as_multiplay_setFilterGameMode(mode)`: sets the host game mode and may clear server entries.
+pub fn as_multiplay_setFilterGameMode<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let mode = flash.script.arg_text(m, call, 0)
+    let mode_low = mode.lower()
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.setGameMode", [.Text(mode)]))
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.getModInfo", []))
+    let path = flash.script.data_text(flash.script.ask(mut m, "IModInfo.getCurrentModPath", []))
+    let mod = path.lower()
+    if mod == "mods/bf2" || mod == "mods/xpack" {
+        if mode_low == "gpm_coop" || mode_low == "gpm_cq" {
+            let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.clearServerEntries", []))
+        }
+    }
+}
+
+/// `as_multiplay_getFilterGameMode`.
+pub fn as_multiplay_getFilterGameMode<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(host_text(mut m, "getGameMode"))
+}
+
+/// `as_multiplay_setBrowser(kind)`: stores the browser-list name.
+pub fn as_multiplay_setBrowser<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let kind = flash.script.arg_text(m, call, 0)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.setServerListKind", [.Text(kind)]))
+}
+
+/// `as_multiplay_startBrowse`: startUpdate(true) on the current list kind.
+pub fn as_multiplay_startBrowse<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let kind = host_text(mut m, "getServerListKind")
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.getServerList", [.Text(kind)]))
+    let _ = flash.script.data_len(flash.script.ask(mut m, "IServerBrowser.startUpdate", [.Flag(true)]))
+}
+
+/// `as_multiplay_getNumServers`: the record count of the current list.
+pub fn as_multiplay_getNumServers<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let kind = host_text(mut m, "getServerListKind")
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.getServerList", [.Text(kind)]))
+    let records = flash.script.ask(mut m, "IServerBrowser.getRecords", [])
+    result = .Number(flash.script.data_len(records).to_f64())
+}
+
+/// `as_multiplay_joinServer(id)`: checks game and disc, splits "address queryPort hostPort",
+/// joins with (address, hostPort, queryPort), and brackets with the busy cursor.
+pub fn as_multiplay_joinServer<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let running = flash.script.data_at(flash.script.ask(mut m, "ISwiffHost.isGameRunning", []), 1)
+    if flash.script.data_flag(running) {
+        result = .Flag(false)
+    } else if host_flag(mut m, "checkDisc") {
+        let (address, query, host) = join_address(mut m, flash.script.arg_text(m, call, 0))
+        let ok = flash.script.data_flag(flash.script.ask(mut m, "ISwiffHost.joinServer", [.Text(address), .Whole(host), .Whole(query)]))
+        result = .Flag(ok)
+    } else {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.reportNoDisc", []))
+        result = .Flag(false)
+    }
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_setCurrentServerId(id)`: select the parsed row, then bump indexed ints 0 and 1.
+pub fn as_multiplay_setCurrentServerId<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let (address, query, host) = join_address(mut m, flash.script.arg_text(m, call, 0))
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.setSelectedServer", [.Text(address), .Whole(query), .Whole(host)]))
+    let z = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getIndexedInt", [.Whole(0)]))
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.setIndexedInt", [.Whole(0), .Whole(z + 1)]))
+    let o = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getIndexedInt", [.Whole(1)]))
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.setIndexedInt", [.Whole(1), .Whole(o + 1)]))
+}
+
+/// `as_multiplay_clearServerId`: selects the refused address "0.0.0.0" with zero ports.
+pub fn as_multiplay_clearServerId<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.setSelectedServer", [.Text("0.0.0.0"), .Whole(0), .Whole(0)]))
+}
+
+/// `as_multiplay_getTeamName(index)`: the static ExtendedServerInfo team table, no bounds test.
+pub fn as_multiplay_getTeamName<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let index = flash.script.arg_whole(m, call, 0).to_i64()
+    let name = ""
+    if index >= 0 && index.to_u64() < m.match_menu.team_names.len() {
+        name = m.match_menu.team_names[index.to_u64()].clone()
+    }
+    result = .Text(name)
+}
+
+/// `as_multiplay_isServerOnline(id)`: fetches and drops the host, parses the id, always false.
+pub fn as_multiplay_isServerOnline<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    let _ = join_address(mut m, flash.script.arg_text(m, call, 0))
+    result = .Flag(false)
+}
+
+/// `as_multiplay_setJoinPassword(text)`.
+pub fn as_multiplay_setJoinPassword<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let text = flash.script.arg_text(m, call, 0)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.setJoinPassword", [.Text(text)]))
+}
+
+/// `as_multiplay_getJoinPassword()`.
+pub fn as_multiplay_getJoinPassword<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(host_text(mut m, "getJoinPassword"))
+}
+
+/// `as_multiplay_isBrowsing`: the current list's isBrowsing, or false for a null list.
+pub fn as_multiplay_isBrowsing<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let kind = host_text(mut m, "getServerListKind")
+    let list = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getServerList", [.Text(kind)]))
+    if list == 0 {
+        result = .Flag(false)
+    } else {
+        result = .Flag(flash.script.data_flag(flash.script.ask(mut m, "IServerBrowser.isBrowsing", [])))
+    }
+}
+
+/// `as_locale_getLanguage`.
+pub fn as_locale_getLanguage<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(host_text(mut m, "getLanguageSetting"))
+}
+
+/// `as_multiplay_getHasNewBookmark`: IDemoLibrary getFlagA4.
+pub fn as_multiplay_getHasNewBookmark<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.getDemoLibrary", []))
+    result = .Flag(flash.script.data_flag(flash.script.ask(mut m, "IDemoLibrary.getFlagA4", [])))
+}
+
+/// `as_multiplay_setHasNewBookmark(value)`: IDemoLibrary setFlagA4.
+pub fn as_multiplay_setHasNewBookmark<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.getDemoLibrary", []))
+    let _ = flash.script.data_len(flash.script.ask(mut m, "IDemoLibrary.setFlagA4", [.Flag(value)]))
+}
+
+/// `as_mod_getCurrentModName`: the host's lowercase mod directory leaf as a dice String object.
+pub fn as_mod_getCurrentModName<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let name = host_text(mut m, "getModName")
+    result = .Object(flash.script.new_words(mut m, name))
+}
+
+/// `as_logic_getAsync`: the player mode flag as a Boolean.
+pub fn as_logic_getAsync<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let flag = flash.script.data_whole(flash.script.ask(mut m, "ISwiffPlayer.getModeFlag", []))
+    result = .Flag(flag != 0)
+}
+
+/// `as_multiplay_setLeaderboardCategoryId(id)`.
+pub fn as_multiplay_setLeaderboardCategoryId<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let id = flash.script.arg_whole(m, call, 0)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.setLeaderboardCategory", [.Whole(id.to_i64())]))
+}
+
+/// `as_profile_getRankProgress`: the host's rank progress as a number.
+pub fn as_profile_getRankProgress<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    result = .Number(flash.script.data_number(flash.script.ask(mut m, "ISwiffHost.getRankProgress", [])))
+}
+
+/// Offers this file's rows in the C++ source order.
+pub fn offer_multiplay<H: Storable>(mut m: flash.script.Machine<H>) {
+    flash.script.offer(mut m, "bf2.Multiplay", "clearMapList", as_multiplay_clearMapList)
+    flash.script.offer(mut m, "bf2.Multiplay", "addMapToMapList", as_multiplay_addMapToMapList)
+    flash.script.offer(mut m, "bf2.Multiplay", "createServer", as_multiplay_createServer)
+    flash.script.offer(mut m, "bf2.Multiplay", "setCurrentMap", as_multiplay_setCurrentMap)
+    flash.script.offer(mut m, "bf2.Multiplay", "setMapList", as_multiplay_setMapList)
+    flash.script.offer(mut m, "bf2.Multiplay", "removeMapfromMapList", as_multiplay_removeMapfromMapList)
+    flash.script.offer(mut m, "bf2.Multiplay", "moveMapInList", as_multiplay_moveMapInList)
+    flash.script.offer(mut m, "bf2.Multiplay", "getCurrentMapName", as_multiplay_getCurrentMapName)
+    flash.script.offer(mut m, "bf2.Multiplay", "getCurrentMapGameMode", as_multiplay_getCurrentMapGameMode)
+    flash.script.offer(mut m, "bf2.Multiplay", "getCurrentMapMaxPlayers", as_multiplay_getCurrentMapMaxPlayers)
+    flash.script.offer(mut m, "bf2.Multiplay", "getCurrentMapSize", as_multiplay_getCurrentMapSize)
+    flash.script.offer(mut m, "bf2.Logic", "startCommandlineServer", as_logic_startCommandlineServer)
+    flash.script.offer(mut m, "bf2.Multiplay", "getGameModeFromId", as_multiplay_getGameModeFromId)
+    flash.script.offer(mut m, "bf2.Multiplay", "setFilterGameMode", as_multiplay_setFilterGameMode)
+    flash.script.offer(mut m, "bf2.Multiplay", "getFilterGameMode", as_multiplay_getFilterGameMode)
+    flash.script.offer(mut m, "bf2.Multiplay", "setBrowser", as_multiplay_setBrowser)
+    flash.script.offer(mut m, "bf2.Multiplay", "startBrowse", as_multiplay_startBrowse)
+    flash.script.offer(mut m, "bf2.Multiplay", "getNumServers", as_multiplay_getNumServers)
+    flash.script.offer(mut m, "bf2.Multiplay", "joinServer", as_multiplay_joinServer)
+    flash.script.offer(mut m, "bf2.Multiplay", "setCurrentServerId", as_multiplay_setCurrentServerId)
+    flash.script.offer(mut m, "bf2.Multiplay", "clearServerId", as_multiplay_clearServerId)
+    flash.script.offer(mut m, "bf2.Multiplay", "getTeamName", as_multiplay_getTeamName)
+    flash.script.offer(mut m, "bf2.Multiplay", "isServerOnline", as_multiplay_isServerOnline)
+    flash.script.offer(mut m, "bf2.Multiplay", "setJoinPassword", as_multiplay_setJoinPassword)
+    flash.script.offer(mut m, "bf2.Multiplay", "getJoinPassword", as_multiplay_getJoinPassword)
+    flash.script.offer(mut m, "bf2.Multiplay", "isBrowsing", as_multiplay_isBrowsing)
+    flash.script.offer(mut m, "bf2.Locale", "getLanguage", as_locale_getLanguage)
+    flash.script.offer(mut m, "bf2.Multiplay", "getHasNewBookmark", as_multiplay_getHasNewBookmark)
+    flash.script.offer(mut m, "bf2.Multiplay", "setHasNewBookmark", as_multiplay_setHasNewBookmark)
+    flash.script.offer(mut m, "bf2.Mod", "getCurrentModName", as_mod_getCurrentModName)
+    flash.script.offer(mut m, "bf2.Logic", "getAsync", as_logic_getAsync)
+    flash.script.offer(mut m, "bf2.Multiplay", "setLeaderboardCategoryId", as_multiplay_setLeaderboardCategoryId)
+    flash.script.offer(mut m, "bf2.Profile", "getRankProgress", as_profile_getRankProgress)
+}
