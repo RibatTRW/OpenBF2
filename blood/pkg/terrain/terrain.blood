@@ -1,0 +1,548 @@
+namespace terrain
+
+/// Settings for one heightmap tile, as the level's Heightdata.con sets them.
+pub struct TileMeta {
+    pub sector_x: i64
+    pub sector_z: i64
+    pub pos_x: i64
+    pub pos_z: i64
+    pub size_x: i64
+    pub size_z: i64
+    pub bits: i64
+    pub scale_x: f32
+    pub scale_y: f32
+    pub scale_z: f32
+    pub material_scale: i64 = 1
+}
+
+/// Validated height and material samples of one terrain tile.
+pub struct Tile {
+    meta: TileMeta
+    half_x: i64
+    half_z: i64
+    inv_scale_x: f32
+    inv_scale_z: f32
+    heights: Vec<u16>
+    material: Vec<u8>
+}
+
+/// The odd-sided grid of tiles; sector (0,0) is the primary terrain.
+pub struct Cluster {
+    tiles: Vec<Tile>
+    cluster_size: i64
+    heightmap_size: f32
+}
+
+/// One renderable piece of terrain with world positions and its picture names.
+pub struct MeshTile {
+    pub name: str
+    pub kind: i64
+    pub sector_x: i64
+    pub sector_z: i64
+    pub positions: Vec<f32>
+    pub normals: Vec<f32>
+    pub uvs: Vec<f32>
+    pub indices: Vec<u32>
+    pub colormap: str
+    pub lowdetail: str
+    pub lightmap: str
+}
+
+/// One compiled road mesh, matching Geom/RoadCompiled.cpp loadMesh.
+pub struct Road {
+    pub version_major: u16
+    pub version_minor: u16
+    pub origin: [f32; 3]
+    pub radius: f32
+    pub bounds_min: [f32; 3]
+    pub bounds_max: [f32; 3]
+    pub order: i64
+    pub positions: Vec<f32>
+    pub normals: Vec<f32>
+    pub uv0: Vec<f32>
+    pub uv1: Vec<f32>
+    pub alpha: Vec<f32>
+    pub indices: Vec<u32>
+    pub chunk_starts: Vec<u32>
+    pub chunk_index_counts: Vec<u32>
+    pub chunk_radii: Vec<f32>
+    pub chunk_centres: Vec<f32>
+}
+
+priv fn read_u16_le(d: [u8], at: u64) -> u16 fails { std.Malformed } {
+    if at + 2 > d.len() { fail std.Malformed { at: at } }
+    d[at].to_u16() | (d[at + 1].to_u16() << 8)
+}
+
+priv fn read_u32_le(d: [u8], at: u64) -> u32 fails { std.Malformed } {
+    if at + 4 > d.len() { fail std.Malformed { at: at } }
+    d[at].to_u32() | (d[at + 1].to_u32() << 8) | (d[at + 2].to_u32() << 16) | (d[at + 3].to_u32() << 24)
+}
+
+priv fn read_f32_le(d: [u8], at: u64) -> f32 fails { std.Malformed } {
+    std.f32.from_bits(read_u32_le(d, at)?)
+}
+
+/// Decodes and validates one tile's raw height grid and material grid.
+/// Partial files fail Malformed; 16-bit samples above 0xFF00 clamp as loadHeightData does.
+pub fn load_tile(move meta: TileMeta, heights: [u8], material: [u8]) -> Tile fails { std.Malformed } {
+    if meta.bits != 8 && meta.bits != 16 { fail std.Malformed { at: 0 } }
+    if meta.size_x <= 0 || meta.size_z <= 0 { fail std.Malformed { at: 0 } }
+    if meta.material_scale <= 0 { fail std.Malformed { at: 0 } }
+    let count = meta.size_x * meta.size_z
+    let height_bytes = (meta.bits * meta.size_x * meta.size_z) >> 3
+    if heights.len().to_i64() < height_bytes { fail std.Malformed { at: heights.len() } }
+    let mat_bytes = meta.material_scale * meta.material_scale * count
+    if material.len().to_i64() > 0 && material.len().to_i64() < mat_bytes {
+        fail std.Malformed { at: material.len() }
+    }
+    let samples = Vec.with_capacity<u16>(count.to_u64())
+    if meta.bits == 8 {
+        for i in 0..count {
+            samples.push(heights[i.to_u64()].to_u16())
+        }
+    } else {
+        for i in 0..count {
+            let at = (i * 2).to_u64()
+            let v = heights[at].to_u16() | (heights[at + 1].to_u16() << 8)
+            if v > 0xFF00u16 {
+                samples.push(0xFF00u16)
+            } else {
+                samples.push(v)
+            }
+        }
+    }
+    let mats = Vec.with_capacity<u8>(mat_bytes.to_u64())
+    if material.len().to_i64() == 0 {
+        for _ in 0..mat_bytes { mats.push(0u8) }
+    } else {
+        for i in 0..mat_bytes {
+            mats.push(material[i.to_u64()])
+        }
+    }
+    let inv_x = if meta.scale_x == 0.0f32 { 0.0f32 } else { 1.0f32 / meta.scale_x }
+    let inv_z = if meta.scale_z == 0.0f32 { 0.0f32 } else { 1.0f32 / meta.scale_z }
+    Tile {
+        meta,
+        half_x: meta.size_x / 2,
+        half_z: meta.size_z / 2,
+        inv_scale_x: inv_x,
+        inv_scale_z: inv_z,
+        heights: samples,
+        material: mats,
+    }
+}
+
+pub fn tile_meta(t: Tile) -> TileMeta { t.meta }
+
+/// Builds a cluster. Even cluster sizes round upward as setClusterSize does.
+pub fn cluster(move tiles: Vec<Tile>, cluster_size: i64, heightmap_size: f32) -> Cluster fails { std.Malformed } {
+    let size = if cluster_size % 2 == 0 { cluster_size + 1 } else { cluster_size }
+    let half = size / 2
+    for t in tiles {
+        if t.meta.sector_x < -half || t.meta.sector_x > half || t.meta.sector_z < -half || t.meta.sector_z > half {
+            fail std.Malformed { at: 0 }
+        }
+    }
+    Cluster { tiles, cluster_size: size, heightmap_size }
+}
+
+/// Reads one sample of a tile in its centered grid coordinates, like getHeightFromGrid.
+pub fn sample(t: Tile, x: i64, z: i64) -> u16 {
+    let index = (t.half_x + x) + (t.half_z + z) * t.meta.size_x
+    t.heights[index.to_u64()]
+}
+
+/// Reads a material byte in centered grid coordinates, like getMaterialFromGrid.
+pub fn material_in_grid(t: Tile, x: i64, z: i64) -> u8 {
+    let gx = t.half_x + x
+    let gz = t.half_z + z
+    if gx < 0 || gx >= t.meta.size_x || gz < 0 || gz >= t.meta.size_z { return 0u8 }
+    let scale = t.meta.material_scale
+    let index = scale * gz * scale * t.meta.size_x + scale * gx
+    t.material[index.to_u64()]
+}
+
+/// local height, matching the client (DEDICATED=0) arm of Heightmap::getHeightInLocalCoords.
+pub fn height_local(t: Tile, x: f32, z: f32) -> f32 {
+    let gx = x * t.inv_scale_x
+    let gz = z * t.inv_scale_z
+    let ix = std.f32.floor(gx).to_i64()
+    let iz = std.f32.floor(gz).to_i64()
+    let fx = gx - ix.to_f32()
+    let fz = gz - iz.to_f32()
+    let base = 0.0f32
+    let blend = 0.0f32
+    if fx <= 0.0f32 {
+        if fz <= 0.0f32 {
+            base = sample(t, ix, iz).to_f32()
+            blend = 0.0f32
+        } else {
+            base = sample(t, ix, iz).to_f32()
+            blend = (sample(t, ix, iz + 1).to_f32() - base) * fz
+        }
+    } else if fz <= 0.0f32 {
+        base = sample(t, ix, iz).to_f32()
+        blend = (sample(t, ix + 1, iz).to_f32() - base) * fx
+    } else {
+        let gx_inv = 1.0f32 - fx
+        if gx_inv <= fz {
+            let fz_inv = 1.0f32 - fz
+            base = sample(t, ix + 1, iz + 1).to_f32()
+            blend = (sample(t, ix + 1, iz).to_f32() - base) * fz_inv
+                  + (sample(t, ix, iz + 1).to_f32() - base) * gx_inv
+        } else {
+            base = sample(t, ix, iz).to_f32()
+            blend = (sample(t, ix, iz + 1).to_f32() - base) * fz
+                  + (sample(t, ix + 1, iz).to_f32() - base) * fx
+        }
+    }
+    (blend + base) * t.meta.scale_y
+}
+
+/// tile world height: getHeightInWorldCoords subtracts the tile origin then samples locally.
+pub fn height_tile_world(t: Tile, x: f32, z: f32) -> f32 {
+    height_local(t, x - t.meta.pos_x.to_f32(), z - t.meta.pos_z.to_f32())
+}
+
+priv fn find_tile(c: Cluster, sector_x: i64, sector_z: i64) -> i64 {
+    for i in 0..c.tiles.len() {
+        let t = c.tiles[i]
+        if t.meta.sector_x == sector_x && t.meta.sector_z == sector_z {
+            return i.to_i64()
+        }
+    }
+    -1i64
+}
+
+/// Cluster world height, matching HeightmapCluster::getHeightInWorldCoords on the client arm.
+/// Returns 0 outside the cluster or where getHeightmapInWorldCoords refuses an exact bound.
+pub fn height(c: Cluster, x: f32, z: f32) -> f32 {
+    let h = 0.5f32 * c.heightmap_size
+    let bound = std.f32.abs(c.cluster_size.to_f32()) * h
+    let ax = if x < 0.0f32 { -x } else { x }
+    let az = if z < 0.0f32 { -z } else { z }
+    let hh = 0.5f32 * c.heightmap_size * std.f32.abs(c.cluster_size.to_f32())
+    if hh < ax || hh < az { return 0.0f32 }
+    if -bound >= x || x >= bound { return 0.0f32 }
+    if -bound >= z || z >= bound { return 0.0f32 }
+    let sector_x = sector_of(x, h, c.heightmap_size)
+    let sector_z = sector_of(z, h, c.heightmap_size)
+    let ti = find_tile(c, sector_x, sector_z)
+    if ti >= 0 {
+        height_tile_world(c.tiles[ti.to_u64()], x, z)
+    } else {
+        0.0f32
+    }
+}
+
+priv fn sector_of(v: f32, half: f32, size: f32) -> i64 {
+    let sector: i64 = 0
+    if v >= 0.0f32 {
+        let p = v
+        let go = true
+        while go {
+            if p >= half {
+                sector += 1
+                p -= size
+            } else {
+                go = false
+            }
+        }
+    } else {
+        let p = v
+        let go = true
+        while go {
+            if -half > p {
+                sector -= 1
+                p += size
+            } else {
+                go = false
+            }
+        }
+    }
+    sector
+}
+
+/// World material lookup, mirroring HeightmapCluster::getMaterialInWorldCoords.
+pub fn material(c: Cluster, x: f32, z: f32) -> u8 {
+    let h = 0.5f32 * c.heightmap_size
+    let bound = std.f32.abs(c.cluster_size.to_f32()) * h
+    let ax = if x < 0.0f32 { -x } else { x }
+    let az = if z < 0.0f32 { -z } else { z }
+    let hh = 0.5f32 * c.heightmap_size * std.f32.abs(c.cluster_size.to_f32())
+    if !(hh >= ax && hh >= az) { return 0u8 }
+    if -bound >= x || x >= bound { return 0u8 }
+    if -bound >= z || z >= bound { return 0u8 }
+    let sx = sector_of(x, h, c.heightmap_size)
+    let sz = sector_of(z, h, c.heightmap_size)
+    let ti = find_tile(c, sx, sz)
+    if ti >= 0 {
+        let t = c.tiles[ti.to_u64()]
+        let ix = ((x - t.meta.pos_x.to_f32()) * t.inv_scale_x).to_i64()
+        let iz = ((z - t.meta.pos_z.to_f32()) * t.inv_scale_z).to_i64()
+        material_in_grid(t, ix, iz)
+    } else {
+        0u8
+    }
+}
+
+priv fn two_digit(n: i64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+priv fn add_vec3(mut v: Vec<f32>, x: f32, y: f32, z: f32) {
+    v.push(x)
+    v.push(y)
+    v.push(z)
+}
+
+priv fn vertex_normal(t: Tile, ix: i64, iz: i64) -> [f32; 3] {
+    // Central difference on the tile's own grid, clamping at the tile edges.
+    let x0 = if ix > 0 { ix - 1 } else { 0 }
+    let x1 = if ix + 1 < t.meta.size_x { ix + 1 } else { t.meta.size_x - 1 }
+    let z0 = if iz > 0 { iz - 1 } else { 0 }
+    let z1 = if iz + 1 < t.meta.size_z { iz + 1 } else { t.meta.size_z - 1 }
+    let hx0 = sample(t, x0 - t.half_x, iz - t.half_z).to_f32()
+    let hx1 = sample(t, x1 - t.half_x, iz - t.half_z).to_f32()
+    let hz0 = sample(t, ix - t.half_x, z0 - t.half_z).to_f32()
+    let hz1 = sample(t, ix - t.half_x, z1 - t.half_z).to_f32()
+    let dx = (x1 - x0).to_f32() * t.meta.scale_x
+    let dz = (z1 - z0).to_f32() * t.meta.scale_z
+    let nx = -(hx1 - hx0) * t.meta.scale_y / dx
+    let nz = -(hz1 - hz0) * t.meta.scale_y / dz
+    let len = std.f32.sqrt(nx * nx + 1.0f32 + nz * nz)
+    [nx / len, 1.0f32 / len, nz / len]
+}
+
+priv fn grid_tile(t: Tile, name: str, kind: i64, col_idx0: i64, col_idx1: i64, row_idx0: i64, row_idx1: i64, colormap: str, lowdetail: str, lightmap: str) -> MeshTile {
+    let cols = col_idx1 - col_idx0
+    let rows = row_idx1 - row_idx0
+    let stride = cols + 1
+    let positions = Vec.with_capacity<f32>(((cols + 1) * (rows + 1) * 3).to_u64())
+    let normals = Vec.with_capacity<f32>(((cols + 1) * (rows + 1) * 3).to_u64())
+    let uvs = Vec.with_capacity<f32>(((cols + 1) * (rows + 1) * 2).to_u64())
+    for row in 0..=rows {
+        for col in 0..=cols {
+            let gx = col_idx0 + col
+            let gz = row_idx0 + row
+            let wx = t.meta.pos_x.to_f32() + (gx - t.half_x).to_f32() * t.meta.scale_x
+            let wz = t.meta.pos_z.to_f32() + (gz - t.half_z).to_f32() * t.meta.scale_z
+            let wy = sample(t, gx - t.half_x, gz - t.half_z).to_f32() * t.meta.scale_y
+            add_vec3(mut positions, wx, wy, wz)
+            let n = vertex_normal(t, gx, gz)
+            add_vec3(mut normals, n[0], n[1], n[2])
+            uvs.push(col.to_f32() / cols.to_f32())
+            uvs.push(row.to_f32() / rows.to_f32())
+        }
+    }
+    let indices = Vec.with_capacity<u32>((cols * rows * 6).to_u64())
+    for row in 0..rows {
+        for col in 0..cols {
+            let a = (row * stride + col).to_u32()
+            let b = (row * stride + col + 1).to_u32()
+            let c = ((row + 1) * stride + col).to_u32()
+            let d = ((row + 1) * stride + col + 1).to_u32()
+            indices.push(a)
+            indices.push(c)
+            indices.push(b)
+            indices.push(b)
+            indices.push(c)
+            indices.push(d)
+        }
+    }
+    MeshTile {
+        name: name.clone(),
+        kind,
+        sector_x: t.meta.sector_x,
+        sector_z: t.meta.sector_z,
+        positions,
+        normals,
+        uvs,
+        indices,
+        colormap: colormap.clone(),
+        lowdetail: lowdetail.clone(),
+        lightmap: lightmap.clone(),
+    }
+}
+
+priv fn surrounding_slot(sector_x: i64, sector_z: i64) -> i64 {
+    match (sector_x, sector_z) {
+        (-1, 1) => 0,
+        (0, 1) => 1,
+        (1, 1) => 2,
+        (1, 0) => 3,
+        (1, -1) => 4,
+        (0, -1) => 5,
+        (-1, -1) => 6,
+        (-1, 0) => 7,
+        _ => -1,
+    }
+}
+
+/// Builds renderable tiles for a level from the heightmaps and level name.
+/// The primary tile becomes 4x4 patches named tx00x00..tx03x03 (128 cells each);
+/// each surrounding tile becomes one patch named tx_s0..tx_s7.
+pub fn tiles(c: Cluster, level: str) -> Vec<MeshTile> {
+    let out = Vec.new<MeshTile>()
+    let cm_base = "Levels/$level/Colormaps/tx"
+    let ld_base = "Levels/$level/LowDetailmaps/tx"
+    let lm_base = "Levels/$level/Lightmaps/tx"
+    for t in c.tiles {
+        if t.meta.sector_x == 0 && t.meta.sector_z == 0 {
+            let patch = 128i64
+            let patches = (t.meta.size_x - 1) / patch
+            for gz in 0..patches {
+                for gx in 0..patches {
+                    let nx = two_digit(gx)
+                    let nz = two_digit(gz)
+                    let n = ""
+                    n.push(nx)
+                    n.push("x")
+                    n.push(nz)
+                    out.push(grid_tile(t, n, 0,
+                        gx * patch, (gx + 1) * patch,
+                        gz * patch, (gz + 1) * patch,
+                        "$cm_base$n", "$ld_base$n", "$lm_base$n"))
+                }
+            }
+        } else {
+            let slot = surrounding_slot(t.meta.sector_x, t.meta.sector_z)
+            if slot >= 0 {
+                let n = "s$slot"
+                let cn = cm_base.clone()
+                cn.push("_s$slot")
+                let ln = ld_base.clone()
+                ln.push("_s$slot")
+                out.push(grid_tile(t, n, 1, 0, t.meta.size_x - 1, 0, t.meta.size_z - 1,
+                    cn, ln, ""))
+            }
+        }
+    }
+    out
+}
+
+/// Parses one roads/*_compiled.mesh buffer, following Geom/RoadCompiled.cpp loadMesh.
+/// Truncated input fails Malformed. Vertex normals are accumulated from the triangles
+/// because the compiled format stores no normals.
+pub fn load_road(d: [u8]) -> Road fails { std.Malformed } {
+    let minor = read_u16_le(d, 0)?
+    let major = read_u16_le(d, 2)?
+    let off: u64 = 4
+    let origin = [read_f32_le(d, off)?, read_f32_le(d, off + 4)?, read_f32_le(d, off + 8)?]
+    let radius = read_f32_le(d, off + 12)?
+    let bmin = [read_f32_le(d, off + 16)?, read_f32_le(d, off + 20)?, read_f32_le(d, off + 24)?]
+    let bmax = [read_f32_le(d, off + 28)?, read_f32_le(d, off + 32)?, read_f32_le(d, off + 36)?]
+    let order = read_u32_le(d, off + 40)?.to_i64()
+    let vertex_count = read_u32_le(d, off + 44)?.to_u64()
+    let at: u64 = off + 48
+    let positions = Vec.with_capacity<f32>(vertex_count * 3)
+    let uv0 = Vec.with_capacity<f32>(vertex_count * 2)
+    let uv1 = Vec.with_capacity<f32>(vertex_count * 2)
+    let alpha = Vec.with_capacity<f32>(vertex_count)
+    for _ in 0..vertex_count {
+        positions.push(read_f32_le(d, at)?)
+        positions.push(read_f32_le(d, at + 4)?)
+        positions.push(read_f32_le(d, at + 8)?)
+        at += 12
+        if major == 1 && minor == 2 { at += 12 }
+        uv0.push(read_f32_le(d, at)?)
+        uv0.push(read_f32_le(d, at + 4)?)
+        at += 8
+        uv1.push(read_f32_le(d, at)?)
+        uv1.push(read_f32_le(d, at + 4)?)
+        at += 8
+        if major == 1 && minor == 2 { at += 16 }
+        if major >= 1 && minor >= 3 {
+            alpha.push(read_f32_le(d, at)?)
+            at += 4
+        } else {
+            alpha.push(1.0f32)
+        }
+    }
+    let index_count = read_u32_le(d, at)?.to_u64()
+    at += 4
+    if at + index_count * 2 > d.len() { fail std.Malformed { at } }
+    let indices = Vec.with_capacity<u32>(index_count)
+    for i in 0..index_count {
+        indices.push(read_u16_le(d, at + i * 2)?.to_u32())
+    }
+    at += index_count * 2
+    let chunk_starts = Vec.new<u32>()
+    let chunk_index_counts = Vec.new<u32>()
+    let chunk_radii = Vec.new<f32>()
+    let chunk_centres = Vec.new<f32>()
+    if major >= 1 && minor >= 4 {
+        let chunk_count = read_u32_le(d, at)?.to_u64()
+        at += 4
+        for _ in 0..chunk_count {
+            chunk_starts.push(read_u32_le(d, at)?)
+            chunk_index_counts.push(read_u32_le(d, at + 4)?)
+            chunk_radii.push(read_f32_le(d, at + 8)?)
+            chunk_centres.push(read_f32_le(d, at + 12)?)
+            chunk_centres.push(read_f32_le(d, at + 16)?)
+            chunk_centres.push(read_f32_le(d, at + 20)?)
+            at += 24
+        }
+    }
+    let normals = Vec.with_capacity<f32>(vertex_count * 3)
+    for _ in 0..vertex_count * 3 { normals.push(0.0f32) }
+    for tri in 0..index_count / 3 {
+        let ia = indices[tri * 3].to_u64()
+        let ib = indices[tri * 3 + 1].to_u64()
+        let ic = indices[tri * 3 + 2].to_u64()
+        let ax = positions[ia * 3]
+        let ay = positions[ia * 3 + 1]
+        let az = positions[ia * 3 + 2]
+        let bx = positions[ib * 3]
+        let by = positions[ib * 3 + 1]
+        let bz = positions[ib * 3 + 2]
+        let cx = positions[ic * 3]
+        let cy = positions[ic * 3 + 1]
+        let cz = positions[ic * 3 + 2]
+        let e1x = bx - ax
+        let e1y = by - ay
+        let e1z = bz - az
+        let e2x = cx - ax
+        let e2y = cy - ay
+        let e2z = cz - az
+        let nx = e1y * e2z - e1z * e2y
+        let ny = e1z * e2x - e1x * e2z
+        let nz = e1x * e2y - e1y * e2x
+        for idx in [ia, ib, ic] {
+            normals[idx * 3] += nx
+            normals[idx * 3 + 1] += ny
+            normals[idx * 3 + 2] += nz
+        }
+    }
+    for v in 0..vertex_count {
+        let nx = normals[v * 3]
+        let ny = normals[v * 3 + 1]
+        let nz = normals[v * 3 + 2]
+        let len = std.f32.sqrt(nx * nx + ny * ny + nz * nz)
+        if len > 0.0f32 {
+            normals[v * 3] = nx / len
+            normals[v * 3 + 1] = ny / len
+            normals[v * 3 + 2] = nz / len
+        }
+    }
+    Road {
+        version_major: major,
+        version_minor: minor,
+        origin,
+        radius,
+        bounds_min: bmin,
+        bounds_max: bmax,
+        order,
+        positions,
+        normals,
+        uv0,
+        uv1,
+        alpha,
+        indices,
+        chunk_starts,
+        chunk_index_counts,
+        chunk_radii,
+        chunk_centres,
+    }
+}

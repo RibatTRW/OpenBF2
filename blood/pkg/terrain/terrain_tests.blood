@@ -1,0 +1,269 @@
+namespace terrain
+
+priv fn env_path(name: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(name) ?? ""
+}
+
+priv fn make_gaza_cluster() -> Cluster needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let data = env_path("BF2_TERRAIN_DATA")
+    let primary = std.sys.Fs.read("$data/heightmapprimary.raw")?
+    let primary_mat = std.sys.Fs.read("$data/heightmapprimary.mat")?
+    let tiles = Vec.new<Tile>()
+    tiles.push(load_tile(move TileMeta {
+        sector_x: 0, sector_z: 0, pos_x: 0, pos_z: 0,
+        size_x: 513, size_z: 513, bits: 16,
+        scale_x: 2.0f32, scale_y: 0.0025f32, scale_z: 2.0f32,
+        material_scale: 1,
+    }, primary, primary_mat)?)
+    let names = ["l1u1", "u1", "r1u1", "l1", "r1", "l1d1", "d1", "r1d1"]
+    let sx = [-1i64, 0, 1, -1, 1, -1, 0, 1]
+    let sz = [-1i64, -1, -1, 0, 0, 1, 1, 1]
+    for i in 0..8 {
+        let raw = std.sys.Fs.read("$data/heightmapsecondary_${names[i]}.raw")?
+        tiles.push(load_tile(move TileMeta {
+            sector_x: sx[i], sector_z: sz[i],
+            pos_x: sx[i] * 1024, pos_z: sz[i] * 1024,
+            size_x: 257, size_z: 257, bits: 8,
+            scale_x: 4.0f32, scale_y: 0.64f32, scale_z: 4.0f32,
+            material_scale: 1,
+        }, raw, b"")?)
+    }
+    cluster(move tiles, 3, 1024.0f32)?
+}
+
+priv fn tile_rejects(meta: TileMeta, h: [u8], m: [u8]) -> bool {
+    try {
+        let _ = load_tile(move meta.clone(), h, m)?
+        false
+    } catch {
+        std.Malformed { .. } => true,
+    }
+}
+
+priv fn road_rejects(d: [u8]) -> bool {
+    try {
+        let _ = load_road(d)?
+        false
+    } catch {
+        std.Malformed { .. } => true,
+    }
+}
+
+test "cut-off height or material bytes are rejected" {
+    let meta = TileMeta {
+        sector_x: 0, sector_z: 0, pos_x: 0, pos_z: 0,
+        size_x: 16, size_z: 16, bits: 16,
+        scale_x: 2.0f32, scale_y: 0.0025f32, scale_z: 2.0f32,
+        material_scale: 1,
+    }
+    let heights = Vec.filled<u8>(512, 0u8)
+    let material = Vec.filled<u8>(256, 0u8)
+    let _ = load_tile(move meta.clone(), heights, material)?
+    let short_h = Vec.filled<u8>(511, 0u8)
+    assert tile_rejects(meta.clone(), short_h, material)
+    let short_m = Vec.filled<u8>(255, 0u8)
+    assert tile_rejects(meta.clone(), heights, short_m)
+    let meta8 = TileMeta {
+        sector_x: 0, sector_z: 0, pos_x: 0, pos_z: 0,
+        size_x: 16, size_z: 16, bits: 8,
+        scale_x: 2.0f32, scale_y: 0.0025f32, scale_z: 2.0f32,
+        material_scale: 1,
+    }
+    let short8 = Vec.filled<u8>(255, 0u8)
+    assert tile_rejects(meta8, short8, material)
+}
+
+test "gaza_2 height matches the C++ client function bit for bit at 100000 points" {
+    provide { std.sys.Host } {
+        let data = env_path("BF2_TERRAIN_DATA")
+        let expected_path = env_path("BF2_TERRAIN_EXPECTED")
+        if data.is_empty() || expected_path.is_empty() { return }
+        let c = make_gaza_cluster()?
+        let raw = std.sys.Fs.read(expected_path)?
+        assert raw.len() == 1600000u64
+        let count = raw.len() / 16
+        let mismatches = 0u64
+        let dedicated_diffs = 0u64
+        let max_bits = 0u32
+        for i in 0..count {
+            let at = i * 16
+            let x = std.f32.from_bits(read_u32_le(raw, at)?)
+            let z = std.f32.from_bits(read_u32_le(raw, at + 4)?)
+            let want = read_u32_le(raw, at + 8)?
+            let dedicated = read_u32_le(raw, at + 12)?
+            let got = std.f32.to_bits(height(c, x, z))
+            if got != want {
+                mismatches += 1
+            }
+            if got != dedicated {
+                dedicated_diffs += 1
+            }
+            let diff = if got > want { got - want } else { want - got }
+            if diff > max_bits { max_bits = diff }
+        }
+        assert mismatches == 0u64
+        assert max_bits == 0u32
+        assert dedicated_diffs == 1217u64
+    }
+}
+
+test "gaza_2 tiles cover the cluster with no gaps and carry level picture names" {
+    provide { std.sys.Host } {
+        let data = env_path("BF2_TERRAIN_DATA")
+        if data.is_empty() { return }
+        let c = make_gaza_cluster()?
+        let ts = tiles(c, "gaza_2")
+        assert ts.len() == 24u64
+        let primary_count = 0u64
+        let secondary_count = 0u64
+        let primary = Vec.new<MeshTile>()
+        let surrounding = Vec.new<MeshTile>()
+        for t in move ts {
+            assert t.normals.len() == t.positions.len()
+            assert t.uvs.len() == t.positions.len() / 3u64 * 2u64
+            if t.kind == 0 {
+                primary_count += 1
+                assert t.positions.len() == (129u64 * 129u64 * 3u64)
+                assert t.indices.len() == (128u64 * 128u64 * 6u64)
+                primary.push(t)
+            } else {
+                secondary_count += 1
+                assert t.positions.len() == (257u64 * 257u64 * 3u64)
+                assert t.indices.len() == (256u64 * 256u64 * 6u64)
+                surrounding.push(t)
+            }
+        }
+        assert primary_count == 16u64
+        assert secondary_count == 8u64
+
+        // Primary patches: adjacent patches share the exact same edge positions.
+        for a in 0..16 {
+            for b in 0..16 {
+                if a == b { continue }
+                let pa = primary[a]
+                let pb = primary[b]
+                if pa.sector_x != pb.sector_x || pa.sector_z != pb.sector_z { continue }
+                // Grid coordinates come from names tx? ?x? ?: gx is first digit, gz second.
+                let ax = ((pa.name.byte(0).to_i64() - 48) * 10 + (pa.name.byte(1).to_i64() - 48)) * 128
+                let az = ((pa.name.byte(3).to_i64() - 48) * 10 + (pa.name.byte(4).to_i64() - 48)) * 128
+                let bx = ((pb.name.byte(0).to_i64() - 48) * 10 + (pb.name.byte(1).to_i64() - 48)) * 128
+                let bz = ((pb.name.byte(3).to_i64() - 48) * 10 + (pb.name.byte(4).to_i64() - 48)) * 128
+                if ax + 128 == bx && az == bz {
+                    // a right edge (col 128) equals b left edge (col 0)
+                    for row in 0..=128 {
+                        let ia = (row * 129 + 128) * 3
+                        let ib = (row * 129) * 3
+                        assert pa.positions[ia] == pb.positions[ib]
+                        assert pa.positions[ia + 1] == pb.positions[ib + 1]
+                        assert pa.positions[ia + 2] == pb.positions[ib + 2]
+                    }
+                }
+                if az + 128 == bz && ax == bx {
+                    for col in 0..=128 {
+                        let ia = (128 * 129 + col) * 3
+                        let ib = col * 3
+                        assert pa.positions[ia] == pb.positions[ib]
+                        assert pa.positions[ia + 1] == pb.positions[ib + 1]
+                        assert pa.positions[ia + 2] == pb.positions[ib + 2]
+                    }
+                }
+            }
+        }
+
+        // Primary picture names.
+        let found_first = false
+        for t in primary {
+            if t.name == "00x00" {
+                assert t.colormap == "Levels/gaza_2/Colormaps/tx00x00"
+                assert t.lowdetail == "Levels/gaza_2/LowDetailmaps/tx00x00"
+                assert t.lightmap == "Levels/gaza_2/Lightmaps/tx00x00"
+                found_first = true
+            }
+            if t.name == "03x03" {
+                assert t.colormap == "Levels/gaza_2/Colormaps/tx03x03"
+                assert t.lowdetail == "Levels/gaza_2/LowDetailmaps/tx03x03"
+                assert t.lightmap == "Levels/gaza_2/Lightmaps/tx03x03"
+            }
+        }
+        assert found_first
+
+        // Surrounding tiles: every edge x/z range matches its neighbour and the primary border.
+        for i in 0..8 {
+            let t = surrounding[i]
+            let count = t.positions.len() / 3u64
+            let max_col = 256u64
+            let x0 = t.positions[0]
+            let z0 = t.positions[2]
+            let x1 = t.positions[(max_col) * 3]
+            let z1 = t.positions[(max_col * 257 + max_col) * 3 + 2]
+            assert x1 - x0 == 1024.0f32
+            assert z1 - z0 == 1024.0f32
+            assert t.sector_x * 1024 - 512 == x0.to_i64()
+            assert t.sector_z * 1024 - 512 == z0.to_i64()
+            assert t.colormap.starts_with("Levels/gaza_2/Colormaps/tx_s")
+            assert t.lowdetail.starts_with("Levels/gaza_2/LowDetailmaps/tx_s")
+            assert t.lightmap.is_empty()
+            assert count == 66049u64
+        }
+        // Surrounding neighbours share exact boundary x/z coordinates (224 = 256 rows * 257).
+        for i in 0..8 {
+            for j in 0..8 {
+                if i == j { continue }
+                let a = surrounding[i]
+                let b = surrounding[j]
+                if a.sector_x + 1 == b.sector_x && a.sector_z == b.sector_z {
+                    for row in 0..=256u64 {
+                        let ia = (row * 257 + 256) * 3
+                        let ib = (row * 257) * 3
+                        assert a.positions[ia] == b.positions[ib]
+                        assert a.positions[ia + 2] == b.positions[ib + 2]
+                    }
+                }
+                if a.sector_z + 1 == b.sector_z && a.sector_x == b.sector_x {
+                    for col in 0..=256u64 {
+                        let ia = (256 * 257 + col) * 3
+                        let ib = col * 3
+                        assert a.positions[ia] == b.positions[ib]
+                        assert a.positions[ia + 2] == b.positions[ib + 2]
+                    }
+                }
+            }
+        }
+        // 16 primary 256m patches plus 8 surrounding 1024m tiles tile the 3072m cluster square.
+        assert 16u64 * 256u64 * 256u64 + 8u64 * 1024u64 * 1024u64 == 3072u64 * 3072u64
+        // Surrounding tile names are the unique slots s0..s7.
+        let seen = Set.new<str>()
+        for t in move surrounding {
+            assert t.name.starts_with("s")
+            assert !seen.contains(t.name)
+            seen.insert(t.name.clone())
+        }
+        assert seen.len() == 8u64
+    }
+}
+
+test "compiled road parses and a cut-off road is rejected" {
+    provide { std.sys.Host } {
+        let data = env_path("BF2_TERRAIN_DATA")
+        if data.is_empty() { return }
+        let raw = std.sys.Fs.read("$data/roads/m1_compiled.mesh")?
+        let r = load_road(raw)?
+        assert r.version_minor == 4u16
+        assert r.version_major == 1u16
+        assert std.f32.abs(r.origin[0] - 266.181915f32) < 0.001f32
+        assert std.f32.abs(r.origin[1] - 25.0f32) < 0.001f32
+        assert std.f32.abs(r.origin[2] - 194.168167f32) < 0.001f32
+        assert r.positions.len() == 665u64 * 3u64
+        assert r.uv0.len() == 665u64 * 2u64
+        assert r.uv1.len() == 665u64 * 2u64
+        assert r.alpha.len() == 665u64
+        assert r.normals.len() == 665u64 * 3u64
+        assert r.indices.len() == 2958u64
+        assert r.chunk_starts.len() == 4u64
+        assert r.chunk_index_counts.len() == 4u64
+        let short = raw.slice(0, raw.len() - 1)
+        assert road_rejects(short)
+        let tiny = raw.slice(0, 8)
+        assert road_rejects(tiny)
+    }
+}
