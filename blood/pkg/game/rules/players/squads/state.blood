@@ -1,0 +1,280 @@
+/// The teams, their squads, the orders these got and their commanders. After Game/GameLogic/SquadManager, in the client:
+/// Squad, Team and the client's SquadManager.
+///
+/// Who is in a squad and leads it stands with each player (`Player.squad`, `Player.squad_leader`); here is what belongs to
+/// the squad as a whole. The functions that begin with `ask_` tell the server what the player wants and change nothing.
+/// The others are what the server's events do.
+///
+/// Left out, because the client never reaches it: the members that a C++ squad lists, the applicants for commander, and
+/// the spawn point on a squad leader. The spawn group of each squad belongs to the round.
+namespace game.rules.players.squads
+
+const NAMES: [str; 10] = ["Unassigned", "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Gamma", "Hotel", "India"]
+
+/// An order or a request, and where.
+@derive(Copy, Eq)
+pub struct Order {
+    kind: i32 = 0
+    /// The network id of what the order is about, or 0.
+    target: u32 = 0
+    points: [game.Vec3; 3] = [game.NOWHERE; 3]
+    accepted: bool = false
+}
+
+/// Who gives an order. The numbers are the C++ OrderType.
+@derive(Copy, Eq)
+pub enum From { Leader, Commander, Request }
+
+pub struct Squad {
+    name: str
+    /// Who made the squad or was named leader last, by number, -1 for nobody. Ask `leader` for who leads now.
+    founder: i32 = -1
+    private: bool = false
+    order: Option<Order> = .None
+    commander_order: Option<Order> = .None
+    /// What the leader asks the commander for, one of each kind.
+    requests: [Option<Order>; 4] = [.None; 4]
+}
+
+pub struct State {
+    /// Squads 0 to 9 of team 1, then of team 2. Squad 0 is everybody without one.
+    list: Vec<Squad>
+    /// The commander of each team, by number, -1 for none.
+    commanders: [i32; 2]
+    /// The orders marked on the local player's screen: the squad leader's and the commander's.
+    marks: [Option<Order>; 2]
+}
+
+pub fn State.new() -> State {
+    let list: Vec<Squad> = []
+    for team in 0..2 { for name in NAMES { list.push(Squad { name: name.clone() }) } }
+    State { list, commanders: [-1; 2], marks: [.None; 2] }
+}
+
+pub fn from_number(number: i32) -> Option<From> {
+    match number {
+        0 => .Some(.Leader)
+        1 => .Some(.Commander)
+        2 => .Some(.Request)
+        _ => .None
+    }
+}
+pub fn number_of(from: From) -> i32 { match from { .Leader => 0, .Commander => 1, .Request => 2 } }
+
+/// The place of a squad in `State.list`. Only the low 8 bits of the squad's number count, as in C++.
+pub fn at(team: i32, squad: i32) -> Option<u64> {
+    let low = squad & 255
+    if team < 1 || team > 2 || low > 9 { return .None }
+    .Some(((team - 1) * 10 + low).to_u64())
+}
+
+/// Who leads the squad, by number, or -1. Of several the one with the best score, as `by_score` puts them.
+pub fn leader(w: game.World, team: i32, squad: i32) -> i32 {
+    for id in game.rules.players.by_score(w, game.rules.players.in_squad(w, team, squad)) {
+        let p = game.rules.players.get(w, id)
+        if p.squad_leader { return p.number }
+    }
+    -1
+}
+
+/// The commander of team 1 or 2, by number, or -1. The C++ reads outside its list for any other team.
+pub fn commander(w: game.World, team: i32) -> i32 {
+    if team < 1 || team > 2 { return -1 }
+    w.players.squads.commanders[(team - 1).to_u64()]
+}
+
+pub fn has_accepted(w: game.World, team: i32, squad: i32, from: From, request: i32) -> bool {
+    let .Some(i) = at(team, squad) else { return false }
+    let s = w.players.squads.list[i]
+    let order: Option<Order> = match from {
+        .Leader => s.order
+        .Commander => s.commander_order
+        .Request => if request >= 0 && request < 4 { s.requests[request.to_u64()] } else { .None }
+    }
+    order is .Some(o) && o.accepted
+}
+
+/// The request of a kind. A kind that there is not means the nearest one there is.
+pub fn request(w: game.World, team: i32, squad: i32, kind: i32) -> Option<Order> {
+    let .Some(i) = at(team, squad) else { return .None }
+    let slot = if kind < 0 { 0 } else if kind >= 4 { 3 } else { kind }
+    w.players.squads.list[i].requests[slot.to_u64()]
+}
+
+// What the server's events do.
+
+/// A new squad, or an old one that starts again under another name.
+pub fn set_name(mut w: game.World, team: i32, squad: i32, name: str) -> bool {
+    if w.players.local.is_none() || squad == 0 { return false }
+    let .Some(i) = at(team, squad) else { return false }
+    reset(mut w, team, squad)
+    w.players.squads.list[i].founder = -1
+    w.players.squads.list[i].private = false
+    w.players.squads.list[i].name = name.clone()
+    true
+}
+
+pub fn set_private(mut w: game.World, team: i32, squad: i32, private: bool) {
+    if squad == 0 { return }
+    if at(team, squad) is .Some(i) { w.players.squads.list[i].private = private }
+}
+
+/// Names the leader of a squad, who joins it with that. All orders of the squad end.
+pub fn set_leader(mut w: game.World, team: i32, squad: i32, player: i32) -> bool {
+    let .Some(i) = at(team, squad) else { return false }
+    reset(mut w, team, squad)
+    let old = w.players.squads.list[i].founder
+    if old != -1 && game.rules.players.from_number(w, old) is .Some(id) {
+        game.rules.players.set_squad_leader(mut w, id, false)
+    }
+    let new = game.rules.players.from_number(w, player)
+    if new is .Some(id) {
+        game.rules.players.set_squad_leader(mut w, id, true)
+        game.rules.players.set_squad(mut w, id, squad & 255)
+    }
+    w.players.squads.list[i].founder = player
+    true
+}
+
+/// An order or a request reached a squad.
+pub fn give_order(mut w: game.World, team: i32, squad: i32, from: From, order: Order) {
+    if squad == 0 { return }
+    let .Some(i) = at(team, squad) else { return }
+    match from {
+        .Leader => {
+            w.players.squads.list[i].order = .Some(order)
+            if is_ours(w, team, squad) { update_marks(mut w) }
+        }
+        .Commander => {
+            w.players.squads.list[i].commander_order = .Some(order)
+            if is_ours(w, team, squad) && leads(w) { update_marks(mut w) }
+        }
+        // The C++ writes outside its list for a kind of request that there is not.
+        .Request => if order.kind >= 0 && order.kind < 4 { w.players.squads.list[i].requests[order.kind.to_u64()] = .Some(order) }
+    }
+}
+
+/// Accepts an order that the squad has, or ends it.
+pub fn set_accepted(mut w: game.World, team: i32, squad: i32, accepted: bool, from: Option<From>, request: i32) -> bool {
+    if squad <= 0 { return false }
+    let .Some(i) = at(team, squad) else { return false }
+    match from {
+        .Some(.Leader) => w.players.squads.list[i].order = answered(w.players.squads.list[i].order, accepted)
+        .Some(.Commander) => w.players.squads.list[i].commander_order = answered(w.players.squads.list[i].commander_order, accepted)
+        .Some(.Request) => if request >= 0 && request < 4 {
+            let slot = request.to_u64()
+            w.players.squads.list[i].requests[slot] = answered(w.players.squads.list[i].requests[slot], accepted)
+        }
+        .None => ()
+    }
+    if is_ours(w, team, squad) { update_marks(mut w) }
+    true
+}
+priv fn answered(order: Option<Order>, accepted: bool) -> Option<Order> {
+    let .Some(o) = order else { return .None }
+    if !accepted { return .None }
+    .Some(Order { kind: o.kind, target: o.target, points: o.points, accepted: true })
+}
+
+/// Ends every order and request of a squad.
+priv fn reset(mut w: game.World, team: i32, squad: i32) {
+    let _ = set_accepted(mut w, team, squad, false, .Some(.Leader), 5)
+    let _ = set_accepted(mut w, team, squad, false, .Some(.Commander), 5)
+    for request in 0..4 { let _ = set_accepted(mut w, team, squad, false, .Some(.Request), request.to_i32()) }
+}
+
+/// A round starts again: every order and request ends. Names, leaders and commanders stay until the server says more.
+pub fn reset_all(mut w: game.World) {
+    for team in 1..3 { for squad in 0..10 { reset(mut w, team.to_i32(), squad.to_i32()) } }
+}
+
+/// Another commander, or -1 for none.
+pub fn set_commander(mut w: game.World, team: i32, player: i32) {
+    if team < 1 || team > 2 { return }
+    let i = (team - 1).to_u64()
+    let old = game.rules.players.from_number(w, w.players.squads.commanders[i])
+    let new = game.rules.players.from_number(w, player)
+    if old is .Some(id) { game.rules.players.set_commander(mut w, id, false) }
+    if new is .Some(id) { game.rules.players.set_commander(mut w, id, true) }
+    w.players.squads.commanders[i] = player
+}
+
+priv fn is_ours(w: game.World, team: i32, squad: i32) -> bool {
+    let .Some(id) = w.players.local else { return false }
+    let p = game.rules.players.get(w, id)
+    p.team == team && p.squad == squad
+}
+priv fn leads(w: game.World) -> bool { w.players.local is .Some(id) && game.rules.players.get(w, id).squad_leader }
+
+/// Shows the local player the orders that are about them.
+pub fn update_marks(mut w: game.World) {
+    let .Some(id) = w.players.local else { return }
+    let p = game.rules.players.get(w, id)
+    let squad = p.squad
+    let is_leader = p.squad_leader
+    let .Some(i) = at(p.team, squad) else { return }
+    let order = w.players.squads.list[i].order
+    w.players.squads.marks[0] = if squad != 0 { order } else { .None }
+    // The first four kinds are the commander's answers to requests, which have marks of their own.
+    let from_commander = w.players.squads.list[i].commander_order
+    w.players.squads.marks[1] = if is_leader && from_commander is .Some(o) && o.kind > 3 { from_commander } else { .None }
+}
+
+// What the player wants, told to the server.
+
+pub fn ask_join(mut w: game.World, team: i32, squad: i32, player: i32) { w.players.outbox.push(.JoinSquad { team, squad, player }) }
+pub fn ask_leave(mut w: game.World, team: i32, squad: i32, player: i32, forget_invitation: bool) {
+    w.players.outbox.push(.LeaveSquad { team, squad, player, forget_invitation })
+}
+pub fn ask_invite(mut w: game.World, team: i32, squad: i32, player: i32, invited: bool) {
+    w.players.outbox.push(.Invite { team, squad, player, invited })
+}
+pub fn ask_leader(mut w: game.World, team: i32, squad: i32, player: i32) { w.players.outbox.push(.SquadLeader { team, squad, player }) }
+pub fn ask_private(mut w: game.World, team: i32, squad: i32, private: bool) { w.players.outbox.push(.PrivateSquad { team, squad, private }) }
+pub fn ask_order(mut w: game.World, team: i32, squad: i32, from: From, order: Order) {
+    w.players.outbox.push(.GiveOrder { team, squad, from: number_of(from), order })
+}
+pub fn ask_accept(mut w: game.World, team: i32, squad: i32, accepted: bool, from: From, request: i32) {
+    w.players.outbox.push(.AcceptOrder { team, squad, accepted, from: number_of(from), request })
+}
+
+/// Makes a squad or names one. Only for the local player.
+pub fn ask_name(mut w: game.World, team: i32, squad: i32, player: i32, name: str) -> bool {
+    let .Some(id) = w.players.local else { return false }
+    if game.rules.players.number_of(w, id) != player { return false }
+    w.players.outbox.push(.SquadName { team, squad, player, name: name.clone() })
+    true
+}
+
+/// Accepts, declines or applies for the post of commander: 0, 1 and 4 in the C++ CommanderEvent.
+pub fn ask_accept_post(mut w: game.World, team: i32, player: i32) { w.players.outbox.push(.Commander { what: 0, team, player }) }
+pub fn ask_decline_post(mut w: game.World, team: i32, player: i32) { w.players.outbox.push(.Commander { what: 1, team, player }) }
+pub fn ask_apply(mut w: game.World, team: i32, player: i32) { w.players.outbox.push(.Commander { what: 4, team, player }) }
+pub fn ask_resign(mut w: game.World, team: i32) {
+    if w.players.local is .Some(id) {
+        let player = game.rules.players.number_of(w, id)
+        w.players.outbox.push(.Commander { what: 2, team, player })
+    }
+}
+
+/// The three views of a commander: the soldier's own, from above, and from above close by. The view changes at once.
+pub fn view_as_soldier(mut w: game.World, player: i32) {
+    if !tell_view(mut w, 6) { return }
+    if game.rules.players.from_number(w, player) is .Some(id) { game.rules.players.set_overhead(mut w, id, false) }
+}
+pub fn view_from_above(mut w: game.World, player: i32) {
+    if !commands(w) || !tell_view(mut w, 7) { return }
+    if game.rules.players.from_number(w, player) is .Some(id) { game.rules.players.set_overhead(mut w, id, true) }
+}
+pub fn view_close(mut w: game.World, player: i32, close: bool) {
+    if !commands(w) || !tell_view(mut w, 8) { return }
+    if game.rules.players.from_number(w, player) is .Some(id) { game.rules.players.set_top_down(mut w, id, close) }
+}
+priv fn commands(w: game.World) -> bool { w.players.local is .Some(id) && game.rules.players.get(w, id).commander }
+priv fn tell_view(mut w: game.World, what: i32) -> bool {
+    let .Some(id) = w.players.local else { return false }
+    let team = game.rules.players.get(w, id).team
+    let player = game.rules.players.number_of(w, id)
+    w.players.outbox.push(.Commander { what, team, player })
+    true
+}
