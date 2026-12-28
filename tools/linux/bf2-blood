@@ -52,12 +52,22 @@ mkdir -p "$log" || fail "Cannot write to $log"
 exec 9>"$client/lock"
 flock -n 9 || fail "Project Reality in Blood is already running."
 
+# The sides as in the C++ client: 8 bots each. The engine takes coopBotRatio as the share of the bots
+# that Hamas gets, and fills Hamas first. With all 16 there, the IDF loses its only spawn point.
+settings=mods/pr/settings/blood-match.con
+{
+    cat "$server/mods/pr/settings/serversettings.con" &&
+        printf '\nsv.%s' 'serverPort 16697' 'coopBotRatio 50' 'coopBotCount 16' 'coopBotDifficulty 50' \
+            'numPlayersNeededToStart 0' 'startDelay 1' &&
+        echo
+} >"$server/$settings" || fail "Cannot write the match's settings to $server/$settings"
+
 # Only this user may reach the server's socket. A socket's path has at most 107 bytes, and the
 # client's own is the server's with some 16 bytes more.
 place=${XDG_RUNTIME_DIR:-/tmp}
 [ ${#place} -le 60 ] || place=/tmp
 private=$(mktemp -d "$place/bf2-blood.XXXXXX") || fail "Cannot make a private folder"
-export BF2_BLOOD_SERVER_LOG=$log/server.err
+export BF2_BLOOD_SERVER_LOG=$log/server.err BF2_BLOOD_SETTINGS=$settings
 export BF2_BLOOD_BRIDGE=$private/server.sock
 # Sound files pass through here on their way out of the game's archives.
 export BF2_BLOOD_SOUNDS=$private/sounds
@@ -68,10 +78,10 @@ mkdir "$BF2_BLOOD_SOUNDS"
 # the outer unshare, and the outer unshare dies with this script, however this script ends.
 (
     cd "$server" || exit 1
-    BF2_AI_SPAWN_WITHOUT_HUMAN=1 TERM=xterm exec setpriv --pdeathsig KILL unshare -rn sh -c '
+    TERM=xterm exec setpriv --pdeathsig KILL unshare -rn sh -c '
         ip link set lo up
         exec setpriv --pdeathsig KILL unshare --pid --fork --kill-child=KILL \
-            script -qec "exec ./bf2 +modPath mods/pr +ai 1 +config mods/pr/settings/ssbots.con +mapList mods/pr/settings/ml.con 2>\"\$BF2_BLOOD_SERVER_LOG\"" /dev/null
+            script -qec "exec ./bf2 +modPath mods/pr +ai 1 +config \"\$BF2_BLOOD_SETTINGS\" +mapList mods/pr/settings/ml.con 2>\"\$BF2_BLOOD_SERVER_LOG\"" /dev/null
     ' </dev/null 9>&-
 ) >"$log/server.out" 2>&1 &
 job=$!
@@ -87,7 +97,13 @@ export SDL_APP_ID=bf2-blood
 setpriv --pdeathsig TERM "$client/bin/blood-play" --game "$content" ${options[@]+"${options[@]}"} \
     >"$log/client.log" 2>&1 9>&- &
 play=$!
-wait "$play"
+wait -n -p ended "$job" "$play"
 result=$?
+if [ "$ended" = "$job" ]; then
+    # The client looks for this file while it has no link, and says that the server has stopped.
+    : >"$BF2_BLOOD_BRIDGE.stopped"
+    wait "$play"
+    result=$?
+fi
 [ "$result" = 0 ] || [ -t 2 ] || notify-send -a "Project Reality in Blood" "Project Reality in Blood" "$(tail -1 "$log/client.log")" 2>/dev/null
 exit "$result"

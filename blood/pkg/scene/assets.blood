@@ -19,12 +19,30 @@ priv fn plain(r: u8, g: u8, b: u8) -> window.Texture needs { window.Gl } fails {
 }
 
 pub fn Assets.new(suffix: str) -> Assets needs { window.Gl } fails { window.Error } {
-    let textures: Vec<window.Texture> = []
-    textures.push(plain(255, 255, 255)?)
+    let white = plain(255, 255, 255)?
     // Lit by the sun and the sky and by no lamp: what an object without its own lightmap gets.
-    textures.push(plain(0, 255, 255)?)
-    Assets { textures, texture_index: Map.new(), suffix: suffix.clone(), missing: [] }
+    let unlit = plain(0, 255, 255) catch {
+        window.Error { call, detail } => { drop_texture(white); fail window.Error { call, detail } },
+    }
+    Assets { textures: [white, unlit], texture_index: Map.new(), suffix: suffix.clone(), missing: [] }
 }
+
+/// Frees every picture. The slots handed out before are void afterwards.
+pub fn Assets.free(mut s: Assets) needs { window.Gl } fails { window.Error } {
+    let textures = std.mem.take(mut s.textures)
+    s.texture_index = Map.new()
+    let first: Option<window.Error> = .None
+    for t in textures { keep_first(mut first, try window.free_texture(t)) }
+    if first is .Some(e) { fail e }
+}
+
+/// Frees go on after one fails, and the first failure is the one reported.
+priv fn keep_first(mut first: Option<window.Error>, move done: Result<(), window.Error>) {
+    if done is .Err(e) { if first.is_none() { first = .Some(e) } }
+}
+
+/// For a step that already failed: its own error is the one to report.
+priv fn drop_texture(t: window.Texture) needs { window.Gl } { let _ = try window.free_texture(t) }
 
 fn stem(path: str) -> str {
     let cut = path.len()
@@ -69,6 +87,7 @@ priv fn upload(image: archives.Image) -> window.Texture needs { window.Gl } fail
         .Rgba8 => .Rgba8,
     }
     let t = window.texture(image.width, image.height, format, image.mip_offsets, image.bytes)?
+    errdefer { drop_texture(t) }
     window.bind_texture(t, 0)?
     // GL_TEXTURE_MAX_ANISOTROPY, core since OpenGL 4.6 and an extension every desktop driver has before it.
     window.Gl.tex_parameter(0x0DE1, 0x84FE, 8)
@@ -215,6 +234,30 @@ pub fn static_vertices(m: meshes.Mesh, parts: Vec<Option<[f32; 16]>>) -> Vec<f32
     out
 }
 
+/// Whether the engine draws a static mesh's material as leaves, as StaticMeshMaterial.cpp decides: the mesh lies in
+/// the folder the game spells `vegitation`, and the material has no detail picture and no `tile_` in its base
+/// picture's name. That takes in camouflage nets as well as trees.
+pub fn is_leaf(mesh: str, detail: bool, base: str) -> bool {
+    lower(mesh).contains("vegitation") && !detail && !base_name(lower(base)).contains("tile_")
+}
+
+/// Turns the normals of `count` vertices from `first` on away from their common centre, as the engine does for
+/// leaves. The vertices are those of `static_vertices`.
+pub fn spread_normals(mut vertices: Vec<f32>, first: u64, count: u64) {
+    let middle = v3(0.0, 0.0, 0.0)
+    let share = 1.0 / std.num.max(count, 1).to_f32()
+    for i in first..first + count {
+        middle = add(middle, scaled(v3(vertices[i * 16], vertices[i * 16 + 1], vertices[i * 16 + 2]), share))
+    }
+    for i in first..first + count {
+        let at = i * 16
+        let n = unit(sub(v3(vertices[at], vertices[at + 1], vertices[at + 2]), middle))
+        vertices[at + 3] = n.x
+        vertices[at + 4] = n.y
+        vertices[at + 5] = n.z
+    }
+}
+
 /// The switch distances the engine uses where the scripts set none: 25 m apart after what came before.
 pub fn full_switches(given: [f32], levels: u64) -> Vec<f32> {
     let out: Vec<f32> = []
@@ -233,15 +276,17 @@ pub fn full_switches(given: [f32], levels: u64) -> Vec<f32> {
 }
 
 /// Puts one of a mesh's geometries on the card: 0 is the whole object, and a vehicle's 0 is its inside, 1
-/// its outside and 2 its wreck.
+/// its outside and 2 its wreck. `path` is the mesh's game path; `own_normals` leaves its leaves the normals of
+/// the file.
 pub fn Assets.shape(
-    mut s: Assets, a: archives.Archives, m: meshes.Mesh, geometry: u64, parts: Vec<Option<[f32; 16]>>,
-    given: [f32], first_slot: u32, plant: bool,
+    mut s: Assets, a: archives.Archives, path: str, m: meshes.Mesh, geometry: u64, parts: Vec<Option<[f32; 16]>>,
+    given: [f32], first_slot: u32, own_normals: bool,
 ) -> Shape
     needs { std.sys.Fs, window.Gl } fails { window.Error } {
     let indices: Vec<u32> = Vec.with_capacity(m.indices.len())
     let levels: Vec<Vec<Material>> = []
     let triangles: Vec<u32> = []
+    let vertices = static_vertices(m, parts)
     if geometry < m.geoms.len() {
         for lod in m.geoms[geometry].lods {
             let draws: Vec<Material> = []
@@ -264,8 +309,14 @@ pub fn Assets.shape(
                         next += 1
                     }
                 }
-                let bark = d.textures.len() > 0 && base_name(lower(d.textures[0])).contains("tile_")
-                let leaf = plant && !what.detail && !bark
+                let leaf = m.format == 0 && is_leaf(path, what.detail, d.textures.get_cloned(0) ?? "")
+                if leaf {
+                    if !own_normals { spread_normals(mut vertices, d.vertex_start.to_u64(), d.vertex_count.to_u64()) }
+                    window.bind_texture(s.textures[slots[0].to_u64()], 0)?
+                    // The engine's leaf shader filters without anisotropy, which would keep small holes sharp.
+                    window.Gl.tex_parameter(0x0DE1, 0x84FE, 1)
+                    let _ = window.Gl.get_error()
+                }
                 draws.push(Material {
                     first, count: d.index_count,
                     base: slots[0], detail: slots[1], dirt: slots[2], crack: slots[3],
@@ -277,7 +328,6 @@ pub fn Assets.shape(
             triangles.push(total)
         }
     }
-    let vertices = static_vertices(m, parts)
     let low = v3(1.0e9, 1.0e9, 1.0e9)
     let high = v3(-1.0e9, -1.0e9, -1.0e9)
     for i in indices {

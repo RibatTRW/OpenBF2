@@ -14,7 +14,8 @@ Options:
   --script                let a scripted player play, and say at the end what it could do
   --pictures DIR          with --script, save pictures of what it does
   --log                   print every second: seconds, frames, longest frame in ms, memory in KiB,
-                          soldiers drawn, ticks behind; then the player's x, z, yaw, health and rounds
+                          soldiers drawn, ticks behind; then the player's x, z, yaw, health and rounds,
+                          and both sides' tickets and living soldiers and who holds each flag
 
 The server's socket comes from BF2_BLOOD_BRIDGE.
 """
@@ -100,7 +101,7 @@ const KEYS: [[str; 4]; 7] = [
     ["Ctrl", "crouch", "Z", "lie down"],
     ["1 to 9, wheel", "weapon", "E", "use"],
     ["G", "drop the kit", "K", "give up"],
-    ["F11", "full screen", "Esc", "free the mouse, quit"],
+    ["F11", "full screen", "Esc", "free the mouse; Enter quits"],
 ]
 
 /// The whole-window screen before the round can be drawn.
@@ -239,7 +240,12 @@ fn wish_of(i: window.Input, playing: bool, scale: f32, held_slot: u8, slots: Vec
     if i.button(window.MOUSE_LEFT) || i.button_clicked(window.MOUSE_LEFT) { w.buttons = w.buttons | bridge.FIRE }
     if i.button(window.MOUSE_RIGHT) || i.button_clicked(window.MOUSE_RIGHT) { w.buttons = w.buttons | bridge.ALT_FIRE }
     w.aim = i.button_clicked(window.MOUSE_RIGHT)
-    for n in 0..9u32 { if i.went_down(window.KEY_1 + n) { w.weapon_slot = (n + 1).to_u8() } }
+    for n in 0..9u32 {
+        if i.went_down(window.KEY_1 + n) {
+            w.weapon_slot = (n + 1).to_u8()
+            w.weapon_again = w.weapon_slot == held_slot
+        }
+    }
     if i.wheel != 0.0 && !slots.is_empty() {
         let at: u64 = 0
         for k in 0..slots.len() { if slots[k] == held_slot { at = k } }
@@ -325,10 +331,9 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
 
         let alive = g.state.own.alive
         // The mouse belongs to the soldier while he lives, and to the spawn screen while he does not.
-        if input.went_down(window.KEY_ESCAPE) {
-            if looking { g.paused = true } else { running = false }
-        }
-        if g.paused && input.button_clicked(window.MOUSE_LEFT) { g.paused = false; input.clicked = 0 }
+        if input.went_down(window.KEY_ENTER) && g.may_leave() { running = false }
+        if input.went_down(window.KEY_ESCAPE) { g.escape() }
+        if g.may_leave() && input.button_clicked(window.MOUSE_LEFT) { g.escape(); input.clicked = 0 }
         if !input.focused && !o.script { g.paused = true }
         let wanted = alive && !g.paused && !o.script
         if wanted && !looking { pressed_before = true }
@@ -342,10 +347,15 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
         let wish = if o.script { g.player.wish(dt) } else {
             wish_of(input, looking, angle / PLAIN_ANGLE, g.slot, g.slots, pixels)
         }
-        if g.paused && alive { wish = no_wish(); wish.weapon_slot = g.slot }
+        if g.may_leave() { wish = no_wish(); wish.weapon_slot = g.slot }
         if pressed_before { wish.buttons = wish.buttons & (0xFFFFFFFF ^ bridge.FIRE) }
         g.take(wish, level, drawable, mut actors, now)
-        if !g.send(now) { g.lose(now) }
+        if !g.send(now) {
+            g.lose(now)
+            looking = false
+            screen.set_mouse_capture(false)?
+            continue
+        }
         g.move_on(mut actors, level, now, dt)?
         if g.playback.behind() <= 0.0 { starved += 1 }
 
@@ -356,6 +366,7 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
         ears.prepare(actors)
         let own_noises = g.own_noises(actors, view.camera.eye)
         ears.frame(mut actors, move own_noises, view.camera.eye, view.yaw, view.pitch)
+        painter.seconds = now
         let _ = painter.frame(s, view.camera, size)?
         let shown = actors.draw(g.playback, view.camera, aspect, fog, g.state.own.entity, view.own_eyes)?
         if view.own_eyes { actors.draw_arms(view.camera.eye, view.yaw, view.pitch, aspect, fog, g.aimed(actors, now))? }
@@ -368,7 +379,7 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
         draw_frame(mut letters, g.display.draw(level, g.shown_tables, g.shown_state, true, pictures.have, hud.Size { width: size.width, height: size.height }), pictures, g.zoomed)
         g.banners(mut letters, size, level, now, alive)
         letters.flush(size)?
-        if o.script && !g.player.picture.is_empty() && !o.pictures.is_empty() {
+        if o.script && !g.player.picture.is_empty() && !o.pictures.is_empty() && !size.is_empty() {
             let file = "${o.pictures}/${g.player.picture}.png"
             window.save_png(file, size, window.read_frame(size)?)?
         }
@@ -379,7 +390,7 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
         if clock.dt > 0.0205 { slow += 1 }
         if now >= next_log {
             if o.log {
-                std.sys.Stdio.eprintln("log ${tenths(now)} $since ${tenths(worst * 1000.0)} ${memory_kib()} $shown ${tenths(g.playback.behind())} tick ${g.state.tick} starved $starved ${g.whereabouts()}")
+                std.sys.Stdio.eprintln("log ${tenths(now)} $since ${tenths(worst * 1000.0)} ${memory_kib()} $shown ${tenths(g.playback.behind())} tick ${g.state.tick} starved $starved ${g.whereabouts()} ${g.standing()}")
             }
             next_log = now + 1.0
             since = 0

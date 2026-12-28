@@ -89,12 +89,18 @@ pub fn close(move link: Link) needs { Sock } {
     remove(link.own_path)
 }
 
-/// Sends the player's input. False means the server is gone: close the link and open a new one.
-/// A server that is busy, as while it loads, does not get this one; the next says all it said.
-pub fn send_input(link: Link, input: Input) -> bool needs { Sock } {
+/// What became of a message. `Busy`: the server is not reading, as while it loads, and never gets this
+/// one, so a button that was only tapped must be in the next. `Gone`: close the link and open a new one.
+@derive(Copy, Eq, Show)
+pub enum Sent { Sent, Busy, Gone }
+
+/// Sends the player's input.
+pub fn send_input(link: Link, input: Input) -> Sent needs { Sock } {
     let b = write_input(input)
-    let _ = Sock.send(link.fd, b.view_of(), MSG_NOSIGNAL) catch { std.os.Errno { code } => return code == EAGAIN }
-    true
+    let _ = Sock.send(link.fd, b.view_of(), MSG_NOSIGNAL) catch {
+        std.os.Errno { code } => return if code == EAGAIN { .Busy } else { .Gone }
+    }
+    .Sent
 }
 
 /// Waits until a message is there or the time is over.

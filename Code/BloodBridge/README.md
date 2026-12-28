@@ -46,7 +46,10 @@ folder only you can open.
 - The client sends input 60 times a second. When input stops for half a second, the server lets go
   of every key.
 - A server that stops reading for a while is busy, not lost: the client drops an input that does not
-  fit the queue. Only a closed socket ends the link.
+  fit the queue, and repeats a tapped button until a message got through. Only a closed socket ends the
+  link.
+- `tools/linux/bf2-blood` makes an empty file named like the server's socket with `.stopped` after it
+  when the server ends first. A client that finds no server looks for it and stops waiting.
 - Between rounds the server loads the level again and sends nothing meanwhile, which took four seconds
   on the map Gaza. The link and the player stay. Ticks start again at 0.
 - A side that has lost every flag it can spawn at has an empty list of spawn points, and its players
@@ -125,9 +128,11 @@ know them never sees them.
   no movement, and recoil stays the server's. The view to draw is the own entity's rotation.
   It can differ from the total: a soldier who stands still turns only the head for 40 degrees, and
   then the engine turns the body too, faster than the mouse.
-- Weapon slot 1 to 9 draws that weapon when the number changes; 0 changes nothing.
+- Weapon slot 1 to 9 draws that weapon when the number changes; 0 changes nothing. The slot in hand
+  sent again after a 0 changes the rate of fire, as pressing its key again does.
 - Kit is a slot from the kits message, or 255. Spawn point is an id from the spawn points message, or
-  0. The player spawns there as soon as the server allows it.
+  0. The player spawns there as soon as the server allows it. The server keeps the last id, and 0 does
+  not take it back, so the client sends one only once the state says that the player can spawn.
 
 ## Recordings
 

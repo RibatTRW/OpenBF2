@@ -34,14 +34,14 @@ window.close(move screen)?
 
 | Part | What it offers |
 | --- | --- |
-| Window | `open`, `close`, any size, full screen, `set_size`, `set_fullscreen`, `sync`, `pixel_size`, `window_size`, `gl_description` |
+| Window | `open`, `close`, any size, full screen, `set_size`, `set_fullscreen`, `sync`, `pixel_size`, `window_size`, `Size.is_empty`, `gl_description` |
 | Frame | `begin_frame`, `swap`, `Clock` (`dt`, `fps`, `longest`, `seconds`) |
 | Input | `poll`, `poll_recording`; `down`, `went_down`, `went_up`, `button`, `button_clicked`; `dx`, `dy`, `wheel`; `set_mouse_capture` |
 | Geometry | `mesh`, `draw`, `free_mesh` |
-| Shaders | `program`, `Program.location`, `set_i32`, `set_f32`, `set_vec2`, `set_vec3`, `set_vec4`, `set_mat4` |
+| Shaders | `program`, `free_program`, `Program.location`, `set_i32`, `set_f32`, `set_vec2`, `set_vec3`, `set_vec4`, `set_mat4` |
 | State | `set_depth`, `set_blend` (alpha or additive), `set_cull` |
 | Textures | `texture` (bc1, bc2, bc3, rgba8 with mips), `bind_texture`, `Texture.set_sampling`, `free_texture` |
-| 2D | `Draw2d`: `rect`, `quad`, `text` (8x8 font), `flush` |
+| 2D | `Draw2d`: `rect`, `quad`, `text` (8x8 font), `flush`, `Draw2d.free` |
 | Capture | `read_frame`, `save_png`, `save_raw` |
 
 Shapes:
@@ -54,6 +54,10 @@ Shapes:
   Direct3D coordinates need no flip.
 - `pixel_size` is the drawable; on a scaled display it is larger than the window size. 2D coordinates are
   drawable pixels from the top left.
+- A minimised window can have a width or height of 0 (`Size.is_empty`). `Draw2d.flush` then drops its quads,
+  and `read_frame` and `save_png` fail with the reason.
+- A step that fails frees what it had made. Free meshes, programs, textures and `Draw2d` before `close`,
+  which also ends the OpenGL context they live in.
 - Every failed SDL, OpenGL or zlib call is a `window.Error` with the call's name in `call`.
 
 ## Test program

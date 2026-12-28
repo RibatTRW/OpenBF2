@@ -43,7 +43,7 @@ and `flags/icons/minimap/neutral/minimap_cp.tga`, which is the same in both.
 
 ## Keys and mouse on the spawn screen
 
-Arrows or WASD move between and along the lists, Tab moves right, 1 to 9 pick a row, Enter or Space asks to
+Arrows or WASD move between and along the lists, Tab moves right, 1 to 9 pick the kit or spawn point they stand beside, Enter or Space asks to
 spawn or cancels. Every list row, side, scroll row, map marker and the spawn button can be clicked.
 
 ## What it cannot know

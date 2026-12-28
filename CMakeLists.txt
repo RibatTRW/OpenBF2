@@ -1400,6 +1400,20 @@ if(BF2_BUILD_POSIX)
     endif()
     add_dependencies("${BF2_DEDICATED_TARGET}" bf2_aidll)
 
+    # [TEMP] [CHOSEN, not recovered] Navigation query for an area without an island
+    # (docs/retail-fixes.md), linked with every object of the AI library.
+    add_executable(bf2_unknown_island_check EXCLUDE_FROM_ALL
+        Code/Tests/aidll/unknown_island_runtime.cpp
+        $<TARGET_OBJECTS:bf2_aidll>)
+    bf2_configure_cpp_target(bf2_unknown_island_check)
+    bf2_set_image(bf2_unknown_island_check 1)
+    bf2_set_platform_compat(bf2_unknown_island_check)
+    target_compile_definitions(bf2_unknown_island_check PRIVATE BF2_IMAGE_AIDLL=1 BF2_PLATFORM_POSIX)
+    target_link_libraries(bf2_unknown_island_check PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    if(BUILD_TESTING)
+        add_test(NAME bf2_unknown_island_check COMMAND bf2_unknown_island_check)
+    endif()
+
     # [CHOSEN, not recovered] Engine-free check of the real loader and export lookup.
     add_executable(bf2_aidll_loader_check EXCLUDE_FROM_ALL
         "${CMAKE_CURRENT_SOURCE_DIR}/Code/Tests/aidll/posix_loader.cpp"

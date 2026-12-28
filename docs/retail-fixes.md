@@ -1763,6 +1763,27 @@ Each entry is a heading that names the fix, followed by these fields:
   `Code/Tests/aidll/control_point_lookup_runtime.cpp`, `control_point_area_runtime.cpp` (headless regression check,
   `bf2_control_point_lookup_check`).
 
+### Bots attack a flag that stands off their map
+
+- **Retail:** A strategic area keeps, for each navigation map, the island of its order position.
+  Where no polygon lies under that position, `AIPathfinding::MapContainer::getPolygon` answers
+  `UINT_MAX` and the area stores it (`AIStrategicArea::initOrderPoses`, `0x336E80`). A bot that plans to take
+  the area's flag then passes that island on: `AIStrategicArea::getControlpointPos` (Linux ia-32
+  `libaidll.so` `0x339AB0`) calls `AIPathfinding::isValidPosition`, and the overload that takes an
+  island (`0x3A0FD0`) gives it to `QuadTreeManager::getIsland` (`0x30E530`), which reads the island
+  vector without a bound. The recovered source has no test of the island on this path; the retail
+  instructions were not read again for this entry. The rebuilt Linux server crashed there with
+  Project Reality's `gaza_2`, layer 16, 8 bots a side, when a bot chose
+  `cpname_gaza_2_coop16_bombedalley`.
+- **OpenBF2:** The overload tests for `UINT_MAX` first. An area without an island uses the overload
+  that searches every island, so a point near the flag is valid when it lies on any walkable polygon
+  and the bot attacks. Queries with a known island are unchanged.
+- **Applies to:** Client and server, wherever the AI library is loaded; all platforms.
+- **Retail clients:** Only the choice of a bot's destination inside the process changes. No packet,
+  network interface, file format, layout or signature changes.
+- **Source:** `Code/BF2/AI/AIDLL/AI/Main/AIPathfinding.cpp`;
+  `Code/Tests/aidll/unknown_island_runtime.cpp` (`bf2_unknown_island_check`).
+
 ### BoneAnimation::load keeps channel samples inside the declared sample block
 
 - **Retail:** The `.baf` loader allocates the declared number of 16-bit samples per bone and then,

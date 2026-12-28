@@ -817,6 +817,11 @@ bool AIPathfinding::MapContainer::isValidPosition(const Vec3& position, Material
 bool AIPathfinding::MapContainer::isValidPosition(const Vec3& position, MaterialManager* materials,
                                                   unsigned int island, bool ignoreMaterial) const
 {
+    // [CHOSEN, not recovered] docs/retail-fixes.md, "Bots attack a flag that stands off their map":
+    // an area whose order position lies on no polygon has the island UINT_MAX, which getIsland
+    // does not accept.
+    if (island == 0xFFFFFFFFu)
+        return isValidPosition(position, materials, ignoreMaterial);
     unsigned int polygon;
     const bool found = m_quadTreeManager->getIsland(island)->findPolygon(
         position, polygon, materials, m_properties->m_allowedHeightDiff);
