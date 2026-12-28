@@ -147,6 +147,7 @@ struct Driver
     void fresh()
     {
         m = new BF2HudManager();
+        m->m_field178 = 0; // constructor leaves this handle untouched; start it at the Blood default
         adapter = new HudInformationAdapter();
         for (int i = 0; i < 5; ++i) { new (&radios[i]) HudRadio(); radioResets[&radios[i]] = 0; }
         rec = new Recorder();
@@ -179,6 +180,10 @@ struct Driver
         I("mode", m->m_field250); I("prev", m->m_field254); I("maxcps", m->m_field150);
         F("ptw", m->m_field154); F("pth", m->m_field158); B("pton", m->m_field15c);
         I("csens", m->m_field17c); I("psens", m->m_field180);
+        I("te0", (long long)m->m_field164); I("te1", (long long)m->m_field168);
+        I("te2", (long long)m->m_field16c); I("te3", (long long)m->m_field170);
+        I("te4", (long long)m->m_field174); I("te5", (long long)m->m_field178);
+        I("f184", (long long)m->m_field184); I("f188", (long long)m->m_field188);
         F("cmx", m->m_field1f8); F("cmy", m->m_field1fc); F("cw", m->m_field200); F("ch", m->m_field204);
         F("cx", m->m_field208); F("cy", m->m_field20c);
         F("smx", m->m_field210); F("smy", m->m_field214); F("sw", m->m_field218); F("sh", m->m_field21c);
@@ -187,7 +192,7 @@ struct Driver
         F("aim", m->m_field1f4);
         B("paint", m->m_field248); B("upd", m->m_field249); B("done", m->m_field24a);
         B("f24b", m->m_field24b); B("f24c", m->m_field24c); B("f24d", m->m_field24d);
-        B("load", m->m_field0bf);
+        B("load", m->m_field0bf); B("f0bc", m->m_field0bc); B("f0bd", m->m_field0bd); B("f0be", m->m_field0be);
         B("sayall", m->m_field0b0); B("sayteam", m->m_field0b1); B("saysquad", m->m_field0b2);
         B("c089", m->m_field089); B("fe6", m->m_field0e6); B("fe7", m->m_field0e7);
         B("ren", m->m_field0e5); B("cre", m->m_field0e4);
@@ -195,6 +200,7 @@ struct Driver
         B("sat", m->m_field2c0); B("art", m->m_field2c1); B("uav", m->m_field2c2);
         F("sav", m->m_field2c4); F("aav", m->m_field2c8); F("uavav", m->m_field2cc); F("vdav", m->m_field2d0);
         B("f228", m->m_field228); B("f229", m->m_field229); B("f22a", m->m_field22a);
+        F("f22c", m->m_field22c); B("f230", m->m_field230);
         B("f2b0", m->m_field2b0); F("f2b4", m->m_field2b4); F("f2b8", m->m_field2b8); F("f2bc", m->m_field2bc);
         B("f240", m->m_field240); B("f241", m->m_field241); B("f242", m->m_field242); I("f244", m->m_field244);
         I("f25c", m->m_field25c); I("f260", m->m_field260);
