@@ -1,0 +1,51 @@
+/// What the server says about a weapon, and when the client believes it: not while the player's own shots are still on
+/// their way to the server. After GenericFireArm.cpp.
+namespace game.weapons.gun
+
+/// Something happened that the server does not know yet. Moves the tick from which its word counts again. `long` also
+/// waits for the ping, the reload and the throw.
+pub fn delay_sync(mut w: game.World, id: game.weapons.GunId, long: bool) {
+    let i = game.weapons.at(w, id)
+    let ping: f32 = 0.0
+    let parts: f32 = 0.0
+    if long {
+        if owner_of(w, id) is .Some(p) { ping = (SYNC_PING * shooter(w, p).ping.to_u32()).to_f32() / 1000.0 }
+        if w.weapons.guns[i].has_ammo { parts = game.weapons.accept_delay(w.weapons.guns[i].ammo) }
+        if game.weapons.fire.is_there(w, id) { parts += game.weapons.fire.accept_delay(w, id) }
+    }
+    let ticks = std.num.max(((ping + parts) * 30.0f32).to_i32(), SYNC_TICKS)
+    let after = std.num.max(plus(w.tick, ticks), w.weapons.guns[i].arm.sync.after)
+    // More than ten seconds is a mistake, such as a tick that began anew.
+    if minus(after, w.tick) > 300 { after = plus(w.tick, SYNC_TICKS) }
+    w.weapons.guns[i].arm.sync.after = after
+}
+
+/// Whether two counts are both nothing, both there or both without end, or one of them is 0.
+priv fn same_sign(a: i32, b: i32) -> bool { a < 0 && b < 0 || a > 0 && b > 0 || a == 0 || b == 0 }
+
+/// The server's word on a weapon. The heat and the target count at once, the rest once the weapon has nothing to do.
+/// What the weapon can not have is left out as a whole.
+pub fn set_sync(mut w: game.World, id: game.weapons.GunId, said: Sync) {
+    let i = game.weapons.at(w, id)
+    let most = most_mags(w, id)
+    let size = mag_size(w, id)
+    if said.mags > most || !same_sign(said.mags, most) || said.loaded > size || !same_sign(said.loaded, size) { return }
+    if game.weapons.fire.is_there(w, id) && !game.weapons.fire.is_rate_valid(w.weapons.guns[i].fire, said.rate) { return }
+    let after = w.weapons.guns[i].arm.sync.after
+    w.weapons.guns[i].arm.sync = said
+    w.weapons.guns[i].arm.sync.after = after
+    w.weapons.guns[i].arm.sync.waiting = true
+    set_heat(mut w, id, said.heat)
+    set_target_flags(mut w, id, said.flags)
+}
+
+priv fn take_sync(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    let said = w.weapons.guns[i].arm.sync
+    if w.weapons.guns[i].has_ammo { game.weapons.set_mag_count(mut w, id, said.mags) }
+    set_loaded(mut w, id, said.loaded)
+    if game.weapons.fire.is_there(w, id) { w.weapons.guns[i].fire.rate = said.rate }
+    set_fire_flags(mut w, id, said.flags)
+    set_camera(mut w, id, said.camera)
+    w.weapons.guns[i].arm.sync.waiting = false
+}

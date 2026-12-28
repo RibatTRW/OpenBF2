@@ -1,0 +1,86 @@
+/// What a weapon does to a projectile that it shoots: the calls to GenericProjectile and the facts of its template.
+///
+/// `game.weapons.projectiles` owns projectiles. Until its bodies are there, this file keeps the few facts that a weapon
+/// asks back, and notes each call for blood/checks. Afterwards each function here is one line that calls it.
+namespace game.weapons.fire
+
+/// What the template of a projectile says to the weapon.
+@derive(Copy, Eq)
+pub struct Shell {
+    /// The client shows its own at once, before the server's one arrives.
+    guessed: bool = false
+    time_to_live: Spread = Spread {}
+    tracer: bool = false
+    /// Every how many shots one can be seen flying.
+    tracer_every: i32 = 1
+    /// How much of its speed is left under water.
+    water_slows: f32 = 0.5
+}
+
+@derive(Copy, Eq)
+pub struct Flying { object: game.objects.ObjectId, guess: bool = false, player: Option<game.rules.players.PlayerId> = .None }
+
+pub fn shell_of(w: game.World, template: u64) -> Option<Shell> {
+    if w.weapons.fire.shells.find(template) is .Some(row) { return .Some(w.weapons.fire.shells.rows[row]) }
+    .None
+}
+/// Whether the server sends the objects of this template to the clients.
+pub fn is_networked(w: game.World, template: u64) -> bool { w.weapons.fire.networked.find(template) is .Some(_) }
+
+priv fn flying(mut w: game.World, id: game.objects.ObjectId) -> u64 {
+    let row = w.weapons.fire.flying.row(id.at, Flying { object: id })
+    if w.weapons.fire.flying.rows[row].object != id { w.weapons.fire.flying.rows[row] = Flying { object: id } }
+    row
+}
+
+priv fn tell(mut w: game.World, id: game.objects.ObjectId, what: str) {
+    if w.check.on { game.check.note(mut w, "projectile $what of ", game.objects.number_of(w, id).to_u64()) }
+}
+
+pub fn shell_of_object(w: game.World, id: game.objects.ObjectId) -> Option<Shell> { shell_of(w, game.objects.get(w, id).template) }
+
+/// It is this client's guess of what the server will send.
+pub fn set_guess(mut w: game.World, id: game.objects.ObjectId) {
+    let row = flying(mut w, id)
+    w.weapons.fire.flying.rows[row].guess = true
+    tell(mut w, id, "guess")
+}
+pub fn is_guess(mut w: game.World, id: game.objects.ObjectId) -> bool {
+    let row = flying(mut w, id)
+    w.weapons.fire.flying.rows[row].guess
+}
+pub fn set_player(mut w: game.World, id: game.objects.ObjectId, player: Option<game.rules.players.PlayerId>) {
+    let row = flying(mut w, id)
+    w.weapons.fire.flying.rows[row].player = player
+    tell(mut w, id, "player ${game.weapons.gun.player_number(w, player)}")
+}
+pub fn player_of(mut w: game.World, id: game.objects.ObjectId) -> Option<game.rules.players.PlayerId> {
+    let row = flying(mut w, id)
+    game.weapons.gun.still_there(w, w.weapons.fire.flying.rows[row].player)
+}
+pub fn set_team(mut w: game.World, id: game.objects.ObjectId, team: i32) { tell(mut w, id, "team $team") }
+pub fn set_weapon(mut w: game.World, id: game.objects.ObjectId, weapon: game.objects.ObjectId) {
+    tell(mut w, id, "weapon ${game.objects.number_of(w, weapon)}")
+}
+pub fn set_vehicle(mut w: game.World, id: game.objects.ObjectId, vehicle: Option<game.objects.ObjectId>) {
+    let number: u32 = 0
+    if vehicle is .Some(v) { number = game.objects.number_of(w, v) }
+    tell(mut w, id, "vehicle $number")
+}
+/// Who else gets a part of the score. None stands for an empty first seat.
+pub fn set_helpers(mut w: game.World, id: game.objects.ObjectId, helpers: Vec<Option<game.rules.players.PlayerId>>) {
+    let out = "helpers"
+    for h in helpers { out = "$out ${game.weapons.gun.player_number(w, h)}" }
+    tell(mut w, id, out)
+}
+pub fn activate(mut w: game.World, id: game.objects.ObjectId) { tell(mut w, id, "activate") }
+/// All that the weapon sets is set: initOnLaunch.
+pub fn begin_flight(mut w: game.World, id: game.objects.ObjectId) { tell(mut w, id, "launch") }
+pub fn set_under_water(mut w: game.World, id: game.objects.ObjectId, depth: f32) { tell(mut w, id, "depth ${std.f32.to_bits(depth)}") }
+/// It is only there to be seen.
+pub fn make_tracer(mut w: game.World, id: game.objects.ObjectId) { tell(mut w, id, "tracer") }
+pub fn set_tracer(mut w: game.World, id: game.objects.ObjectId, tracer: game.objects.ObjectId) {
+    tell(mut w, id, "tracer is ${game.objects.number_of(w, tracer)}")
+}
+/// Whether it counts for the player's accuracy.
+pub fn set_counts(mut w: game.World, id: game.objects.ObjectId, counts: bool) { tell(mut w, id, "counts ${if counts { 1 } else { 0 }}") }

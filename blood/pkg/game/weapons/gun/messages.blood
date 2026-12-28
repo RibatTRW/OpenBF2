@@ -1,0 +1,230 @@
+/// What a weapon does when it is told something, in the C++ numbers of the messages, and what it does each tick.
+/// After GenericFireArm.cpp.
+///
+/// 3 the seat is left, 6 a trigger is down, 7 it was just pulled, 8 it stays down, 9 it is let go, 10 reload, 11 take
+/// the next rate, 27 the soldier leaves the weapon, 28 look from elsewhere, 71 nothing.
+namespace game.weapons.gun
+
+priv const TRIGGERS: [i32; 3] = [FIRE, ALT_FIRE, FLARE_FIRE]
+
+/// A trigger is down in this tick: FireButtonState::translateMessage.
+priv fn press(mut count: i32) -> i32 {
+    let was = count > 0
+    count = 2
+    if was { 8 } else { 7 }
+}
+/// A tick passes for a trigger: FireButtonState::handleUpdate.
+priv fn pass(mut count: i32) -> i32 {
+    count -= 1
+    if count == 0 { 9 } else { 71 }
+}
+
+/// Tells a weapon something. `remote` is a message that came over the network, which the client leaves out.
+pub fn handle_message(mut w: game.World, id: game.weapons.GunId, message: i32, remote: bool) {
+    let i = game.weapons.at(w, id)
+    if remote || !w.weapons.guns[i].arm.enabled { return }
+    let player = player_of(w, id)
+    let told = message
+    if player is .Some(p) && message == 6 {
+        let button = shooter(w, p).button
+        for n in 0..3 { if button == TRIGGERS[n] { told = press(mut w.weapons.guns[i].arm.buttons[n]) } }
+    }
+    tell_message(mut w, id, told, player)
+}
+
+priv fn tell_message(mut w: game.World, id: game.weapons.GunId, message: i32, player: Option<game.rules.players.PlayerId>) {
+    let i = game.weapons.at(w, id)
+    let object = object_of(w, id)
+    if !w.weapons.guns[i].arm.enabled || message == 71 { return }
+    if message >= 44 && message <= 53 {
+        game.objects.bundle_message(mut w, object, message)
+        return
+    }
+    let button = NO_BUTTON
+    if player is .Some(p) {
+        let s = shooter(w, p)
+        button = s.button
+        // The key that opened a flap or took the landing gear in does not fire too.
+        if s.vehicle is .Some(v) && game.objects.class_of(w, v) == .PlayerControlObject && button != NO_BUTTON
+            && carrier_above(w, .Some(v)) is .Some(row) && w.weapons.gun.carriers.rows[row].toggled.contains(button) {
+            return
+        }
+    }
+    game.objects.update_flags(mut w, object, 0x800, 0)
+    w.weapons.guns[i].arm.rest = 10.0
+    let armed = game.weapons.fire.is_there(w, id)
+    let rate = if armed { w.weapons.guns[i].fire.rate } else { 0 }
+    if armed && (message == 7 || message == 8) { game.weapons.fire.set_held(mut w.weapons.guns[i].fire, button, w.tick) }
+    if busy(mut w, id, false) {
+        let t = w.weapons.guns[i].fire.template
+        if armed && (message == 9 || is_hot(w, id)) && (button == t.button || button == t.second_button) { stop_firing(mut w, id, button) }
+        if message == 7 && w.weapons.guns[i].has_ammo && (mag_size(w, id) == -1 || most_mags(w, id) == -1) { radio_fail(mut w, id, true) }
+        return
+    }
+    match message {
+        3 => {
+            spread_set_bot(mut w, id, 0.0)
+            zoom_set_camera(mut w, id, 0)
+        }
+        7 | 8 => {
+            pull(mut w, id, button, message)
+            delay_sync(mut w, id, false)
+        }
+        9 => {
+            w.weapons.guns[i].arm.held = false
+            stop_firing(mut w, id, button)
+            delay_sync(mut w, id, false)
+        }
+        10 => {
+            if w.weapons.guns[i].has_ammo && w.weapons.guns[i].ammo.state != .Requested && request_reload(mut w, id, true) { reload(mut w, id) }
+            delay_sync(mut w, id, true)
+        }
+        11 => {
+            if armed { game.weapons.fire.switch_rate(mut w.weapons.guns[i].fire) }
+            moves_switch_rate(mut w, id, rate)
+            sound_switch_rate(mut w, id, rate)
+            delay_sync(mut w, id, false)
+        }
+        12 | 66 => delay_sync(mut w, id, false)
+        27 => game.weapons.fire.leave(mut w, id)
+        28 => zoom_change_view(mut w, id)
+        _ => ()
+    }
+    game.objects.bundle_message(mut w, object, message)
+}
+
+/// A trigger is pulled or stays down.
+priv fn pull(mut w: game.World, id: game.weapons.GunId, button: i32, message: i32) {
+    let i = game.weapons.at(w, id)
+    let stays = message == 8
+    w.weapons.guns[i].arm.held = true
+    if game.weapons.fire.is_there(w, id) {
+        let t = w.weapons.guns[i].fire.template
+        if (t.button == button || w.weapons.guns[i].arm.fires_alone) && request_fire(mut w, id, stays, false) { fire(mut w, id, w.weapons.guns[i].fire.state, false) }
+        if t.second_button == button && request_fire(mut w, id, stays, true) { fire(mut w, id, w.weapons.guns[i].fire.state, false) }
+    }
+    if can_zoom(mut w, id) && zoom_input(mut w, id) == button { toggle_camera(mut w, id, message) }
+}
+
+/// A tick passes for the weapon. With bit 4 of `flags` only the recoil moves on, between two ticks of the game.
+pub fn update(mut w: game.World, id: game.weapons.GunId, dt: f32, flags: u32) {
+    let i = game.weapons.at(w, id)
+    let object = object_of(w, id)
+    if flags & 4 != 0 {
+        recoil_update(mut w, id, dt, flags)
+        return
+    }
+    if w.weapons.guns[i].arm.template.never_stops { tell_message(mut w, id, 8, .None) }
+    let player = player_of(w, id)
+    if player is .Some(p) {
+        if w.weapons.guns[i].arm.rope_shown && still_there(w, w.players.local) == player {
+            let s = shooter(w, p)
+            if s.button != second_button(w, id) || s.man_down || !s.living {
+                let _ = game.events.post(mut w, .Hud, 31, .Object(object), 0.0)
+                w.weapons.guns[i].arm.rope_shown = false
+            }
+        }
+        if w.weapons.guns[i].arm.enabled {
+            for n in 0..3 {
+                let row = shooter_row(mut w, p)
+                w.weapons.gun.shooters.rows[row].button = TRIGGERS[n]
+                let message = pass(mut w.weapons.guns[i].arm.buttons[n])
+                tell_message(mut w, id, message, player)
+            }
+        }
+    }
+    if w.weapons.guns[i].arm.enabled && w.weapons.guns[i].arm.sync.waiting && w.tick > w.weapons.guns[i].arm.sync.after && !busy(mut w, id, false) {
+        take_sync(mut w, id)
+    }
+    if w.weapons.guns[i].arm.next is .Some(next) {
+        if player_of(w, id) is .Some(_) && game.objects.networked_above(w, object) is .Some(s) && game.objects.class_of(w, s) == .Soldier {
+            take_weapon(mut w, s, next)
+        }
+        w.weapons.guns[i].arm.next = .None
+        return
+    }
+    if !busy(mut w, id, false) && !is_in_use(w, id) { w.weapons.guns[i].arm.rest -= dt }
+    if w.weapons.guns[i].arm.rest < 0.0 {
+        game.objects.update_flags(mut w, object, 0, 0x800)
+        sound_fire_stop(mut w, id, false)
+    }
+    if w.weapons.guns[i].arm.enabled {
+        update_parts(mut w, id, dt, flags)
+        game.objects.handle_update(mut w, object, dt)
+        let _ = game.objects.placement(mut w, object)
+    }
+}
+
+/// Whether somebody sits at the weapon and has chosen it.
+priv fn is_in_use(w: game.World, id: game.weapons.GunId) -> bool {
+    let .Some(row) = carrier_above(w, .Some(object_of(w, id))) else { return false }
+    let c = w.weapons.gun.carriers.rows[row]
+    still_there(w, c.player).is_some() && (c.weapons[0] == .Some(id) || c.weapons[1] == .Some(id))
+}
+
+/// Every part moves on by a tick, and what one of them finished starts the next: the order of the C++.
+priv fn update_parts(mut w: game.World, id: game.weapons.GunId, dt: f32, flags: u32) {
+    let i = game.weapons.at(w, id)
+    let armed = game.weapons.fire.is_there(w, id)
+    let fed = w.weapons.guns[i].has_ammo
+    let rounds = 0
+    let spares = 0
+    if fed {
+        rounds = loaded(mut w, id, 0)
+        spares = mags(w, id)
+    }
+    let state = game.weapons.fire.REST
+    if armed {
+        w.weapons.guns[i].fire.loaded = rounds
+        w.weapons.guns[i].fire.mags = spares
+        state = w.weapons.guns[i].fire.state
+    }
+    let seeks = zoom_allows_seeking(mut w, id)
+    if game.weapons.fire.before_update(mut w, id) { fire(mut w, id, state, false) }
+    if has_moves(w, id) {
+        moves_zooming(mut w, id, zoom_camera(mut w, id))
+        moves_firing(mut w, id, state)
+    }
+    if !armed || w.weapons.guns[i].fire.state == game.weapons.fire.REST { cool(mut w, id) }
+    if fed {
+        game.weapons.update(mut w, id)
+        if game.weapons.take_done(mut w.weapons.guns[i].ammo) {
+            game.weapons.fire.post_reload(mut w, id)
+            moves_post_reload(mut w, id)
+            sound_post_reload(mut w, id)
+            radio_allow_use(mut w, id)
+        }
+        if game.weapons.take_signal(mut w.weapons.guns[i].ammo, w.tick) && others_can_reload(mut w, id, false) {
+            reload(mut w, id)
+            delay_sync(mut w, id, true)
+        }
+    }
+    if armed {
+        game.weapons.fire.update(mut w, id, flags)
+        if game.weapons.fire.take_done(mut w.weapons.guns[i].fire) {
+            let done = w.weapons.guns[i].fire.done_tick
+            if fed { game.weapons.fire_complete(mut w.weapons.guns[i].ammo, done, w.tick) }
+            zoom_fire_complete(mut w, id, done)
+            moves_fire_complete(mut w, id, done)
+        }
+        if game.weapons.fire.take_again(mut w.weapons.guns[i].fire) && !busy(mut w, id, false) {
+            if fed && game.weapons.request_fire(mut w.weapons.guns[i].ammo) { fire(mut w, id, state, true) } else { game.weapons.fire.out_of_ammo(mut w, id) }
+            delay_sync(mut w, id, false)
+        }
+    }
+    if has_zoom(w, id) {
+        zoom_update(mut w, id, dt, flags)
+        if zoom_take_toggle(mut w, id) { toggle_camera(mut w, id, 7) }
+        let zoom = zoom_camera(mut w, id)
+        recoil_set_zoom(mut w, id, zoom)
+        spread_set_zoom(mut w, id, zoom)
+        target_set_zoom(mut w, id, zoom)
+    }
+    recoil_update(mut w, id, dt, flags)
+    // Twice in a tick, as shipped.
+    if fed { game.weapons.update(mut w, id) }
+    target_allow_seeking(mut w, id, seeks)
+    target_update(mut w, id, dt, flags)
+    moves_update(mut w, id, dt, flags)
+    if moves_take_bolt(mut w, id) { sound_reload(mut w, id, 7) }
+}

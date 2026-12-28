@@ -1,0 +1,64 @@
+/// The chance in the start delay of a shot and in the spin of a grenade, after Core/Random.cpp.
+///
+/// The names are those of `game.weapons.projectiles`, which draws the values of a projectile the same way.
+namespace game.weapons.fire
+
+@derive(Copy, Eq)
+pub enum Draw { Fixed, Uniform, Exponential, Normal }
+
+@derive(Copy, Eq)
+pub struct Spread {
+    draw: Draw = .Fixed
+    value: f32 = 0.0
+    variation: f32 = 0.0
+    /// Half of the draws come out below nothing.
+    relative: bool = false
+}
+
+/// One step of Lehmer's row modulo 2^31 - 1, with a remainder that the C++ sometimes leaves one too high.
+priv fn step(x: u32, factor: u64) -> u32 {
+    let x = x.to_u64()
+    let low = (x & 0xFFFF) * factor
+    let carry = (low >> 16) + (x >> 16) * factor
+    let r = (low & 0xFFFF) + ((carry & 0x7FFF) << 16) + (carry >> 15)
+    (if r >= 0x7FFFFFFF { r - 0x7FFFFFFF } else { r }).to_u32()
+}
+
+/// From just above 0 up to 1.
+pub fn unit(mut seed: u32) -> f32 {
+    seed = step(step(seed, 24112), 26143)
+    (((seed >> 7) | 1) + 1).to_f32() * 0.000000059604645
+}
+
+/// Two normal numbers are made at once. The second waits in `second` for whoever asks next, with any seed.
+priv fn normal(mut seed: u32, mut second: Option<f32>) -> f32 {
+    if second is .Some(kept) {
+        second = .None
+        return kept
+    }
+    let a: f32 = 0.0
+    let b: f32 = 0.0
+    let square: f32 = 2.0
+    while square > 1.0 {
+        let u = unit(mut seed)
+        a = u + u - 1.0
+        let v = unit(mut seed)
+        b = v + v - 1.0
+        square = a * a + b * b
+    }
+    let scale = std.f32.sqrt(std.f32.ln(square) * -2.0 / square)
+    second = .Some(b * scale)
+    a * scale
+}
+
+pub fn draw(mut seed: u32, mut second: Option<f32>, s: Spread) -> f32 {
+    let sign: f32 = 1.0
+    if s.relative && unit(mut seed) <= 0.5 { sign = -1.0 }
+    let value = match s.draw {
+        .Fixed => s.value
+        .Uniform => s.value + (s.variation - s.value) * unit(mut seed)
+        .Exponential => (-(s.value.to_f64()) * std.f64.ln(unit(mut seed).to_f64())).to_f32()
+        .Normal => s.value + normal(mut seed, mut second) * s.variation
+    }
+    value * sign
+}

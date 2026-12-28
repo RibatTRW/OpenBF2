@@ -1,0 +1,163 @@
+/// Charges that are put down and set off with a detonator, after ExplosivesFireComp.cpp. The server sets them off: the
+/// client only forgets them.
+namespace game.weapons.fire
+
+priv fn init_explosives(mut w: game.World, id: game.weapons.GunId) {
+    init_base(mut w, id)
+    let i = game.weapons.at(w, id)
+    let name = w.weapons.guns[i].fire.template.detonator
+    if !name.is_empty() {
+        let child = game.objects.get(w, game.weapons.gun.object_of(w, id)).child
+        while child is .Some(c) {
+            // The last child of that name counts, as shipped.
+            if game.weapons.gun.has_name(w, c, name) { w.weapons.guns[i].fire.other = .Some(c) }
+            child = game.objects.get(w, c).sibling
+        }
+    }
+    show_detonator(mut w, id, false)
+}
+
+priv fn enable_explosives(mut w: game.World, id: game.weapons.GunId) {
+    let ends = of(w, id).complete_tick
+    if ends != 0 && ends <= w.tick { after_explosives(mut w, id) }
+    reset_explosives(mut w, id)
+    w.weapons.guns[game.weapons.at(w, id)].fire.then_detonator = false
+    show_detonator(mut w, id, of(w, id).weapon == 2)
+}
+
+priv fn reset_explosives(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    w.weapons.guns[i].fire.state = REST
+    w.weapons.guns[i].fire.triggering = false
+    w.weapons.guns[i].fire.next = 0
+    w.weapons.guns[i].fire.showing = false
+    w.weapons.guns[i].fire.launching = false
+}
+
+priv fn before_update_explosives(mut w: game.World, id: game.weapons.GunId) -> bool {
+    if start_is_over(mut w, id) { return true }
+    launch_is_over(mut w, id)
+}
+
+priv fn update_explosives(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    let now = w.tick
+    let weapon = game.weapons.gun.object_of(w, id)
+    if w.weapons.guns[i].fire.state > LAUNCH_WAIT && w.weapons.guns[i].fire.complete_tick <= now && !w.weapons.guns[i].fire.triggering {
+        complete(mut w, id)
+    }
+    if w.weapons.guns[i].fire.next == 0 {
+        if w.weapons.guns[i].fire.triggering && w.weapons.guns[i].fire.trigger_tick <= now {
+            w.weapons.guns[i].fire.triggering = false
+            w.weapons.guns[i].fire.planted.clear()
+            take_other(mut w, id, 1)
+        }
+    } else if w.weapons.guns[i].fire.toggle_tick <= now {
+        if !w.weapons.guns[i].fire.template.detonator.is_empty() && w.weapons.guns[i].fire.other.is_none() { init_explosives(mut w, id) }
+        let next = w.weapons.guns[i].fire.next
+        if w.weapons.guns[i].fire.weapon != next {
+            w.weapons.guns[i].fire.weapon = next
+            show_detonator(mut w, id, next == 2)
+            game.objects.update_flags(mut w, weapon, 2, 0)
+        }
+        w.weapons.guns[i].fire.next = 0
+    }
+    if w.weapons.guns[i].fire.weapon == 1 && w.weapons.guns[i].fire.showing
+        && plus(w.weapons.guns[i].fire.show_tick, w.weapons.guns[i].fire.template.show_ticks) < now {
+        game.objects.update_flags(mut w, weapon, 2, 0)
+        w.weapons.guns[i].fire.showing = false
+    }
+}
+
+priv fn show_detonator(mut w: game.World, id: game.weapons.GunId, shown: bool) {
+    if of(w, id).other.is_some() { game.weapons.gun.show_other(mut w, id, shown, 0) }
+}
+
+/// Whoever picks the weapon up owns its charges. The one who put them down helps.
+priv fn pick_up_charges(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    let player = game.weapons.gun.owner_of(w, id)
+    w.weapons.guns[i].fire.starting = false
+    for o in w.weapons.guns[i].fire.planted {
+        if !game.objects.is_there(w, o) || shell_of_object(w, o) is .None { continue }
+        let helpers: Vec<Option<game.rules.players.PlayerId>> = []
+        let before = player_of(mut w, o)
+        if before is .Some(_) { helpers.push(before) }
+        set_helpers(mut w, o, helpers)
+        set_player(mut w, o, player)
+        set_team(mut w, o, if player is .Some(p) { game.rules.players.get(w, p).team } else { 0 })
+    }
+}
+
+/// The second trigger takes the detonator, or the next charge if there is one.
+priv fn request_fire_explosives(mut w: game.World, id: game.weapons.GunId, continuing: bool, second: bool) -> bool {
+    let result = request_fire_base(mut w, id, continuing)
+    let i = game.weapons.at(w, id)
+    let f = w.weapons.guns[i].fire
+    if f.busy_tick == w.tick && f.state != REST && !second { result = false }
+    if !result || !second { return result }
+    if f.weapon == 1 && !f.planted.is_empty() {
+        if f.launching {
+            w.weapons.guns[i].fire.launching = false
+            w.weapons.guns[i].fire.state = REST
+        }
+        take_other(mut w, id, 2)
+    } else if f.weapon == 2 && f.loaded + f.mags > 1 {
+        take_other(mut w, id, 1)
+    }
+    false
+}
+
+priv fn shoot_explosives(mut w: game.World, id: game.weapons.GunId) -> i32 {
+    let i = game.weapons.at(w, id)
+    w.weapons.guns[i].fire.again = false
+    w.weapons.guns[i].fire.done = false
+    w.weapons.guns[i].fire.fired.clear()
+    if w.weapons.guns[i].fire.weapon == 2 {
+        w.weapons.guns[i].fire.state = FIRED
+        w.weapons.guns[i].fire.triggering = true
+        w.weapons.guns[i].fire.trigger_tick = plus(w.tick, w.weapons.guns[i].fire.template.trigger_ticks)
+        return 0
+    }
+    if waits_for_start(mut w, id, false) { return 0 }
+    if starts_launch(mut w, id) { return 1 }
+    w.weapons.guns[i].fire.fired_tick = w.tick
+    w.weapons.guns[i].fire.complete_tick = plus(w.tick, w.weapons.guns[i].fire.template.ticks_per_round)
+    w.weapons.guns[i].fire.state = FIRED
+    game.objects.update_flags(mut w, game.weapons.gun.object_of(w, id), 0, 2)
+    let _ = launch(mut w, id)
+    if w.weapons.guns[i].fire.loaded == 0 && w.weapons.guns[i].fire.mags == 1 { w.weapons.guns[i].fire.then_detonator = true }
+    if w.weapons.guns[i].fire.template.launch_ticks == 0 { 1 } else { 0 }
+}
+
+priv fn after_explosives(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    w.weapons.guns[i].fire.launching = false
+    w.weapons.guns[i].fire.complete_tick = 0
+    if w.weapons.guns[i].fire.then_detonator {
+        w.weapons.guns[i].fire.then_detonator = false
+        take_other(mut w, id, 2)
+    }
+}
+
+priv fn take_other(mut w: game.World, id: game.weapons.GunId, weapon: i32) {
+    let i = game.weapons.at(w, id)
+    w.weapons.guns[i].fire.next = weapon
+    w.weapons.guns[i].fire.toggle_tick = plus(w.tick, w.weapons.guns[i].fire.template.toggle_ticks)
+}
+
+priv fn plant(mut w: game.World, id: game.weapons.GunId, projectile: game.objects.ObjectId) {
+    if owns(w, id, projectile) { return }
+    let number = game.objects.number_of(w, projectile)
+    let at: u64 = 0
+    for p in of(w, id).planted { if game.objects.number_of(w, p) < number { at += 1 } }
+    w.weapons.guns[game.weapons.at(w, id)].fire.planted.insert(at, projectile) catch { _ => () }
+}
+
+priv fn busy_explosives(mut w: game.World, id: game.weapons.GunId) -> bool {
+    let i = game.weapons.at(w, id)
+    if w.weapons.guns[i].fire.next != 0 || w.weapons.guns[i].fire.triggering { return true }
+    if w.weapons.guns[i].fire.state > REST && w.weapons.guns[i].fire.state <= LAUNCH_WAIT { return true }
+    if w.weapons.guns[i].fire.state > LAUNCH_WAIT { w.weapons.guns[i].fire.busy_tick = w.tick }
+    false
+}

@@ -1,2 +1,187 @@
-/// What every weapon does, after GenericFireArm.
+/// The firearm around its ammunition and its other parts, after GenericFireArm.cpp and GenericFireArmTemplate.cpp.
+///
+/// A weapon is one `game.weapons.Gun`: `ammo`, `arm` (this folder), `fire` (`game.weapons.fire`) and `parts`, which are
+/// the zoom, recoil, spread, target, moves, sound and radio that other folders fill (parts.blood). The gun calls its
+/// parts in the order the C++ does; a part never calls another part itself.
 namespace game.weapons.gun
+
+/// What a firearm's template sets beyond `game.objects.Template`, with the values it has before a script changes them.
+pub struct Template {
+    projectile: str = ""
+    /// A second kind of projectile: the rope that some weapons shoot.
+    second: str = ""
+    /// Seconds until the projectiles of a deleted weapon go away.
+    keep_projectiles: f32 = 5.0
+    velocity: f32 = 600.0
+    heat_per_shot: f32 = 0.0
+    cools_per_second: f32 = 0.0
+    /// The heat a weapon has right after it got too hot.
+    overheated: f32 = 0.0
+    heat_of_primary: bool = false
+    hidden_in_first_person: bool = false
+    delay_to_use: f32 = 0.0
+    delay_ticks: i32 = 0
+    selectable: bool = true
+    /// It fires all the time that it is in use.
+    never_stops: bool = false
+    /// The turning part of the vehicle that must not turn while this weapon is in use.
+    blocks_input_of: str = ""
+    item_index: i32 = -1
+    item_type: i32 = 0
+    weapon_type: i32 = 0
+    gas_mask: bool = false
+    night_vision: bool = false
+    deploy_time: f32 = 1.0
+    can_fire_icon: i32 = 0
+    cannot_fire_icon: i32 = 0
+    cannot_fire_time: f32 = 1.0
+    crosshair_fire_time: f32 = 3.0
+}
+
+/// What the server last said about a weapon. It waits until the weapon has nothing else to do.
+@derive(Copy, Eq)
+pub struct Sync {
+    waiting: bool = false
+    /// The first tick after which it may be taken over.
+    after: u32 = 0
+    loaded: i32 = 0
+    rate: i32 = 0
+    mags: i32 = 0
+    camera: i32 = 0
+    flags: u32 = 0
+    heat: f32 = 0.0
+}
+
+/// The fields of the C++ class that are not in `Gun` itself.
+pub struct Arm {
+    template: Template = Template {}
+    /// The trigger is held.
+    held: bool = false
+    blocked: Option<game.objects.ObjectId> = .None
+    /// The object that can be shown in the weapon's place, and whether it is.
+    other: Option<game.objects.ObjectId> = .None
+    other_shown: bool = false
+    /// Which of the two in `Parts.sound` and `Parts.moves` is heard and seen: 1 for those of `other`.
+    sound_at: u64 = 0
+    moves_at: u64 = 0
+    /// The heat when it was last set, and that tick. It cools from there.
+    heat_set: f32 = 0.0
+    heat_tick: u32 = 0
+    item_type: i32 = 0
+    /// -1 until the server gave the weapon a place of its own.
+    network_index: i32 = -1
+    /// In somebody's hands, or in use on a vehicle.
+    enabled: bool = false
+    cooled_tick: u32 = 0
+    strength_shown: bool = false
+    /// Where the random numbers of the start delay begin, or 0 for the tick.
+    seed: i32 = 0
+    /// Seconds until a weapon that is not used stops being updated.
+    rest: f32 = 10.0
+    player: Option<game.rules.players.PlayerId> = .None
+    sync: Sync = Sync {}
+    /// The weapon that the soldier takes at the next tick, because this one is empty.
+    next: Option<game.weapons.GunId> = .None
+    /// For each trigger: 2 when it was pressed since the last tick, 1 a tick later, 0 when it is not pressed.
+    buttons: [i32; 3] = [0; 3]
+    /// The client's own guesses at projectiles that the server has not sent yet, the oldest first.
+    guesses: Vec<game.objects.WeakId> = []
+    /// It fires from its own place, for artillery that nobody sits at.
+    fires_alone: bool = false
+    /// The screen shows whether a rope would fit here.
+    rope_shown: bool = false
+    enable_tick: u32 = 0
+    /// How many levels of detail the weapon's mesh has, 0 without a mesh, and the one that is drawn.
+    mesh_lods: i32 = 0
+    mesh_lod: i32 = 0
+}
+
+/// What the gun asks about a player and does not find in `game.rules.players.Player`: the round, the camera and the
+/// network fill it.
+@derive(Copy, Eq)
+pub struct Shooter {
+    id: game.rules.players.PlayerId
+    /// The trigger that is being told about.
+    button: i32 = 64
+    /// What the player sits in, or the soldier itself while on foot, and the soldier.
+    vehicle: Option<game.objects.ObjectId> = .None
+    soldier: Option<game.objects.ObjectId> = .None
+    living: bool = true
+    man_down: bool = false
+    first_person: bool = false
+    ping: i32 = 0
+    camera: Option<game.objects.ObjectId> = .None
+    /// Where the shots start while the camera looks from outside, which is not where the camera is.
+    outside_place: Option<game.Mat4> = .None
+    /// The three triggers as the server told: fire, second fire and flares.
+    firing: [bool; 3] = [false; 3]
+    /// The first trigger was pulled since the last tick, even if it is let go again.
+    fired: bool = false
+    reload: bool = false
+    sprinting: bool = false
+    sprinting_before: bool = false
+}
+
+/// What the gun asks about the soldier or the seat that carries it: IPlayerControlObject, and Soldier for the last ones.
+pub struct Carrier {
+    id: game.objects.ObjectId
+    /// Who sits in it.
+    player: Option<game.rules.players.PlayerId> = .None
+    team: i32 = 0
+    /// The weapons in use, the first and the second.
+    weapons: [Option<game.weapons.GunId>; 2] = [.None; 2]
+    camera: Option<game.objects.ObjectId> = .None
+    /// The soldier in it can be seen and fires for itself, and that soldier.
+    soldier_active: bool = false
+    occupant: Option<game.objects.ObjectId> = .None
+    /// All seats of the vehicle in the order of their numbers, this one included.
+    seats: Vec<game.objects.ObjectId> = []
+    /// The triggers that switched something on the vehicle in the last tick, so that they do not fire.
+    toggled: Vec<i32> = []
+    can_fire: bool = true
+    pose: Pose = .Stand
+    on_ground: bool = true
+    was_on_ground: bool = true
+    /// The soldier stands on something that is not the ground.
+    on_object: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Pose { Stand, Crouch, Prone }
+
+/// The numbers of the triggers, from IO/Input/Input.h.
+pub const FIRE: i32 = 8
+pub const ALT_FIRE: i32 = 31
+pub const FLARE_FIRE: i32 = 47
+pub const NO_BUTTON: i32 = 64
+
+/// The least ticks, and how much a reload and the ping count, until the server's word on a weapon is taken. Settings of
+/// the C++ program that no script changes.
+pub const SYNC_TICKS: i32 = 15
+pub const SYNC_PING: u32 = 2
+
+/// A weapon's ammunition as its template sets it.
+pub struct AmmoRow { template: game.weapons.AmmoTemplate, kind: game.weapons.Kind }
+
+pub struct State {
+    templates: game.objects.templates.reader.Table<Template>
+    ammo: game.objects.templates.reader.Table<AmmoRow>
+    /// By the place of the player and of the object in their lists.
+    shooters: game.objects.templates.reader.Table<Shooter>
+    carriers: game.objects.templates.reader.Table<Carrier>
+    /// The weapon that an object is.
+    by_object: game.objects.templates.reader.Table<ByObject>
+    /// The cameras among the objects, by their place in the list.
+    cameras: game.objects.templates.reader.Table<game.objects.ObjectId>
+}
+
+@derive(Copy, Eq)
+pub struct ByObject { object: game.objects.ObjectId, gun: game.weapons.GunId }
+
+pub fn State.new() -> State {
+    State {
+        templates: game.objects.templates.reader.Table.new(), ammo: game.objects.templates.reader.Table.new()
+        shooters: game.objects.templates.reader.Table.new(), carriers: game.objects.templates.reader.Table.new()
+        by_object: game.objects.templates.reader.Table.new(), cameras: game.objects.templates.reader.Table.new()
+    }
+}

@@ -1,0 +1,125 @@
+/// Who holds a weapon and what it hangs on. Every fact about a player, a soldier or a seat that a weapon asks for is
+/// asked here, so that only this file changes when the round, the soldiers and the vehicles keep these themselves.
+namespace game.weapons.gun
+
+/// The player, unless they left meanwhile.
+pub fn still_there(w: game.World, player: Option<game.rules.players.PlayerId>) -> Option<game.rules.players.PlayerId> {
+    if player is .Some(p) && game.rules.players.is_there(w, p) { player } else { .None }
+}
+
+/// For blood/checks: the player's number, or -1.
+pub fn player_number(w: game.World, player: Option<game.rules.players.PlayerId>) -> i32 {
+    if player is .Some(p) { game.rules.players.number_of(w, p) } else { -1 }
+}
+
+pub fn shooter(w: game.World, player: game.rules.players.PlayerId) -> Shooter {
+    if w.weapons.gun.shooters.find(player.at) is .Some(row) && w.weapons.gun.shooters.rows[row].id == player { return w.weapons.gun.shooters.rows[row] }
+    Shooter { id: player }
+}
+/// The place of the player's facts, to change them.
+pub fn shooter_row(mut w: game.World, player: game.rules.players.PlayerId) -> u64 {
+    let row = w.weapons.gun.shooters.row(player.at, Shooter { id: player })
+    if w.weapons.gun.shooters.rows[row].id != player { w.weapons.gun.shooters.rows[row] = Shooter { id: player } }
+    row
+}
+
+/// The soldier or the seat that this object is.
+pub fn carrier(w: game.World, id: game.objects.ObjectId) -> Carrier {
+    if carrier_at(w, id) is .Some(row) { w.weapons.gun.carriers.rows[row] } else { Carrier { id } }
+}
+priv fn carrier_at(w: game.World, id: game.objects.ObjectId) -> Option<u64> {
+    let found = w.weapons.gun.carriers.find(id.at)
+    if found is .Some(row) && w.weapons.gun.carriers.rows[row].id == id { found } else { .None }
+}
+pub fn carrier_row(mut w: game.World, id: game.objects.ObjectId) -> u64 {
+    let row = w.weapons.gun.carriers.row(id.at, Carrier { id })
+    if w.weapons.gun.carriers.rows[row].id != id { w.weapons.gun.carriers.rows[row] = Carrier { id } }
+    row
+}
+/// The nearest soldier or seat that this object is or hangs on: its place in `State.carriers`.
+pub fn carrier_above(w: game.World, from: Option<game.objects.ObjectId>) -> Option<u64> {
+    let object = from
+    while object is .Some(o) {
+        let row = carrier_at(w, o)
+        if row.is_some() { return row }
+        object = game.objects.get(w, o).parent
+    }
+    .None
+}
+
+pub fn weapon_in_use(w: game.World, id: game.objects.ObjectId, which: u64) -> Option<game.weapons.GunId> { carrier(w, id).weapons[which] }
+
+pub fn is_camera(w: game.World, id: game.objects.ObjectId) -> bool {
+    w.weapons.gun.cameras.find(id.at) is .Some(row) && w.weapons.gun.cameras.rows[row] == id
+}
+
+pub fn has_name(w: game.World, id: game.objects.ObjectId, name: str) -> bool {
+    game.weapons.same_letters(w.objects.templates[game.objects.get(w, id).template].name, name)
+}
+
+/// The object that the weapon is.
+pub fn object_of(w: game.World, id: game.weapons.GunId) -> game.objects.ObjectId {
+    let .Some(o) = w.weapons.guns[game.weapons.at(w, id)].object else {
+        game.stop("a weapon without an object was used")
+        return game.objects.ObjectId { at: 0, generation: 0 }
+    }
+    o
+}
+/// The weapon that an object is.
+pub fn gun_of(w: game.World, object: game.objects.ObjectId) -> Option<game.weapons.GunId> {
+    if w.weapons.gun.by_object.find(object.at) is .Some(row) && w.weapons.gun.by_object.rows[row].object == object {
+        return .Some(w.weapons.gun.by_object.rows[row].gun)
+    }
+    .None
+}
+
+/// Whoever owns the weapon, also while it is put away.
+pub fn owner_of(w: game.World, id: game.weapons.GunId) -> Option<game.rules.players.PlayerId> {
+    still_there(w, w.weapons.guns[game.weapons.at(w, id)].arm.player)
+}
+/// The player who uses the weapon. A bot uses it also while it is put away.
+pub fn player_of(w: game.World, id: game.weapons.GunId) -> Option<game.rules.players.PlayerId> {
+    let owner = owner_of(w, id)
+    if w.weapons.guns[game.weapons.at(w, id)].arm.enabled { return owner }
+    if owner is .Some(p) && game.rules.players.get(w, p).is_bot { owner } else { .None }
+}
+
+/// The soldier the weapon hangs on, if it is one that carries it.
+priv fn soldier_of(w: game.World, id: game.weapons.GunId) -> Option<game.objects.ObjectId> {
+    let parent = game.objects.get(w, object_of(w, id)).parent
+    if parent is .Some(p) && game.objects.class_of(w, p) == .Soldier { parent } else { .None }
+}
+
+/// Whether the player at this computer looks along the weapon.
+priv fn first_person(w: game.World, id: game.weapons.GunId) -> bool {
+    if player_of(w, id) is .Some(p) { shooter(w, p).first_person } else { false }
+}
+
+// What a weapon asks of systems that are not there yet. Each notes the call for blood/checks.
+
+/// The weapon falls out of the soldier's hands as a thing of its own.
+pub fn drop_effect(mut w: game.World, soldier: game.objects.ObjectId, speed: game.Vec3, lod: i32) {
+    if !w.check.on { return }
+    let v = "${std.f32.to_bits(speed.x)} ${std.f32.to_bits(speed.y)} ${std.f32.to_bits(speed.z)}"
+    game.check.note(mut w, "weapon falls $v $lod from ", game.objects.number_of(w, soldier).to_u64())
+}
+/// The player says something to the players of the team in aircraft.
+pub fn call_on_radio(mut w: game.World, what: str) { if w.check.on { game.check.note(mut w, "radio $what ", 0) } }
+/// The soldier takes another weapon because this one is empty.
+priv fn take_weapon(mut w: game.World, soldier: game.objects.ObjectId, other: game.weapons.GunId) {
+    if w.check.on { game.check.note(mut w, "soldier ${game.objects.number_of(w, soldier)} takes ", other.at) }
+}
+/// What waits for the sound of a weapon hears it.
+priv fn alert(mut w: game.World, object: game.objects.ObjectId) { game.check.note(mut w, "heard ", game.objects.number_of(w, object).to_u64()) }
+/// For the player's accuracy with this template of weapon.
+priv fn count_bullets(mut w: game.World, player: game.rules.players.PlayerId, template: u32, bullets: i32) {
+    if w.check.on { game.check.note(mut w, "bullets $bullets of ${game.rules.players.number_of(w, player)} with ", template.to_u64()) }
+}
+/// The hands and the weapon hold still.
+priv fn stop_animation(mut w: game.World, object: game.objects.ObjectId) { game.check.note(mut w, "still ", game.objects.number_of(w, object).to_u64()) }
+/// The screen no longer shows a lock on a target.
+priv fn clear_lock(mut w: game.World, id: game.weapons.GunId) { game.check.note(mut w, "lock cleared ", id.at) }
+/// The player's look no longer turns this part of the vehicle, or does again.
+priv fn set_input_of(mut w: game.World, part: game.objects.ObjectId, player: Option<game.rules.players.PlayerId>) {
+    if w.check.on { game.check.note(mut w, "input ${player_number(w, player)} for ", game.objects.number_of(w, part).to_u64()) }
+}

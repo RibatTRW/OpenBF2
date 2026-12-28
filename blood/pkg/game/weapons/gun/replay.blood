@@ -1,0 +1,27 @@
+/// How the client fires the weapons of every player from what the server told of their triggers, after
+/// `GameClient::stepWorld` and `sendFireMessages`. The player at this computer goes the same way.
+namespace game.weapons.gun
+
+/// Once a tick, before the objects are updated.
+pub fn replay_all(mut w: game.World) {
+    for p in game.rules.players.by_score(w, w.players.playing) { replay(mut w, p) }
+}
+
+priv fn replay(mut w: game.World, p: game.rules.players.PlayerId) {
+    let .Some(vehicle) = shooter(w, p).vehicle else { return }
+    if !game.weapons.fire.is_known_to_server(w, vehicle) { return }
+    let row = shooter_row(mut w, p)
+    if w.weapons.gun.shooters.rows[row].reload {
+        w.weapons.gun.shooters.rows[row].reload = false
+        game.objects.handle_message(mut w, vehicle, 10)
+    }
+    let s = w.weapons.gun.shooters.rows[row]
+    if s.sprinting { game.objects.handle_message(mut w, vehicle, if s.sprinting_before { 41 } else { 42 }) }
+    w.weapons.gun.shooters.rows[row].fired = false
+    let down = [s.firing[0] || s.fired, s.firing[1], s.firing[2]]
+    for n in 0..3 {
+        if !down[n] { continue }
+        w.weapons.gun.shooters.rows[row].button = TRIGGERS[n]
+        game.objects.handle_message(mut w, vehicle, 6)
+    }
+}
