@@ -16,7 +16,7 @@ def play(ctx, label, mutations=()):
     if not (server / "bf2").exists():
         raise common.Failed(f"no C++ server at {server}")
     ws = ctx.workspace(f"live-{label}/blood", mutations=mutations)
-    shutil.copytree(common.REPO / "Code/BloodBridge", ws.parent / "Code/BloodBridge")
+    shutil.copytree(common.REPO / "Code/BloodBridge", ws.parent / "Code/BloodBridge", dirs_exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
     r = ctx.run(["systemd-run", "--user", "--scope", "--quiet", "-p", "MemoryMax=8G",
                  ws.parent / "Code/BloodBridge/check.sh", "--live", server, SECONDS],

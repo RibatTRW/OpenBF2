@@ -6,7 +6,7 @@ Both sides mount mods/pr and Gaza, then answer for every path either of them off
 import common
 
 NAME = "archives"
-# Reading every byte on both sides took 182 s per run (2026-12-29), and parity runs each part twice. Another
+# Reading every byte on both sides takes about three minutes, and parity runs each part twice. Another
 # entry winning already shows in archive, size and CRC, so whole bytes are read for a sample.
 EVERY = 40
 LOOSE_LIMIT = 16 << 20

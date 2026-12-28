@@ -10,9 +10,14 @@ import common
 from live import desktop
 
 CALLS = 20000
-SCRIPT = """timeout 150
+# The two Enter presses close Project Reality's notices and leave the spawn screen up.
+SCRIPT = """timeout 200
 wait-log [PLAY]
 wait-ms 8000
+key enter
+wait-ms 1500
+key enter
+wait-ms 6000
 console renderer.drawHud 0
 wait-ms 4000
 capture spawn
@@ -57,7 +62,7 @@ def client_run(ctx, home, fake, number, heights):
            "BF2_INPUT_SCRIPT": str(script), "BF2_INPUT_SCRIPT_LOG": str(out / "client.log"), "BF2_PLAY_TRACE": "1"}
     if heights:
         env.update(BF2_HEIGHTS_OUT=str(heights), BF2_HEIGHTS_LIMIT=str(CALLS))
-    status, _ = desktop.run(ctx, f"client-{number}", [home / "cpp-client/openbf2-cpp", "gaza", "--window"], env, timeout=400)
+    status, _ = desktop.run(ctx, f"client-{number}", [home / "cpp-client/openbf2-cpp", "gaza", "--window"], env, timeout=500)
     pictures = list((out / "captures").glob("*spawn.png"))
     if not pictures:
         log = (out / "client.log").read_text(errors="replace") if (out / "client.log").exists() else ""

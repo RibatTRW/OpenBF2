@@ -36,6 +36,9 @@ class Call(gdb.Breakpoint):
 
 for setting in ("pagination off", "print thread-events off", "confirm off", "breakpoint pending on"):
     gdb.execute(f"set {setting}")
+# Signals a game raises in normal running would otherwise end the recording early.
+for signal in ("SIGPIPE", "SIGUSR1", "SIGUSR2"):
+    gdb.execute(f"handle {signal} nostop noprint pass")
 call = Call("dice::hfe::world::HeightmapCluster::getHeightInWorldCoords(float, float) const", internal=True)
 gdb.execute("run")
 call.delete()
