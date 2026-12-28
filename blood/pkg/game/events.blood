@@ -1,0 +1,141 @@
+/// What happened, and who hears of it when. After Core/EventManager.cpp.
+namespace game.events
+
+/// The kinds of events, with the C++ numbers.
+@derive(Copy, Eq)
+pub enum Category { Logic, Game, Hud, Bots, Sound, Core, Network, Seven, Editor, Physics, Ten, Eleven }
+
+/// Who listens. A part adds a case for each of its listeners, and answers for it in `tell`.
+@derive(Copy, Eq)
+pub enum Listener {
+    /// Tells blood/checks what it hears.
+    Check(u32)
+}
+
+/// What an event is about.
+@derive(Copy, Eq)
+pub enum About {
+    Nothing
+    Object(game.objects.ObjectId)
+    Player(game.rules.players.PlayerId)
+    Number(i32)
+}
+
+@derive(Copy, Eq)
+pub struct Handler { category: Category, priority: i32, listener: Listener }
+
+@derive(Copy, Eq)
+pub struct Event { number: u32, due: f64, posted_in: u32, category: Category, id: u32, about: About }
+
+pub struct State {
+    /// Each category's listeners by priority, the lowest first.
+    handlers: Vec<Handler>
+    waiting: Vec<Event>
+    time: f64
+    updates: u32
+    next_number: u32
+}
+
+pub fn State.new() -> State { State { handlers: [], waiting: [], time: 0.0, updates: 0, next_number: 1 } }
+
+/// Of two listeners with the same priority the newer one hears first.
+pub fn listen(mut w: game.World, category: Category, listener: Listener, priority: i32) {
+    let i: u64 = 0
+    while i < w.events.handlers.len() {
+        let h = w.events.handlers[i]
+        if h.category == category && h.priority >= priority { break }
+        i += 1
+    }
+    w.events.handlers.insert(i, Handler { category, priority, listener }) catch { _ => () }
+}
+
+/// False when it was not listening.
+pub fn stop_listening(mut w: game.World, category: Category, listener: Listener) -> bool {
+    for i in 0..w.events.handlers.len() {
+        if w.events.handlers[i].category == category && w.events.handlers[i].listener == listener {
+            let _ = w.events.handlers.remove(i) catch { e => return false }
+            return true
+        }
+    }
+    false
+}
+
+/// Tells everybody at once when there is no delay, else when the delay is over. Nothing waits that nobody listens to.
+/// Gives the number of a waiting event, or 0.
+pub fn post(mut w: game.World, category: Category, id: u32, about: About, delay: f32) -> u32 {
+    if !is_heard(w, category) { return 0 }
+    if delay > 0.0 { return wait(mut w, category, id, about, delay) }
+    let due = w.events.time
+    dispatch(mut w, Event { number: 0, due, posted_in: 0, category, id, about })
+    0
+}
+
+/// Tells everybody at the next `update`, never in the one that is running.
+pub fn post_next(mut w: game.World, category: Category, id: u32, about: About) -> u32 {
+    if is_heard(w, category) { wait(mut w, category, id, about, 0.0) } else { 0 }
+}
+
+priv fn is_heard(w: game.World, category: Category) -> bool {
+    for h in w.events.handlers { if h.category == category { return true } }
+    false
+}
+
+priv fn wait(mut w: game.World, category: Category, id: u32, about: About, delay: f32) -> u32 {
+    let due = w.events.time + delay.to_f64()
+    let i: u64 = 0
+    while i < w.events.waiting.len() && !(w.events.waiting[i].due > due) { i += 1 }
+    let number = w.events.next_number
+    w.events.next_number += 1
+    let posted_in = w.events.updates
+    w.events.waiting.insert(i, Event { number, due, posted_in, category, id, about }) catch { _ => () }
+    number
+}
+
+/// Lets time pass, and tells what is due.
+pub fn update(mut w: game.World, dt: f32) {
+    w.events.time = w.events.time + dt.to_f64()
+    w.events.updates += 1
+    while !w.events.waiting.is_empty() && w.events.time >= w.events.waiting[0].due {
+        let first = w.events.waiting[0]
+        if first.posted_in == w.events.updates { break }
+        dispatch(mut w, first)
+        // The C++ takes away whatever is first now, even when a listener has just put something before the told event.
+        let _ = w.events.waiting.remove(0) catch { e => break }
+    }
+}
+
+/// Forgets a waiting event. When it is the first one, all others are forgotten with it, as shipped.
+pub fn forget(mut w: game.World, number: u32) -> bool {
+    if number == 0 { return false }
+    for i in 0..w.events.waiting.len() {
+        if w.events.waiting[i].number == number {
+            if i == 0 { w.events.waiting.clear() } else { let _ = w.events.waiting.remove(i) catch { e => return false } }
+            return true
+        }
+    }
+    false
+}
+
+priv fn dispatch(mut w: game.World, event: Event) {
+    let i: u64 = 0
+    while i < w.events.handlers.len() {
+        let h = w.events.handlers[i]
+        if h.category == event.category { tell(mut w, h.listener, event) }
+        i += 1
+    }
+}
+
+priv fn tell(mut w: game.World, listener: Listener, event: Event) {
+    match listener {
+        .Check(number) => {
+            if !w.check.on { return }
+            let what = match event.about {
+                .Nothing => "nothing 0"
+                .Object(id) => "object ${game.objects.number_of(w, id)}"
+                .Player(id) => "player ${game.rules.players.number_of(w, id)}"
+                .Number(n) => "number $n"
+            }
+            game.check.called(mut w, "event ${event.id} $what to ", number.to_u64())
+        }
+    }
+}

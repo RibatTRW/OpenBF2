@@ -1,0 +1,303 @@
+/// The players of the round and the lists the client shows of them. After Scene/Object/PlayerManager.cpp.
+namespace game.rules.players
+
+/// Names a player. Once the player is deleted the id finds nobody, also after somebody else has the place.
+@derive(Copy, Eq)
+pub struct PlayerId { at: u64, generation: u32 }
+
+@derive(Copy, Eq)
+pub struct Score { score: i32 = 0, kills: i32 = 0, deaths: i32 = 0, rank: u32 = 0 }
+
+pub struct Player {
+    generation: u32
+    alive: bool = true
+    /// The number the server gave the player.
+    number: i32
+    name: str
+    team: i32 = -1
+    squad: i32 = 0
+    commander: bool = false
+    squad_leader: bool = false
+    /// The squads that asked the player to join.
+    invited: Vec<i32> = []
+    is_bot: bool = false
+    /// Plays on another computer.
+    remote: bool = false
+    connected: bool = false
+    time_connected: f64 = -1.0
+    score: Score = Score {}
+}
+
+@derive(Copy, Eq)
+pub struct ByNumber { number: i32, id: PlayerId }
+pub struct Named { name: str, id: PlayerId }
+
+pub struct State {
+    list: Vec<Player>
+    free: Vec<u64>
+    /// Who plays, in the order they came.
+    playing: Vec<PlayerId>
+    names: Vec<Named>
+    numbers: Vec<ByNumber>
+    /// Players that are kept but do not play now.
+    away: Vec<ByNumber>
+    /// The one that scripts are about.
+    active: Option<PlayerId>
+    /// The one at this computer.
+    local: Option<PlayerId>
+}
+
+pub fn State.new() -> State {
+    State { list: [], free: [], playing: [], names: [], numbers: [], away: [], active: .None, local: .None }
+}
+
+pub fn is_there(w: game.World, id: PlayerId) -> bool {
+    id.at < w.players.list.len() && w.players.list[id.at].generation == id.generation && w.players.list[id.at].alive
+}
+
+/// The place of a player in `State.list`. Stops the program if the player is deleted.
+pub fn at(w: game.World, id: PlayerId) -> u64 {
+    if !is_there(w, id) { game.stop("a player was used after being deleted") }
+    id.at
+}
+pub fn get(w: game.World, id: PlayerId) -> view Player { w.players.list[at(w, id)] }
+
+/// The player's number, or -1 when the player is deleted.
+pub fn number_of(w: game.World, id: PlayerId) -> i32 { if is_there(w, id) { w.players.list[id.at].number } else { -1 } }
+
+// Coming and going.
+
+/// Makes a player that is not in the round yet.
+pub fn make(mut w: game.World, number: i32, name: str) -> PlayerId {
+    let place = w.players.free.pop() ?? w.players.list.len()
+    if place < w.players.list.len() {
+        let generation = w.players.list[place].generation
+        w.players.list[place] = Player { generation, number, name: name.clone() }
+        return PlayerId { at: place, generation }
+    }
+    w.players.list.push(Player { generation: 1, number, name: name.clone() })
+    PlayerId { at: place, generation: 1 }
+}
+
+/// Deletes a player that `remove` has taken out of the round.
+pub fn delete(mut w: game.World, id: PlayerId) {
+    let i = at(w, id)
+    w.players.list[i].alive = false
+    w.players.list[i].generation += 1
+    w.players.free.push(i)
+}
+
+/// Makes a player and lets it play. None when the number or the name is taken.
+/// A number below 0 is kept as it is: the C++ looks for a free one and then does not use it.
+pub fn create(mut w: game.World, number: i32, name: str) -> Option<PlayerId> {
+    if number >= 0 && from_number(w, number).is_some() { return .None }
+    if from_name(w, name).is_some() {
+        w.players.active = .None
+        return .None
+    }
+    let id = make(mut w, number, name)
+    add(mut w, id)
+    .Some(id)
+}
+
+/// The player joins the round and becomes the active one. Who has the number or the name first keeps it.
+pub fn add(mut w: game.World, id: PlayerId) {
+    w.players.playing.push(id)
+    let number = get(w, id).number
+    put(mut w.players.numbers, number, id)
+    add_name(mut w, id)
+    w.players.active = .Some(id)
+}
+
+/// The player leaves the round.
+pub fn remove(mut w: game.World, id: PlayerId) {
+    drop_name(mut w, get(w, id).name.clone())
+    let i: u64 = 0
+    while i < w.players.playing.len() {
+        if w.players.playing[i] == id { let _ = w.players.playing.remove(i) catch { e => return } } else { i += 1 }
+    }
+    let number = get(w, id).number
+    let _ = take(mut w.players.numbers, number)
+    w.players.active = .None
+    if w.players.local == .Some(id) || w.players.playing.is_empty() { w.players.local = .None }
+}
+
+/// Nobody has this number any more. The player still plays.
+pub fn remove_number(mut w: game.World, number: i32) { let _ = take(mut w.players.numbers, number) }
+
+/// Puts a player away for later. The name stays taken.
+pub fn deactivate(mut w: game.World, number: i32) -> bool {
+    let .Some(id) = from_number(w, number) else { return false }
+    let found: Option<u64> = .None
+    for i in 0..w.players.playing.len() { if found.is_none() && w.players.playing[i] == id { found = .Some(i) } }
+    let .Some(i) = found else { return false }
+    let _ = w.players.playing.remove(i) catch { e => return false }
+    let _ = take(mut w.players.numbers, number)
+    if w.players.local == .Some(id) { w.players.local = .None }
+    put(mut w.players.away, number, id)
+}
+
+/// Brings a player back who was put away under this number. A person at this computer is the local player again.
+pub fn reactivate(mut w: game.World, number: i32) -> bool {
+    let .Some(id) = take(mut w.players.away, number) else { return false }
+    w.players.playing.push(id)
+    let own = get(w, id).number
+    put(mut w.players.numbers, own, id)
+    if !get(w, id).remote && !get(w, id).is_bot { w.players.local = .Some(id) }
+    true
+}
+
+/// False when the new name is taken or the old one was not known.
+pub fn rename(mut w: game.World, id: PlayerId, name: str) -> bool {
+    if from_name(w, name).is_some() || from_name(w, get(w, id).name).is_none() { return false }
+    drop_name(mut w, get(w, id).name.clone())
+    w.players.list[at(w, id)].name = name.clone()
+    add_name(mut w, id)
+    true
+}
+
+// Finding a player.
+
+pub fn from_number(w: game.World, number: i32) -> Option<PlayerId> {
+    let i = place_of(w.players.numbers, number)
+    if i < w.players.numbers.len() && w.players.numbers[i].number == number { return .Some(w.players.numbers[i].id) }
+    .None
+}
+
+/// Any case of letters.
+pub fn from_name(w: game.World, name: str) -> Option<PlayerId> {
+    for n in w.players.names { if std.text.eq_ignore_ascii_case(n.name, name) { return .Some(n.id) } }
+    .None
+}
+
+/// A name, or a number written in digits. No text at all means number 0.
+pub fn from_text(w: game.World, text: str) -> Option<PlayerId> {
+    if from_name(w, text) is .Some(id) { return .Some(id) }
+    for b in std.bytes.of_str(text) { if b < 48 || b > 57 { return .None } }
+    if text.is_empty() { return from_number(w, 0) }
+    let number = std.num.parse_i64(text) ?? -1
+    if number < 0 || number > 2147483647 { return .None }
+    from_number(w, number.to_i32())
+}
+
+/// The player with the next higher number, after the last one the first.
+pub fn after(w: game.World, number: i32) -> Option<PlayerId> {
+    let i = place_of(w.players.numbers, number)
+    if i == w.players.numbers.len() || w.players.numbers[i].number != number { return .None }
+    .Some(w.players.numbers[if i + 1 < w.players.numbers.len() { i + 1 } else { 0 }].id)
+}
+
+// Lists and counts.
+
+pub fn in_team(w: game.World, team: i32) -> Vec<PlayerId> {
+    [id for id in w.players.playing if get(w, id).team == team]
+}
+/// The commander is not listed with a squad.
+pub fn in_squad(w: game.World, team: i32, squad: i32) -> Vec<PlayerId> {
+    [id for id in in_team(w, team) if get(w, id).squad == squad && !get(w, id).commander]
+}
+pub fn squad_leaders(w: game.World, team: i32) -> Vec<PlayerId> { [id for id in in_team(w, team) if get(w, id).squad_leader] }
+
+/// Players of other squads that this squad asked to join.
+pub fn invited(w: game.World, team: i32, squad: i32) -> Vec<PlayerId> {
+    [id for id in in_team(w, team) if get(w, id).squad != squad && get(w, id).invited.contains(squad)]
+}
+
+/// Counts the commander too.
+pub fn count_in_squad(w: game.World, team: i32, squad: i32) -> u64 {
+    let count: u64 = 0
+    for id in in_team(w, team) { if get(w, id).squad == squad { count += 1 } }
+    count
+}
+pub fn count_in_squads(w: game.World, team: i32) -> u64 { in_team(w, team).len() - count_in_squad(w, team, 0) }
+
+/// How many of the nine squads have somebody in them.
+pub fn active_squads(w: game.World, team: i32) -> u64 {
+    let count: u64 = 0
+    for squad in 1..10 { if count_in_squad(w, team, squad.to_i32()) > 0 { count += 1 } }
+    count
+}
+pub fn count_people(w: game.World) -> u64 {
+    let count: u64 = 0
+    for id in w.players.playing { if !get(w, id).is_bot { count += 1 } }
+    count
+}
+pub fn count_connected_people(w: game.World) -> u64 {
+    let count: u64 = 0
+    for id in w.players.playing { if get(w, id).connected && !get(w, id).is_bot { count += 1 } }
+    count
+}
+
+/// The best first. Of players alike in everything the one longest connected is first; when nobody left has been
+/// connected longer than the start value below, the list ends early, as shipped.
+pub fn by_score(w: game.World, players: Vec<PlayerId>) -> Vec<PlayerId> { sorted(w, players, false) }
+
+/// The highest rank first, then by score. Among equals the one with fewer kills is first, unlike in `by_score`.
+pub fn by_rank(w: game.World, players: Vec<PlayerId>) -> Vec<PlayerId> { sorted(w, players, true) }
+
+priv fn sorted(w: game.World, players: Vec<PlayerId>, by_rank: bool) -> Vec<PlayerId> {
+    let out: Vec<PlayerId> = []
+    while out.len() < players.len() {
+        let best = Score { score: -999999, kills: -999999, deaths: 999999, rank: 0 }
+        let longest: f64 = 999999.0
+        let chosen: Option<PlayerId> = .None
+        for id in players {
+            if out.contains(id) { continue }
+            let score = get(w, id).score
+            let time = get(w, id).time_connected
+            if is_better(score, time, best, longest, by_rank) {
+                best = score
+                longest = time
+                chosen = .Some(id)
+            }
+        }
+        let .Some(id) = chosen else { break }
+        out.push(id)
+    }
+    out
+}
+
+priv fn is_better(a: Score, a_time: f64, b: Score, b_time: f64, by_rank: bool) -> bool {
+    if by_rank && a.rank != b.rank { return a.rank > b.rank }
+    if a.score != b.score { return a.score > b.score }
+    if a.kills != b.kills { return if by_rank { a.kills < b.kills } else { a.kills > b.kills } }
+    if a.deaths != b.deaths { return a.deaths < b.deaths }
+    a_time > b_time
+}
+
+// Ordered lists of numbers, and the names.
+
+priv fn place_of(list: Vec<ByNumber>, number: i32) -> u64 {
+    let from: u64 = 0
+    let to = list.len()
+    while from < to {
+        let middle = (from + to) / 2
+        if list[middle].number < number { from = middle + 1 } else { to = middle }
+    }
+    from
+}
+/// False when the number is taken: who has it keeps it.
+priv fn put(mut list: Vec<ByNumber>, number: i32, id: PlayerId) -> bool {
+    let i = place_of(list, number)
+    if i < list.len() && list[i].number == number { return false }
+    list.insert(i, ByNumber { number, id }) catch { _ => return false }
+    true
+}
+priv fn take(mut list: Vec<ByNumber>, number: i32) -> Option<PlayerId> {
+    let i = place_of(list, number)
+    if i == list.len() || list[i].number != number { return .None }
+    let entry = list.remove(i) catch { _ => return .None }
+    .Some(entry.id)
+}
+priv fn add_name(mut w: game.World, id: PlayerId) {
+    let name = get(w, id).name.clone()
+    if from_name(w, name).is_none() { w.players.names.push(Named { name, id }) }
+}
+priv fn drop_name(mut w: game.World, name: str) {
+    for i in 0..w.players.names.len() {
+        if std.text.eq_ignore_ascii_case(w.players.names[i].name, name) {
+            let _ = w.players.names.remove(i) catch { e => return }
+            return
+        }
+    }
+}

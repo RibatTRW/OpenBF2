@@ -1,0 +1,100 @@
+/// The connection to the server. So far the ids it gives to objects, after NetworkManager.cpp.
+namespace game.network
+
+@derive(Copy, Eq)
+pub struct Known { net: u32, id: game.objects.ObjectId }
+
+pub struct State {
+    /// The objects the server knows, by the id it gave them.
+    known: Vec<Known>
+    /// The next id for an object that this client makes by itself.
+    next: u32
+}
+
+/// Ids below this belong to what is on the map from the start.
+const FIRST: u32 = 642
+
+pub fn State.new() -> State { State { known: [], next: FIRST } }
+
+/// The object that the server means by an id. An object that was deleted is not found, also when its id was not
+/// taken back.
+pub fn object_of(w: game.World, net: u32) -> Option<game.objects.ObjectId> {
+    let i = place_of(w, net)
+    if i == w.network.known.len() || w.network.known[i].net != net { return .None }
+    let id = w.network.known[i].id
+    if game.objects.is_there(w, id) { .Some(id) } else { .None }
+}
+
+/// Gives an object the id that the server sent with it, or the next free one for 0. Everything below it that a player
+/// can control gets the ids after that. Gives the object's own id, or 0 when it is not of the network.
+pub fn add_object(mut w: game.World, id: game.objects.ObjectId, wanted: u32) -> u32 {
+    if game.objects.get(w, id).net.is_none() { return 0 }
+    let net = wanted
+    for o in seats(w, id) {
+        if game.objects.get(w, o).net.is_none() { continue }
+        let given = take_id(mut w, net)
+        game.objects.set_net(mut w, o, .Some(given))
+        let i = place_of(w, given)
+        if i == w.network.known.len() || w.network.known[i].net != given {
+            w.network.known.insert(i, Known { net: given, id: o }) catch { _ => () }
+        }
+        // The C++ asks whether it is a root, and with that every object here keeps the root it has now.
+        if game.objects.class_of(w, o) != .PlayerControlObject { let _ = game.objects.root_of(mut w, o) }
+        net = (given + 1) & 0xffff
+    }
+    game.objects.get(w, id).net ?? 0
+}
+
+/// Takes the ids of an object, and of everything below it that a player can control, out of the look-up.
+/// The objects keep their number, as shipped.
+pub fn remove(mut w: game.World, net: u32) {
+    let .Some(id) = object_of(w, net) else { return }
+    for o in seats(w, id) {
+        let gone = game.objects.get(w, o).net ?? 0
+        let i = place_of(w, gone)
+        if i < w.network.known.len() && w.network.known[i].net == gone { let _ = w.network.known.remove(i) catch { e => return } }
+    }
+}
+
+/// An object came back from the pool, so nothing that was sent about it counts any more.
+pub fn start_again(mut w: game.World, net: u32) { game.check.note(mut w, "net reset ", net.to_u64()) }
+
+/// The first place in `State.known` whose id is not below `net`.
+priv fn place_of(w: game.World, net: u32) -> u64 {
+    let from: u64 = 0
+    let to = w.network.known.len()
+    while from < to {
+        let middle = (from + to) / 2
+        if w.network.known[middle].net < net { from = middle + 1 } else { to = middle }
+    }
+    from
+}
+
+/// 0 when the id is taken.
+priv fn take_id(mut w: game.World, wanted: u32) -> u32 {
+    let id = wanted
+    if wanted == 0 {
+        id = w.network.next
+        w.network.next = (id + 1) & 0xffff
+    } else if w.network.next <= wanted {
+        w.network.next = (wanted + 1) & 0xffff
+    }
+    let i = place_of(w, id)
+    if i < w.network.known.len() && w.network.known[i].net == id { 0 } else { id }
+}
+
+/// The objects that get an id of their own: what a player can control, or the object alone if nothing is.
+priv fn seats(w: game.World, id: game.objects.ObjectId) -> Vec<game.objects.ObjectId> {
+    let out: Vec<game.objects.ObjectId> = []
+    add_seats(w, id, mut out)
+    if out.is_empty() { out.push(id) }
+    out
+}
+priv fn add_seats(w: game.World, id: game.objects.ObjectId, mut out: Vec<game.objects.ObjectId>) {
+    if game.objects.class_of(w, id) == .PlayerControlObject { out.push(id) }
+    let child = game.objects.get(w, id).child
+    while child is .Some(c) {
+        add_seats(w, c, mut out)
+        child = game.objects.get(w, c).sibling
+    }
+}
