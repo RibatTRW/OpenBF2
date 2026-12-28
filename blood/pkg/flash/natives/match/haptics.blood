@@ -1,0 +1,2087 @@
+/// dice.bf2.HapticSettings natives, as SwiffNativesRecovered.inl 1806..4341 (265 rows).
+/// Shapes follow the C++ helpers: vector getters and setters, threshold and weapon-class scalar
+/// rows, the two selection strings, the settings page and the profile actions. All interface
+/// reads go through `flash.script.ask`; state lives in match.State.
+namespace flash.natives.match
+
+fn haptic_f32(x: f64) -> f64 {
+    let v = x.to_f32()
+    v.to_f64()
+}
+
+fn haptic_whole(x: f64) -> i64 {
+    flash.script.whole(x).to_i64()
+}
+
+fn haptic_read_vec<H: Storable>(mut m: flash.script.Machine<H>, get: str) -> Vec<f64> {
+    let ans = flash.script.ask(mut m, "IHapticSettings.$get", [])
+    let out: Vec<f64> = []
+    let i = 0u64
+    while i < 3 {
+        out.push(haptic_f32(flash.script.data_number(flash.script.data_at(ans, i))))
+        i = i + 1
+    }
+    out
+}
+
+fn haptic_vec_number<H: Storable>(mut m: flash.script.Machine<H>, get: str, component: i32) -> f64 {
+    let ans = flash.script.ask(mut m, "IHapticSettings.$get", [])
+    haptic_f32(flash.script.data_number(flash.script.data_at(ans, component.to_u64())))
+}
+
+fn haptic_scalar_value(d: flash.script.Data, ret_int: bool) -> flash.script.Value {
+    if ret_int {
+        let w = flash.script.data_whole(d)
+        return .Number(w.to_f64())
+    }
+    .Number(haptic_f32(flash.script.data_number(d)))
+}
+
+fn haptic_scalar_get<H: Storable>(mut m: flash.script.Machine<H>, method: str, ret_int: bool) -> flash.script.Value {
+    let ans = flash.script.ask(mut m, "IHapticSettings.$method", [])
+    haptic_scalar_value(ans, ret_int)
+}
+
+fn haptic_scalar_get_level<H: Storable>(mut m: flash.script.Machine<H>, method: str, level: i32, ret_int: bool) -> flash.script.Value {
+    let ans = flash.script.ask(mut m, "IHapticSettings.$method", [.Whole(level.to_i64())])
+    haptic_scalar_value(ans, ret_int)
+}
+
+fn haptic_scalar_set<H: Storable>(mut m: flash.script.Machine<H>, method: str, value: f64) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.$method", [.Number(haptic_f32(value))]))
+}
+
+fn haptic_scalar_set_level<H: Storable>(mut m: flash.script.Machine<H>, method: str, level: i32, value: f64, ret_int: bool) {
+    if ret_int {
+        let whole = haptic_whole(haptic_f32(value))
+        let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.$method", [.Whole(level.to_i64()), .Whole(whole)]))
+    } else {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.$method", [.Whole(level.to_i64()), .Number(haptic_f32(value))]))
+    }
+}
+
+fn haptic_store<H: Storable>(mut m: flash.script.Machine<H>, get: str, set: str, component: i32, value: f64) {
+    let a = haptic_read_vec(mut m, get)
+    let b = haptic_read_vec(mut m, get)
+    if component == 0 {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.$set", [.Number(value), .Number(b[1]), .Number(a[2])]))
+    } else if component == 1 {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.$set", [.Number(b[0]), .Number(value), .Number(a[2])]))
+    } else {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.$set", [.Number(b[0]), .Number(a[1]), .Number(value)]))
+    }
+}
+
+fn haptic_direct_set<H: Storable>(mut m: flash.script.Machine<H>, get: str, set: str, component: i32, value: f64) {
+    let a = haptic_read_vec(mut m, get)
+    let b = haptic_read_vec(mut m, get)
+    let v = haptic_f32(value)
+    if component == 0 {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.$set", [.Number(v), .Number(b[1]), .Number(a[2])]))
+    } else if component == 1 {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.$set", [.Number(b[0]), .Number(v), .Number(a[2])]))
+    } else {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.$set", [.Number(b[0]), .Number(a[1]), .Number(v)]))
+    }
+}
+
+fn haptic_vector_setter<H: Storable>(mut m: flash.script.Machine<H>, get: str, set: str, component: i32, category: i32, mirror_get: str, mirror_set: str, value: f64) {
+    let v = haptic_f32(value)
+    haptic_store(mut m, get, set, component, v)
+    let player = flash.script.data_whole(flash.script.ask(mut m, "IPlayerManager.getLocalHumanPlayer", []))
+    if category == -1 {
+        if player != 0 {
+            let vehicle = flash.script.data_whole(flash.script.ask(mut m, "IPlayer.getVehicle", [.Whole(player)]))
+            let on_foot = flash.script.data_whole(flash.script.ask(mut m, "IPlayer.getDefaultVehicle", [.Whole(player)]))
+            if vehicle != on_foot { return }
+        }
+        haptic_store(mut m, mirror_get, mirror_set, component, v)
+        return
+    }
+    if player == 0 { return }
+    let vehicle = flash.script.data_whole(flash.script.ask(mut m, "IPlayer.getVehicle", [.Whole(player)]))
+    let template = flash.script.data_whole(flash.script.ask(mut m, "IObject.getTemplate", [.Whole(vehicle)]))
+    let on_foot = flash.script.data_whole(flash.script.ask(mut m, "IPlayer.getDefaultVehicle", [.Whole(player)]))
+    if vehicle == on_foot { return }
+    if template == 0 { return }
+    let pco = flash.script.data_whole(flash.script.ask(mut m, "IObjectTemplate.queryInterface", [.Whole(template), .Whole(50372)]))
+    if pco == 0 { return }
+    let mirror_category = flash.script.data_whole(flash.script.ask(mut m, "IPlayerControlObjectTemplate.getVehicleCategory", [.Whole(pco)]))
+    if mirror_category != category.to_i64() { return }
+    haptic_store(mut m, mirror_get, mirror_set, component, v)
+}
+
+fn haptic_threshold_level(key: str) -> i32 {
+    if key == "BFHQ_physicsthresholdlow" { return 0 }
+    if key == "BFHQ_physicsthresholdmedium" { return 1 }
+    if key == "BFHQ_physicsthresholdhigh" { return 2 }
+    -1
+}
+
+fn haptic_weapon_class(page: i32, key: str) -> i32 {
+    if page == 0 {
+        let names = [
+            "BFHQ_assaultrifles", "BFHQ_grenadelauncher", "BFHQ_carbines", "BFHQ_lightmachineguns",
+            "BFHQ_sniperrifles", "BFHQ_pistols", "BFHQ_ataa", "BFHQ_submachineguns", "BFHQ_shotguns",
+            "BFHQ_knife", "BFHQ_defibrillator", "BFHQ_explosives", "BFHQ_handgrenade"]
+        let i = 0u64
+        while i < 13 {
+            if names[i].clone() == key { return i.to_i32() }
+            i = i + 1
+        }
+        return -1
+    }
+    let names = [
+        "BFHQ_v_lightmachineguns", "BFHQ_v_heavymachineguns", "BFHQ_v_helicopterguns",
+        "BFHQ_v_airplaneguns", "BFHQ_v_missiles", "BFHQ_v_tankcannons", "BFHQ_v_tankmachineguns"]
+    let i = 0u64
+    while i < 7 {
+        if names[i].clone() == key { return i.to_i32() + 100 }
+        i = i + 1
+    }
+    -1
+}
+
+fn haptic_localized<H: Storable>(mut m: flash.script.Machine<H>, key: str) -> flash.script.Value {
+    let ans = flash.script.ask(mut m, "ISwiffHost.getLocalizedString", [.Text(key.clone())])
+    let text = flash.script.data_text(flash.script.data_at(ans, 1))
+    .Object(flash.script.new_words(mut m, text))
+}
+
+fn haptic_save_profile<H: Storable>(mut m: flash.script.Machine<H>) {
+    let profile = flash.script.data_whole(flash.script.ask(mut m, "ILocalProfileManager.getCurrentProfile", []))
+    if profile != 0 {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ILocalProfileManager.saveCurrentProfile", []))
+    }
+}
+
+/// `as_hapticsettings_apply`.
+pub fn as_hapticsettings_apply<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.apply", []))
+    haptic_save_profile(mut m)
+}
+
+/// `as_hapticsettings_reset`.
+pub fn as_hapticsettings_reset<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.setDefaultValues", []))
+    haptic_save_profile(mut m)
+}
+
+/// `as_hapticsettings_cancel`.
+pub fn as_hapticsettings_cancel<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.loadCurrentProfileFile", []))
+}
+
+/// `as_hapticsettings_getControlBoxLengthSOLDIER_X`.
+pub fn as_hapticsettings_getControlBoxLengthSOLDIER_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthSOLDIER", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessSOLDIER_X`.
+pub fn as_hapticsettings_getControlBoxStiffnessSOLDIER_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessSOLDIER", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxLengthLAND_X`.
+pub fn as_hapticsettings_getControlBoxLengthLAND_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthLAND", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessLAND_X`.
+pub fn as_hapticsettings_getControlBoxStiffnessLAND_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessLAND", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxLengthAIR_X`.
+pub fn as_hapticsettings_getControlBoxLengthAIR_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthAIR", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessAIR_X`.
+pub fn as_hapticsettings_getControlBoxStiffnessAIR_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessAIR", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxLengthHELI_X`.
+pub fn as_hapticsettings_getControlBoxLengthHELI_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthHELI", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessHELI_X`.
+pub fn as_hapticsettings_getControlBoxStiffnessHELI_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessHELI", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxLengthSEA_X`.
+pub fn as_hapticsettings_getControlBoxLengthSEA_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthSEA", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessSEA_X`.
+pub fn as_hapticsettings_getControlBoxStiffnessSEA_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessSEA", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxLengthSOLDIER_Y`.
+pub fn as_hapticsettings_getControlBoxLengthSOLDIER_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthSOLDIER", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessSOLDIER_Y`.
+pub fn as_hapticsettings_getControlBoxStiffnessSOLDIER_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessSOLDIER", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxLengthLAND_Y`.
+pub fn as_hapticsettings_getControlBoxLengthLAND_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthLAND", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessLAND_Y`.
+pub fn as_hapticsettings_getControlBoxStiffnessLAND_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessLAND", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxLengthAIR_Y`.
+pub fn as_hapticsettings_getControlBoxLengthAIR_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthAIR", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessAIR_Y`.
+pub fn as_hapticsettings_getControlBoxStiffnessAIR_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessAIR", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxLengthHELI_Y`.
+pub fn as_hapticsettings_getControlBoxLengthHELI_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthHELI", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessHELI_Y`.
+pub fn as_hapticsettings_getControlBoxStiffnessHELI_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessHELI", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxLengthSEA_Y`.
+pub fn as_hapticsettings_getControlBoxLengthSEA_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthSEA", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessSEA_Y`.
+pub fn as_hapticsettings_getControlBoxStiffnessSEA_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessSEA", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxLengthSOLDIER_Z`.
+pub fn as_hapticsettings_getControlBoxLengthSOLDIER_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthSOLDIER", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessSOLDIER_Z`.
+pub fn as_hapticsettings_getControlBoxStiffnessSOLDIER_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessSOLDIER", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxLengthLAND_Z`.
+pub fn as_hapticsettings_getControlBoxLengthLAND_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthLAND", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessLAND_Z`.
+pub fn as_hapticsettings_getControlBoxStiffnessLAND_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessLAND", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxLengthAIR_Z`.
+pub fn as_hapticsettings_getControlBoxLengthAIR_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthAIR", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessAIR_Z`.
+pub fn as_hapticsettings_getControlBoxStiffnessAIR_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessAIR", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxLengthHELI_Z`.
+pub fn as_hapticsettings_getControlBoxLengthHELI_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthHELI", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessHELI_Z`.
+pub fn as_hapticsettings_getControlBoxStiffnessHELI_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessHELI", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxLengthSEA_Z`.
+pub fn as_hapticsettings_getControlBoxLengthSEA_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxLengthSEA", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getControlBoxStiffnessSEA_Z`.
+pub fn as_hapticsettings_getControlBoxStiffnessSEA_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getControlBoxStiffnessSEA", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivitySOLDIER_X`.
+pub fn as_hapticsettings_getAimSensitivitySOLDIER_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivitySOLDIER", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthSOLDIER_X`.
+pub fn as_hapticsettings_getAimSensitivityLengthSOLDIER_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthSOLDIER", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivitySOLDIER_X`.
+pub fn as_hapticsettings_getTurnSensitivitySOLDIER_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivitySOLDIER", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLAND_X`.
+pub fn as_hapticsettings_getAimSensitivityLAND_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLAND", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthLAND_X`.
+pub fn as_hapticsettings_getAimSensitivityLengthLAND_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthLAND", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivityLAND_X`.
+pub fn as_hapticsettings_getTurnSensitivityLAND_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivityLAND", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityAIR_X`.
+pub fn as_hapticsettings_getAimSensitivityAIR_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityAIR", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthAIR_X`.
+pub fn as_hapticsettings_getAimSensitivityLengthAIR_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthAIR", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivityAIR_X`.
+pub fn as_hapticsettings_getTurnSensitivityAIR_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivityAIR", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityHELI_X`.
+pub fn as_hapticsettings_getAimSensitivityHELI_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityHELI", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthHELI_X`.
+pub fn as_hapticsettings_getAimSensitivityLengthHELI_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthHELI", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivityHELI_X`.
+pub fn as_hapticsettings_getTurnSensitivityHELI_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivityHELI", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivitySEA_X`.
+pub fn as_hapticsettings_getAimSensitivitySEA_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivitySEA", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthSEA_X`.
+pub fn as_hapticsettings_getAimSensitivityLengthSEA_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthSEA", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivitySEA_X`.
+pub fn as_hapticsettings_getTurnSensitivitySEA_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivitySEA", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivitySOLDIER_Y`.
+pub fn as_hapticsettings_getAimSensitivitySOLDIER_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivitySOLDIER", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthSOLDIER_Y`.
+pub fn as_hapticsettings_getAimSensitivityLengthSOLDIER_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthSOLDIER", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivitySOLDIER_Y`.
+pub fn as_hapticsettings_getTurnSensitivitySOLDIER_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivitySOLDIER", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLAND_Y`.
+pub fn as_hapticsettings_getAimSensitivityLAND_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLAND", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthLAND_Y`.
+pub fn as_hapticsettings_getAimSensitivityLengthLAND_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthLAND", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivityLAND_Y`.
+pub fn as_hapticsettings_getTurnSensitivityLAND_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivityLAND", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityAIR_Y`.
+pub fn as_hapticsettings_getAimSensitivityAIR_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityAIR", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthAIR_Y`.
+pub fn as_hapticsettings_getAimSensitivityLengthAIR_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthAIR", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivityAIR_Y`.
+pub fn as_hapticsettings_getTurnSensitivityAIR_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivityAIR", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityHELI_Y`.
+pub fn as_hapticsettings_getAimSensitivityHELI_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityHELI", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthHELI_Y`.
+pub fn as_hapticsettings_getAimSensitivityLengthHELI_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthHELI", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivityHELI_Y`.
+pub fn as_hapticsettings_getTurnSensitivityHELI_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivityHELI", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivitySEA_Y`.
+pub fn as_hapticsettings_getAimSensitivitySEA_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivitySEA", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthSEA_Y`.
+pub fn as_hapticsettings_getAimSensitivityLengthSEA_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthSEA", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivitySEA_Y`.
+pub fn as_hapticsettings_getTurnSensitivitySEA_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivitySEA", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivitySOLDIER_Z`.
+pub fn as_hapticsettings_getAimSensitivitySOLDIER_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivitySOLDIER", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthSOLDIER_Z`.
+pub fn as_hapticsettings_getAimSensitivityLengthSOLDIER_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthSOLDIER", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivitySOLDIER_Z`.
+pub fn as_hapticsettings_getTurnSensitivitySOLDIER_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivitySOLDIER", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLAND_Z`.
+pub fn as_hapticsettings_getAimSensitivityLAND_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLAND", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthLAND_Z`.
+pub fn as_hapticsettings_getAimSensitivityLengthLAND_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthLAND", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivityLAND_Z`.
+pub fn as_hapticsettings_getTurnSensitivityLAND_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivityLAND", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityAIR_Z`.
+pub fn as_hapticsettings_getAimSensitivityAIR_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityAIR", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthAIR_Z`.
+pub fn as_hapticsettings_getAimSensitivityLengthAIR_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthAIR", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivityAIR_Z`.
+pub fn as_hapticsettings_getTurnSensitivityAIR_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivityAIR", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityHELI_Z`.
+pub fn as_hapticsettings_getAimSensitivityHELI_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityHELI", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthHELI_Z`.
+pub fn as_hapticsettings_getAimSensitivityLengthHELI_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthHELI", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivityHELI_Z`.
+pub fn as_hapticsettings_getTurnSensitivityHELI_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivityHELI", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivitySEA_Z`.
+pub fn as_hapticsettings_getAimSensitivitySEA_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivitySEA", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getAimSensitivityLengthSEA_Z`.
+pub fn as_hapticsettings_getAimSensitivityLengthSEA_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getAimSensitivityLengthSEA", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getTurnSensitivitySEA_Z`.
+pub fn as_hapticsettings_getTurnSensitivitySEA_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getTurnSensitivitySEA", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsSOLDIERScale_X`.
+pub fn as_hapticsettings_getPhysicsSOLDIERScale_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsSOLDIERScale", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsSOLDIERScale_Y`.
+pub fn as_hapticsettings_getPhysicsSOLDIERScale_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsSOLDIERScale", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsSOLDIERScale_Z`.
+pub fn as_hapticsettings_getPhysicsSOLDIERScale_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsSOLDIERScale", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsSOLDIERTransition`.
+pub fn as_hapticsettings_getPhysicsSOLDIERTransition<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsSOLDIERTransitionValue", level, false)
+}
+
+/// `as_hapticsettings_getPhysicsSOLDIERSmoothTime_X`.
+pub fn as_hapticsettings_getPhysicsSOLDIERSmoothTime_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsSOLDIERSmoothTimeX", level, true)
+}
+
+/// `as_hapticsettings_getPhysicsSOLDIERSmoothTime_Y`.
+pub fn as_hapticsettings_getPhysicsSOLDIERSmoothTime_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsSOLDIERSmoothTimeY", level, true)
+}
+
+/// `as_hapticsettings_getPhysicsSOLDIERSmoothTime_Z`.
+pub fn as_hapticsettings_getPhysicsSOLDIERSmoothTime_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsSOLDIERSmoothTimeZ", level, true)
+}
+
+/// `as_hapticsettings_getPhysicsLANDScale_X`.
+pub fn as_hapticsettings_getPhysicsLANDScale_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsLANDScale", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsLANDScale_Y`.
+pub fn as_hapticsettings_getPhysicsLANDScale_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsLANDScale", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsLANDScale_Z`.
+pub fn as_hapticsettings_getPhysicsLANDScale_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsLANDScale", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsLANDTransition`.
+pub fn as_hapticsettings_getPhysicsLANDTransition<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsLANDTransitionValue", level, false)
+}
+
+/// `as_hapticsettings_getPhysicsLANDSmoothTime_X`.
+pub fn as_hapticsettings_getPhysicsLANDSmoothTime_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsLANDSmoothTimeX", level, true)
+}
+
+/// `as_hapticsettings_getPhysicsLANDSmoothTime_Y`.
+pub fn as_hapticsettings_getPhysicsLANDSmoothTime_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsLANDSmoothTimeY", level, true)
+}
+
+/// `as_hapticsettings_getPhysicsLANDSmoothTime_Z`.
+pub fn as_hapticsettings_getPhysicsLANDSmoothTime_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsLANDSmoothTimeZ", level, true)
+}
+
+/// `as_hapticsettings_getPhysicsAIRScale_X`.
+pub fn as_hapticsettings_getPhysicsAIRScale_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsAIRScale", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsAIRScale_Y`.
+pub fn as_hapticsettings_getPhysicsAIRScale_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsAIRScale", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsAIRScale_Z`.
+pub fn as_hapticsettings_getPhysicsAIRScale_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsAIRScale", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsAIRTransition`.
+pub fn as_hapticsettings_getPhysicsAIRTransition<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsAIRTransitionValue", level, false)
+}
+
+/// `as_hapticsettings_getPhysicsAIRSmoothTime_X`.
+pub fn as_hapticsettings_getPhysicsAIRSmoothTime_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsAIRSmoothTimeX", level, true)
+}
+
+/// `as_hapticsettings_getPhysicsAIRSmoothTime_Y`.
+pub fn as_hapticsettings_getPhysicsAIRSmoothTime_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsAIRSmoothTimeY", level, true)
+}
+
+/// `as_hapticsettings_getPhysicsAIRSmoothTime_Z`.
+pub fn as_hapticsettings_getPhysicsAIRSmoothTime_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsAIRSmoothTimeZ", level, true)
+}
+
+/// `as_hapticsettings_getPhysicsHELIScale_X`.
+pub fn as_hapticsettings_getPhysicsHELIScale_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsHELIScale", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsHELIScale_Y`.
+pub fn as_hapticsettings_getPhysicsHELIScale_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsHELIScale", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsHELIScale_Z`.
+pub fn as_hapticsettings_getPhysicsHELIScale_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsHELIScale", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsHELITransition`.
+pub fn as_hapticsettings_getPhysicsHELITransition<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsHELITransitionValue", level, false)
+}
+
+/// `as_hapticsettings_getPhysicsHELISmoothTime_X`.
+pub fn as_hapticsettings_getPhysicsHELISmoothTime_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsHELISmoothTimeX", level, true)
+}
+
+/// `as_hapticsettings_getPhysicsHELISmoothTime_Y`.
+pub fn as_hapticsettings_getPhysicsHELISmoothTime_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsHELISmoothTimeY", level, true)
+}
+
+/// `as_hapticsettings_getPhysicsHELISmoothTime_Z`.
+pub fn as_hapticsettings_getPhysicsHELISmoothTime_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsHELISmoothTimeZ", level, true)
+}
+
+/// `as_hapticsettings_getPhysicsSEAScale_X`.
+pub fn as_hapticsettings_getPhysicsSEAScale_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsSEAScale", 0)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsSEAScale_Y`.
+pub fn as_hapticsettings_getPhysicsSEAScale_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsSEAScale", 1)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsSEAScale_Z`.
+pub fn as_hapticsettings_getPhysicsSEAScale_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let x = haptic_vec_number(mut m, "getPhysicsSEAScale", 2)
+    result = .Number(x)
+}
+
+/// `as_hapticsettings_getPhysicsSEATransition`.
+pub fn as_hapticsettings_getPhysicsSEATransition<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsSEATransitionValue", level, false)
+}
+
+/// `as_hapticsettings_getPhysicsSEASmoothTime_X`.
+pub fn as_hapticsettings_getPhysicsSEASmoothTime_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsSEASmoothTimeX", level, true)
+}
+
+/// `as_hapticsettings_getPhysicsSEASmoothTime_Y`.
+pub fn as_hapticsettings_getPhysicsSEASmoothTime_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsSEASmoothTimeY", level, true)
+}
+
+/// `as_hapticsettings_getPhysicsSEASmoothTime_Z`.
+pub fn as_hapticsettings_getPhysicsSEASmoothTime_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let level = haptic_threshold_level(key)
+    result = haptic_scalar_get_level(mut m, "getPhysicsSEASmoothTimeZ", level, true)
+}
+
+/// `as_hapticsettings_getDamageScale`.
+pub fn as_hapticsettings_getDamageScale<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = haptic_scalar_get(mut m, "getDamageScale", false)
+}
+
+/// `as_hapticsettings_getRecoilPunchScale`.
+pub fn as_hapticsettings_getRecoilPunchScale<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let wc = haptic_weapon_class(m.match_menu.haptic_page, key)
+    let ans = flash.script.ask(mut m, "IHapticSettings.getRecoilPunchScale", [.Whole(wc.to_i64())])
+    result = haptic_scalar_value(ans, false)
+}
+
+/// `as_hapticsettings_getRecoilPunchTime`.
+pub fn as_hapticsettings_getRecoilPunchTime<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let wc = haptic_weapon_class(m.match_menu.haptic_page, key)
+    let ans = flash.script.ask(mut m, "IHapticSettings.getRecoilPunchTime", [.Whole(wc.to_i64())])
+    result = haptic_scalar_value(ans, false)
+}
+
+/// `as_hapticsettings_getRecoilYawScale`.
+pub fn as_hapticsettings_getRecoilYawScale<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let wc = haptic_weapon_class(m.match_menu.haptic_page, key)
+    let ans = flash.script.ask(mut m, "IHapticSettings.getRecoilYawScale", [.Whole(wc.to_i64())])
+    result = haptic_scalar_value(ans, false)
+}
+
+/// `as_hapticsettings_getRecoilPitchScale`.
+pub fn as_hapticsettings_getRecoilPitchScale<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let wc = haptic_weapon_class(m.match_menu.haptic_page, key)
+    let ans = flash.script.ask(mut m, "IHapticSettings.getRecoilPitchScale", [.Whole(wc.to_i64())])
+    result = haptic_scalar_value(ans, false)
+}
+
+/// `as_hapticsettings_setControlBoxLengthSOLDIER_X`.
+pub fn as_hapticsettings_setControlBoxLengthSOLDIER_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthSOLDIER", "setControlBoxLengthSOLDIER", 0, -1, "getControlBoxLengthSOLDIER", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessSOLDIER_X`.
+pub fn as_hapticsettings_setControlBoxStiffnessSOLDIER_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessSOLDIER", "setControlBoxStiffnessSOLDIER", 0, -1, "getControlBoxStiffnessSOLDIER", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setControlBoxLengthLAND_X`.
+pub fn as_hapticsettings_setControlBoxLengthLAND_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthLAND", "setControlBoxLengthLAND", 0, 0, "getControlBoxLengthLAND", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessLAND_X`.
+pub fn as_hapticsettings_setControlBoxStiffnessLAND_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessLAND", "setControlBoxStiffnessLAND", 0, 0, "getControlBoxStiffnessLAND", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setControlBoxLengthAIR_X`.
+pub fn as_hapticsettings_setControlBoxLengthAIR_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthAIR", "setControlBoxLengthAIR", 0, 2, "getControlBoxLengthAIR", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessAIR_X`.
+pub fn as_hapticsettings_setControlBoxStiffnessAIR_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessAIR", "setControlBoxStiffnessAIR", 0, 2, "getControlBoxStiffnessAIR", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setControlBoxLengthHELI_X`.
+pub fn as_hapticsettings_setControlBoxLengthHELI_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthHELI", "setControlBoxLengthHELI", 0, 3, "getControlBoxLengthHELI", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessHELI_X`.
+pub fn as_hapticsettings_setControlBoxStiffnessHELI_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessHELI", "setControlBoxStiffnessHELI", 0, 3, "getControlBoxStiffnessHELI", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setControlBoxLengthSEA_X`.
+pub fn as_hapticsettings_setControlBoxLengthSEA_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthSEA", "setControlBoxLengthSEA", 0, 1, "getControlBoxLengthSEA", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessSEA_X`.
+pub fn as_hapticsettings_setControlBoxStiffnessSEA_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessSEA", "setControlBoxStiffnessSEA", 0, 1, "getControlBoxStiffnessSEA", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setControlBoxLengthSOLDIER_Y`.
+pub fn as_hapticsettings_setControlBoxLengthSOLDIER_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthSOLDIER", "setControlBoxLengthSOLDIER", 1, -1, "getControlBoxLengthSOLDIER", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessSOLDIER_Y`.
+pub fn as_hapticsettings_setControlBoxStiffnessSOLDIER_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessSOLDIER", "setControlBoxStiffnessSOLDIER", 1, -1, "getControlBoxStiffnessSOLDIER", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setControlBoxLengthLAND_Y`.
+pub fn as_hapticsettings_setControlBoxLengthLAND_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthLAND", "setControlBoxLengthLAND", 1, 0, "getControlBoxLengthLAND", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessLAND_Y`.
+pub fn as_hapticsettings_setControlBoxStiffnessLAND_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessLAND", "setControlBoxStiffnessLAND", 1, 0, "getControlBoxStiffnessLAND", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setControlBoxLengthAIR_Y`.
+pub fn as_hapticsettings_setControlBoxLengthAIR_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthAIR", "setControlBoxLengthAIR", 1, 2, "getControlBoxLengthAIR", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessAIR_Y`.
+pub fn as_hapticsettings_setControlBoxStiffnessAIR_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessAIR", "setControlBoxStiffnessAIR", 1, 2, "getControlBoxStiffnessAIR", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setControlBoxLengthHELI_Y`.
+pub fn as_hapticsettings_setControlBoxLengthHELI_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthHELI", "setControlBoxLengthHELI", 1, 3, "getControlBoxLengthHELI", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessHELI_Y`.
+pub fn as_hapticsettings_setControlBoxStiffnessHELI_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessHELI", "setControlBoxStiffnessHELI", 1, 3, "getControlBoxStiffnessHELI", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setControlBoxLengthSEA_Y`.
+pub fn as_hapticsettings_setControlBoxLengthSEA_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthSEA", "setControlBoxLengthSEA", 1, 1, "getControlBoxLengthSEA", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessSEA_Y`.
+pub fn as_hapticsettings_setControlBoxStiffnessSEA_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessSEA", "setControlBoxStiffnessSEA", 1, 1, "getControlBoxStiffnessSEA", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setControlBoxLengthSOLDIER_Z`.
+pub fn as_hapticsettings_setControlBoxLengthSOLDIER_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthSOLDIER", "setControlBoxLengthSOLDIER", 2, -1, "getControlBoxLengthSOLDIER", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessSOLDIER_Z`.
+pub fn as_hapticsettings_setControlBoxStiffnessSOLDIER_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessSOLDIER", "setControlBoxStiffnessSOLDIER", 2, -1, "getControlBoxStiffnessSOLDIER", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setControlBoxLengthLAND_Z`.
+pub fn as_hapticsettings_setControlBoxLengthLAND_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthLAND", "setControlBoxLengthLAND", 2, 0, "getControlBoxLengthLAND", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessLAND_Z`.
+pub fn as_hapticsettings_setControlBoxStiffnessLAND_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessLAND", "setControlBoxStiffnessLAND", 2, 0, "getControlBoxStiffnessLAND", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setControlBoxLengthAIR_Z`.
+pub fn as_hapticsettings_setControlBoxLengthAIR_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthAIR", "setControlBoxLengthAIR", 2, 2, "getControlBoxLengthAIR", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessAIR_Z`.
+pub fn as_hapticsettings_setControlBoxStiffnessAIR_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessAIR", "setControlBoxStiffnessAIR", 2, 2, "getControlBoxStiffnessAIR", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setControlBoxLengthHELI_Z`.
+pub fn as_hapticsettings_setControlBoxLengthHELI_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthHELI", "setControlBoxLengthHELI", 2, 3, "getControlBoxLengthHELI", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessHELI_Z`.
+pub fn as_hapticsettings_setControlBoxStiffnessHELI_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessHELI", "setControlBoxStiffnessHELI", 2, 3, "getControlBoxStiffnessHELI", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setControlBoxLengthSEA_Z`.
+pub fn as_hapticsettings_setControlBoxLengthSEA_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxLengthSEA", "setControlBoxLengthSEA", 2, 1, "getControlBoxLengthSEA", "setControlBoxLength", value)
+}
+
+/// `as_hapticsettings_setControlBoxStiffnessSEA_Z`.
+pub fn as_hapticsettings_setControlBoxStiffnessSEA_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getControlBoxStiffnessSEA", "setControlBoxStiffnessSEA", 2, 1, "getControlBoxStiffnessSEA", "setControlBoxStiffness", value)
+}
+
+/// `as_hapticsettings_setAimSensitivitySOLDIER_X`.
+pub fn as_hapticsettings_setAimSensitivitySOLDIER_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivitySOLDIER", "setAimSensitivitySOLDIER", 0, -1, "getAimSensitivitySOLDIER", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthSOLDIER_X`.
+pub fn as_hapticsettings_setAimSensitivityLengthSOLDIER_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthSOLDIER", "setAimSensitivityLengthSOLDIER", 0, -1, "getAimSensitivitySOLDIER", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivitySOLDIER_X`.
+pub fn as_hapticsettings_setTurnSensitivitySOLDIER_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivitySOLDIER", "setTurnSensitivitySOLDIER", 0, -1, "getTurnSensitivitySOLDIER", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLAND_X`.
+pub fn as_hapticsettings_setAimSensitivityLAND_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLAND", "setAimSensitivityLAND", 0, 0, "getAimSensitivityLAND", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthLAND_X`.
+pub fn as_hapticsettings_setAimSensitivityLengthLAND_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthLAND", "setAimSensitivityLengthLAND", 0, 0, "getAimSensitivityLengthLAND", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivityLAND_X`.
+pub fn as_hapticsettings_setTurnSensitivityLAND_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivityLAND", "setTurnSensitivityLAND", 0, 0, "getTurnSensitivityLAND", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityAIR_X`.
+pub fn as_hapticsettings_setAimSensitivityAIR_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityAIR", "setAimSensitivityAIR", 0, 2, "getAimSensitivityAIR", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthAIR_X`.
+pub fn as_hapticsettings_setAimSensitivityLengthAIR_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthAIR", "setAimSensitivityLengthAIR", 0, 2, "getAimSensitivityLengthAIR", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivityAIR_X`.
+pub fn as_hapticsettings_setTurnSensitivityAIR_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivityAIR", "setTurnSensitivityAIR", 0, 2, "getTurnSensitivityAIR", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityHELI_X`.
+pub fn as_hapticsettings_setAimSensitivityHELI_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityHELI", "setAimSensitivityHELI", 0, 3, "getAimSensitivityHELI", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthHELI_X`.
+pub fn as_hapticsettings_setAimSensitivityLengthHELI_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthHELI", "setAimSensitivityLengthHELI", 0, 3, "getAimSensitivityLengthHELI", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivityHELI_X`.
+pub fn as_hapticsettings_setTurnSensitivityHELI_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivityHELI", "setTurnSensitivityHELI", 0, 3, "getTurnSensitivityHELI", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivitySEA_X`.
+pub fn as_hapticsettings_setAimSensitivitySEA_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivitySEA", "setAimSensitivitySEA", 0, 1, "getAimSensitivitySEA", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthSEA_X`.
+pub fn as_hapticsettings_setAimSensitivityLengthSEA_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthSEA", "setAimSensitivityLengthSEA", 0, 1, "getAimSensitivityLengthSEA", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivitySEA_X`.
+pub fn as_hapticsettings_setTurnSensitivitySEA_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivitySEA", "setTurnSensitivitySEA", 0, 1, "getTurnSensitivitySEA", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivitySOLDIER_Y`.
+pub fn as_hapticsettings_setAimSensitivitySOLDIER_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivitySOLDIER", "setAimSensitivitySOLDIER", 1, -1, "getAimSensitivitySOLDIER", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthSOLDIER_Y`.
+pub fn as_hapticsettings_setAimSensitivityLengthSOLDIER_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthSOLDIER", "setAimSensitivityLengthSOLDIER", 1, -1, "getAimSensitivityLengthSOLDIER", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivitySOLDIER_Y`.
+pub fn as_hapticsettings_setTurnSensitivitySOLDIER_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivitySOLDIER", "setTurnSensitivitySOLDIER", 1, -1, "getTurnSensitivitySOLDIER", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLAND_Y`.
+pub fn as_hapticsettings_setAimSensitivityLAND_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLAND", "setAimSensitivityLAND", 1, 0, "getAimSensitivityLAND", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthLAND_Y`.
+pub fn as_hapticsettings_setAimSensitivityLengthLAND_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthLAND", "setAimSensitivityLengthLAND", 1, 0, "getAimSensitivityLengthLAND", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivityLAND_Y`.
+pub fn as_hapticsettings_setTurnSensitivityLAND_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivityLAND", "setTurnSensitivityLAND", 1, 0, "getTurnSensitivityLAND", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityAIR_Y`.
+pub fn as_hapticsettings_setAimSensitivityAIR_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityAIR", "setAimSensitivityAIR", 1, 2, "getAimSensitivityAIR", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthAIR_Y`.
+pub fn as_hapticsettings_setAimSensitivityLengthAIR_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthAIR", "setAimSensitivityLengthAIR", 1, 2, "getAimSensitivityLengthAIR", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivityAIR_Y`.
+pub fn as_hapticsettings_setTurnSensitivityAIR_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivityAIR", "setTurnSensitivityAIR", 1, 2, "getTurnSensitivityAIR", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityHELI_Y`.
+pub fn as_hapticsettings_setAimSensitivityHELI_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityHELI", "setAimSensitivityHELI", 1, 3, "getAimSensitivityHELI", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthHELI_Y`.
+pub fn as_hapticsettings_setAimSensitivityLengthHELI_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthHELI", "setAimSensitivityLengthHELI", 1, 3, "getAimSensitivityLengthHELI", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivityHELI_Y`.
+pub fn as_hapticsettings_setTurnSensitivityHELI_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivityHELI", "setTurnSensitivityHELI", 1, 3, "getTurnSensitivityHELI", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivitySEA_Y`.
+pub fn as_hapticsettings_setAimSensitivitySEA_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivitySEA", "setAimSensitivitySEA", 1, 1, "getAimSensitivitySEA", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthSEA_Y`.
+pub fn as_hapticsettings_setAimSensitivityLengthSEA_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthSEA", "setAimSensitivityLengthSEA", 1, 1, "getAimSensitivityLengthSEA", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivitySEA_Y`.
+pub fn as_hapticsettings_setTurnSensitivitySEA_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivitySEA", "setTurnSensitivitySEA", 1, 1, "getTurnSensitivitySEA", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivitySOLDIER_Z`.
+pub fn as_hapticsettings_setAimSensitivitySOLDIER_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivitySOLDIER", "setAimSensitivitySOLDIER", 2, -1, "getAimSensitivitySOLDIER", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthSOLDIER_Z`.
+pub fn as_hapticsettings_setAimSensitivityLengthSOLDIER_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthSOLDIER", "setAimSensitivityLengthSOLDIER", 2, -1, "getAimSensitivityLengthSOLDIER", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivitySOLDIER_Z`.
+pub fn as_hapticsettings_setTurnSensitivitySOLDIER_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivitySOLDIER", "setTurnSensitivitySOLDIER", 2, -1, "getTurnSensitivitySOLDIER", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLAND_Z`.
+pub fn as_hapticsettings_setAimSensitivityLAND_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLAND", "setAimSensitivityLAND", 2, 0, "getAimSensitivityLAND", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthLAND_Z`.
+pub fn as_hapticsettings_setAimSensitivityLengthLAND_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthLAND", "setAimSensitivityLengthLAND", 2, 0, "getAimSensitivityLengthLAND", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivityLAND_Z`.
+pub fn as_hapticsettings_setTurnSensitivityLAND_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivityLAND", "setTurnSensitivityLAND", 2, 0, "getTurnSensitivityLAND", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityAIR_Z`.
+pub fn as_hapticsettings_setAimSensitivityAIR_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityAIR", "setAimSensitivityAIR", 2, 2, "getAimSensitivityAIR", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthAIR_Z`.
+pub fn as_hapticsettings_setAimSensitivityLengthAIR_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthAIR", "setAimSensitivityLengthAIR", 2, 2, "getAimSensitivityLengthAIR", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivityAIR_Z`.
+pub fn as_hapticsettings_setTurnSensitivityAIR_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivityAIR", "setTurnSensitivityAIR", 2, 2, "getTurnSensitivityAIR", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityHELI_Z`.
+pub fn as_hapticsettings_setAimSensitivityHELI_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityHELI", "setAimSensitivityHELI", 2, 3, "getAimSensitivityHELI", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthHELI_Z`.
+pub fn as_hapticsettings_setAimSensitivityLengthHELI_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthHELI", "setAimSensitivityLengthHELI", 2, 3, "getAimSensitivityLengthHELI", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivityHELI_Z`.
+pub fn as_hapticsettings_setTurnSensitivityHELI_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivityHELI", "setTurnSensitivityHELI", 2, 3, "getTurnSensitivityHELI", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivitySEA_Z`.
+pub fn as_hapticsettings_setAimSensitivitySEA_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivitySEA", "setAimSensitivitySEA", 2, 1, "getAimSensitivitySEA", "setAimSensitivity", value)
+}
+
+/// `as_hapticsettings_setAimSensitivityLengthSEA_Z`.
+pub fn as_hapticsettings_setAimSensitivityLengthSEA_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getAimSensitivityLengthSEA", "setAimSensitivityLengthSEA", 2, 1, "getAimSensitivityLengthSEA", "setAimSensitivityLength", value)
+}
+
+/// `as_hapticsettings_setTurnSensitivitySEA_Z`.
+pub fn as_hapticsettings_setTurnSensitivitySEA_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_vector_setter(mut m, "getTurnSensitivitySEA", "setTurnSensitivitySEA", 2, 1, "getTurnSensitivitySEA", "setTurnSensitivity", value)
+}
+
+/// `as_hapticsettings_setPhysicsSOLDIERScale_X`.
+pub fn as_hapticsettings_setPhysicsSOLDIERScale_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsSOLDIERScale", "setPhysicsSOLDIERScale", 0, value)
+}
+
+/// `as_hapticsettings_setPhysicsSOLDIERScale_Y`.
+pub fn as_hapticsettings_setPhysicsSOLDIERScale_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsSOLDIERScale", "setPhysicsSOLDIERScale", 1, value)
+}
+
+/// `as_hapticsettings_setPhysicsSOLDIERScale_Z`.
+pub fn as_hapticsettings_setPhysicsSOLDIERScale_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsSOLDIERScale", "setPhysicsSOLDIERScale", 2, value)
+}
+
+/// `as_hapticsettings_setPhysicsSOLDIERTransition`.
+pub fn as_hapticsettings_setPhysicsSOLDIERTransition<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsSOLDIERTransitionValue", level, value, false)
+}
+
+/// `as_hapticsettings_setPhysicsSOLDIERSmoothTime_X`.
+pub fn as_hapticsettings_setPhysicsSOLDIERSmoothTime_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsSOLDIERSmoothTimeX", level, value, true)
+}
+
+/// `as_hapticsettings_setPhysicsSOLDIERSmoothTime_Y`.
+pub fn as_hapticsettings_setPhysicsSOLDIERSmoothTime_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsSOLDIERSmoothTimeY", level, value, true)
+}
+
+/// `as_hapticsettings_setPhysicsSOLDIERSmoothTime_Z`.
+pub fn as_hapticsettings_setPhysicsSOLDIERSmoothTime_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsSOLDIERSmoothTimeZ", level, value, true)
+}
+
+/// `as_hapticsettings_setPhysicsLANDScale_X`.
+pub fn as_hapticsettings_setPhysicsLANDScale_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsLANDScale", "setPhysicsLANDScale", 0, value)
+}
+
+/// `as_hapticsettings_setPhysicsLANDScale_Y`.
+pub fn as_hapticsettings_setPhysicsLANDScale_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsLANDScale", "setPhysicsLANDScale", 1, value)
+}
+
+/// `as_hapticsettings_setPhysicsLANDScale_Z`.
+pub fn as_hapticsettings_setPhysicsLANDScale_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsLANDScale", "setPhysicsLANDScale", 2, value)
+}
+
+/// `as_hapticsettings_setPhysicsLANDTransition`.
+pub fn as_hapticsettings_setPhysicsLANDTransition<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsLANDTransitionValue", level, value, false)
+}
+
+/// `as_hapticsettings_setPhysicsLANDSmoothTime_X`.
+pub fn as_hapticsettings_setPhysicsLANDSmoothTime_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsLANDSmoothTimeX", level, value, true)
+}
+
+/// `as_hapticsettings_setPhysicsLANDSmoothTime_Y`.
+pub fn as_hapticsettings_setPhysicsLANDSmoothTime_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsLANDSmoothTimeY", level, value, true)
+}
+
+/// `as_hapticsettings_setPhysicsLANDSmoothTime_Z`.
+pub fn as_hapticsettings_setPhysicsLANDSmoothTime_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsLANDSmoothTimeZ", level, value, true)
+}
+
+/// `as_hapticsettings_setPhysicsAIRScale_X`.
+pub fn as_hapticsettings_setPhysicsAIRScale_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsAIRScale", "setPhysicsAIRScale", 0, value)
+}
+
+/// `as_hapticsettings_setPhysicsAIRScale_Y`.
+pub fn as_hapticsettings_setPhysicsAIRScale_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsAIRScale", "setPhysicsAIRScale", 1, value)
+}
+
+/// `as_hapticsettings_setPhysicsAIRScale_Z`.
+pub fn as_hapticsettings_setPhysicsAIRScale_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsAIRScale", "setPhysicsAIRScale", 2, value)
+}
+
+/// `as_hapticsettings_setPhysicsAIRTransition`.
+pub fn as_hapticsettings_setPhysicsAIRTransition<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsAIRTransitionValue", level, value, false)
+}
+
+/// `as_hapticsettings_setPhysicsAIRSmoothTime_X`.
+pub fn as_hapticsettings_setPhysicsAIRSmoothTime_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsAIRSmoothTimeX", level, value, true)
+}
+
+/// `as_hapticsettings_setPhysicsAIRSmoothTime_Y`.
+pub fn as_hapticsettings_setPhysicsAIRSmoothTime_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsAIRSmoothTimeY", level, value, true)
+}
+
+/// `as_hapticsettings_setPhysicsAIRSmoothTime_Z`.
+pub fn as_hapticsettings_setPhysicsAIRSmoothTime_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsAIRSmoothTimeZ", level, value, true)
+}
+
+/// `as_hapticsettings_setPhysicsHELIScale_X`.
+pub fn as_hapticsettings_setPhysicsHELIScale_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsHELIScale", "setPhysicsHELIScale", 0, value)
+}
+
+/// `as_hapticsettings_setPhysicsHELIScale_Y`.
+pub fn as_hapticsettings_setPhysicsHELIScale_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsHELIScale", "setPhysicsHELIScale", 1, value)
+}
+
+/// `as_hapticsettings_setPhysicsHELIScale_Z`.
+pub fn as_hapticsettings_setPhysicsHELIScale_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsHELIScale", "setPhysicsHELIScale", 2, value)
+}
+
+/// `as_hapticsettings_setPhysicsHELITransition`.
+pub fn as_hapticsettings_setPhysicsHELITransition<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsHELITransitionValue", level, value, false)
+}
+
+/// `as_hapticsettings_setPhysicsHELISmoothTime_X`.
+pub fn as_hapticsettings_setPhysicsHELISmoothTime_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsHELISmoothTimeX", level, value, true)
+}
+
+/// `as_hapticsettings_setPhysicsHELISmoothTime_Y`.
+pub fn as_hapticsettings_setPhysicsHELISmoothTime_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsHELISmoothTimeY", level, value, true)
+}
+
+/// `as_hapticsettings_setPhysicsHELISmoothTime_Z`.
+pub fn as_hapticsettings_setPhysicsHELISmoothTime_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsHELISmoothTimeZ", level, value, true)
+}
+
+/// `as_hapticsettings_setPhysicsSEAScale_X`.
+pub fn as_hapticsettings_setPhysicsSEAScale_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsSEAScale", "setPhysicsSEAScale", 0, value)
+}
+
+/// `as_hapticsettings_setPhysicsSEAScale_Y`.
+pub fn as_hapticsettings_setPhysicsSEAScale_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsSEAScale", "setPhysicsSEAScale", 1, value)
+}
+
+/// `as_hapticsettings_setPhysicsSEAScale_Z`.
+pub fn as_hapticsettings_setPhysicsSEAScale_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_direct_set(mut m, "getPhysicsSEAScale", "setPhysicsSEAScale", 2, value)
+}
+
+/// `as_hapticsettings_setPhysicsSEATransition`.
+pub fn as_hapticsettings_setPhysicsSEATransition<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsSEATransitionValue", level, value, false)
+}
+
+/// `as_hapticsettings_setPhysicsSEASmoothTime_X`.
+pub fn as_hapticsettings_setPhysicsSEASmoothTime_X<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsSEASmoothTimeX", level, value, true)
+}
+
+/// `as_hapticsettings_setPhysicsSEASmoothTime_Y`.
+pub fn as_hapticsettings_setPhysicsSEASmoothTime_Y<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsSEASmoothTimeY", level, value, true)
+}
+
+/// `as_hapticsettings_setPhysicsSEASmoothTime_Z`.
+pub fn as_hapticsettings_setPhysicsSEASmoothTime_Z<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let level = haptic_threshold_level(key)
+    haptic_scalar_set_level(mut m, "setPhysicsSEASmoothTimeZ", level, value, true)
+}
+
+/// `as_hapticsettings_setDamageScale`.
+pub fn as_hapticsettings_setDamageScale<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_number(m, call, 0)
+    haptic_scalar_set(mut m, "setDamageScale", value)
+}
+
+/// `as_hapticsettings_setRecoilPunchScale`.
+pub fn as_hapticsettings_setRecoilPunchScale<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let wc = haptic_weapon_class(m.match_menu.haptic_page, key)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.setRecoilPunchScale", [.Whole(wc.to_i64()), .Number(haptic_f32(value))]))
+}
+
+/// `as_hapticsettings_setRecoilPunchTime`.
+pub fn as_hapticsettings_setRecoilPunchTime<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let wc = haptic_weapon_class(m.match_menu.haptic_page, key)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.setRecoilPunchTime", [.Whole(wc.to_i64()), .Number(haptic_f32(value))]))
+}
+
+/// `as_hapticsettings_setRecoilYawScale`.
+pub fn as_hapticsettings_setRecoilYawScale<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let wc = haptic_weapon_class(m.match_menu.haptic_page, key)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.setRecoilYawScale", [.Whole(wc.to_i64()), .Number(haptic_f32(value))]))
+}
+
+/// `as_hapticsettings_setRecoilPitchScale`.
+pub fn as_hapticsettings_setRecoilPitchScale<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let value = flash.script.arg_number(m, call, 1)
+    let wc = haptic_weapon_class(m.match_menu.haptic_page, key)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "IHapticSettings.setRecoilPitchScale", [.Whole(wc.to_i64()), .Number(haptic_f32(value))]))
+}
+
+/// `as_hapticsettings_setWeaponSelectSOLDIER`.
+pub fn as_hapticsettings_setWeaponSelectSOLDIER<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    m.match_menu.haptic_weapon_select = flash.script.arg_text(m, call, 0)
+}
+
+/// `as_hapticsettings_getWeaponSelectSOLDIER`.
+pub fn as_hapticsettings_getWeaponSelectSOLDIER<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(m.match_menu.haptic_weapon_select.clone())
+}
+
+/// `as_hapticsettings_getWeaponInitialSOLDIER`.
+pub fn as_hapticsettings_getWeaponInitialSOLDIER<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    if haptic_whole(flash.script.arg_number(m, call, 0)) == 1 {
+        result = .Text("BFHQ_assaultrifles")
+    } else {
+        result = haptic_localized(mut m, "BFHQ_assaultrifles")
+    }
+}
+
+/// `as_hapticsettings_setThresholdSelectSOLDIER`.
+pub fn as_hapticsettings_setThresholdSelectSOLDIER<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let name = flash.script.arg_text(m, call, 0)
+    result = .Flag(name.lower() == "bfhq_physicsthresholdhigh")
+    m.match_menu.haptic_threshold_select = name
+}
+
+/// `as_hapticsettings_getThresholdSelectSOLDIER`.
+pub fn as_hapticsettings_getThresholdSelectSOLDIER<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(m.match_menu.haptic_threshold_select.clone())
+}
+
+/// `as_hapticsettings_getThresholdInitialSOLDIER`.
+pub fn as_hapticsettings_getThresholdInitialSOLDIER<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = haptic_localized(mut m, "BFHQ_physicsthresholdlow")
+}
+
+/// `as_hapticsettings_setWeaponSelectLAND`.
+pub fn as_hapticsettings_setWeaponSelectLAND<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    m.match_menu.haptic_weapon_select = flash.script.arg_text(m, call, 0)
+}
+
+/// `as_hapticsettings_getWeaponSelectLAND`.
+pub fn as_hapticsettings_getWeaponSelectLAND<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(m.match_menu.haptic_weapon_select.clone())
+}
+
+/// `as_hapticsettings_getWeaponInitialLAND`.
+pub fn as_hapticsettings_getWeaponInitialLAND<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    if haptic_whole(flash.script.arg_number(m, call, 0)) == 1 {
+        result = .Text("BFHQ_v_lightmachineguns")
+    } else {
+        result = haptic_localized(mut m, "BFHQ_v_lightmachineguns")
+    }
+}
+
+/// `as_hapticsettings_setThresholdSelectLAND`.
+pub fn as_hapticsettings_setThresholdSelectLAND<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let name = flash.script.arg_text(m, call, 0)
+    result = .Flag(name.lower() == "bfhq_physicsthresholdhigh")
+    m.match_menu.haptic_threshold_select = name
+}
+
+/// `as_hapticsettings_getThresholdSelectLAND`.
+pub fn as_hapticsettings_getThresholdSelectLAND<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(m.match_menu.haptic_threshold_select.clone())
+}
+
+/// `as_hapticsettings_getThresholdInitialLAND`.
+pub fn as_hapticsettings_getThresholdInitialLAND<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = haptic_localized(mut m, "BFHQ_physicsthresholdlow")
+}
+
+/// `as_hapticsettings_setWeaponSelectAIR`.
+pub fn as_hapticsettings_setWeaponSelectAIR<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    m.match_menu.haptic_weapon_select = flash.script.arg_text(m, call, 0)
+}
+
+/// `as_hapticsettings_getWeaponSelectAIR`.
+pub fn as_hapticsettings_getWeaponSelectAIR<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(m.match_menu.haptic_weapon_select.clone())
+}
+
+/// `as_hapticsettings_getWeaponInitialAIR`.
+pub fn as_hapticsettings_getWeaponInitialAIR<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    if haptic_whole(flash.script.arg_number(m, call, 0)) == 1 {
+        result = .Text("BFHQ_v_airplaneguns")
+    } else {
+        result = haptic_localized(mut m, "BFHQ_v_airplaneguns")
+    }
+}
+
+/// `as_hapticsettings_setThresholdSelectAIR`.
+pub fn as_hapticsettings_setThresholdSelectAIR<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let name = flash.script.arg_text(m, call, 0)
+    result = .Flag(name.lower() == "bfhq_physicsthresholdhigh")
+    m.match_menu.haptic_threshold_select = name
+}
+
+/// `as_hapticsettings_getThresholdSelectAIR`.
+pub fn as_hapticsettings_getThresholdSelectAIR<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(m.match_menu.haptic_threshold_select.clone())
+}
+
+/// `as_hapticsettings_getThresholdInitialAIR`.
+pub fn as_hapticsettings_getThresholdInitialAIR<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = haptic_localized(mut m, "BFHQ_physicsthresholdlow")
+}
+
+/// `as_hapticsettings_setWeaponSelectHELI`.
+pub fn as_hapticsettings_setWeaponSelectHELI<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    m.match_menu.haptic_weapon_select = flash.script.arg_text(m, call, 0)
+}
+
+/// `as_hapticsettings_getWeaponSelectHELI`.
+pub fn as_hapticsettings_getWeaponSelectHELI<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(m.match_menu.haptic_weapon_select.clone())
+}
+
+/// `as_hapticsettings_getWeaponInitialHELI`.
+pub fn as_hapticsettings_getWeaponInitialHELI<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    if haptic_whole(flash.script.arg_number(m, call, 0)) == 1 {
+        result = .Text("BFHQ_v_helicopterguns")
+    } else {
+        result = haptic_localized(mut m, "BFHQ_v_helicopterguns")
+    }
+}
+
+/// `as_hapticsettings_setThresholdSelectHELI`.
+pub fn as_hapticsettings_setThresholdSelectHELI<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let name = flash.script.arg_text(m, call, 0)
+    result = .Flag(name.lower() == "bfhq_physicsthresholdhigh")
+    m.match_menu.haptic_threshold_select = name
+}
+
+/// `as_hapticsettings_getThresholdSelectHELI`.
+pub fn as_hapticsettings_getThresholdSelectHELI<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(m.match_menu.haptic_threshold_select.clone())
+}
+
+/// `as_hapticsettings_getThresholdInitialHELI`.
+pub fn as_hapticsettings_getThresholdInitialHELI<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = haptic_localized(mut m, "BFHQ_physicsthresholdlow")
+}
+
+/// `as_hapticsettings_setWeaponSelectSEA`.
+pub fn as_hapticsettings_setWeaponSelectSEA<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    m.match_menu.haptic_weapon_select = flash.script.arg_text(m, call, 0)
+}
+
+/// `as_hapticsettings_getWeaponSelectSEA`.
+pub fn as_hapticsettings_getWeaponSelectSEA<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(m.match_menu.haptic_weapon_select.clone())
+}
+
+/// `as_hapticsettings_getWeaponInitialSEA`.
+pub fn as_hapticsettings_getWeaponInitialSEA<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    if haptic_whole(flash.script.arg_number(m, call, 0)) == 1 {
+        result = .Text("BFHQ_v_lightmachineguns")
+    } else {
+        result = haptic_localized(mut m, "BFHQ_v_lightmachineguns")
+    }
+}
+
+/// `as_hapticsettings_setThresholdSelectSEA`.
+pub fn as_hapticsettings_setThresholdSelectSEA<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let name = flash.script.arg_text(m, call, 0)
+    result = .Flag(name.lower() == "bfhq_physicsthresholdhigh")
+    m.match_menu.haptic_threshold_select = name
+}
+
+/// `as_hapticsettings_getThresholdSelectSEA`.
+pub fn as_hapticsettings_getThresholdSelectSEA<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(m.match_menu.haptic_threshold_select.clone())
+}
+
+/// `as_hapticsettings_getThresholdInitialSEA`.
+pub fn as_hapticsettings_getThresholdInitialSEA<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = haptic_localized(mut m, "BFHQ_physicsthresholdlow")
+}
+
+/// `as_hapticsettings_setHapticSettingsPage`.
+pub fn as_hapticsettings_setHapticSettingsPage<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    m.match_menu.haptic_page = flash.script.whole(flash.script.arg_number(m, call, 0))
+}
+
+/// `as_hapticsettings_getHapticSettingsPage`.
+pub fn as_hapticsettings_getHapticSettingsPage<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Number(m.match_menu.haptic_page.to_f64())
+}
+
+/// Offers the HapticSettings rows in C++ registration order.
+pub fn offer_haptics<H: Storable>(mut m: flash.script.Machine<H>) {
+    flash.script.offer(mut m, "bf2.HapticSettings", "apply", as_hapticsettings_apply)
+    flash.script.offer(mut m, "bf2.HapticSettings", "reset", as_hapticsettings_reset)
+    flash.script.offer(mut m, "bf2.HapticSettings", "cancel", as_hapticsettings_cancel)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthSOLDIER_X", as_hapticsettings_getControlBoxLengthSOLDIER_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessSOLDIER_X", as_hapticsettings_getControlBoxStiffnessSOLDIER_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthLAND_X", as_hapticsettings_getControlBoxLengthLAND_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessLAND_X", as_hapticsettings_getControlBoxStiffnessLAND_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthAIR_X", as_hapticsettings_getControlBoxLengthAIR_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessAIR_X", as_hapticsettings_getControlBoxStiffnessAIR_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthHELI_X", as_hapticsettings_getControlBoxLengthHELI_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessHELI_X", as_hapticsettings_getControlBoxStiffnessHELI_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthSEA_X", as_hapticsettings_getControlBoxLengthSEA_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessSEA_X", as_hapticsettings_getControlBoxStiffnessSEA_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthSOLDIER_Y", as_hapticsettings_getControlBoxLengthSOLDIER_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessSOLDIER_Y", as_hapticsettings_getControlBoxStiffnessSOLDIER_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthLAND_Y", as_hapticsettings_getControlBoxLengthLAND_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessLAND_Y", as_hapticsettings_getControlBoxStiffnessLAND_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthAIR_Y", as_hapticsettings_getControlBoxLengthAIR_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessAIR_Y", as_hapticsettings_getControlBoxStiffnessAIR_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthHELI_Y", as_hapticsettings_getControlBoxLengthHELI_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessHELI_Y", as_hapticsettings_getControlBoxStiffnessHELI_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthSEA_Y", as_hapticsettings_getControlBoxLengthSEA_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessSEA_Y", as_hapticsettings_getControlBoxStiffnessSEA_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthSOLDIER_Z", as_hapticsettings_getControlBoxLengthSOLDIER_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessSOLDIER_Z", as_hapticsettings_getControlBoxStiffnessSOLDIER_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthLAND_Z", as_hapticsettings_getControlBoxLengthLAND_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessLAND_Z", as_hapticsettings_getControlBoxStiffnessLAND_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthAIR_Z", as_hapticsettings_getControlBoxLengthAIR_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessAIR_Z", as_hapticsettings_getControlBoxStiffnessAIR_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthHELI_Z", as_hapticsettings_getControlBoxLengthHELI_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessHELI_Z", as_hapticsettings_getControlBoxStiffnessHELI_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxLengthSEA_Z", as_hapticsettings_getControlBoxLengthSEA_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getControlBoxStiffnessSEA_Z", as_hapticsettings_getControlBoxStiffnessSEA_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivitySOLDIER_X", as_hapticsettings_getAimSensitivitySOLDIER_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthSOLDIER_X", as_hapticsettings_getAimSensitivityLengthSOLDIER_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivitySOLDIER_X", as_hapticsettings_getTurnSensitivitySOLDIER_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLAND_X", as_hapticsettings_getAimSensitivityLAND_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthLAND_X", as_hapticsettings_getAimSensitivityLengthLAND_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivityLAND_X", as_hapticsettings_getTurnSensitivityLAND_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityAIR_X", as_hapticsettings_getAimSensitivityAIR_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthAIR_X", as_hapticsettings_getAimSensitivityLengthAIR_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivityAIR_X", as_hapticsettings_getTurnSensitivityAIR_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityHELI_X", as_hapticsettings_getAimSensitivityHELI_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthHELI_X", as_hapticsettings_getAimSensitivityLengthHELI_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivityHELI_X", as_hapticsettings_getTurnSensitivityHELI_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivitySEA_X", as_hapticsettings_getAimSensitivitySEA_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthSEA_X", as_hapticsettings_getAimSensitivityLengthSEA_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivitySEA_X", as_hapticsettings_getTurnSensitivitySEA_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivitySOLDIER_Y", as_hapticsettings_getAimSensitivitySOLDIER_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthSOLDIER_Y", as_hapticsettings_getAimSensitivityLengthSOLDIER_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivitySOLDIER_Y", as_hapticsettings_getTurnSensitivitySOLDIER_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLAND_Y", as_hapticsettings_getAimSensitivityLAND_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthLAND_Y", as_hapticsettings_getAimSensitivityLengthLAND_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivityLAND_Y", as_hapticsettings_getTurnSensitivityLAND_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityAIR_Y", as_hapticsettings_getAimSensitivityAIR_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthAIR_Y", as_hapticsettings_getAimSensitivityLengthAIR_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivityAIR_Y", as_hapticsettings_getTurnSensitivityAIR_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityHELI_Y", as_hapticsettings_getAimSensitivityHELI_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthHELI_Y", as_hapticsettings_getAimSensitivityLengthHELI_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivityHELI_Y", as_hapticsettings_getTurnSensitivityHELI_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivitySEA_Y", as_hapticsettings_getAimSensitivitySEA_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthSEA_Y", as_hapticsettings_getAimSensitivityLengthSEA_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivitySEA_Y", as_hapticsettings_getTurnSensitivitySEA_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivitySOLDIER_Z", as_hapticsettings_getAimSensitivitySOLDIER_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthSOLDIER_Z", as_hapticsettings_getAimSensitivityLengthSOLDIER_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivitySOLDIER_Z", as_hapticsettings_getTurnSensitivitySOLDIER_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLAND_Z", as_hapticsettings_getAimSensitivityLAND_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthLAND_Z", as_hapticsettings_getAimSensitivityLengthLAND_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivityLAND_Z", as_hapticsettings_getTurnSensitivityLAND_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityAIR_Z", as_hapticsettings_getAimSensitivityAIR_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthAIR_Z", as_hapticsettings_getAimSensitivityLengthAIR_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivityAIR_Z", as_hapticsettings_getTurnSensitivityAIR_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityHELI_Z", as_hapticsettings_getAimSensitivityHELI_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthHELI_Z", as_hapticsettings_getAimSensitivityLengthHELI_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivityHELI_Z", as_hapticsettings_getTurnSensitivityHELI_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivitySEA_Z", as_hapticsettings_getAimSensitivitySEA_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getAimSensitivityLengthSEA_Z", as_hapticsettings_getAimSensitivityLengthSEA_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getTurnSensitivitySEA_Z", as_hapticsettings_getTurnSensitivitySEA_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsSOLDIERScale_X", as_hapticsettings_getPhysicsSOLDIERScale_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsSOLDIERScale_Y", as_hapticsettings_getPhysicsSOLDIERScale_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsSOLDIERScale_Z", as_hapticsettings_getPhysicsSOLDIERScale_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsSOLDIERTransition", as_hapticsettings_getPhysicsSOLDIERTransition)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsSOLDIERSmoothTime_X", as_hapticsettings_getPhysicsSOLDIERSmoothTime_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsSOLDIERSmoothTime_Y", as_hapticsettings_getPhysicsSOLDIERSmoothTime_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsSOLDIERSmoothTime_Z", as_hapticsettings_getPhysicsSOLDIERSmoothTime_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsLANDScale_X", as_hapticsettings_getPhysicsLANDScale_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsLANDScale_Y", as_hapticsettings_getPhysicsLANDScale_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsLANDScale_Z", as_hapticsettings_getPhysicsLANDScale_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsLANDTransition", as_hapticsettings_getPhysicsLANDTransition)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsLANDSmoothTime_X", as_hapticsettings_getPhysicsLANDSmoothTime_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsLANDSmoothTime_Y", as_hapticsettings_getPhysicsLANDSmoothTime_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsLANDSmoothTime_Z", as_hapticsettings_getPhysicsLANDSmoothTime_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsAIRScale_X", as_hapticsettings_getPhysicsAIRScale_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsAIRScale_Y", as_hapticsettings_getPhysicsAIRScale_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsAIRScale_Z", as_hapticsettings_getPhysicsAIRScale_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsAIRTransition", as_hapticsettings_getPhysicsAIRTransition)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsAIRSmoothTime_X", as_hapticsettings_getPhysicsAIRSmoothTime_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsAIRSmoothTime_Y", as_hapticsettings_getPhysicsAIRSmoothTime_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsAIRSmoothTime_Z", as_hapticsettings_getPhysicsAIRSmoothTime_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsHELIScale_X", as_hapticsettings_getPhysicsHELIScale_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsHELIScale_Y", as_hapticsettings_getPhysicsHELIScale_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsHELIScale_Z", as_hapticsettings_getPhysicsHELIScale_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsHELITransition", as_hapticsettings_getPhysicsHELITransition)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsHELISmoothTime_X", as_hapticsettings_getPhysicsHELISmoothTime_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsHELISmoothTime_Y", as_hapticsettings_getPhysicsHELISmoothTime_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsHELISmoothTime_Z", as_hapticsettings_getPhysicsHELISmoothTime_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsSEAScale_X", as_hapticsettings_getPhysicsSEAScale_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsSEAScale_Y", as_hapticsettings_getPhysicsSEAScale_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsSEAScale_Z", as_hapticsettings_getPhysicsSEAScale_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsSEATransition", as_hapticsettings_getPhysicsSEATransition)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsSEASmoothTime_X", as_hapticsettings_getPhysicsSEASmoothTime_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsSEASmoothTime_Y", as_hapticsettings_getPhysicsSEASmoothTime_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getPhysicsSEASmoothTime_Z", as_hapticsettings_getPhysicsSEASmoothTime_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getDamageScale", as_hapticsettings_getDamageScale)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getRecoilPunchScale", as_hapticsettings_getRecoilPunchScale)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getRecoilPunchTime", as_hapticsettings_getRecoilPunchTime)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getRecoilYawScale", as_hapticsettings_getRecoilYawScale)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getRecoilPitchScale", as_hapticsettings_getRecoilPitchScale)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthSOLDIER_X", as_hapticsettings_setControlBoxLengthSOLDIER_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessSOLDIER_X", as_hapticsettings_setControlBoxStiffnessSOLDIER_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthLAND_X", as_hapticsettings_setControlBoxLengthLAND_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessLAND_X", as_hapticsettings_setControlBoxStiffnessLAND_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthAIR_X", as_hapticsettings_setControlBoxLengthAIR_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessAIR_X", as_hapticsettings_setControlBoxStiffnessAIR_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthHELI_X", as_hapticsettings_setControlBoxLengthHELI_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessHELI_X", as_hapticsettings_setControlBoxStiffnessHELI_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthSEA_X", as_hapticsettings_setControlBoxLengthSEA_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessSEA_X", as_hapticsettings_setControlBoxStiffnessSEA_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthSOLDIER_Y", as_hapticsettings_setControlBoxLengthSOLDIER_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessSOLDIER_Y", as_hapticsettings_setControlBoxStiffnessSOLDIER_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthLAND_Y", as_hapticsettings_setControlBoxLengthLAND_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessLAND_Y", as_hapticsettings_setControlBoxStiffnessLAND_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthAIR_Y", as_hapticsettings_setControlBoxLengthAIR_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessAIR_Y", as_hapticsettings_setControlBoxStiffnessAIR_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthHELI_Y", as_hapticsettings_setControlBoxLengthHELI_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessHELI_Y", as_hapticsettings_setControlBoxStiffnessHELI_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthSEA_Y", as_hapticsettings_setControlBoxLengthSEA_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessSEA_Y", as_hapticsettings_setControlBoxStiffnessSEA_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthSOLDIER_Z", as_hapticsettings_setControlBoxLengthSOLDIER_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessSOLDIER_Z", as_hapticsettings_setControlBoxStiffnessSOLDIER_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthLAND_Z", as_hapticsettings_setControlBoxLengthLAND_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessLAND_Z", as_hapticsettings_setControlBoxStiffnessLAND_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthAIR_Z", as_hapticsettings_setControlBoxLengthAIR_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessAIR_Z", as_hapticsettings_setControlBoxStiffnessAIR_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthHELI_Z", as_hapticsettings_setControlBoxLengthHELI_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessHELI_Z", as_hapticsettings_setControlBoxStiffnessHELI_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxLengthSEA_Z", as_hapticsettings_setControlBoxLengthSEA_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setControlBoxStiffnessSEA_Z", as_hapticsettings_setControlBoxStiffnessSEA_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivitySOLDIER_X", as_hapticsettings_setAimSensitivitySOLDIER_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthSOLDIER_X", as_hapticsettings_setAimSensitivityLengthSOLDIER_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivitySOLDIER_X", as_hapticsettings_setTurnSensitivitySOLDIER_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLAND_X", as_hapticsettings_setAimSensitivityLAND_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthLAND_X", as_hapticsettings_setAimSensitivityLengthLAND_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivityLAND_X", as_hapticsettings_setTurnSensitivityLAND_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityAIR_X", as_hapticsettings_setAimSensitivityAIR_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthAIR_X", as_hapticsettings_setAimSensitivityLengthAIR_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivityAIR_X", as_hapticsettings_setTurnSensitivityAIR_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityHELI_X", as_hapticsettings_setAimSensitivityHELI_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthHELI_X", as_hapticsettings_setAimSensitivityLengthHELI_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivityHELI_X", as_hapticsettings_setTurnSensitivityHELI_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivitySEA_X", as_hapticsettings_setAimSensitivitySEA_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthSEA_X", as_hapticsettings_setAimSensitivityLengthSEA_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivitySEA_X", as_hapticsettings_setTurnSensitivitySEA_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivitySOLDIER_Y", as_hapticsettings_setAimSensitivitySOLDIER_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthSOLDIER_Y", as_hapticsettings_setAimSensitivityLengthSOLDIER_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivitySOLDIER_Y", as_hapticsettings_setTurnSensitivitySOLDIER_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLAND_Y", as_hapticsettings_setAimSensitivityLAND_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthLAND_Y", as_hapticsettings_setAimSensitivityLengthLAND_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivityLAND_Y", as_hapticsettings_setTurnSensitivityLAND_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityAIR_Y", as_hapticsettings_setAimSensitivityAIR_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthAIR_Y", as_hapticsettings_setAimSensitivityLengthAIR_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivityAIR_Y", as_hapticsettings_setTurnSensitivityAIR_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityHELI_Y", as_hapticsettings_setAimSensitivityHELI_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthHELI_Y", as_hapticsettings_setAimSensitivityLengthHELI_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivityHELI_Y", as_hapticsettings_setTurnSensitivityHELI_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivitySEA_Y", as_hapticsettings_setAimSensitivitySEA_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthSEA_Y", as_hapticsettings_setAimSensitivityLengthSEA_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivitySEA_Y", as_hapticsettings_setTurnSensitivitySEA_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivitySOLDIER_Z", as_hapticsettings_setAimSensitivitySOLDIER_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthSOLDIER_Z", as_hapticsettings_setAimSensitivityLengthSOLDIER_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivitySOLDIER_Z", as_hapticsettings_setTurnSensitivitySOLDIER_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLAND_Z", as_hapticsettings_setAimSensitivityLAND_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthLAND_Z", as_hapticsettings_setAimSensitivityLengthLAND_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivityLAND_Z", as_hapticsettings_setTurnSensitivityLAND_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityAIR_Z", as_hapticsettings_setAimSensitivityAIR_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthAIR_Z", as_hapticsettings_setAimSensitivityLengthAIR_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivityAIR_Z", as_hapticsettings_setTurnSensitivityAIR_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityHELI_Z", as_hapticsettings_setAimSensitivityHELI_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthHELI_Z", as_hapticsettings_setAimSensitivityLengthHELI_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivityHELI_Z", as_hapticsettings_setTurnSensitivityHELI_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivitySEA_Z", as_hapticsettings_setAimSensitivitySEA_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setAimSensitivityLengthSEA_Z", as_hapticsettings_setAimSensitivityLengthSEA_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setTurnSensitivitySEA_Z", as_hapticsettings_setTurnSensitivitySEA_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsSOLDIERScale_X", as_hapticsettings_setPhysicsSOLDIERScale_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsSOLDIERScale_Y", as_hapticsettings_setPhysicsSOLDIERScale_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsSOLDIERScale_Z", as_hapticsettings_setPhysicsSOLDIERScale_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsSOLDIERTransition", as_hapticsettings_setPhysicsSOLDIERTransition)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsSOLDIERSmoothTime_X", as_hapticsettings_setPhysicsSOLDIERSmoothTime_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsSOLDIERSmoothTime_Y", as_hapticsettings_setPhysicsSOLDIERSmoothTime_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsSOLDIERSmoothTime_Z", as_hapticsettings_setPhysicsSOLDIERSmoothTime_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsLANDScale_X", as_hapticsettings_setPhysicsLANDScale_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsLANDScale_Y", as_hapticsettings_setPhysicsLANDScale_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsLANDScale_Z", as_hapticsettings_setPhysicsLANDScale_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsLANDTransition", as_hapticsettings_setPhysicsLANDTransition)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsLANDSmoothTime_X", as_hapticsettings_setPhysicsLANDSmoothTime_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsLANDSmoothTime_Y", as_hapticsettings_setPhysicsLANDSmoothTime_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsLANDSmoothTime_Z", as_hapticsettings_setPhysicsLANDSmoothTime_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsAIRScale_X", as_hapticsettings_setPhysicsAIRScale_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsAIRScale_Y", as_hapticsettings_setPhysicsAIRScale_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsAIRScale_Z", as_hapticsettings_setPhysicsAIRScale_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsAIRTransition", as_hapticsettings_setPhysicsAIRTransition)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsAIRSmoothTime_X", as_hapticsettings_setPhysicsAIRSmoothTime_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsAIRSmoothTime_Y", as_hapticsettings_setPhysicsAIRSmoothTime_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsAIRSmoothTime_Z", as_hapticsettings_setPhysicsAIRSmoothTime_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsHELIScale_X", as_hapticsettings_setPhysicsHELIScale_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsHELIScale_Y", as_hapticsettings_setPhysicsHELIScale_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsHELIScale_Z", as_hapticsettings_setPhysicsHELIScale_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsHELITransition", as_hapticsettings_setPhysicsHELITransition)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsHELISmoothTime_X", as_hapticsettings_setPhysicsHELISmoothTime_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsHELISmoothTime_Y", as_hapticsettings_setPhysicsHELISmoothTime_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsHELISmoothTime_Z", as_hapticsettings_setPhysicsHELISmoothTime_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsSEAScale_X", as_hapticsettings_setPhysicsSEAScale_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsSEAScale_Y", as_hapticsettings_setPhysicsSEAScale_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsSEAScale_Z", as_hapticsettings_setPhysicsSEAScale_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsSEATransition", as_hapticsettings_setPhysicsSEATransition)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsSEASmoothTime_X", as_hapticsettings_setPhysicsSEASmoothTime_X)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsSEASmoothTime_Y", as_hapticsettings_setPhysicsSEASmoothTime_Y)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setPhysicsSEASmoothTime_Z", as_hapticsettings_setPhysicsSEASmoothTime_Z)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setDamageScale", as_hapticsettings_setDamageScale)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setRecoilPunchScale", as_hapticsettings_setRecoilPunchScale)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setRecoilPunchTime", as_hapticsettings_setRecoilPunchTime)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setRecoilYawScale", as_hapticsettings_setRecoilYawScale)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setRecoilPitchScale", as_hapticsettings_setRecoilPitchScale)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setWeaponSelectSOLDIER", as_hapticsettings_setWeaponSelectSOLDIER)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getWeaponSelectSOLDIER", as_hapticsettings_getWeaponSelectSOLDIER)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getWeaponInitialSOLDIER", as_hapticsettings_getWeaponInitialSOLDIER)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setThresholdSelectSOLDIER", as_hapticsettings_setThresholdSelectSOLDIER)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getThresholdSelectSOLDIER", as_hapticsettings_getThresholdSelectSOLDIER)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getThresholdInitialSOLDIER", as_hapticsettings_getThresholdInitialSOLDIER)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setWeaponSelectLAND", as_hapticsettings_setWeaponSelectLAND)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getWeaponSelectLAND", as_hapticsettings_getWeaponSelectLAND)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getWeaponInitialLAND", as_hapticsettings_getWeaponInitialLAND)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setThresholdSelectLAND", as_hapticsettings_setThresholdSelectLAND)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getThresholdSelectLAND", as_hapticsettings_getThresholdSelectLAND)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getThresholdInitialLAND", as_hapticsettings_getThresholdInitialLAND)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setWeaponSelectAIR", as_hapticsettings_setWeaponSelectAIR)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getWeaponSelectAIR", as_hapticsettings_getWeaponSelectAIR)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getWeaponInitialAIR", as_hapticsettings_getWeaponInitialAIR)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setThresholdSelectAIR", as_hapticsettings_setThresholdSelectAIR)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getThresholdSelectAIR", as_hapticsettings_getThresholdSelectAIR)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getThresholdInitialAIR", as_hapticsettings_getThresholdInitialAIR)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setWeaponSelectHELI", as_hapticsettings_setWeaponSelectHELI)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getWeaponSelectHELI", as_hapticsettings_getWeaponSelectHELI)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getWeaponInitialHELI", as_hapticsettings_getWeaponInitialHELI)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setThresholdSelectHELI", as_hapticsettings_setThresholdSelectHELI)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getThresholdSelectHELI", as_hapticsettings_getThresholdSelectHELI)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getThresholdInitialHELI", as_hapticsettings_getThresholdInitialHELI)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setWeaponSelectSEA", as_hapticsettings_setWeaponSelectSEA)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getWeaponSelectSEA", as_hapticsettings_getWeaponSelectSEA)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getWeaponInitialSEA", as_hapticsettings_getWeaponInitialSEA)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setThresholdSelectSEA", as_hapticsettings_setThresholdSelectSEA)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getThresholdSelectSEA", as_hapticsettings_getThresholdSelectSEA)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getThresholdInitialSEA", as_hapticsettings_getThresholdInitialSEA)
+    flash.script.offer(mut m, "bf2.HapticSettings", "setHapticSettingsPage", as_hapticsettings_setHapticSettingsPage)
+    flash.script.offer(mut m, "bf2.HapticSettings", "getHapticSettingsPage", as_hapticsettings_getHapticSettingsPage)
+}
