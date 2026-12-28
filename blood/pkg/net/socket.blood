@@ -1,0 +1,69 @@
+/// Every call to the system's sockets (Code/BF2/IO/Network/NetworkLayer/Socket/UDPSocket.cpp), behind
+/// plain functions. Only line.blood calls them, so that datagrams can travel another way by changing `Line`.
+namespace net
+
+extern service Os {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 = "socket"
+    fn bind(fd: i32, @ptr address: [u8], size: u32) -> i32 = "bind"
+    fn sendto(fd: i32, bytes: [u8], flags: i32, @ptr to: [u8], size: u32) -> i64 = "sendto"
+    fn recvfrom(fd: i32, mut bytes: [u8], flags: i32, @ptr mut from: [u8], @ptr mut size: [u32]) -> i64 = "recvfrom"
+    fn poll(@ptr mut fds: [u64], count: u64, timeout_ms: i32) -> i32 = "poll"
+    fn close(fd: i32) -> i32 = "close"
+    /// `zone` is a pointer nobody passes: 0.
+    fn gettimeofday(@ptr mut time: [i64], zone: u64) -> i32 = "gettimeofday"
+}
+
+const AF_INET: i32 = 2
+/// SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC.
+const DATAGRAM: i32 = 0x80802
+const MSG_NOSIGNAL: i32 = 0x4000
+
+/// The sixteen bytes of a sockaddr_in.
+priv fn packed(a: Address) -> [u8; 16] {
+    let b: [u8; 16] = [0; 16]
+    b[0] = AF_INET.to_u8()
+    b[2] = (a.port >> 8).to_u8()
+    b[3] = (a.port & 255).to_u8()
+    for i in 0..4u64 { b[4 + i] = a.ip[i] }
+    b
+}
+
+/// A new socket on any free port, or -1.
+fn socket_open() -> i32 needs { Os } {
+    let fd = Os.socket(AF_INET, DATAGRAM, 0)
+    if fd >= 0 && Os.bind(fd, packed(Address {}), 16) != 0 {
+        socket_close(fd)
+        return -1
+    }
+    fd
+}
+
+fn socket_close(fd: i32) needs { Os } { let _ = Os.close(fd) }
+
+fn socket_send(fd: i32, bytes: [u8], to: Address) -> bool needs { Os } {
+    Os.sendto(fd, bytes, MSG_NOSIGNAL, packed(to), 16) >= 0
+}
+
+/// The length of the next datagram, put at the start of `into`, and its sender in `from`. 0 when none waits.
+fn socket_receive(fd: i32, mut into: [u8], mut from: Address) -> u64 needs { Os } {
+    let b: [u8; 16] = [0; 16]
+    let size: [u32; 1] = [16]
+    let n = Os.recvfrom(fd, mut into, 0, mut b, mut size)
+    if n <= 0 { return 0 }
+    from = Address { ip: [b[4], b[5], b[6], b[7]], port: (b[2].to_u16() << 8) | b[3].to_u16() }
+    n.to_u64()
+}
+
+/// Waits until a datagram is there or `ms` have passed.
+fn socket_wait(fd: i32, ms: i32) needs { Os } {
+    // struct pollfd: the descriptor, then POLLIN, then the answer.
+    let fds: [u64; 1] = [fd.to_u32().to_u64() | (1u64 << 32)]
+    let _ = Os.poll(mut fds, 1, ms)
+}
+
+/// Microseconds. Only differences mean anything.
+fn system_clock() -> i64 needs { Os } {
+    let t: [i64; 2] = [0; 2]
+    let _ = Os.gettimeofday(mut t, 0)
+    t[0] * 1_000_000 + t[1]
+}
