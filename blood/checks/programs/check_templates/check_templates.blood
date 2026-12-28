@@ -1,0 +1,130 @@
+/// Plays lines of the game's scripts against game.objects.templates and prints what became of every template.
+/// checks/cpp/templates.cpp plays the same lines with the C++ classes and must print the same.
+///
+/// Usage: check_templates <script>
+namespace check_templates
+
+const CLASSES: [str; 71] = [
+    "bundle", "dynamicbundle", "camera", "entrypoint", "rotationalbundle", "simpleobject", "freecamera",
+    "overheadcamera", "lightsource", "effectbundle", "wheeleffectbundle", "airdrafteffectbundle",
+    "groundeffectbundle", "emitter", "particle", "spriteparticle", "spriteparticlesystem", "meshparticlesystem",
+    "trailsystem", "particlesystememitter", "nonscreenalignedparticlesystem", "decal", "envmap", "engine",
+    "floatingbundle", "spring", "wing", "landinggear", "rotor", "forceobject", "antennaobject", "animatedbundle",
+    "item", "itemcontainer", "destroyableobject", "destroyablewindowsbundle", "destroyablewindow", "kit",
+    "maskobject", "soldier", "genericfirearm", "genericprojectile", "objectspawner", "playercontrolobject",
+    "parachute", "kitpart", "supplydepot", "supplyobject", "controlpoint", "obstacle", "areaobject", "targetobject",
+    "ladder", "laddercontainer", "ziplinerope", "zipline", "ziplinecontainer", "grapplinghookrope", "ropelink",
+    "hooklink", "grapplinghookropecontainer", "remotecontrolledobject", "turnableremotecontrolledobject", "trigger",
+    "ambienteffectarea", "triggerable", "triggerabletarget", "uavvehicle", "dropvehicle", "sound", "spawnpoint",
+]
+const COMPONENTS: [str; 46] = [
+    "armor", "ability", "radio", "ik", "vehiclehud", "weaponhud", "singlefirecomp", "multifirecomp", "lpfirecomp",
+    "spawnobjectfirecomp", "thrownfirecomp", "explosivesfirecomp", "abilityhud", "defaultammocomp",
+    "replenishingammocomp", "warninghud", "soldierbasedrecoilcomp", "weaponbasedrecoilcomp", "helphud",
+    "soldierdeviationcomp", "simpledeviationcomp", "targetdeviationcomp", "strategicobject", "defaultsoundcomp",
+    "postprocess", "defaultanimationcomp", "thrownanimationcomp", "defaultzoomcomp", "togglecameracomp",
+    "multifirearmtargetcomp", "lptargetcomp", "simpletargetcomp", "defaultcollisioncomp", "replenishcollisioncomp",
+    "resurrectcollisioncomp", "stickycollisioncomp", "defaultdetonationcomp", "replenishdetonationcomp",
+    "defaultprojsoundcomp", "seekclosesttargetcomp", "fixedtargetcomp", "defaultfollowcomp", "predestinedfollowcomp",
+    "defaultricochetcomp", "defaultpenetratecomp", "windaffector",
+]
+
+priv fn bits(f: f32) -> u32 { std.f32.to_bits(f) }
+priv fn yes(b: bool) -> u32 { if b { 1 } else { 0 } }
+
+priv fn class_name(class: game.objects.Class) -> str {
+    for name in CLASSES {
+        if game.objects.templates.reader.class_named(name) is .Some(c) { if c == class { return name.clone() } }
+    }
+    "?"
+}
+priv fn component_name(component: game.objects.Component) -> str {
+    for name in COMPONENTS {
+        if game.objects.templates.reader.component_named(name) is .Some(c) { if c == component { return name.clone() } }
+    }
+    "?"
+}
+
+priv fn show_place(t: game.Mat4) -> str {
+    let cells: Vec<str> = []
+    let plain = true
+    for i in 0..16 {
+        cells.push("${bits(t.m[i])}")
+        if bits(t.m[i]) != bits(game.IDENTITY.m[i]) { plain = false }
+    }
+    if plain { "I" } else { std.text.join(cells, ",") }
+}
+
+priv fn show_template(w: game.World, i: Option<u64>) -> str {
+    let at = i ?? return "none"
+    let t = w.objects.templates[at]
+    let kind = match t.kind {
+        .Plain => "plain"
+        .Simple => "simple"
+        .Bundle => "bundle"
+    }
+    let line = "${t.number} ${t.name} ${class_name(t.class)} $kind ${t.flags} '${t.net}'"
+    for c in t.components { line.push(" ${game.objects.templates.reader.interface_of(c)}=${component_name(c)}") }
+    for e in t.entries { line.push(" +${e.name}:${e.input_id}:${show_place(e.place)}") }
+    line
+}
+
+priv fn show_info(w: game.World, i: Option<u64>) -> str {
+    let at = i ?? return "net none"
+    let n = w.objects.order.infos[at]
+    let how = match n.prediction {
+        .None => 0u32
+        .Linear => 1u32
+        .Cubic => 2u32
+        .Physics => 3u32
+    }
+    "net ${n.number} ${n.name} $how ${bits(n.base_priority)} ${yes(n.unique)} ${yes(n.force_id)}"
+}
+
+priv fn finish(w: game.World, mut out: Vec<str>) {
+    for i in 0..w.objects.templates.len() { out.push(show_template(w, .Some(i))) }
+    for i in 0..w.objects.order.infos.len() {
+        if !w.objects.order.infos[i].deleted { out.push(show_info(w, .Some(i))) }
+    }
+}
+
+priv fn write(out: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.text.join(out, "\n")
+    std.sys.Stdio.write_out(std.bytes.of_str("$text\n"))?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let script = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
+    let w = game.World.new()
+    let steps = false
+    let out: Vec<str> = []
+    for line in std.text.split(script, "\n") {
+        if line.is_empty() { continue }
+        if line == "world" {
+            finish(w, mut out)
+            w = game.World.new()
+            steps = false
+            continue
+        }
+        if line == "steps" {
+            steps = true
+            continue
+        }
+        let parts = std.text.split(line, "\t")
+        let words: Vec<str> = []
+        for i in 2..parts.len() { words.push(parts[i].clone()) }
+        out.push(if game.objects.templates.reader.read(mut w, parts[0], words) { "done" } else { "refused" })
+        if steps {
+            out.push(show_template(w, w.objects.reader.active))
+            out.push(show_info(w, w.objects.order.active))
+        }
+        if out.len() > 4000 {
+            write(out) catch { _ => return 2 }
+            out.clear()
+        }
+    }
+    finish(w, mut out)
+    write(out) catch { _ => return 2 }
+    0
+}

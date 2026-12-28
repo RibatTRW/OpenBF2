@@ -1,0 +1,85 @@
+namespace game.objects.templates.order
+
+/// The description with this name. Upper and lower case count here, other than in the names of templates.
+pub fn find(w: game.World, name: str) -> Option<u64> {
+    for i in 0..w.objects.order.infos.len() {
+        if !w.objects.order.infos[i].deleted && w.objects.order.infos[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// The description of a template. One that no script made is `.None`, and so is a template without the name of one: its
+/// objects are not of the network.
+pub fn of(w: game.World, template: u64) -> Option<u64> { find(w, w.objects.templates[template].net) }
+
+/// A line about the networking descriptions, after NetworkConsole.cpp.
+pub fn read(mut w: game.World, property: str, words: Vec<str>) -> bool {
+    match property {
+        "createnewinfo" => {
+            if words.len() == 1 { create(mut w, words[0]) }
+            return words.len() == 1
+        }
+        "deleteinfo" => {
+            if words.len() == 1 && find(w, words[0]) is .Some(i) { w.objects.order.infos[i].deleted = true }
+            return words.len() == 1
+        }
+        _ => ()
+    }
+    let i = w.objects.order.active ?? return false
+    let one = words.len() == 1
+    match property {
+        "setpredictionmode" => {
+            if one {
+                if prediction_named(words[0]) is .Some(p) { w.objects.order.last_prediction = p }
+                w.objects.order.infos[i].prediction = w.objects.order.last_prediction
+            }
+            one
+        }
+        "setbasepriority" => {
+            if one {
+                if game.objects.templates.reader.number(words, 0) is .Some(v) { w.objects.order.last_priority = v }
+                let v = w.objects.order.last_priority
+                w.objects.order.infos[i].base_priority = if v > 255.0 { 255.0 } else { v }
+            }
+            one
+        }
+        "setisunique" => {
+            if one {
+                if game.objects.templates.reader.yes_or_no(words, 0) is .Some(v) { w.objects.order.last_unique = v }
+                w.objects.order.infos[i].unique = w.objects.order.last_unique
+            }
+            one
+        }
+        "setforcenetworkableid" => {
+            if one {
+                if game.objects.templates.reader.yes_or_no(words, 0) is .Some(v) { w.objects.order.last_force = v }
+                w.objects.order.infos[i].force_id = w.objects.order.last_force
+            }
+            one
+        }
+        _ => false
+    }
+}
+
+/// A second description with the same name is not made, and the lines after it are then about none.
+priv fn create(mut w: game.World, name: str) {
+    if find(w, name) is .Some(_) {
+        w.objects.order.active = .None
+        return
+    }
+    let number = w.objects.order.next
+    w.objects.order.next += 1
+    w.objects.order.infos.push(Info { name: name.clone(), number })
+    w.objects.order.active = .Some(w.objects.order.infos.len() - 1)
+}
+
+/// `.None` without a word. A word that is no mode means no prediction.
+priv fn prediction_named(s: str) -> Option<Prediction> {
+    match game.objects.templates.reader.first_word(s) {
+        "" => .None
+        "PMLinear" => .Some(.Linear)
+        "PMCubic" => .Some(.Cubic)
+        "PMUsePhysics" => .Some(.Physics)
+        _ => .Some(.None)
+    }
+}

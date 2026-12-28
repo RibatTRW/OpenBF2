@@ -1,0 +1,249 @@
+namespace game.objects.templates.reader
+
+/// Plays one line of the game's scripts, as `object.property words`. `line` is in small letters, as `scripts.World.trace`
+/// writes it. Gives whether the C++ console finds the property and takes the number of words. A line about anything but
+/// templates and their networking is not for the reader and gives false.
+pub fn read(mut w: game.World, line: str, words: Vec<str>) -> bool {
+    let dot = std.text.find(line, ".") ?? return false
+    let object = line[0..dot].clone()
+    let property = line[dot + 1..line.len()].clone()
+    match object {
+        "objecttemplate" => read_template(mut w, property, words)
+        "networkableinfo" => game.objects.templates.order.read(mut w, property, words)
+        // It makes the object's template active, and the object itself is not the reader's.
+        "object" => property == "create" && words.len() <= 3 && activate_if_named(mut w, words, 0)
+        "sound" => {
+            if property != "addsound" || words.len() != 1 { return false }
+            let _ = create(mut w, .Some(.Sound), "S_Game_${words[0]}")
+            true
+        }
+        _ => false
+    }
+}
+
+/// Plays every line that `scripts.World.trace` holds: the property, the folder of the script and the words, with a tab
+/// between them.
+pub fn read_trace(mut w: game.World, trace: str) {
+    for line in std.text.split(trace, "\n") {
+        let parts = std.text.split(line, "\t")
+        if parts.len() < 2 { continue }
+        let words: Vec<str> = []
+        for i in 2..parts.len() { words.push(parts[i].clone()) }
+        let _ = read(mut w, parts[0], words)
+    }
+}
+
+/// The template with this name, in any case. Quicker than `game.objects.find_template`, which looks at every template.
+pub fn find(mut w: game.World, name: str) -> Option<u64> {
+    while w.objects.reader.placed < w.objects.templates.len() {
+        let at = w.objects.reader.placed
+        let key = std.text.ascii_lower_str(w.objects.templates[at].name)
+        if !w.objects.reader.places.contains(key) { w.objects.reader.places.insert(key, at) }
+        w.objects.reader.placed += 1
+    }
+    w.objects.reader.places.get_cloned(std.text.ascii_lower_str(name))
+}
+
+priv fn read_template(mut w: game.World, property: str, words: Vec<str>) -> bool {
+    let n = words.len()
+    match property {
+        "create" => {
+            if n != 2 { return false }
+            let _ = create(mut w, class_named(words[0]), words[1])
+            true
+        }
+        "active" | "setactive" | "getactive" => n <= 1 && activate_if_named(mut w, words, 0)
+        // The class it names is not looked at.
+        "activesafe" => n == 2 && activate_if_named(mut w, words, 1)
+        _ => {
+            let t = w.objects.reader.active ?? return false
+            read_active(mut w, t, property, words)
+        }
+    }
+}
+
+/// A line about the active template.
+priv fn read_active(mut w: game.World, t: u64, property: str, words: Vec<str>) -> bool {
+    let n = words.len()
+    let kind = w.objects.templates[t].kind
+    if kind != .Plain {
+        match property {
+            "networkableinfo" | "setnetworkableinfo" | "getnetworkableinfo" => {
+                if n == 1 { w.objects.templates[t].net = words[0].clone() }
+                return n <= 1
+            }
+            "createcomponent" => {
+                if n == 1 && component_named(words[0]) is .Some(c) { add_component(mut w, t, c) }
+                return n == 1
+            }
+            "deletecomponent" => {
+                if n == 1 && component_named(words[0]) is .Some(c) { drop_component(mut w, t, interface_of(c)) }
+                return n == 1
+            }
+            _ => ()
+        }
+    }
+    if kind == .Bundle {
+        match property {
+            "addtemplate" => {
+                if n == 1 { add_child(mut w, t, words[0]) }
+                return n == 1
+            }
+            "cleartemplatelist" => {
+                if n == 0 { w.objects.templates[t].entries.clear() }
+                return n == 0
+            }
+            "removetemplate" => {
+                if n == 1 && child_in(mut w, t, .Remove, words, 0) is .Some(i) {
+                    let _ = w.objects.templates[t].entries.remove(i) catch { _ => return true }
+                }
+                return n == 1
+            }
+            "setactivetemplate" => {
+                if n == 1 && child_in(mut w, t, .Activate, words, 0) is .Some(i) { w.objects.reader.child = i.to_i32() }
+                return n == 1
+            }
+            "setposition" => {
+                if n != 1 && n != 2 { return false }
+                if child_in(mut w, t, .Position, words, 1) is .Some(i) {
+                    let p = vec3(words, 0)
+                    w.objects.templates[t].entries[i].place = w.objects.templates[t].entries[i].place.moved(p)
+                }
+                return true
+            }
+            "setrotation" => {
+                if n != 1 && n != 2 { return false }
+                if child_in(mut w, t, .Rotation, words, 1) is .Some(i) {
+                    let r = vec3(words, 0)
+                    w.objects.templates[t].entries[i].place = turned(w.objects.templates[t].entries[i].place, r)
+                }
+                return true
+            }
+            _ => ()
+        }
+    }
+    if set(mut w, t, property, words) { return true }
+    // A property is found with and without the word in front.
+    let bare = if std.text.starts_with(property, "get") || std.text.starts_with(property, "set") { property[3..property.len()].clone() } else { "" }
+    if bare != "" && set(mut w, t, bare, words) { return true }
+    let times = w.objects.reader.unknown.get_cloned(property) ?? 0
+    w.objects.reader.unknown.insert(property.clone(), times + 1)
+    false
+}
+
+/// Without the word, C++ only prints the active template. A name that no template has leaves none active.
+priv fn activate_if_named(mut w: game.World, words: Vec<str>, i: u64) -> bool {
+    if i < words.len() {
+        let found = find(mut w, first_word(words[i]))
+        w.objects.reader.active = found
+    }
+    true
+}
+
+/// Makes a template active, and first makes it where the name is new. Without a class nothing is active afterwards.
+/// The sounds of a template come before it in the list, because C++ lists a template only once it is ready.
+priv fn create(mut w: game.World, class: Option<game.objects.Class>, name: str) -> Option<u64> {
+    if find(mut w, name) is .Some(old) {
+        w.objects.reader.active = .Some(old)
+        return .Some(old)
+    }
+    let c = class ?? {
+        w.objects.reader.active = .None
+        return .None
+    }
+    let number = if c == .Sound { w.objects.reader.next_sound } else { w.objects.reader.next }
+    if c == .Sound { w.objects.reader.next_sound += 1 } else { w.objects.reader.next += 1 }
+    let kind = kind_of(c)
+    let entries: Vec<game.objects.Entry> = []
+    for sound in sounds_of(c) {
+        let child = "S_${name}_$sound"
+        add_sound(mut w, child)
+        w.objects.reader.child = append(mut entries, child)
+    }
+    let made = game.objects.Template {
+        name: name.clone(), number, class: c, kind, flags: flags_of(c), net: net_of(c), entries: move entries
+    }
+    let t = game.objects.add_template(mut w, move made)
+    w.objects.reader.active = .Some(t)
+    .Some(t)
+}
+
+/// Makes the template of a sound that belongs to another template.
+priv fn add_sound(mut w: game.World, name: str) {
+    if create(mut w, .Some(.Sound), name) is .Some(s) {
+        w.objects.templates[s].flags = w.objects.templates[s].flags | OWNED_SOUND
+    }
+}
+const OWNED_SOUND: u32 = 0x400
+
+/// Adds a child, or finds a sound that is one already, and gives its place among the children.
+priv fn append(mut entries: Vec<game.objects.Entry>, name: str) -> i32 {
+    if std.text.starts_with(name, "S_") {
+        for i in 0..entries.len() {
+            if std.text.eq_ignore_ascii_case(entries[i].name, name) { return i.to_i32() }
+        }
+    }
+    entries.push(game.objects.Entry { name: name.clone() })
+    (entries.len() - 1).to_i32()
+}
+priv fn add_child(mut w: game.World, t: u64, name: str) {
+    let at = append(mut w.objects.templates[t].entries, name)
+    w.objects.reader.child = at
+}
+
+/// The child that a line means: the one it numbers, or the one that was added or chosen last, which may be another
+/// bundle's. `.None` when the template has no such child.
+priv fn child_in(mut w: game.World, t: u64, line: Line, words: Vec<str>, i: u64) -> Option<u64> {
+    let n = w.objects.reader.child
+    if i < words.len() {
+        let slot = match line {
+            .Remove => 0u64
+            .Activate => 1u64
+            .Position => 2u64
+            .Rotation => 3u64
+        }
+        if whole(words, i) is .Some(v) { w.objects.reader.numbers[slot] = v }
+        n = w.objects.reader.numbers[slot]
+    }
+    if n >= 0 && n.to_u64() < w.objects.templates[t].entries.len() { .Some(n.to_u64()) } else { .None }
+}
+@derive(Copy, Eq)
+priv enum Line { Remove, Activate, Position, Rotation }
+
+/// Adds a component, and the sounds that come with it. The template stays active.
+priv fn add_component(mut w: game.World, t: u64, component: game.objects.Component) {
+    let sounds = component_sounds(component)
+    if sounds.len() > 0 {
+        let active = w.objects.reader.active
+        let owner = w.objects.templates[t].name.clone()
+        for sound in sounds {
+            let child = "S_${owner}_$sound"
+            add_sound(mut w, child)
+            if w.objects.templates[t].kind == .Bundle { add_child(mut w, t, child) }
+        }
+        w.objects.reader.active = active
+    }
+    let id = interface_of(component)
+    let _ = drop_component(mut w, t, id)
+    let i: u64 = 0
+    while i < w.objects.templates[t].components.len() && interface_of(w.objects.templates[t].components[i]) < id { i += 1 }
+    w.objects.templates[t].components.insert(i, component) catch { _ => () }
+}
+priv fn drop_component(mut w: game.World, t: u64, id: u32) {
+    let i: u64 = 0
+    while i < w.objects.templates[t].components.len() {
+        if interface_of(w.objects.templates[t].components[i]) == id {
+            let _ = w.objects.templates[t].components.remove(i) catch { _ => return }
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// Up to the first white space: C++ reads the name of a template that has to exist with `>>`.
+pub fn first_word(s: str) -> str {
+    let from = start(s)
+    let to = from
+    while to < s.len() && s.byte(to) != 32 && (s.byte(to) < 9 || s.byte(to) > 13) { to += 1 }
+    s[from..to].clone()
+}
