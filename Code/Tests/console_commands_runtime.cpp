@@ -16,6 +16,8 @@
 #include "../BF2/Game/GameLogic/SquadManager/ISquadManager.h"
 #include "../BF2/Game/GameServer/GameServer.h"
 #include "../BF2/Game/Common/GameEvent.h"
+#include "../BF2/Game/GameEvents/SetSquadLeaderEvent.h"
+#include "../BF2/Math/Vec3.h"
 #include "../BF2/Game/Objects/Object.h"
 #include "../BF2/Game/Objects/ObjectLayoutAccess.h"
 #include "../BF2/Game/Objects/ICameraObject.h"
@@ -552,6 +554,17 @@ extern "C" int bf2ConsoleCommandsMain(int, char**)
               combatAreas->m_vehicleDamage[static_cast<world::VehicleCategory>(2)] == 7.5f,
               "failed category token overwrites the persistent slot with the no-category sentinel");
     }
+    {
+        // A single number is a failed Vec3 read whose parsed component still fills all three,
+        // as Project Reality's fcs_bundle.tweak needs (ConsoleClass111::setArgFromString).
+        Math::Vec3 target = {0.0f, 0.0f, 0.0f};
+        std::istringstream in("-10");
+        ConsoleArgumentSlot<Math::Vec3> slot(target);
+        in >> slot.target();
+        slot.commit(!in.fail());
+        check(in.fail() && target.x == -10.0f && target.y == -10.0f && target.z == -10.0f,
+              "single-number Vec3 console argument yields -10/-10/-10");
+    }
     EngineSoundTemplate engineSound;
     const char* const soundScripts[] = { "", "ObjectTemplate.audio.newStyleAudio 1\n",
         "ObjectTemplate.audio.transformationRelativeRoot 1\n",
@@ -994,15 +1007,14 @@ extern "C" int bf2ConsoleCommandsMain(int, char**)
     privateSquad->isPrivate = true;
     squads->entries[0] = publicSquad;
     squads->entries[7] = privateSquad;
-    squads->entries[8] = publicSquad;
     io::mainConsole->setAccess(1);
     line("squadManager.listSquads 2");
     check(squads->reads.empty(), "squad commands reject access below level two");
     io::mainConsole->setAccess(2);
     check(line("squadManager.listSquads +2") ==
           "id:0 Public Squad is public.\nid:7 Private Squad is private.\n" &&
-          squads->reads == std::vector<int>({0, 1, 2, 3, 4, 5, 6, 7}),
-          "squad listing preserves text, gaps, order and the eight-ID limit");
+          squads->reads == std::vector<int>({0, 1, 2, 3, 4, 5, 6, 7, 8, 9}),
+          "squad listing preserves text, gaps, order and the ten-ID limit");
     check(row("squadManager", "listSquads")->hasReturnValue(), "squad list publishes its string result");
     SquadPlayer* firstMember = new SquadPlayer;
     SquadPlayer* secondMember = new SquadPlayer;
@@ -1047,6 +1059,22 @@ extern "C" int bf2ConsoleCommandsMain(int, char**)
     check(squads->renames == 2 && squadEvents->refusals == 1,
           "failed rename notifies the HUD for either accepted Boolean value");
     check(squadGame->interfaceQueries == 0, "squad bindings dispatch directly through the global game");
+    {
+        // A request naming another team must not make the sender leader of that team's squad.
+        SetSquadLeaderEvent event(2, 7, 7);
+        SquadPlayer crossTeam;
+        crossTeam.team = 1;
+        players->lookup = &crossTeam;
+        squads->leadership.clear();
+        check(event.executeServer(7) && squads->leadership.empty(),
+              "squad leader request for another team is ignored");
+        SquadPlayer ownTeam;
+        ownTeam.team = 2;
+        players->lookup = &ownTeam;
+        check(event.executeServer(7) && squads->leadership == std::vector<int>({2, 7, 7, 0}),
+              "squad leader request on the sender's own team reaches the manager");
+        players->lookup = nullptr;
+    }
     eventManager = savedEvents;
     squadManager = nullptr;
     players->local = nullptr;

@@ -163,6 +163,7 @@ struct Manager : EngineSquadManager {
     int getCommander(int team) override { check(team == 2, "commander lookup team"); return commander; }
 };
 struct Bus : EventManager {
+    int scans = 0;
     unsigned int postEvent(EventCategory category, unsigned int id, void* data, float delay) override
     {
         check(delay == 0, "immediate notification");
@@ -190,6 +191,8 @@ struct Bus : EventManager {
             trace += 'U';
         } else if (category == ECGameLogic && id == 21) {
             ++authorized[2];
+        } else if (category == ECGameLogic && id == 18) {
+            ++scans;
         } else unexpected("unexpected local notification");
         return 0;
     }
@@ -313,12 +316,18 @@ int main()
     squad.m_leaderPlayerId = -1;
     manager.issueRequest(2, 3, request, false);
     check(trace == "B", "leaderless squad has no AI request");
-    // The shipped local dispatch passes -1; the asset event compares its low byte
-    // against the full commander ID. Do not silently turn that into an authorization bypass.
+    // The shipped local dispatch passes -1. The server image compares its low byte
+    // against the full commander ID; the client image compares both low bytes, so an
+    // empty commander slot (-1) matches the AI's local dispatch (-1).
     UAVEvent uav(123, 678, 2, false);
     trace.clear();
     uav.executeServer(-1);
-    check(trace.empty(), "empty commander (-1) differs from local sender byte 255");
+#if DEDICATED
+    check(trace.empty(), "empty commander (-1) differs from local sender byte 255 on the server image");
+#else
+    check(trace == "U", "client image matches the AI local dispatch low byte with an empty commander");
+#endif
+    trace.clear();
     manager.commander = 11;
     uav.executeServer(11);
     check(trace == "U", "assigned commander can launch UAV");
@@ -336,17 +345,35 @@ int main()
             for (int type = 0; type < 4; ++type) {
                 const int before = authorized[type];
                 requests[type]->executeServer(sender);
+#if DEDICATED
                 const bool expected = commander == static_cast<unsigned char>(sender);
-                check(authorized[type] - before == (expected ? 1 : 0),
-                      "retail authorization compares full commander with sender byte");
+                const char* what = "server image compares full commander with sender byte";
+#else
+                // Client artillery, UAV and supply compare both low bytes; the
+                // vehicle drop retains the full-commander compare.
+                const bool expected = type == 2
+                    ? commander == static_cast<unsigned char>(sender)
+                    : static_cast<unsigned char>(commander) == static_cast<unsigned char>(sender);
+                const char* what = type == 2
+                    ? "client vehicle drop compares full commander with sender byte"
+                    : "client image compares commander and sender low bytes";
+#endif
+                check(authorized[type] - before == (expected ? 1 : 0), what);
             }
         }
     }
-    // A scan is not an AI asset request and remains refused without a commander.
+    // A scan follows the same commander comparison as the asset events.
     manager.commander = -1;
     trace.clear();
+    const int scansBefore = bus.scans;
     scan.executeServer(-1);
-    check(trace.empty(), "no automatic scan without a commander");
+#if DEDICATED
+    check(trace.empty() && bus.scans == scansBefore,
+          "server image refuses a scan without a commander");
+#else
+    check(bus.scans == scansBefore + 1,
+          "client image matches the empty commander low byte for a scan");
+#endif
     strategy.m_flag1D1 = false;
     strategy.m_time68 = strategy.m_time70 = strategy.m_time78 = strategy.m_time80 = 500;
     gameTime = 500;
