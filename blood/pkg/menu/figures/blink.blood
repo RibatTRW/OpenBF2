@@ -1,0 +1,173 @@
+/// HUD blink controllers, from Code/BF2/Menu/HudBlinker.cpp.
+/// Normal, high-threshold and float-output blinkers share the 0x24-byte prefix and the manager
+/// updates them in insertion order, including duplicate pointers and a null output.
+namespace menu.figures
+
+pub struct Blinker {
+    has_source: bool
+    source: f32
+    has_output: bool
+    output: bool
+    maximum: f32
+    minimum: f32
+    period: f32
+    other_period: f32
+    adaptive: bool
+    elapsed: f32
+}
+
+pub fn Blinker.new(source: f32, has_source: bool, has_output: bool, maximum: f32, minimum: f32,
+                   period: f32, other_period: f32, adaptive: bool) -> Blinker {
+    Blinker { has_source, source, has_output, output: false, maximum, minimum, period, other_period,
+              adaptive, elapsed: 0.0 }
+}
+
+/// HudBlinker::update. The adaptive period is computed before the zero-maximum and range guards.
+pub fn update(mut b: Blinker, dt: f32) {
+    if !b.has_output { return }
+    if b.has_source {
+        let period: f64 = b.period.to_f64()
+        if b.adaptive {
+            period = (b.period.to_f64() - b.other_period.to_f64()) / b.maximum.to_f64()
+                * b.source.to_f64() + b.other_period.to_f64()
+        }
+        let elapsed: f64 = dt.to_f64() + b.elapsed.to_f64()
+        b.elapsed = elapsed.to_f32()
+        if !(b.source < b.maximum) || b.maximum == 0.0 || !(b.source >= 0.0) {
+            if b.output && elapsed > period {
+                b.elapsed = 0.0
+                b.output = false
+            }
+        } else if elapsed > period {
+            b.output = b.source > b.minimum && !b.output
+            b.elapsed = 0.0
+        }
+    } else {
+        let elapsed: f64 = dt.to_f64() + b.elapsed.to_f64()
+        b.elapsed = elapsed.to_f32()
+        if elapsed > b.period.to_f64() {
+            b.output = !b.output
+            b.elapsed = 0.0
+        }
+    }
+}
+
+/// HudHighBlinker::update. The open interval is (lower, upper); the inherited maximum word is
+/// the outer bound that gates blinking.
+pub fn update_high(mut b: Blinker, dt: f32) {
+    if !b.has_output { return }
+    if b.has_source {
+        let period: f64 = b.period.to_f64()
+        if b.adaptive {
+            period = (b.period.to_f64() - b.other_period.to_f64()) / b.maximum.to_f64()
+                * b.source.to_f64() + b.other_period.to_f64()
+        }
+        let elapsed: f64 = dt.to_f64() + b.elapsed.to_f64()
+        b.elapsed = elapsed.to_f32()
+        if !(b.source > b.maximum) || b.maximum == 0.0 || !(b.source >= 0.0) {
+            if b.output && elapsed > period {
+                b.elapsed = 0.0
+                b.output = false
+            }
+        } else if elapsed > period {
+            b.output = b.source < b.minimum && !b.output
+            b.elapsed = 0.0
+        }
+    } else {
+        let elapsed: f64 = dt.to_f64() + b.elapsed.to_f64()
+        b.elapsed = elapsed.to_f32()
+        if elapsed > b.period.to_f64() {
+            b.output = !b.output
+            b.elapsed = 0.0
+        }
+    }
+}
+
+/// HudFloatBlinker. It is built with the adaptive base fields zeroed and smooth mode enabled by
+/// the callers; the gated discrete branch keeps the shipped null-source defect.
+pub struct FloatBlinker {
+    has_source: bool
+    source: f32
+    maximum: f32
+    minimum: f32
+    period: f32
+    other_period: f32
+    adaptive: bool
+    elapsed: f32
+    has_float_output: bool
+    float_output: f32
+    smooth: bool
+    direction: f32
+    has_gate: bool
+    gate: bool
+    gate_value: bool
+}
+
+pub fn FloatBlinker.new(has_gate: bool, gate: bool, gate_value: bool, has_float_output: bool,
+                        float_output: f32, period: f32, smooth: bool) -> FloatBlinker {
+    FloatBlinker { has_source: false, source: 0.0, maximum: 0.0, minimum: 0.0, period,
+                   other_period: 0.0, adaptive: true, elapsed: 0.0,
+                   has_float_output, float_output, smooth, direction: -1.0,
+                   has_gate, gate, gate_value }
+}
+
+/// HudFloatBlinker::update. Elapsed time is rounded to f32 before comparison; smooth cycles
+/// reverse at >= and discard excess time while discrete cycles turn at >.
+pub fn update_float(mut b: FloatBlinker, dt: f32) {
+    if !b.has_float_output { return }
+    let elapsed: f32 = (dt.to_f64() + b.elapsed.to_f64()).to_f32()
+    let period: f32 = b.period
+    b.elapsed = elapsed
+    if b.has_gate && b.gate != b.gate_value {
+        if !(b.float_output < 1.0) { return }
+    } else {
+        if elapsed > period && !b.smooth {
+            if (b.has_gate && !(b.source > b.minimum)) || b.float_output > 0.0 {
+                b.float_output = 0.0
+            } else {
+                b.float_output = 1.0
+            }
+            b.elapsed = 0.0
+            return
+        }
+        if !b.smooth || !(period > 0.0) { return }
+    }
+    let gone = elapsed
+    if elapsed >= period {
+        b.elapsed = 0.0
+        b.direction = -b.direction
+        gone = 0.0
+    }
+    let value: f64 = gone.to_f64()
+    if !(b.direction > 0.0) {
+        value = value * b.direction.to_f64() + period.to_f64()
+    }
+    b.float_output = (value / period.to_f64()).to_f32()
+}
+
+/// One entry of HudBlinkManager's vector. A null output pointer is kept and updated as a no-op.
+pub enum Entry {
+    Normal(Blinker)
+    High(Blinker)
+    Float(FloatBlinker)
+}
+
+pub struct BlinkManager { entries: Vec<Entry> }
+
+pub fn BlinkManager.new() -> BlinkManager { BlinkManager { entries: [] } }
+
+pub fn add_normal(mut m: BlinkManager, move b: Blinker) { m.entries.push(Entry.Normal(move b)) }
+pub fn add_high(mut m: BlinkManager, move b: Blinker) { m.entries.push(Entry.High(move b)) }
+pub fn add_float(mut m: BlinkManager, move b: FloatBlinker) { m.entries.push(Entry.Float(move b)) }
+
+pub fn update_manager(mut m: BlinkManager, dt: f32) {
+    let i = 0u64
+    while i < m.entries.len() {
+        match m.entries[i] {
+            Entry.Normal(b) => { let c = b; update(mut c, dt); m.entries[i] = Entry.Normal(move c) },
+            Entry.High(b) => { let c = b; update_high(mut c, dt); m.entries[i] = Entry.High(move c) },
+            Entry.Float(b) => { let c = b; update_float(mut c, dt); m.entries[i] = Entry.Float(move c) },
+        }
+        i += 1
+    }
+}

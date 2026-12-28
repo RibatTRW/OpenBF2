@@ -1,0 +1,151 @@
+/// Vanilla HUD layout policy, from Code/BF2/Menu/HudWidescreen.cpp.
+/// [CHOSEN, not recovered] Native adaptation of BF2-HUD-fix; no ASI hook, retail address or ABI wrapper.
+namespace menu.figures
+
+pub struct WsSystem { id: i32, width: f32 }
+
+pub struct Widescreen {
+    vanilla: bool
+    systems: Vec<WsSystem>
+}
+
+pub fn Widescreen.new() -> Widescreen { Widescreen { vanilla: false, systems: [] } }
+pub fn is_vanilla(w: Widescreen) -> bool { w.vanilla }
+
+/// Selects the vanilla policy from the mod path: mods/bf2, or any path ending in /mods/bf2.
+pub fn configure_mod(mut w: Widescreen, mod_path: str) {
+    let path = mod_path.clone()
+    // The C++ folds '\\' to '/' and upper-case letters to lower-case byte by byte.
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < path.len() {
+        let c = path.byte(i)
+        if c == 92u8 { c = 47u8 } else if c >= 65u8 && c <= 90u8 { c = c + 32u8 }
+        out.push_byte(c)
+        i += 1
+    }
+    path = out.to_str() ?? ""
+    // Strip trailing slashes with string slicing.
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == 47u8 { end -= 1 }
+    let trimmed = path[0..end].clone()
+    let suffix = "/mods/bf2"
+    let vanilla = trimmed == "mods/bf2"
+    if trimmed.len() > suffix.len() {
+        let tail = trimmed[trimmed.len() - suffix.len()..trimmed.len()].clone()
+        if tail == suffix { vanilla = true }
+    }
+    w.vanilla = vanilla
+}
+
+pub fn attach(mut w: Widescreen, id: i32) {
+    if id == 0 || !w.vanilla { return }
+    let i = 0u64
+    while i < w.systems.len() {
+        if w.systems[i].id == id {
+            w.systems[i].width = 800.0
+            return
+        }
+        i += 1
+    }
+    w.systems.push(WsSystem { id, width: 800.0 })
+}
+
+pub fn detach(mut w: Widescreen, id: i32) {
+    let i = 0u64
+    while i < w.systems.len() {
+        if w.systems[i].id == id {
+            let _ = (w.systems.remove(i) catch { _ => WsSystem { id: 0, width: 0.0 } })
+            return
+        }
+        i += 1
+    }
+}
+
+pub fn enabled(w: Widescreen, id: i32) -> bool {
+    let i = 0u64
+    while i < w.systems.len() {
+        if w.systems[i].id == id { return true }
+        i += 1
+    }
+    false
+}
+
+pub fn update_viewport(mut w: Widescreen, id: i32, pixel_width: f32, pixel_height: f32) {
+    let at = w.systems.len()
+    let i = 0u64
+    while i < w.systems.len() {
+        if w.systems[i].id == id { at = i }
+        i += 1
+    }
+    if at == w.systems.len() { return }
+    if !std.f32.is_finite(pixel_width) || !std.f32.is_finite(pixel_height)
+        || pixel_width <= 0.0 || pixel_height <= 0.0 { return }
+    let logical: f64 = 600.0 * pixel_width.to_f64() / pixel_height.to_f64()
+    if logical > std.f32.MAX.to_f64() { return }
+    let widened = if logical > 800.0 { logical } else { 800.0 }
+    w.systems[at].width = widened.to_f32()
+}
+
+pub fn width(w: Widescreen, id: i32) -> f32 {
+    let i = 0u64
+    while i < w.systems.len() {
+        if w.systems[i].id == id { return w.systems[i].width }
+        i += 1
+    }
+    800.0
+}
+
+pub fn edge_offset(w: Widescreen, id: i32) -> f32 {
+    ((width(w, id).to_f64() - 800.0) * 0.5).to_f32()
+}
+
+pub fn parent_for(name: str) -> str {
+    // Right-aligned children move under IngameHudRight, left-aligned ones under IngameHudLeft.
+    let right = ["ItemSelectionHud", "WarningIconBackground", "WarningIcon", "CloseToMedicBackground",
+        "CloseToMedic", "CloseToRepairBackground", "CloseToRepair", "CloseToAmmoBackground",
+        "CloseToAmmo", "CloseToMineBackground", "CloseToMine", "ParachuteIcon", "ParachuteBackground",
+        "MedalArea", "MinSizeAlpha", "MinSizeMap", "TicketInfo"]
+    let left = ["VoipList", "IngameChatInput", "PlayerNames"]
+    for n in right { if name == n { return "IngameHudRight".clone() } }
+    for n in left { if name == n { return "IngameHudLeft".clone() } }
+    "".clone()
+}
+
+/// 0 = Left, 1 = Right, 2 = FullWidth, 3 = unknown.
+fn layout_of(name: str) -> i32 {
+    match name {
+        "IngameHudRight" => 1, "BottomRightAnimateHud" => 1, "BottomRightStaticHud" => 1,
+        "Chat" => 0, "IngameHudLeft" => 0, "BottomLeftStaticHud" => 0, "BottomLeftAnimateHud" => 0,
+        "Ah1zTVFrame" => 2, "F15TVFrame" => 2, "F18TVFrame" => 2, "HavocTVFrame" => 2,
+        "Su30TVFrame" => 2, "Su34TVFrame" => 2, "Z10TVFrame" => 2, "WhiteOutScreen" => 2,
+        _ => 3,
+    }
+}
+
+pub fn make_movable(name: str) -> bool {
+    let layout = layout_of(name)
+    layout != 3 && layout != 2
+}
+
+/// Adjusts a freshly computed rectangle in place; x and width keep their fields.
+pub fn adjust_bounds(w: Widescreen, id: i32, name: str, mut bounds: menu.Rect) {
+    if name.len() == 0 { return }
+    let at = w.systems.len()
+    let i = 0u64
+    while i < w.systems.len() {
+        if w.systems[i].id == id { at = i }
+        i += 1
+    }
+    if at == w.systems.len() { return }
+    let layout = layout_of(name)
+    let offset: f32 = ((w.systems[at].width.to_f64() - 800.0) * 0.5).to_f32()
+    if layout == 0 {
+        bounds.x = bounds.x - offset
+    } else if layout == 1 {
+        bounds.x = bounds.x + offset
+    } else if layout == 2 {
+        bounds.x = bounds.x - offset
+        bounds.w = bounds.w * (w.systems[at].width / 800.0)
+    }
+}
