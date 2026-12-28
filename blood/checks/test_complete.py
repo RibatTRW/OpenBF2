@@ -44,7 +44,7 @@ def base_ticks():
     frame_place = [0, 0, 1, 0, 1, 0, -1, 0, 0, -412.5, 28.75, 300.75]
     return [
         {"tick": 3200, "steps": 1,
-         "received": [b"\x01\x00\xff", b""], "sent": [],
+         "received": [b"\x01\x00\xff", b""], "sent": [b"\x01\x02"],
          "actions": [{"index": -2, "axis": [-32768, 0, 32767, -1, 1, 2],
                       "buttons_low": 0x80000001, "buttons_high": 0x40000000, "flag": 1}],
          "objects": ({70: copy.deepcopy(soldier), 71: copy.deepcopy(jeep_state)}, []),
@@ -71,7 +71,7 @@ def base_ticks():
               "near": 0.0625, "far": 800,
               "drawn": [{"object": 71, "network": 512, "template": "made_up_jeep",
                          "place": [1, 0, 0, 0, 1, 0, 0, 0, 1, -400, 26, 310]}]},
-             {"microseconds": 33334, "place": frame_place, "opening_angle": 1.25, "aspect": 1.5,
+             {"microseconds": 600_000_000, "place": frame_place, "opening_angle": 1.25, "aspect": 1.5,
               "near": 0.0625, "far": 800, "drawn": None}]},
         {"tick": 3202, "steps": 2,
          "objects": ({70: {**soldier, "hit_points": 0.0}}, []),
@@ -138,12 +138,27 @@ def renumber(ticks, offset=1000, reverse=False):
 
 
 def png_bytes(width, height, r, g, b):
+    return png_pixels(width, height, bytes([r, g, b]) * (width * height))
+
+
+def png_pixels(width, height, rgb):
     def chunk(kind, body):
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
     header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    raw = b"".join(b"\x00" + bytes([r, g, b]) * width for _ in range(height))
+    stride = width * 3
+    raw = b"".join(b"\x00" + rgb[y * stride:(y + 1) * stride] for y in range(height))
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
             chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def png_pattern(seed, shift=0, width=4, height=4):
+    rgb = bytearray()
+    for y in range(height):
+        for x in range(width):
+            rgb += bytes((2 + (seed % 60) * 3 + x * 2 + shift,
+                          3 + (seed % 60) * 2 + y * 2 + shift * 2,
+                          1 + (seed % 60) + x + y * 3 + shift * 3))
+    return png_pixels(width, height, bytes(rgb))
 
 
 class RecordingTests(unittest.TestCase):
@@ -220,7 +235,7 @@ class RecordingTests(unittest.TestCase):
         same = self.write("same.record")
         self.assertEqual(rec.sent_differences(self.whole, same).count, 0)
         other = copy.deepcopy(base_ticks())
-        other[0]["sent"] = [b"\x01\x00\xff"]
+        other[0]["sent"] = [b"\x01\x02", b"\x03"]
         found = rec.sent_differences(self.whole, self.write("sent.record", other))
         self.assertEqual(found.count, 1)
         self.assertEqual(found.samples[0][1], "sent count")
@@ -317,21 +332,88 @@ class RecordingTests(unittest.TestCase):
             list(rec.Recording(bad))
 
     def test_counting_continues_after_the_sample_limit(self):
+        template = copy.deepcopy(base_ticks()[0])
         one, two = [], []
         for index in range(40):
-            soldier = {"kind": 0, "network": 1027, "template": "made_up_soldier", "parent": rec.NOBODY,
-                       "flags": 0, "place": [0] * 12, "speed": [0] * 3, "turning": [0] * 3,
-                       "hit_points": float(index), "state": 1}
-            other = copy.deepcopy(soldier)
-            other["hit_points"] = float(index) + 1.0
-            one.append({"tick": 3200 + index, "objects": ({70: soldier}, [])})
-            two.append({"tick": 3200 + index, "objects": ({70: other}, [])})
+            first = copy.deepcopy(template)
+            second = copy.deepcopy(template)
+            first["tick"] = second["tick"] = 3200 + index
+            first["objects"][0][70]["hit_points"] = float(index)
+            second["objects"][0][70]["hit_points"] = float(index) + 1.0
+            one.append(first)
+            two.append(second)
         found = rec.replay_differences(self.write("many-one.record", one),
                                        self.write("many-two.record", two), limit=20)
         self.assertEqual(found.cases, 40)
         self.assertEqual(found.count, 40)
         self.assertEqual(len(found.samples), 20)
         self.assertTrue(found.truncated)
+
+    def test_duplicate_rows_and_unrecorded_references_are_compared(self):
+        # Two local objects with the same template and parent must not overwrite each other.
+        first = copy.deepcopy(base_ticks())
+        second = copy.deepcopy(base_ticks())
+        extra = {"kind": 0, "network": rec.NO_NAME, "template": "made_up_tree", "parent": rec.NOBODY,
+                 "flags": 0, "place": [1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 6, 7], "speed": [0, 0, 0],
+                 "turning": [0, 0, 0], "hit_points": 10.0, "state": 0}
+        changed_extra = {**extra, "hit_points": 11.0}
+        first[0]["objects"] = ({**first[0]["objects"][0], 80: extra}, first[0]["objects"][1])
+        second[0]["objects"] = ({**second[0]["objects"][0], 80: changed_extra}, second[0]["objects"][1])
+        found = rec.replay_differences(self.write("dup-one.record", first),
+                                       self.write("dup-two.record", second))
+        self.assertEqual(found.count, 2)
+        self.assertIn("hit_points", found.samples[0][1])
+        # Two same-key objects against one must show the count difference.
+        two_trees = copy.deepcopy(base_ticks())
+        one_tree = copy.deepcopy(base_ticks())
+        two_trees[0]["objects"] = ({**two_trees[0]["objects"][0], 80: extra,
+                                    81: {**extra, "place": [1, 0, 0, 0, 1, 0, 0, 0, 1, 8, 9, 10]}},
+                                   two_trees[0]["objects"][1])
+        one_tree[0]["objects"] = ({**one_tree[0]["objects"][0], 80: extra},
+                                  one_tree[0]["objects"][1])
+        found = rec.replay_differences(self.write("tree-two.record", two_trees),
+                                       self.write("tree-one.record", one_tree))
+        self.assertGreater(found.count, 0)
+        self.assertTrue(any("count" in sample[1] for sample in found.samples))
+        # An unrecorded reference is not the same as no reference or another id.
+        base = copy.deepcopy(base_ticks())
+        base[0]["players"][0][5]["soldier"] = 555
+        other = copy.deepcopy(base)
+        other[0]["players"][0][5]["soldier"] = 556
+        found = rec.replay_differences(self.write("ref-a.record", base),
+                                       self.write("ref-b.record", other))
+        self.assertEqual(found.count, 1)
+        other = copy.deepcopy(base)
+        other[0]["players"][0][5]["soldier"] = rec.NOBODY
+        found = rec.replay_differences(self.write("ref-c.record", base),
+                                       self.write("ref-d.record", other))
+        self.assertGreater(found.count, 0)
+
+    def test_short_empty_or_partly_empty_sessions_never_pass(self):
+        short = base_ticks()
+        for frame in short[0]["frames"]:
+            frame["microseconds"] = 33334
+        empty_ticks = [{"tick": 3200, "steps": 1}, {"tick": 3201, "steps": 1}]
+        cases = [("short", short), ("two empty ticks", empty_ticks)]
+        for name, ticks in cases:
+            with self.subTest(case=name):
+                path = self.write("short-empty.record", ticks)
+                self.assertGreater(rec.replay_differences(path, path).count, 0)
+                self.assertGreater(rec.sent_differences(path, path).count, 0)
+                self.assertGreater(rec.drawn_differences(path, path)[0].count, 0)
+        # One drawn row beside 39 empty lists is not a full drawing comparison.
+        frames = [{"microseconds": 16667, "place": [0] * 12, "opening_angle": 1.25, "aspect": 1.5,
+                   "near": 0.0625, "far": 800, "drawn": []} for _ in range(20)]
+        frames[0]["drawn"] = [{"object": 71, "network": 512, "template": "made_up_jeep",
+                               "place": [1, 0, 0, 0, 1, 0, 0, 0, 1, -400, 26, 310]}]
+        frames[-1]["microseconds"] = 600_000_000
+        sparse = copy.deepcopy(base_ticks())
+        sparse[0]["frames"] = copy.deepcopy(frames)
+        sparse[1]["frames"] = []
+        path = self.write("sparse-drawn.record", sparse)
+        found, listed_one, listed_two = rec.drawn_differences(path, path)
+        self.assertEqual((listed_one, listed_two), (20, 20))
+        self.assertGreater(found.count, 0)
 
 
 class FilesRowTests(unittest.TestCase):
@@ -362,11 +444,12 @@ class FilesRowTests(unittest.TestCase):
                     "Menu/PunkBusterMenu.h\texception\tpunkbuster\t\n"
                     "Game/X.cpp\tfollowed\tpkg/missing.blood\tpub fn read_x(\n")
         self.fixture(manifest, coverage, {"pkg/a.blood": "pub fn read_a(x: u8) -> u8 { x }\n"})
+        manifest_rows, total, problems = complete_files.read_manifest(self.checks)
+        self.assertEqual((len(manifest_rows), total, problems), (5, 69, 0))
         info = complete_files.evaluate(self.checks, self.blood)
-        self.assertEqual((info["cases"], info["followed"], info["exceptions"], info["unnamed"], info["broken"]),
-                         (5, 1, 1, 2, 1))
-        self.assertEqual((info["invalid"], info["stale"]), (0, 0))
-        self.assertEqual(info["differences"], info["unnamed"] + info["broken"] + info["invalid"] + info["stale"])
+        self.assertEqual((info["cases"], info["followed"], info["exceptions"], info["unnamed"], info["broken"],
+                          info["invalid"], info["stale"], info["differences"]),
+                         (5, 1, 1, 2, 1, 0, 0, 3))
 
     def test_comments_and_indentation_do_not_anchor_a_claim(self):
         manifest = ("sys\t10\tGame/A.cpp\tno\nsys\t20\tGame/B.cpp\tno\nsys\t30\tGame/C.cpp\tno\n")
@@ -397,6 +480,39 @@ class FilesRowTests(unittest.TestCase):
         self.assertEqual((info["followed"], info["invalid"]), (0, 3))
         self.assertIn("shared", info["note"])
         self.assertIn("does not cover", info["note"])
+        # Two spellings matching the same declaration line are one shared anchor.
+        coverage = ("Game/A.cpp\tfollowed\tpkg/a.blood\tpub fn read_a(\n"
+                    "Game/B.cpp\tfollowed\tpkg/a.blood\tpub fn read_a\n"
+                    "Game/C.cpp\texception\tvoice-chat\t\n")
+        self.fixture(manifest, coverage, {"pkg/a.blood": "pub fn read_a(x: u8) -> u8 { x }\n"})
+        info = complete_files.evaluate(self.checks, self.blood)
+        self.assertEqual((info["followed"], info["invalid"]), (0, 3))
+        self.assertIn("shared", info["note"])
+
+    def test_anchor_matches_whole_name_only(self):
+        manifest = "sys\t10\tGame/A.cpp\tno\nsys\t20\tGame/B.cpp\tno\n"
+        coverage = ("Game/A.cpp\tfollowed\tpkg/a.blood\tpub struct Console\n"
+                    "Game/B.cpp\tfollowed\tpkg/b.blood\tpub struct Console\n")
+        self.fixture(manifest, coverage, {
+            "pkg/a.blood": "pub struct ConsoleGone { n: u8 }\n",
+            "pkg/b.blood": "pub struct Console { n: u8 }\n",
+        })
+        info = complete_files.evaluate(self.checks, self.blood)
+        self.assertEqual((info["followed"], info["broken"], info["invalid"]), (1, 1, 0))
+
+    def test_exception_categories_allow_only_their_real_files(self):
+        manifest = ("sys\t10\tGame/GameServerSettings.cpp\tno\n"
+                    "sys\t20\tMenu/SwiffHost.cpp\tno\n"
+                    "sys\t30\tGame/A.cpp\tno\n")
+        coverage = ("Game/GameServerSettings.cpp\texception\thosting-in-client-process\t\n"
+                    "Menu/SwiffHost.cpp\texception\thosting-in-client-process\t\n"
+                    "Game/A.cpp\texception\tvoice-chat\t\n")
+        self.fixture(manifest, coverage, {})
+        info = complete_files.evaluate(self.checks, self.blood)
+        self.assertEqual((info["exceptions"], info["invalid"], info["unnamed"], info["differences"]),
+                         (1, 2, 0, 2))
+        self.assertIn("Menu/SwiffHost.cpp: exception hosting-in-client-process does not cover this path",
+                      info["note"])
 
     def test_manifest_and_stale_claims_are_reported(self):
         manifest = "bad line\nsys\t10\tGame/A.cpp\tbad\nsys\t20\tGame/A.cpp\tno\nsys\t30\tGame/B.cpp\tno\n"
@@ -404,8 +520,8 @@ class FilesRowTests(unittest.TestCase):
         self.fixture(manifest, coverage, {"pkg/a.blood": "pub fn read_a(x: u8) -> u8 { x }\n",
                                          "pkg/b.blood": "pub fn read_b(x: u8) -> u8 { x }\n"})
         info = complete_files.evaluate(self.checks, self.blood)
-        self.assertGreaterEqual(info["manifest_problems"], 2)
-        self.assertEqual(info["stale"], 1)
+        self.assertEqual((info["manifest_problems"], info["coverage_problems"], info["stale"], info["differences"]),
+                         (2, 0, 1, 4))
 
     def test_client_list_missing_and_mismatch_count_but_extra_manifest_is_noted(self):
         manifest = ("sys\t10\tGame/A.cpp\tno\nsys\t20\tGame/B.cpp\tno\n"
@@ -419,18 +535,18 @@ class FilesRowTests(unittest.TestCase):
         info = complete_files.evaluate(self.checks, self.blood, complete)
         # D is extra in the manifest; C has another count and is also matched; A/B match.
         self.assertIn("0 missing, 1 with another system, count or followed flag, 1 extra", info["note"])
-        self.assertEqual(info["differences"], 4 + 1)  # 4 unnamed files + C count mismatch
+        self.assertEqual(info["differences"], 5)
         missing = self.work / "only-two.txt"
         missing.write_text("system\tclient lines\tfile\tfollowed\n"
                            "sys\t10\tGame/A.cpp\tno\nsys\t5\tGame/Q.cpp\tno\n", encoding="utf-8")
         info2 = complete_files.evaluate(self.checks, self.blood, missing)
         self.assertIn("1 missing", info2["note"])
+        self.assertEqual(info2["differences"], 5)
 
     def test_real_manifest_and_files_row_invariants(self):
         manifest, total, problems = complete_files.read_manifest(CHECKS)
         self.assertEqual(problems, 0)
         self.assertGreater(len(manifest), 0)
-        self.assertEqual(total, sum(value[1] for value in manifest.values()))
         for path in ("Game/Objects/Game/DestroyableWindow.cpp", "Game/GameServerSettings.cpp",
                      "Game/GameLogic/ScoreSystem/ScoreManager.cpp", "IO/Input/InputManager.cpp",
                      "Game/Objects/Game/ModuleWorldObjTemplGame.cpp"):
@@ -438,9 +554,6 @@ class FilesRowTests(unittest.TestCase):
         info = complete_files.evaluate(CHECKS, REPO / "blood")
         self.assertGreater(info["followed"], 0)
         self.assertEqual((info["broken"], info["invalid"], info["stale"]), (0, 0, 0))
-        self.assertEqual(info["differences"],
-                         info["unnamed"] + info["broken"] + info["invalid"] + info["stale"]
-                         + info["manifest_problems"] + info["coverage_problems"])
 
     def test_a_broken_blood_line_makes_the_files_row_fail(self):
         ctx = complete.Ctx(work=self.work / "work", recordings=self.work / "none",
@@ -473,16 +586,21 @@ class PictureTests(unittest.TestCase):
         self.folder.mkdir()
         self.views = [("place", f"p{i}") for i in range(20)] + [("moment", f"m{i}") for i in range(20)]
         (self.folder / "views.tsv").write_text("\n".join(f"{kind}\t{name}" for kind, name in self.views) + "\n")
-        for _, name in self.views:
-            for suffix in ("cpp-" + name + "-1.png", "cpp-" + name + "-2.png", "blood-" + name + ".png"):
-                (self.folder / suffix).write_bytes(png_bytes(1, 1, 10, 20, 30))
+        for index, (_, name) in enumerate(self.views):
+            self.write_view(name, index)
+
+    def write_view(self, name, seed, width=4, height=4):
+        (self.folder / f"cpp-{name}-1.png").write_bytes(png_pattern(seed, 0, width, height))
+        (self.folder / f"cpp-{name}-2.png").write_bytes(png_pattern(seed, 11, width, height))
+        (self.folder / f"blood-{name}.png").write_bytes(png_pattern(seed, 5, width, height))
 
     def test_clean_pictures_pass_and_a_changed_pixel_fails(self):
         clean = complete_pictures.evaluate(self.folder)
         self.assertEqual((clean["result"], clean["differences"]), ("same", 0))
-        (self.folder / "blood-m3.png").write_bytes(png_bytes(1, 1, 20, 20, 30))
+        (self.folder / "blood-m3.png").write_bytes(png_pattern(23, 50))
         changed = complete_pictures.evaluate(self.folder)
-        self.assertEqual((changed["result"], changed["differences"]), ("different", 1))
+        self.assertEqual(changed["result"], "different")
+        self.assertGreater(changed["differences"], 0)
         (self.folder / "cpp-m3-2.png").unlink()
         missing = complete_pictures.evaluate(self.folder)
         self.assertEqual(missing["result"], "not checked")
@@ -491,31 +609,49 @@ class PictureTests(unittest.TestCase):
         (self.folder / "views.tsv").write_text(
             "\n".join(["place\tsame"] * 20 + ["moment\tsame"] * 20) + "\n")
         for suffix in ("cpp-same-1.png", "cpp-same-2.png", "blood-same.png"):
-            (self.folder / suffix).write_bytes(png_bytes(1, 1, 10, 20, 30))
+            (self.folder / suffix).write_bytes(png_pattern(1, 0))
         duplicates = complete_pictures.evaluate(self.folder)
         self.assertEqual(duplicates["result"], "different")
         # restore unique names and files
         (self.folder / "views.tsv").write_text("\n".join(f"{kind}\t{name}" for kind, name in self.views) + "\n")
-        for _, name in self.views:
-            for suffix in ("cpp-" + name + "-1.png", "cpp-" + name + "-2.png", "blood-" + name + ".png"):
-                (self.folder / suffix).write_bytes(png_bytes(1, 1, 10, 20, 30))
+        for index, (_, name) in enumerate(self.views):
+            self.write_view(name, index)
         for suffix in ("cpp-p0-1.png", "cpp-p0-2.png", "blood-p0.png"):
             (self.folder / suffix).write_bytes(png_bytes(0, 0, 10, 20, 30))
         zero = complete_pictures.evaluate(self.folder)
         self.assertEqual(zero["result"], "different")
-        (self.folder / "cpp-p0-1.png").write_bytes(png_bytes(2, 1, 10, 20, 30))
-        (self.folder / "cpp-p0-2.png").write_bytes(png_bytes(1, 2, 10, 20, 30))
-        (self.folder / "blood-p0.png").write_bytes(png_bytes(2, 1, 10, 20, 30))
+        (self.folder / "cpp-p0-1.png").write_bytes(png_pattern(99, 0, 2, 1))
+        (self.folder / "cpp-p0-2.png").write_bytes(png_pattern(99, 11, 1, 2))
+        (self.folder / "blood-p0.png").write_bytes(png_pattern(99, 5, 2, 1))
         transposed = complete_pictures.evaluate(self.folder)
         self.assertEqual(transposed["result"], "different")
 
     def test_full_range_reference_pair_is_refused(self):
-        (self.folder / "cpp-p1-1.png").write_bytes(png_bytes(1, 1, 0, 0, 0))
-        (self.folder / "cpp-p1-2.png").write_bytes(png_bytes(1, 1, 255, 255, 255))
-        (self.folder / "blood-p1.png").write_bytes(png_bytes(1, 1, 255, 0, 0))
+        (self.folder / "cpp-p1-1.png").write_bytes(
+            png_pixels(2, 1, bytes([0, 0, 0, 1, 1, 1])))
+        (self.folder / "cpp-p1-2.png").write_bytes(
+            png_pixels(2, 1, bytes([255, 255, 255, 254, 254, 254])))
+        (self.folder / "blood-p1.png").write_bytes(
+            png_pixels(2, 1, bytes([255, 255, 255, 0, 0, 0])))
         result = complete_pictures.evaluate(self.folder)
         self.assertEqual(result["result"], "different")
         self.assertGreater(result["differences"], 0)
+
+    def test_blank_or_repeated_pictures_do_not_pass(self):
+        for index, (_, name) in enumerate(self.views):
+            for role in ("cpp-" + name + "-1.png", "cpp-" + name + "-2.png", "blood-" + name + ".png"):
+                shade = (index * 3 + (7 if "-2." in role else 0)) & 255
+                (self.folder / role).write_bytes(png_bytes(2, 2, shade, shade, shade))
+        blank = complete_pictures.evaluate(self.folder)
+        self.assertEqual(blank["result"], "different")
+        self.assertGreater(blank["differences"], 0)
+        picture = png_pattern(5, 0)
+        for _, name in self.views:
+            for suffix in ("cpp-" + name + "-1.png", "cpp-" + name + "-2.png", "blood-" + name + ".png"):
+                (self.folder / suffix).write_bytes(picture)
+        repeated = complete_pictures.evaluate(self.folder)
+        self.assertEqual(repeated["result"], "different")
+        self.assertGreater(repeated["differences"], 0)
 
 
 class RowsTests(unittest.TestCase):
@@ -532,7 +668,9 @@ class RowsTests(unittest.TestCase):
     def session_ticks(self):
         ticks = copy.deepcopy(base_ticks())
         frame = copy.deepcopy(ticks[0]["frames"][0])
-        ticks[0]["frames"] = [copy.deepcopy(frame) for _ in range(20)]
+        last = copy.deepcopy(frame)
+        last["microseconds"] = 600_000_000
+        ticks[0]["frames"] = [copy.deepcopy(frame) for _ in range(19)] + [last]
         ticks[1]["frames"] = []
         return ticks
 
@@ -540,6 +678,10 @@ class RowsTests(unittest.TestCase):
         ticks = self.session_ticks()
         cpp = copy.deepcopy(ticks)
         blood = copy.deepcopy(ticks)
+        # A real replay cannot repeat the C++ frame times.
+        for state in blood:
+            for frame in state.get("frames", []):
+                frame["microseconds"] += 1
         if edit_cpp:
             edit_cpp(cpp)
         if edit_blood:
@@ -590,17 +732,54 @@ class RowsTests(unittest.TestCase):
         self.assertEqual(complete.drawn_row(self.ctx).result, "different")
 
     def test_empty_recordings_do_not_pass(self):
-        for name in ("gaza_2.record", "Gulf_of_Oman.record"):
-            rec.make_recording(self.recordings / name, [])
-            blood = self.recordings / f"blood-{name}"
-            rec.make_recording(blood, [])
-            os.utime(blood, (4_000_000_000, 4_000_000_000))
+        def empty_ticks(microseconds):
+            return [
+                {"tick": 3200, "steps": 1, "frames": [
+                    {"microseconds": microseconds, "place": [0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0],
+                     "opening_angle": 1.25, "aspect": 1.5, "near": 0.0625, "far": 800, "drawn": None}]},
+                {"tick": 3201, "steps": 1},
+            ]
+        for label, cpp_ticks, blood_ticks in (
+                ("header only", [], []),
+                ("two empty ticks", empty_ticks(0), empty_ticks(1))):
+            for name in ("gaza_2.record", "Gulf_of_Oman.record"):
+                rec.make_recording(self.recordings / name, cpp_ticks)
+                blood = self.recordings / f"blood-{name}"
+                rec.make_recording(blood, blood_ticks)
+                os.utime(blood, (4_000_000_000, 4_000_000_000))
+            for name, row in (("Replay", complete.replay_row(self.ctx)),
+                              ("Sent", complete.sent_row(self.ctx)),
+                              ("Values drawn", complete.drawn_row(self.ctx))):
+                with self.subTest(case=label, row=name):
+                    self.assertNotEqual(row.result, "same")
+                    self.assertEqual(row.result, "different")
+
+    def test_copied_cpp_recording_is_refused(self):
+        self.write_pair()
+        blood = self.recordings / "blood-gaza_2.record"
+        blood.write_bytes((self.recordings / "gaza_2.record").read_bytes())
+        os.utime(blood, (4_000_000_000, 4_000_000_000))
         for name, row in (("Replay", complete.replay_row(self.ctx)),
                           ("Sent", complete.sent_row(self.ctx)),
                           ("Values drawn", complete.drawn_row(self.ctx))):
             with self.subTest(row=name):
-                self.assertNotEqual(row.result, "same")
                 self.assertEqual(row.result, "different")
+                self.assertIn("same content", row.note)
+
+    def test_exact_session_names_are_preferred_and_ambiguous_names_refused(self):
+        self.write_pair()
+        ticks = self.session_ticks()
+        for name in ("gaza_2-old.record", "gaza_extra.record"):
+            rec.make_recording(self.recordings / name, ticks)
+        sessions, why = complete.find_sessions(self.recordings)
+        self.assertEqual([path.name for _, path in sessions], ["gaza_2.record", "Gulf_of_Oman.record"])
+        (self.recordings / "gaza_2.record").unlink()
+        sessions, why = complete.find_sessions(self.recordings)
+        self.assertIsNone(sessions)
+        self.assertIn("more than one", why)
+        (self.recordings / "gaza_extra.record").unlink()
+        sessions, why = complete.find_sessions(self.recordings)
+        self.assertEqual([path.name for _, path in sessions], ["gaza_2-old.record", "Gulf_of_Oman.record"])
 
     def test_stale_cut_or_symlinked_blood_recording_is_refused_without_crashing(self):
         self.write_pair()

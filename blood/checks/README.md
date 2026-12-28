@@ -30,25 +30,29 @@ followed flag, counts as a difference; extra manifest files are noted. `complete
 Blood file and anchor declaration that follows each covered client file, or a bound exception-list category.
 `complete_files.py` reads both. An unnamed file counts as a difference, and so does a followed claim whose
 Blood file is missing, whose anchor declaration does not occur exactly once at the start of a code line
-outside comments, or whose anchor is shared with another claim. Each exception category allows only the
-paths it may cover: voice chat; internet server list and accounts; PunkBuster; rumble; the editor, light
-map making and debug tools; hosting inside the client's own process; Direct3D and Metal.
+outside comments as a whole name, or whose matched anchor line is shared with another claim. Each exception
+category allows only the paths it may cover: voice chat; internet server list and accounts; PunkBuster;
+rumble; the editor, light map making and debug tools; hosting inside the client's own process (the
+GameServerSettings files); Direct3D and Metal.
 
 `complete_record.py` imports `states()` and `differences()` from `Code/ClientRecord/read.py` (BF2CLIEN
 version 1) and keeps a writer for made-up recordings used by the tests. Objects and weapons are matched by
-network id, or by template and parent when there is no network id; client-local object ids are mapped to
-those keys before values are compared. A recording without its end mark is read up to its last whole tick
-and reported as missing its end mark. A recording needs at least two strictly rising ticks and something
-compared before it can say `same`. `--recordings DIR` expects the two C++ sessions (names containing
-`gaza`/`on-foot` and `oman`/`gulf`/`vehicle`) and each Blood replay recording beside them as
-`blood-<name>.record`; two unrelated files are not taken as the two sessions. A Blood recording older than
-the Blood sources, or the same file as its C++ recording, is refused. `--pictures DIR` reads `views.tsv`
-(20 unique `place` and 20 unique `moment` rows) with `cpp-<name>-1.png`, `cpp-<name>-2.png` and
-`blood-<name>.png` per view; pictures must have real equal dimensions, and a C++ pair spanning the full
-0..255 range is refused. Without these inputs the rows report `not checked` or `not built`; `Hands` and
-`Live` wait for the Blood menus and the game's own network code. The Broken copy row runs the damaged line
-of each row that has one in a scratch copy under `--work`; currently only Files has one, and the others wait
-for their Blood code or recordings.
+network id, or by template and parent when there is no network id; every row sharing a key is kept and
+compared by count and value, and client-local references are mapped to those keys or to their own
+unrecorded marker. A recording without its end mark is read up to its last whole tick and reported as
+missing its end mark. A recording needs at least two strictly rising ticks, ten minutes of frames and
+non-empty values in its row before it can say `same`; in Values drawn every listed frame needs at least one
+drawn row. `--recordings DIR` expects `gaza_2.record` and `Gulf_of_Oman.record` when both exact names exist;
+otherwise one name match per session is accepted, and more than one match is refused. Each Blood replay
+recording sits beside its C++ recording as `blood-<name>.record`. A Blood recording older than the Blood
+sources, the same file as its C++ recording, or a plain copy with the same content is refused.
+`--pictures DIR` reads `views.tsv` (20 unique `place` and 20 unique `moment` rows) with
+`cpp-<name>-1.png`, `cpp-<name>-2.png` and `blood-<name>.png` per view; pictures must have real equal
+dimensions, a C++ picture of one colour and a picture repeated across views are refused, and a C++ pair
+spanning the full 0..255 range is refused. Without these inputs the rows report `not checked` or `not built`;
+`Hands` and `Live` wait for the Blood menus and the game's own network code. The Broken copy row runs the
+damaged line of each row that has one in a scratch copy under `--work`; currently only Files has one, and
+the others wait for their Blood code or recordings.
 
 The command's own tests are:
 

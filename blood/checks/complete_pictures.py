@@ -4,9 +4,12 @@ The allowed difference is measured, never set: on each view a pixel may differ f
 as much as the two C++ pictures of that same view differ at the 99.9th percentile (parity.py's rule).
 A view is keyed by kind (place or moment) and name in views.tsv beside the pictures:
     kind<TAB>name
-and its files are cpp-<name>-1.png, cpp-<name>-2.png and blood-<name>.png.
+and its files are cpp-<name>-1.png, cpp-<name>-2.png and blood-<name>.png. A C++ picture of one
+colour and a picture repeated across views are refused, so two blank sides cannot agree.
 """
+import hashlib
 import pathlib
+import struct
 
 from live import png
 
@@ -28,6 +31,18 @@ def allowed_difference(one, two):
     if not ordered:
         return 0
     return ordered[min(len(ordered) - 1, int(len(ordered) * 0.999))]
+
+
+def single_colour(pixels):
+    """True when every RGB pixel of a picture is the same colour (or it has none)."""
+    if not pixels:
+        return True
+    first = pixels[:3]
+    return all(pixels[i:i + 3] == first for i in range(3, len(pixels), 3))
+
+
+def picture_key(width, height, pixels):
+    return hashlib.sha256(struct.pack("<II", width, height) + pixels).digest()
 
 
 def view_differences(one, two, blood):
@@ -80,11 +95,25 @@ def evaluate(pictures_dir):
                 "note": f"C++ pictures are present; {len(blood_missing)} views have no Blood picture "
                         f"(the Blood capture at these views is not built)"}
     differences = problems
+    seen_pictures = [set(), set(), set()]
     for _, name in views:
         w1, h1, one = png.read(folder / f"cpp-{name}-1.png")
         w2, h2, two = png.read(folder / f"cpp-{name}-2.png")
         wb, hb, blood = png.read(folder / f"blood-{name}.png")
         if w1 <= 0 or h1 <= 0 or (w1, h1) != (w2, h2) or (w1, h1) != (wb, hb):
+            differences += 1
+            continue
+        repeated = False
+        for index, picture in enumerate(((w1, h1, one), (w2, h2, two), (wb, hb, blood))):
+            key = picture_key(*picture)
+            if key in seen_pictures[index]:
+                repeated = True
+            else:
+                seen_pictures[index].add(key)
+        if repeated:
+            differences += 1
+            continue
+        if single_colour(one) or single_colour(two):
             differences += 1
             continue
         try:

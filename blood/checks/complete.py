@@ -19,6 +19,7 @@ only when every row says same. It changes no game code.
 """
 import argparse
 import dataclasses
+import filecmp
 import pathlib
 import re
 import shutil
@@ -116,12 +117,21 @@ def find_sessions(folder):
     if not files:
         return None, f"needs the two recorded sessions of the C++ client; no *.record files under {folder}"
 
-    def find(pattern):
-        return next((p for p in files if re.search(pattern, p.name, re.IGNORECASE)), None)
+    exact = {p.name: p for p in files}
+    gaza_exact = exact.get("gaza_2.record")
+    oman_exact = exact.get("Gulf_of_Oman.record")
+    if gaza_exact is not None and oman_exact is not None:
+        return [("gaza_2", gaza_exact), ("Gulf_of_Oman", oman_exact)], ""
 
-    gaza, oman = find(r"gaza|on.?foot"), find(r"oman|gulf|vehicle")
-    if gaza and oman and gaza != oman:
-        return [("gaza_2", gaza), ("Gulf_of_Oman", oman)], ""
+    def matches(pattern):
+        return [p for p in files if re.search(pattern, p.name, re.IGNORECASE)]
+
+    gaza, oman = matches(r"gaza|on.?foot"), matches(r"oman|gulf|vehicle")
+    if len(gaza) == 1 and len(oman) == 1 and gaza[0] != oman[0]:
+        return [("gaza_2", gaza[0]), ("Gulf_of_Oman", oman[0])], ""
+    if len(gaza) > 1 or len(oman) > 1:
+        return None, (f"needs the two recorded sessions of the C++ client (gaza_2 on foot and Gulf_of_Oman with "
+                      f"vehicles); more than one file matches a session name under {folder}")
     if len(files) < 2:
         return None, f"needs the two recorded sessions of the C++ client; found {len(files)} under {folder}"
     return None, (f"needs the two recorded sessions of the C++ client (gaza_2 on foot and Gulf_of_Oman with "
@@ -173,6 +183,11 @@ def recording_problem(cpp, blood, blood_root):
     try:
         if blood.resolve() == cpp.resolve() or blood.samefile(cpp):
             return f"{blood.name} is the same file as the C++ recording"
+    except OSError:
+        pass
+    try:
+        if filecmp.cmp(cpp, blood, shallow=False):
+            return f"{blood.name} has the same content as the C++ recording"
     except OSError:
         pass
     try:

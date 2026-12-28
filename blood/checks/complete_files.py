@@ -3,8 +3,8 @@
 complete-files.tsv beside this file is the client file list (1,824 files, 378,917 lines without blanks
 and comments): the exported client list plus client files its sizing rules left out. complete-coverage.tsv
 says which files Blood follows and which the exception list names. A followed file is covered only while
-its Blood file exists and its anchor declaration occurs once at the start of a code line, so breaking
-that line makes the row report the file as no longer covered.
+its Blood file exists and its anchor declaration occurs once at the start of a code line as a whole name;
+breaking or sharing that matched line makes the row report the file as no longer covered.
 """
 import pathlib
 import re
@@ -31,7 +31,7 @@ EXCEPTION_PATHS = {
     "editor-lightmap-tools": re.compile(
         r"^(.*/)?(.*Editor.*|.*Lightmap.*|.*LightMap.*|.*Debug.*|.*StatsMonitor.*|.*ToolObject.*|"
         r".*PerformanceLogging.*|GeomMisc/DrawPrimitives.*)$"),
-    "hosting-in-client-process": re.compile(r"^(Menu/.*Host.*|Game/.*Hosting.*|Game/GameServerSettings.*)$"),
+    "hosting-in-client-process": re.compile(r"^Game/GameServerSettings\.(cpp|h)$"),
     "direct3d-metal": re.compile(r"^(RendDX9|RendMisc|.*Direct3D.*|.*Metal.*)$"),
 }
 
@@ -50,11 +50,11 @@ def _lines(path):
     return out
 
 
-def anchor_count(text, anchor):
-    """Count code declarations at line start outside comments that begin with `anchor`."""
+def anchor_lines(text, anchor):
+    """Code declarations at line start outside comments that match `anchor` as a whole name."""
     if not DECLARATION.match(anchor):
-        return 0
-    count = 0
+        return []
+    found = []
     in_block = False
     for raw in text.splitlines():
         line = raw.strip()
@@ -68,9 +68,19 @@ def anchor_count(text, anchor):
             continue
         if not line or line.startswith("//") or line.startswith("#"):
             continue
-        if raw.startswith(anchor) and DECLARATION.match(raw):
-            count += 1
-    return count
+        if not raw.startswith(anchor) or not DECLARATION.match(raw):
+            continue
+        if anchor[-1].isalnum() or anchor[-1] == "_":
+            following = raw[len(anchor):len(anchor) + 1]
+            if following and (following.isalnum() or following == "_"):
+                continue
+        found.append(raw)
+    return found
+
+
+def anchor_count(text, anchor):
+    """Count code declarations at line start outside comments that match `anchor` as a whole name."""
+    return len(anchor_lines(text, anchor))
 
 
 def read_manifest(checks_dir):
@@ -133,9 +143,18 @@ def evaluate(checks_dir, blood_root, client_list=None):
     followed = exceptions = unnamed = broken = invalid = stale = 0
     bad_claims = []
     anchor_uses = {}
+    matched_anchors = {}
     for path, (kind, target, anchor) in claims.items():
-        if kind == "followed" and path in manifest:
-            anchor_uses.setdefault((target, anchor), []).append(path)
+        if kind != "followed" or path not in manifest:
+            continue
+        file = (blood_root / target).resolve()
+        if blood_root.resolve() not in file.parents or not file.is_file():
+            continue
+        lines = anchor_lines(file.read_text(encoding="utf-8"), anchor)
+        if len(lines) == 1:
+            key = (target, lines[0])
+            matched_anchors[path] = key
+            anchor_uses.setdefault(key, []).append(path)
     for path, (system, lines, was_followed) in manifest.items():
         claim = claims.get(path)
         if claim is None:
@@ -155,13 +174,13 @@ def evaluate(checks_dir, blood_root, client_list=None):
             if not within or not file.is_file():
                 broken += 1
                 bad_claims.append(f"{path}: no Blood file {target}")
-            elif anchor_count(file.read_text(encoding="utf-8"), anchor) != 1:
+            elif path not in matched_anchors:
                 broken += 1
                 bad_claims.append(f"{path}: anchor declaration not found once in {target}")
-            elif len(anchor_uses.get((target, anchor), [])) > 1:
+            elif len(anchor_uses[matched_anchors[path]]) > 1:
                 invalid += 1
-                others = ", ".join(p for p in anchor_uses[(target, anchor)] if p != path)
-                bad_claims.append(f"{path}: anchor in {target} is shared with {others}")
+                others = ", ".join(p for p in anchor_uses[matched_anchors[path]] if p != path)
+                bad_claims.append(f"{path}: anchor line in {target} is shared with {others}")
             else:
                 followed += 1
         else:
