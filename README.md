@@ -1,3 +1,41 @@
+# OpenBF2 in Blood
+
+**An unofficial port of [OpenBF2](https://github.com/B2BF/OpenBF2) to
+[Blood](https://github.com/anomalyco/blood).** The client is in Blood. The server and the bots are
+still in C++.
+
+| Part of a running match | Language | Lines of source | Share |
+|---|---|---|---|
+| Client | Blood | 15,174 | 2% |
+| Server and bots | C++ | 689,834 | 98% |
+
+**You bring your own game files.** This repository holds none. This project is not connected with EA,
+B2BF, kr4uzi or Project Reality. **AI agents write much of the code.**
+
+It is early. The Blood client plays one Project Reality map, Gaza, on foot against bots, on Linux
+x86-64. It does not yet match OpenBF2's own C++ client: shots and explosions are not drawn, for
+example. [Its guide](blood/apps/play/README.md) says how to build, start and play it.
+
+<details>
+<summary>How the shares were measured</summary>
+
+Counted at commit `c96c6cc7`, as lines of this repository's own source, third-party code left out:
+
+- Blood: the `.blood` files of the `play` program and of the packages it builds with, tests left out.
+- C++: every file of this repository that the preprocessor opens to build `bf2`, `libaidll.so` and
+  `libdice_py.so` with the `linux-x64` preset, headers included.
+
+A line count says how much source each side has, not how much of the game it covers.
+
+</details>
+
+The code is under the [GNU GPL 3.0](LICENSE), like OpenBF2. Blood's MIT notice is in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+---
+
+What follows is OpenBF2's own README.
+
 # OpenBF2
 
 OpenBF2 reconstructs the Battlefield 2 1.50 engine from the shipped Windows and Linux
