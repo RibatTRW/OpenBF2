@@ -1,0 +1,297 @@
+/// What the server sends about a player each tick, as the bytes come and as they are followed. After
+/// Player::setNetUpdate. A 28-bit mask says which values follow; the rest stays as it was.
+namespace game.rules.players
+
+// Bits of `Update.mask`, in the order in which the C++ client follows them.
+const LIVING: u32 = 0x1
+const SPAWN_GROUP: u32 = 0x2
+const SCORE: u32 = 0x8
+const MEDIC: u32 = 0x10
+const SPAWN_TIME: u32 = 0x20
+const TRIGGERS: [u32; 3] = [0x40, 0x80, 0x20000]
+const PING: u32 = 0x100
+const TEAM: u32 = 0x200
+const VIEW: u32 = 0x400
+const OUTSIDE: u32 = 0x800
+const KIT: u32 = 0x1000
+const SQUAD: u32 = 0x2000
+const RANK: u32 = 0x4000
+const FREE_CAMERA: u32 = 0x8000
+const RELOAD: u32 = 0x10000
+const SPRINT: u32 = 0x40000
+const HEALED: u32 = 0x80000
+const GAVE_AMMO: u32 = 0x100000
+const FLAG: u32 = 0x200000
+const OVERHEAD: u32 = 0x400000
+const INVITED: u32 = 0x800000
+const WATCHES: u32 = 0x1000000
+const PRESSES: u32 = 0x2000000
+const COMMANDER: u32 = 0x4000000
+const MASK: u32 = 0x8000000
+
+/// One trigger and the weapon behind it.
+@derive(Copy, Eq)
+pub struct Shot {
+    on: bool = false
+    /// Rounds in the magazine, -1 for a weapon without any.
+    rounds: i32 = 0
+    /// Single shots, bursts or automatic fire.
+    rate: i32 = 0
+    more_magazines: bool = false
+    heat: f32 = 0.0
+    flags: i32 = 0
+}
+
+/// What a later update may leave out and the client still reads.
+@derive(Copy, Eq)
+pub struct Kept { presses: i32 = 0, commander: bool = false, assets: Assets = Assets {} }
+
+/// The values that one update brought. Those that `mask` does not name are worth nothing.
+@derive(Copy, Eq)
+pub struct Update {
+    mask: u32 = 0
+    living: bool = false
+    spawn_group: i32 = 0
+    score: i32 = 0
+    deaths: i32 = 0
+    kills: i32 = 0
+    team_work: i32 = 0
+    team_kills: i32 = 0
+    has_flag: bool = false
+    calls_medic: bool = false
+    presses: i32 = 0
+    shots: [Shot; 3] = [Shot {}; 3]
+    sprinting: bool = false
+    sprinting_before: bool = false
+    ping: i32 = 0
+    spawn_at: i32 = 0
+    man_down: bool = false
+    team: i32 = 0
+    view: i32 = 0
+    /// Sent with the view and not used by the client.
+    view_flag: bool = false
+    outside: i32 = 0
+    /// The kit in the low 4 bits, the chosen unlock above them.
+    kit: i32 = 0
+    squad: i32 = 0
+    rank: i32 = 0
+    firsts: i32 = 0
+    seconds: i32 = 0
+    thirds: i32 = 0
+    free_camera: bool = false
+    overhead: bool = false
+    /// A bit for each squad that invited the player.
+    invited: i32 = 0
+    watches: i32 = 0
+    /// These two come with every update.
+    squad_leader: bool = false
+    connected: bool = false
+    commander: bool = false
+    assets: Assets = Assets {}
+    wears: i32 = 0
+}
+
+/// Bits of a message, from `at` to `end`. Past the end every number is 0 and `at` stays, as in the C++ BitStream.
+pub struct Bits { bytes: Vec<u8>, at: u64, end: u64 }
+
+/// The next `n` bits, at most 32.
+pub fn Bits.take(mut b: Bits, n: u64) -> u32 {
+    if b.at + n > b.end { return 0 }
+    let out: u32 = 0
+    for i in 0..n {
+        let place = b.at + i
+        let bit = b.bytes[place / 8].to_u32() >> (place % 8).to_u32() & 1
+        out |= bit << i.to_u32()
+    }
+    b.at += n
+    out
+}
+pub fn Bits.bit(mut b: Bits) -> bool { b.take(1) == 1 }
+/// A number written as its sign and `n` bits of size.
+@overflow(wrap)
+pub fn Bits.signed(mut b: Bits, n: u64) -> i32 {
+    let below = b.bit()
+    let size = b.take(n).to_i32()
+    if below { 0 - size } else { size }
+}
+/// A number from 0 to `most`, in as many bits as the C++ takes for one more than that.
+priv fn Bits.up_to(mut b: Bits, most: u32) -> i32 {
+    let n: u64 = 1
+    while (1u32 << n.to_u32()) - 1 < most + 1 { n += 1 }
+    b.take(n).to_i32()
+}
+
+/// Reads one update. Leaves `b` behind it.
+pub fn read_update(mut b: Bits) -> Update {
+    let u = Update {}
+    let m = b.take(28)
+    u.mask = m
+    if m & LIVING != 0 { u.living = b.bit() }
+    if m & SPAWN_GROUP != 0 { u.spawn_group = b.up_to(255) }
+    if m & SCORE != 0 {
+        u.score = b.signed(11)
+        u.deaths = b.up_to(2047)
+        u.kills = b.up_to(2047)
+        u.team_work = b.signed(11)
+        u.team_kills = b.up_to(2047)
+    }
+    if m & FLAG != 0 { u.has_flag = b.bit() }
+    if m & MEDIC != 0 { u.calls_medic = b.bit() }
+    if m & PRESSES != 0 { u.presses = b.take(2).to_i32() }
+    for t in 0..3 {
+        if m & (TRIGGERS[t] | RELOAD) != 0 { u.shots[t] = read_shot(mut b, m & RELOAD != 0) }
+    }
+    if m & SPRINT != 0 {
+        u.sprinting = b.bit()
+        u.sprinting_before = b.bit()
+    }
+    if m & PING != 0 { u.ping = b.up_to(1023) }
+    if m & SPAWN_TIME != 0 {
+        u.spawn_at = signed_of(b.take(32))
+        u.man_down = b.bit()
+    }
+    if m & TEAM != 0 { u.team = b.up_to(3) - 1 }
+    if m & VIEW != 0 {
+        u.view = b.up_to(8)
+        u.view_flag = b.bit()
+    }
+    if m & OUTSIDE != 0 { u.outside = b.up_to(255) & 255 }
+    if m & KIT != 0 { u.kit = b.up_to(255) & 255 }
+    if m & SQUAD != 0 { u.squad = b.up_to(15) }
+    if m & RANK != 0 {
+        u.rank = b.up_to(31) - 1
+        u.firsts = b.up_to(255)
+        u.seconds = b.up_to(255)
+        u.thirds = b.up_to(255)
+    }
+    if m & FREE_CAMERA != 0 { u.free_camera = b.bit() }
+    if m & OVERHEAD != 0 { u.overhead = b.bit() }
+    if m & INVITED != 0 { u.invited = b.take(8).to_i32() }
+    if m & WATCHES != 0 { u.watches = b.up_to(65536) - 1 }
+    u.squad_leader = b.bit()
+    if m & COMMANDER != 0 {
+        u.commander = b.bit()
+        if u.commander { u.assets = read_assets(mut b) }
+    }
+    u.connected = b.bit()
+    if m & MASK != 0 { u.wears = b.up_to(3) }
+    u
+}
+
+@overflow(wrap)
+priv fn signed_of(n: u32) -> i32 { n.to_i32() }
+
+/// A trigger that is off brings nothing else, unless the player reloads.
+priv fn read_shot(mut b: Bits, always: bool) -> Shot {
+    let on = b.bit()
+    if !on && !always { return Shot {} }
+    let rounds = b.up_to(63) - 1
+    let rate = b.take(2).to_i32()
+    let more_magazines = b.bit()
+    let heat = if b.bit() { b.take(8).to_f64() * (1.0 / 255.0) * 10.0 } else { b.take(6).to_f64() * (1.0 / 63.0) }
+    Shot { on, rounds, rate, more_magazines, heat: heat.to_f32(), flags: b.take(4).to_i32() }
+}
+
+priv fn read_assets(mut b: Bits) -> Assets {
+    let a = Assets {}
+    a.drone_ready = b.bit()
+    a.scan_ready = b.bit()
+    a.scan_on = b.bit()
+    a.artillery_on = b.bit()
+    a.drone_on = b.bit()
+    a.scan = (b.take(8).to_f64() * (1.0 / 255.0)).to_f32()
+    a.artillery = (b.take(8).to_f64() * (1.0 / 255.0)).to_f32()
+    a.drone = (b.take(8).to_f64() * (1.0 / 255.0)).to_f32()
+    a
+}
+
+/// Follows an update. `whole` when the server starts over with this player.
+///
+/// The client keeps the last four updates and reads two values from the place of this one even when it does not bring
+/// them: how often the trigger was pressed and the commander. Such a value is then four updates old, as shipped.
+pub fn follow(mut w: game.World, id: PlayerId, u: Update, whole: bool) {
+    let i = at(w, id)
+    let m = u.mask
+    let place = if whole || w.players.list[i].fresh { 0 } else { (w.players.list[i].newest + 1) % 4 }
+    w.players.list[i].fresh = false
+    w.players.list[i].newest = place
+    if m & HEALED != 0 { w.players.list[i].healed_at = w.tick }
+    if m & GAVE_AMMO != 0 { w.players.list[i].ammo_given_at = w.tick }
+    if m & PRESSES != 0 { w.players.list[i].kept[place].presses = u.presses }
+    if m & COMMANDER != 0 {
+        w.players.list[i].kept[place].commander = u.commander
+        if u.commander { w.players.list[i].kept[place].assets = u.assets }
+    }
+    w.players.list[i].connected = u.connected
+    if m == 0 { return }
+
+    if m & LIVING != 0 { set_living(mut w, id, u.living) }
+    if m & SPAWN_GROUP != 0 { w.players.list[i].spawn_group = u.spawn_group }
+    if m & MEDIC != 0 { set_calls_medic(mut w, id, u.calls_medic) }
+    let is_local = w.players.local == .Some(id)
+    if !is_local { follow_triggers(mut w, id, u, place) }
+    if m & RELOAD != 0 { w.players.list[i].reload = true }
+    if m & SCORE != 0 {
+        w.players.list[i].score.score = u.score
+        w.players.list[i].score.deaths = u.deaths
+        w.players.list[i].score.kills = u.kills
+        w.players.list[i].score.team_work = u.team_work
+        w.players.list[i].score.team_kills = u.team_kills
+    }
+    if m & FLAG != 0 { w.players.list[i].has_flag = u.has_flag }
+    if m & PING != 0 { w.players.list[i].ping = u.ping }
+    if m & SPAWN_TIME != 0 {
+        w.players.list[i].spawn_at = u.spawn_at
+        w.players.list[i].man_down = u.man_down
+    }
+    if m & TEAM != 0 { set_team(mut w, id, u.team, false) }
+    if m & VIEW != 0 { set_view(mut w, id, u.view) }
+    if m & OUTSIDE != 0 { w.players.list[i].outside = u.outside.to_f32() }
+    if m & KIT != 0 {
+        w.players.list[i].kit = u.kit & 15
+        choose_unlock(mut w, id, u.kit & 15, w.players.list[i].team, u.kit >> 4)
+    }
+    if m & SQUAD != 0 { set_squad(mut w, id, u.squad) }
+    if m & RANK != 0 {
+        set_rank(mut w, id, unsigned_of(u.rank))
+        w.players.list[i].score.firsts = u.firsts
+        w.players.list[i].score.seconds = u.seconds
+        w.players.list[i].score.thirds = u.thirds
+    }
+    if m & FREE_CAMERA != 0 { set_free_camera(mut w, id, u.free_camera) }
+    if m & OVERHEAD != 0 { set_overhead(mut w, id, u.overhead) }
+    if m & INVITED != 0 { w.players.list[i].invited = [squad.to_i32() for squad in 0..8 if u.invited >> squad.to_i32() & 1 != 0] }
+    if m & WATCHES != 0 { w.players.list[i].watches = u.watches }
+    w.players.list[i].squad_leader = u.squad_leader
+    let kept = w.players.list[i].kept[place]
+    if kept.commander != w.players.list[i].commander { set_commander(mut w, id, kept.commander) }
+    if w.players.list[i].commander { w.players.list[i].assets = kept.assets }
+    if m & MASK != 0 && !is_local { set_mask(mut w, id, u.wears) }
+}
+
+@overflow(wrap)
+priv fn unsigned_of(n: i32) -> u32 { n.to_u32() }
+
+/// Fire, reloading and sprinting of somebody else. The local player's own are known here before the server knows.
+priv fn follow_triggers(mut w: game.World, id: PlayerId, u: Update, place: u64) {
+    let i = at(w, id)
+    let reloads = u.mask & RELOAD != 0
+    let which: [bool; 3] = [false; 3]
+    for t in 0..3 {
+        if u.mask & TRIGGERS[t] == 0 { continue }
+        let on = u.shots[t].on
+        if t == 0 {
+            set_firing(mut w, id, on)
+            if on { w.players.list[i].fired = true }
+        } else {
+            w.players.list[i].firing[t] = on
+        }
+        which[t] = on || reloads
+    }
+    if which[0] || which[1] || which[2] { set_weapons(mut w, id, u.shots, which) }
+    w.players.list[i].presses = w.players.list[i].kept[place].presses
+    if u.mask & SPRINT != 0 {
+        w.players.list[i].sprinting = u.sprinting
+        w.players.list[i].sprinting_before = u.sprinting_before
+    }
+}
