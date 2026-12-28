@@ -16,7 +16,8 @@ Before `window.close`, call `painter.free()` and `s.free()`. When `load` or `Ren
 had put on the graphics card. `frame` draws nothing into a window without pixels.
 
 `painter.seconds` is the time that smoke and fire show. Any start will do; left alone, they stand still, already
-burning.
+burning. The game's own order for one frame is `frame`, then the program's objects, then `bursts` (smoke, sparks and
+trails that something started) and `fliers` (tracers and empty cases).
 
 `load` needs an open window. A level it cannot show is a `scene.Error` with the reason in `why`. A single
 picture or mesh that is missing or damaged is listed in `s.assets.missing` or `s.missing_meshes`, and an
@@ -30,8 +31,12 @@ damaged or whose picture is missing is left out, and `load` says how many of the
 | `tree.blood` | The templates attached to a template, and which part of a vehicle's mesh each one moves |
 | `assets.blood` | Pictures and meshes on the graphics card, each loaded once |
 | `shaders.blood` | The six shader programs, in GLSL 3.30 |
-| `effects.blood` | Smoke and fire: the emitters' scripts, where each sprite is at a given time, drawing them |
+| `particles.blood` | Particles in the engine's own steps of 0.01 s: sprites, small meshes such as stones, and flat sprites |
+| `trails.blood` | The ribbons that moving emitters leave behind them; tracers and empty cases in flight |
+| `marks.blood` | The marks of hits: how a script says one looks, laying it on ground and walls, its age, drawing them |
+| `effects.blood` | The emitters' scripts, and drawing smoke, fire, stones and trails |
 | `bursts.blood` | Effects that something starts: which one a round makes on which ground, loading and starting them |
+| `names.blood` | Names, symbols and distances over things in the world |
 | `draw.blood` | One frame: sky, ground, roads, solid objects, water, see-through objects with smoke and fire |
 
 Metres, Y up, left-handed. A rotation is yaw, pitch, roll in degrees; yaw 0 looks along +Z and positive
@@ -48,17 +53,19 @@ pitch looks down. A matrix is 16 f32 in row-vector order.
 - Edges are not smoothed, so leaves, wires and thin rails look jagged.
 - Coarser detail takes over about a tenth nearer, because the C++ client scales the distance by its zoom.
 - Not drawn: grass and small stones on the ground, sun glare, vehicle aerials (skinned meshes), soldiers, and of the
-  effects the flying meshes (stones, sparks, empty cases), the trails, the lights and the marks on walls.
+  effects the light they cast around them.
 - `frame` draws the placed smoke and fire. What a program starts itself, such as a shot's flash, it draws with
   `Renderer.bursts` after its own objects.
-- Smoke and fire take their pictures, sizes, colours, rates, speeds, gravity and drag from the game's scripts.
-  This package's own choices:
-  - The random numbers are not the engine's series, so single puffs differ from the C++ client's.
-  - A sprite's place is worked out from its age in 24 steps instead of in steps of 0.01 s.
+- Particles have the engine's own places, sizes, colours, ages and random numbers: `parity.py --only particles`
+  compares them with the C++ classes. This package's own choices are:
   - Smoke is lit as if it stood in the open sun; the engine can also darken it by the light around it.
-  - Wind, collisions, a sprite's own spin and sprites that turn with their flight are left out.
+  - An emitter far away gives off as many particles as a near one.
+  - The wind is still, as nothing sets it, and particles meet the ground but no walls.
   - Fire is drawn after all smoke, not in order of distance with it.
-  - A level has at most 2048 sprites at a time; emitters beyond that are left out. Gaza needs about 480.
+- A tracer flies straight, without drag or gravity. It ends where the round lands, at the ground, or after 1.5 s.
+- An empty case falls, stays lying on the ground and does not bounce.
+- Marks on walls and other things share one list of 255 and stay where they were made. The engine has 31 for each
+  thing and moves them with it. The ground's list is the engine's: 63, the oldest goes first.
 - Vehicles that the game brings later in the round stand on the map from the start. Gaza's big rounds have
   three; its default round has none.
 - A spawned vehicle rests with its lowest point on the ground instead of on its springs.

@@ -205,13 +205,18 @@ fn load_pictures(game: str, files: archives.Archives, level: hud.Level) -> Pictu
         }
         if image.is_none() { image = try { .Some(files.texture(name)?) } catch { _ => .None } }
         let .Some(found) = image else { continue }
-        let format: window.PixelFormat = match found.format { .Bc1 => .Bc1, .Bc2 => .Bc2, .Bc3 => .Bc3, .Rgba8 => .Rgba8 }
-        let t = window.texture(found.width, found.height, format, found.mip_offsets, found.bytes)?
-        t.set_sampling(window.Sampling { repeat: false })?
-        out.textures.insert(name.clone(), t)
+        out.textures.insert(name.clone(), upload(found)?)
         out.have.names.push(name.clone())
     }
     out
+}
+
+/// A picture on the graphics card.
+fn upload(found: archives.Image) -> window.Texture needs { window.Gl } fails { window.Error } {
+    let format: window.PixelFormat = match found.format { .Bc1 => .Bc1, .Bc2 => .Bc2, .Bc3 => .Bc3, .Rgba8 => .Rgba8 }
+    let t = window.texture(found.width, found.height, format, found.mip_offsets, found.bytes)?
+    t.set_sampling(window.Sampling { repeat: false })?
+    t
 }
 
 fn draw_frame(mut d: window.Draw2d, f: hud.Frame, pictures: Pictures, sight: bool) {
@@ -320,6 +325,7 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
     }
     actors.recruit(sides)?
     let pictures = load_pictures(game, actors.files, level)?
+    let flag_marks = FlagMarks.load(actors.files, level.team_codes)?
     let blasts = Blasts.new(actors)
     while blasts.prepare(mut painter, mut s, mut actors)? {}
     let ears = Ears.new(std.sys.Env.var("BF2_BLOOD_SOUNDS") ?? "", actors.files)
@@ -414,6 +420,11 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
         if hurt > 0.0 {
             let red = (hurt / HURT_TIME * 90.0).to_u32()
             letters.rect(window.Rect { x: 0.0, y: 0.0, w: size.width.to_f32(), h: size.height.to_f32() }, 0xA0100000 | red)
+        }
+        if view.own_eyes && !size.is_empty() && g.playback.spot(g.state.own.entity) is .Some(me) {
+            let own = scene.v3(me.position.x, me.position.y, me.position.z)
+            let marks = flag_marks.seen(g.links[0].tables.flags, g.state.owners, own, view.camera, size.width.to_f32(), size.height.to_f32(), dt.to_f64())
+            flag_marks.draw(mut letters, marks, size)
         }
         if g.aimed(actors, now) && DOT_SIGHTS.any({ n => n == actors.weapons[actors.arms[0].weapon].sight }) { draw_dot(mut letters, size, pictures) }
         draw_frame(mut letters, g.display.draw(level, g.shown_tables, g.shown_state, true, pictures.have, hud.Size { width: size.width, height: size.height }), pictures, g.zoomed)

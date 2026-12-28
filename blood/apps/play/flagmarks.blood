@@ -1,0 +1,113 @@
+/// The flags as marks in the world: above each pole the symbol of the side that holds it, and its distance below that,
+/// as NametagManager::addTouchItem in Code/BF2/Geom/NametagManager.cpp sets them up.
+///
+/// The bridge does not say which flags can never change sides, whose symbol differs a little in the C++ client.
+namespace play
+
+const POLE: str = "objects/common/flags/flagpole/meshes/flagpole.staticmesh"
+/// What the engine takes for a pole it has no mesh of.
+const POLE_HEIGHT: f32 = 3.0
+/// The side of a symbol in the picture file and on the screen.
+const SYMBOL: f32 = 16.0
+/// From how far on nothing of a mark is left.
+const MARK_REACH: f64 = 1200.0
+
+struct FlagMarks { names: scene.NametagManager, symbols: Map<u8, window.Texture>, pole: f32 = POLE_HEIGHT }
+
+fn FlagMarks.load(files: archives.Archives, sides: [str; 2]) -> FlagMarks needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let out = FlagMarks { names: scene.NametagManager.new(), symbols: Map.new() }
+    let mesh: Option<meshes.Mesh> = try { .Some(meshes.parse_static(files.read(POLE)?)?) } catch { _ => .None }
+    if mesh is .Some(m) { if !m.geoms.is_empty() && !m.geoms[0].lods.is_empty() { out.pole = m.geoms[0].lods[0].bounds.max_y } }
+    let folders = ["neutral", archives.lower_ascii(sides[0]), archives.lower_ascii(sides[1])]
+    for i in 0..3u8 {
+        let image: Option<archives.Image> = try { .Some(files.texture("menu/nametag/${folders[i.to_u64()]}/minimap_cp.dds")?) } catch { _ => .None }
+        if image is .Some(found) { out.symbols.insert(i, upload(found)?) }
+    }
+    out
+}
+
+/// Moves the marks on by `dt` seconds, for a player who stands at `own`, and says what of them to draw in a window of
+/// `width` by `height`.
+fn FlagMarks.seen(mut m: FlagMarks, flags: Vec<bridge.Flag>, owners: Vec<u8>, own: scene.V3, c: scene.Camera, width: f32, height: f32, dt: f64)
+    -> Vec<scene.NametagDrawCmd> {
+    if m.names.items.len() != flags.len() {
+        m.names.items = []
+        for i in 0..flags.len() { m.names.items.push(scene.NametagItem.new(i.to_i32(), i.to_i32(), .Object)) }
+    }
+    let view = moment(c, own, width, height, dt)
+    // The engine's own frustum for its marks reaches further than what the level draws.
+    let in_view = scene.frustum(scene.view_projection(scene.Camera { near: 0.01, far: 2000.0, ..c }, width / height))
+    let subjects: Vec<scene.TagSubject> = []
+    for i in 0..flags.len() {
+        let owner = if i < owners.len() && owners[i] <= 2 { owners[i].to_i32() } else { 0 }
+        let p = flags[i].position
+        let at = scene.v3(p.x, p.y, p.z)
+        m.names.items[i].icon = scene.IC_CONTROL_POINT + owner
+        m.names.items[i].team = owner
+        m.names.items[i].color_index = 0
+        m.names.items[i].offset = scene.v3(0.0, m.pole + 1.0, 0.0)
+        m.names.items[i].flags = scene.NIF_VISIBLE | scene.NIF_SHOW_RANK | scene.NIF_BIT2 | scene.NIF_SHOW_TEXT | scene.NIF_BIT4 | scene.NIF_CONTROL_POINT
+        m.names.items[i].view_distance = MARK_REACH
+        subjects.push(subject(i.to_i32(), at, in_view.sees(scene.v3(at.x, at.y + m.pole + 1.0, at.z), 0.0)))
+    }
+    m.names.update_moment(view, subjects)
+    scene.build_draw_list(m.names, view, subjects, 0, 1, 1)
+}
+
+fn FlagMarks.draw(m: FlagMarks, mut d: window.Draw2d, marks: Vec<scene.NametagDrawCmd>, size: window.Size) {
+    let distances: Vec<scene.NametagDrawCmd> = []
+    for k in marks {
+        if k.trans.z < 0.0 { continue }
+        if k.pass_kind == 0 { distances.push(k); continue }
+        if k.pass_kind != 5 { continue }
+        let .Some(symbol) = m.symbols.get_cloned((k.icon_id - scene.IC_CONTROL_POINT).to_u8()) else { continue }
+        let left = 1.0 - std.num.min(std.num.max(k.trans.w * k.fade_scale + k.fade_bias, 0.0), 1.0)
+        let x = std.f32.floor((k.trans.x + 1.0) * 0.5 * size.width.to_f32() - SYMBOL * 0.5)
+        let y = std.f32.floor((1.0 - k.trans.y) * 0.5 * size.height.to_f32() - SYMBOL * 0.5)
+        d.quad(symbol, window.Rect { x, y, w: SYMBOL, h: SYMBOL }, window.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, 0xFFFFFF00 | (left * k.alpha * 255.0).to_u32())
+    }
+    scene.draw_nametags_2d(mut d, m.names, distances, size)
+}
+
+/// The camera as the engine's own matrices, with depth from 0 to 1.
+priv fn moment(c: scene.Camera, own: scene.V3, width: f32, height: f32, dt: f64) -> scene.MomentView {
+    let whole = scene.view_projection(c, 1.0)
+    let tall = 1.0 / std.f32.tan(c.fov * 0.5 * 0.017453292)
+    // The view without the lens: right, up and ahead, each undone by what the lens made of it.
+    let into: [f32; 16] = [0.0; 16]
+    for i in 0..4 {
+        into[i * 4] = whole[i * 4] / tall
+        into[i * 4 + 1] = whole[i * 4 + 1] / tall
+        into[i * 4 + 2] = whole[i * 4 + 3]
+    }
+    into[15] = 1.0
+    let place: [f32; 16] = [0.0; 16]
+    place[12] = c.eye.x
+    place[13] = c.eye.y
+    place[14] = c.eye.z
+    let lens: [f32; 16] = [0.0; 16]
+    lens[0] = tall * height / width
+    lens[5] = tall
+    lens[10] = c.far / (c.far - c.near)
+    lens[11] = 1.0
+    lens[14] = 0.0 - c.near * lens[10]
+    scene.MomentView {
+        frame_delta: dt, viewport_w: width, viewport_h: height, circle_radius: 1.0, camera_matrix: place, inv_view_matrix: into, proj_matrix: lens,
+        fog_range: [0.0; 4], local_exists: true, local_team: 0, local_squad_id: 0, local_is_commander: false, local_first_person: true, local_kit: 0,
+        local_has_healing: false, local_has_ammo: false, local_vehicle_pos: own, viewer_exists: true, viewer_team: 0, viewer_kit: 0,
+        viewer_overhead: false, is_demo_playback: false,
+    }
+}
+
+/// A thing that is no soldier, no vehicle and nobody's.
+priv fn subject(key: i32, at: scene.V3, seen: bool) -> scene.TagSubject {
+    let none = scene.v3(0.0, 0.0, 0.0)
+    scene.TagSubject {
+        key, kind: .Object, exists: true, player_name: "", team: 0, squad_id: 0, is_squad_leader: false, is_commander: false, rank: 0, kit_type: 0,
+        is_soldier: false, pose: 0, soldier_tag_offset: none, vehicle_radius: 0.0, vehicle_type: 0, vehicle_category: 0, use_player_icon: false,
+        is_free_camera: false, is_man_down: false, is_primary_occupant: false, other_occupants: 0, same_vehicle_as_local: false, is_local: false,
+        is_viewer: false, has_first_person: false, is_uav: false, is_holder_destroyed: false, position: at, holder_position: none, forward: none,
+        in_frustum: seen, is_crosshair_target: false, in_view_cone: seen, los_clear: true, health_fraction: 1.0, armor_fraction: 1.0,
+        ammo_status: 0, is_vehicle_pco: false, has_armor: false,
+    }
+}

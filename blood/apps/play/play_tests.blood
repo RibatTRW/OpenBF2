@@ -507,3 +507,27 @@ test "every third round of each soldier is a tracer when the script says three" 
     assert seen == [false, false, true, false, false, true]
     assert shines(mut fired, 9, 1)
 }
+
+/// Intent: the C++ client shows a flag's symbol and distance over its pole, however far the flag is.
+test "a flag's mark stands over its pole with the distance, and none shows for a flag behind the player" {
+    let m = FlagMarks { names: scene.NametagManager.new(), symbols: Map.new(), pole: 9.7 }
+    let flags: Vec<bridge.Flag> = [
+        bridge.Flag { id: 1, name: 0, position: bridge.Vec3 { x: 10.0, y: 0.0, z: 600.0 } },
+        bridge.Flag { id: 2, name: 0, position: bridge.Vec3 { x: 0.0, y: 0.0, z: -50.0 } },
+    ]
+    // 90 degrees from top to bottom: what lies as high as it is far reaches the window's edge.
+    let eyes = scene.Camera { fov: 90.0, ..scene.camera(scene.v3(0.0, 1.0, 0.0), 0.0, 0.0) }
+    let seen: Vec<scene.NametagDrawCmd> = []
+    for _ in 0..2 { seen = m.seen(flags, [2u8, 1], scene.v3(0.0, 1.0, 0.0), eyes, 1000.0, 500.0, 0.016) }
+    let shown: Vec<scene.NametagDrawCmd> = []
+    for k in seen { if k.trans.z >= 0.0 { shown.push(k) } }
+    assert shown.len() == 2 && shown[0].pass_kind == 0 && shown[1].pass_kind == 5
+    assert m.names.items[0].name == "   [600m]" && shown[1].icon_id == 0x2C
+    // The pole and a metre, less the eye's one, at 600: 4.04 of the 250 rows. Ten to the right: 4.17 of the 500 columns.
+    // The engine takes the whole pixel less a half.
+    assert std.f32.abs(shown[0].trans.y * 250.0 - 3.5) < 0.01 && std.f32.abs(shown[0].trans.x * 500.0 - 3.5) < 0.01
+    // The symbol is 16 pixels higher.
+    assert std.f32.abs((shown[1].trans.y - shown[0].trans.y) * 250.0 - 16.0) < 0.01
+    // Half of the 1200 metres that a mark can be seen from.
+    assert std.f32.abs(shown[0].alpha - 0.5) < 0.01
+}

@@ -60,11 +60,14 @@ side there is no spawn point: the screen says so, and you spawn once your side t
 - Each soldier wears the part of his kit's mesh and holds the weapon that the server says, raises his sights when he
   aims, and bends with his view. His spine does not twist and his head does not look around: the server does not say how
   far his body is turned away from his view.
-- The dead lie down without falling, and bullets in flight are not shown.
+- The dead lie down without falling.
 - Shots, hits and explosions show the effects that the game's own scripts name: the weapon's for its muzzle, its
   round's for an explosion, and `materialmanagersettings.con` for what a round raises on each kind of ground. The
-  server says where rounds land. Their sparks, stones and empty cases are meshes, which are not drawn, and neither are
-  the light a flash casts, tracers and the marks that hits leave. A burning vehicle's effects are not started.
+  server says where rounds land, and the marks of hits lie there for 20 seconds. Tracers fly from the muzzle as often
+  as the round's script says, and empty cases fall. The light a flash casts is not drawn. A burning vehicle's effects
+  are not started, because the server's messages do not say that one burns.
+- Each flag has its side's symbol and its distance over the pole, as far as 1,200 metres. Flags that can never change
+  sides have a symbol of their own in the C++ client, and the server's messages do not say which those are.
 - Weapons have the names their scripts give the game's own display.
 - Sounds are each weapon's own, one set of steps, hits and the town. Without a sound device the match is silent. A
   grenade is heard when its pin is pulled and when it is thrown.
