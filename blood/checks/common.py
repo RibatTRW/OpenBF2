@@ -53,10 +53,9 @@ class Ctx:
     def data_env(self):
         return dict(os.environ, BF2_BLOOD_DATA=str(self.data), PATH=f"{pathlib.Path(self.blood).parent}:{os.environ['PATH']}")
 
-    def workspace(self, name, mutations=(), programs=(), without=()):
+    def workspace(self, name, mutations=(), programs=()):
         """A scratch copy of the Blood workspace under the work folder.
 
-        without: folders under blood/ to leave out.
         mutations: (file under blood/, old text, new text), each old text occurring exactly once, so a
         damage cannot go stale unnoticed. programs: folders in checks/programs copied in as apps/.
         """
@@ -67,8 +66,6 @@ class Ctx:
         for part in ("pkg", "apps"):
             shutil.copytree(source / part, ws / part, ignore=shutil.ignore_patterns(".blood", "__pycache__"))
         shutil.copy(source / "workspace.blood", ws / "workspace.blood")
-        for folder in without:
-            shutil.rmtree(ws / folder)
         for program in programs:
             shutil.copytree(CHECKS / "programs" / program, ws / "apps" / program)
         for path, old, new in mutations:

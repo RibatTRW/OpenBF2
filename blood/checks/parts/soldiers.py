@@ -42,10 +42,7 @@ def check(ctx, damaged):
                         [*theirs.FLAGS, f"-include{engine}/Core/BuildConfig.h",
                          f"-include{engine}/Core/PlatformCompat.h", f"-I{engine}"], oracle,
                         link=["-Wl,--gc-sections", "-Wl,--unresolved-symbols=ignore-all"])
-    # `blood build soldiers.main` answers "unsupported generics" while apps/play, which depends on this package,
-    # is in the workspace.
-    ws = ctx.workspace("soldiers-damaged" if damaged else "soldiers", mutations=[DAMAGE] if damaged else [],
-                       without=("apps/play",))
+    ws = ctx.workspace("soldiers-damaged" if damaged else "soldiers", mutations=[DAMAGE] if damaged else [])
     seconds = {"engine": 0.0, "blood": 0.0, "poses": 0}
 
     def build(work):
