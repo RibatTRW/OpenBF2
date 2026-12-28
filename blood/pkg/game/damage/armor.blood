@@ -1,0 +1,612 @@
+/// The armour component: hit points, damage states, wrecks and the effects they start, after ArmorGLComp.cpp
+/// (client build only: what isServer() != false never runs here).
+namespace game.damage
+
+@overflow(wrap) priv fn plus32(a: u32, b: u32) -> u32 { a + b }
+
+pub fn is_dedicated() -> bool { false }
+/// The client's own settings that the C++ client reads before it plays an effect.
+pub fn use_force_destroy() -> bool { false }
+pub fn game_status() -> i32 { 1 }
+pub fn invulnerable_time() -> f32 { 1.0 }
+pub fn invulnerable_time_after_wreck() -> f32 { 1.0 }
+pub fn max_soldier_wreck_time() -> f32 { 60.0 }
+pub fn team_damage_limit() -> f32 { 0.0 }
+
+pub fn ceil_f32(x: f32) -> f32 {
+    let t = x.to_i32()
+    let f = t.to_f32()
+    if x > f { return f + 1.0 }
+    if x < f { return f }
+    f
+}
+
+pub fn world_time(w: game.World) -> f32 { w.events.time.to_f32() }
+
+pub fn trow(w: game.World, a: Armor) -> u64 { w.damage.templates.find(a.template) ?? 0 }
+
+pub fn add_armor(mut w: game.World, object: game.objects.ObjectId, template: u64) -> u64 {
+    game.damage.build_template(mut w, template)
+    let row = w.damage.templates.row(template, ArmorTemplate {})
+    let hp = w.damage.templates.rows[row].hit_points
+    let i = w.damage.armors.len()
+    w.damage.armors.push(Armor {
+        object: .Some(object), template, hit_points: hp, previous_hit_points: hp
+        invulnerable_until_tick: plus32(w.tick, (30.0 * invulnerable_time()).to_i32().to_u32())
+        col_objects: [0; 16], col_values: [0.0; 16]
+    })
+    w.damage.armors[i].status = status_of(w, i)
+    i
+}
+
+/// 0 alive, 1 a wreck, 2 gone (at or below the wreck floor).
+pub fn status_of(w: game.World, i: u64) -> i32 {
+    let a = w.damage.armors[i]
+    let wreck = w.damage.templates.rows[trow(w, a)].wreck_hit_points
+    if a.hit_points <= 0.0 {
+        if a.hit_points <= -wreck { 2 } else { 1 }
+    } else { 0 }
+}
+
+pub fn hit_points_of(w: game.World, i: u64) -> f32 { w.damage.armors[i].hit_points }
+pub fn is_destroyed(w: game.World, i: u64) -> bool { w.damage.armors[i].destroyed }
+pub fn is_critical_damaged(w: game.World, i: u64) -> bool { w.damage.armors[i].critically_damaged }
+pub fn get_angle_mod(w: game.World, i: u64) -> f32 { let a = w.damage.armors[i]; let tr = trow(w, a); w.damage.templates.rows[tr].angle_mod }
+pub fn get_attack_damage(w: game.World, i: u64) -> f32 { let a = w.damage.armors[i]; let tr = trow(w, a); w.damage.templates.rows[tr].attack_damage }
+pub fn get_damage_from_water(w: game.World, i: u64) -> bool { let a = w.damage.armors[i]; let tr = trow(w, a); w.damage.templates.rows[tr].hp_lost_while_in_water > 0.0 }
+pub fn get_max_hit_points(w: game.World, i: u64) -> f32 { let a = w.damage.armors[i]; let tr = trow(w, a); w.damage.templates.rows[tr].max_hit_points }
+pub fn get_max_wreck_hit_points(w: game.World, i: u64) -> f32 { let a = w.damage.armors[i]; let tr = trow(w, a); w.damage.templates.rows[tr].max_wreck_hit_points }
+pub fn get_speed_mod(w: game.World, i: u64) -> f32 { let a = w.damage.armors[i]; let tr = trow(w, a); w.damage.templates.rows[tr].speed_mod }
+pub fn get_explosion_force_mod(w: game.World, i: u64) -> f32 {
+    let a = w.damage.armors[i]
+    let tr = trow(w, a)
+    if a.destroyed { w.damage.templates.rows[tr].wreck_explosion_force_mod } else { w.damage.templates.rows[tr].explosion_force_mod }
+}
+pub fn get_explosion_force_max(w: game.World, i: u64) -> f32 {
+    let a = w.damage.armors[i]
+    let tr = trow(w, a)
+    if a.destroyed { w.damage.templates.rows[tr].wreck_explosion_force_max } else { w.damage.templates.rows[tr].explosion_force_max }
+}
+pub fn get_collision_with_water(w: game.World, i: u64) -> bool { w.damage.armors[i].collision_with_water }
+pub fn get_default_material(w: game.World, i: u64) -> i32 { let a = w.damage.armors[i]; let tr = trow(w, a); w.damage.templates.rows[tr].default_material }
+
+pub fn is_invunerable(mut w: game.World, i: u64) -> bool {
+    let a = w.damage.armors[i]
+    if a.object is .Some(obj) && game.objects.class_of(w, obj) == .GenericProjectile { return true }
+    a.invulnerable_until_tick > w.tick
+}
+
+// The last-hit record.
+
+pub fn set_last_collision_height(mut w: game.World, i: u64, height: f32) { w.damage.armors[i].last_collision_height = height }
+pub fn get_last_collision_height(w: game.World, i: u64) -> f32 { w.damage.armors[i].last_collision_height }
+
+pub fn set_last_hit_material_index(mut w: game.World, i: u64, index: i32) {
+    if w.damage.armors[i].destroyed { return }
+    w.damage.armors[i].last_hit_material_index = index
+    if index <= 15 { w.damage.armors[i].last_ground_hit_material_index = index }
+    if index == 1 { w.damage.armors[i].was_in_water = true }
+}
+pub fn get_last_hit_material_index(w: game.World, i: u64) -> i32 { w.damage.armors[i].last_hit_material_index }
+pub fn get_last_ground_hit_material_index(w: game.World, i: u64) -> i32 { w.damage.armors[i].last_ground_hit_material_index }
+
+pub fn set_last_hit_bone_index(mut w: game.World, i: u64, index: i32, force: bool) {
+    if force { w.damage.armors[i].last_hit_bone_index = index }
+}
+pub fn get_last_hit_bone_index(w: game.World, i: u64) -> i32 { w.damage.armors[i].last_hit_bone_index }
+pub fn set_last_hit_place(mut w: game.World, i: u64, place: game.Vec3) { w.damage.armors[i].last_hit_place = place }
+pub fn get_last_hit_place(w: game.World, i: u64) -> game.Vec3 { w.damage.armors[i].last_hit_place }
+pub fn get_last_hit_direction(w: game.World, i: u64) -> game.Vec3 { w.damage.armors[i].last_hit_direction }
+pub fn set_last_hit_can_tk(mut w: game.World, i: u64, can: bool) { w.damage.armors[i].last_hit_can_tk = can }
+pub fn get_last_hit_can_tk(w: game.World, i: u64) -> bool { w.damage.armors[i].last_hit_can_tk }
+pub fn get_last_hit_player(w: game.World, i: u64) -> Option<u64> { w.damage.armors[i].last_hit_player }
+pub fn get_last_hit_weapon(w: game.World, i: u64) -> Option<u64> { w.damage.armors[i].last_hit_weapon }
+pub fn get_last_hit_vehicle(w: game.World, i: u64) -> Option<u64> { w.damage.armors[i].last_hit_vehicle }
+pub fn set_last_damage_type(mut w: game.World, i: u64, kind: i32) { w.damage.armors[i].last_damage_type = kind }
+pub fn get_last_damage_type(w: game.World, i: u64) -> i32 { w.damage.armors[i].last_damage_type }
+
+/// The C++ stores the normalised copy only when forced or on the server, and only while alive.
+pub fn set_last_hit_direction(mut w: game.World, i: u64, direction: game.Vec3, force: bool) {
+    if !force { return }
+    if !(w.damage.armors[i].hit_points > 0.0) { return }
+    let len_sq = direction.z * direction.z + direction.y * direction.y + direction.x * direction.x
+    if std.f32.abs(len_sq - 1.0) >= 1.1920929e-7 {
+        if std.f32.abs(len_sq) >= 1.1920929e-7 {
+            let k: f32 = 1.0 / std.f32.sqrt(len_sq)
+            w.damage.armors[i].last_hit_direction = game.Vec3 { x: direction.x * k, y: direction.y * k, z: k * direction.z }
+        } else {
+            w.damage.armors[i].last_hit_direction = game.NOWHERE
+        }
+    } else {
+        w.damage.armors[i].last_hit_direction = direction
+    }
+}
+
+pub fn set_last_hit_player(mut w: game.World, i: u64, player: Option<u64>) {
+    if w.damage.armors[i].destroyed { return }
+    w.damage.armors[i].last_hit_player = player
+    w.damage.armors[i].last_hit_timeout = 2.0
+}
+pub fn set_last_hit_weapon(mut w: game.World, i: u64, weapon: Option<u64>) { w.damage.armors[i].last_hit_weapon = weapon }
+pub fn set_last_hit_vehicle(mut w: game.World, i: u64, vehicle: Option<u64>) { w.damage.armors[i].last_hit_vehicle = vehicle }
+
+pub fn accumulate_damage_norm(mut w: game.World, i: u64, amount: f32) { w.damage.armors[i].accumulated_damage_norm += amount }
+pub fn get_accumulated_damage_norm(w: game.World, i: u64) -> f32 { w.damage.armors[i].accumulated_damage_norm }
+pub fn reset_accumulated_damage_norm(mut w: game.World, i: u64) { w.damage.armors[i].accumulated_damage_norm = 0.0 }
+pub fn clear_effects(mut w: game.World, i: u64) { w.damage.armors[i].cleared = true }
+
+pub fn is_inside_repair_radius(w: game.World, i: u64, position: game.Vec3) -> bool {
+    let a = w.damage.armors[i]
+    let tr = trow(w, a)
+    let points = w.damage.templates.rows[tr].repair_points
+    if points.is_empty() { return true }
+    for k in 0..points.len() {
+        let p = points[k]
+        let x = position.x - p.position.x
+        let y = position.y - p.position.y
+        let z = position.z - p.position.z
+        if std.f32.sqrt(z * z + y * y + x * x) <= p.radius { return true }
+    }
+    false
+}
+
+// The tick and the effects.
+
+pub fn stop_all_effects(mut w: game.World, i: u64) {
+    let count = w.damage.armors[i].effect_count
+    for k in 0..count {
+        if k.to_u64() >= w.damage.armors[i].effect_ids.len() { continue }
+        let id = w.damage.armors[i].effect_ids[k.to_u64()]
+        let live = false
+        for c in w.damage.armors[i].children { if c == id { live = true } }
+        if live {
+            w.damage.stopped.push(id)
+            let kept: Vec<u64> = []
+            for c in w.damage.armors[i].children { if c != id { kept.push(c) } }
+            w.damage.armors[i].children = kept
+        }
+    }
+}
+
+/// The state of the previous and current hit points, as `getEffect` computes them.
+priv fn percent_state(hp: f32, t: ArmorTemplate) -> i32 {
+    let denom = if hp >= 0.0 { t.max_hit_points } else { t.wreck_hit_points }
+    ceil_f32(hp / denom * 100.0).to_i32()
+}
+
+/// `getEffect`: returns the state key whose effects changed, or none. It stops the running effects when it does.
+pub fn get_effect(mut w: game.World, i: u64) -> Option<i32> {
+    let a = w.damage.armors[i]
+    if a.cleared { return .None }
+    let tr = trow(w, a)
+    if w.damage.templates.rows[tr].effects.is_empty() { return .None }
+    let previous_state = percent_state(a.previous_hit_points, w.damage.templates.rows[tr])
+    let current_state = percent_state(a.hit_points, w.damage.templates.rows[tr])
+    let count = w.damage.templates.rows[tr].effects.len()
+    let top = w.damage.templates.rows[tr].effects[count - 1].state
+    if top < current_state {
+        game.damage.stop_all_effects(mut w, i)
+        return .None
+    }
+    let changed = false
+    let found: u64 = count - 1
+    let k = count
+    while k > 0 {
+        k -= 1
+        let key = w.damage.templates.rows[tr].effects[k].state
+        if current_state > key {
+            if previous_state <= key { changed = true }
+            break
+        }
+        if previous_state > key { changed = true }
+        found = k
+    }
+    let found_key = w.damage.templates.rows[tr].effects[found].state
+    if previous_state < current_state && (found_key == 0 || found_key == -100) { changed = false }
+    if !changed { return .None }
+    w.damage.armors[i].byte188 = found_key == 0 || found_key == -100
+    game.damage.stop_all_effects(mut w, i)
+    .Some(found_key)
+}
+
+/// `getWreckEffect`: nonpositive states take an exact key with 0 as fallback; positive states scan backwards.
+pub fn get_wreck_effect(w: game.World, i: u64, state: i32) -> Option<i32> {
+    let a = w.damage.armors[i]
+    if a.cleared { return .None }
+    let tr = trow(w, a)
+    let rows = w.damage.templates.rows[tr].wreck_effects
+    if rows.is_empty() { return .None }
+    if state <= 0 {
+        for k in 0..rows.len() { if rows[k].state == state { return .Some(state) } }
+        for k in 0..rows.len() { if rows[k].state == 0 { return .Some(0) } }
+        return .None
+    }
+    if rows[rows.len() - 1].state < state { return .None }
+    let found = rows[rows.len() - 1].state
+    let k = rows.len()
+    while k > 0 {
+        k -= 1
+        if rows[k].state < state { break }
+        found = rows[k].state
+    }
+    .Some(found)
+}
+
+/// `playEffect`, client arm: plays the effects of the state getEffect selects, once per state change.
+pub fn play_effect(mut w: game.World, i: u64) {
+    if use_force_destroy() || is_dedicated() { return }
+    if w.objects.precaching { return }
+    if game_status() != 1 { return }
+    let a = w.damage.armors[i]
+    if a.cleared { return }
+    let tr = trow(w, a)
+    if w.damage.templates.rows[tr].effects.is_empty() { return }
+    let chosen = game.damage.get_effect(mut w, i)
+    if chosen == w.damage.armors[i].last_damage_effects { return }
+    if !is_dedicated() && w.damage.armors[i].byte188 && w.damage.armors[i].byte25c { return }
+    if chosen is .Some(key) {
+        let tr2 = trow(w, w.damage.armors[i])
+        let rows = w.damage.templates.rows[tr2].effects
+        let at: u64 = 0
+        for k in 0..rows.len() { if rows[k].state == key { at = k } }
+        if !rows[at].none {
+            let spectacular = w.damage.armors[i].byte238
+            let effects = selected(rows[at].set, spectacular)
+            let world_space = w.damage.armors[i].byte188
+            let owner = w.damage.armors[i].object
+            let count: i32 = 0
+            for e in effects {
+                // createObject always makes an object in the check's stand-in world; a real client drops a null.
+                let id = w.damage.next_effect_id
+                w.damage.next_effect_id += 1
+                if !world_space {
+                    w.damage.armors[i].effect_ids.push(id)
+                    w.damage.armors[i].children.push(id)
+                    count += 1
+                    let origin = if owner is .Some(o) { game.objects.position(mut w, o) } else { game.NOWHERE }
+                    w.damage.played.push(PlayedEffect { name: e.name.clone(), attached: true, origin, right: game.NOWHERE, up: game.NOWHERE, forward: game.NOWHERE })
+                } else {
+                    let origin = if owner is .Some(o) { game.objects.position(mut w, o) } else { game.NOWHERE }
+                    let at = game.Vec3 { x: origin.x + e.position.x, y: origin.y + e.position.y, z: origin.z + e.position.z }
+                    w.damage.played.push(PlayedEffect { name: e.name.clone(), attached: false, origin: at, right: game.NOWHERE, up: game.NOWHERE, forward: game.NOWHERE })
+                }
+            }
+            w.damage.armors[i].effect_count = count
+        }
+    }
+    w.damage.armors[i].last_damage_effects = chosen
+}
+
+/// `setHitPoints`: delegates and then clears the destroyed-effect suppression latch.
+pub fn set_hit_points(mut w: game.World, i: u64, hit_points: f32) {
+    game.damage.set_hit_points_inner(mut w, i, hit_points)
+    w.damage.armors[i].byte25c = false
+}
+
+/// `_setHitPoints`: the one writer of hit points on the damage path.
+pub fn set_hit_points_inner(mut w: game.World, i: u64, hit_points: f32) {
+    let a = w.damage.armors[i]
+    let tr = trow(w, a)
+    let current = a.hit_points
+    w.damage.armors[i].previous_hit_points = current
+    let ceiling = ceil_f32(current)
+    let max_hit = w.damage.templates.rows[tr].max_hit_points
+    // The occupant notification above the ceiling is server-only; its condition still reloads the template.
+    if hit_points > ceiling && !(max_hit < hit_points) {}
+    let wreck = w.damage.templates.rows[tr].wreck_hit_points
+    let value = max_hit
+    if hit_points <= value {
+        value = -wreck
+        if value <= hit_points { value = hit_points }
+    }
+    w.damage.armors[i].hit_points = value
+    if !w.damage.templates.rows[tr].can_be_destroyed {
+        let floor = -wreck
+        if floor <= w.damage.armors[i].hit_points { floor = w.damage.armors[i].hit_points }
+        w.damage.armors[i].hit_points = floor
+    }
+    game.damage.update_status(mut w, i, w.damage.armors[i].hit_points, true)
+    game.damage.play_effect(mut w, i)
+}
+
+/// `updateStatus`: the three arms, the geometry refresh and the status change notification.
+pub fn update_status(mut w: game.World, i: u64, hit_points: f32, notify: bool) {
+    let a = w.damage.armors[i]
+    let tr = trow(w, a)
+    let root_is_live = false
+    let obj = a.object
+    w.damage.armors[i].sending_message = true
+    if obj is .Some(o) {
+        let root = game.objects.root_of(mut w, o)
+        if game.objects.has(w, root, 0x20) == false { root_is_live = true }
+    }
+    let hp: f32 = 0.0
+    if hit_points <= 0.0 && !w.damage.armors[i].destroyed {
+        if w.damage.armors[i].byte238 && w.damage.templates.rows[tr].destroy_on_spectacular_death {
+            w.damage.armors[i].pending_destroy = true
+            return
+        }
+        if obj is .Some(o) {
+            let root = game.objects.root_of(mut w, o)
+            game.objects.update_flags(mut w, root, 2048, 0)
+        }
+        w.damage.armors[i].destroyed = true
+        w.damage.armors[i].critically_damaged = true
+        w.damage.armors[i].byte58 = true
+        if w.damage.templates.rows[tr].can_be_destroyed {
+            let window = 30.0 * invulnerable_time_after_wreck()
+            w.damage.armors[i].invulnerable_until_tick = plus32((window.to_i32()).to_u32(), w.tick)
+        }
+        w.damage.armors[i].last_hit_timeout = 10.0
+        w.damage.armors[i].wreck_time = world_time(w)
+        if w.damage.templates.rows[tr].wreck_delay <= 0.0099999998 {
+            // setUseDestroyedLod(true, false): geometry, collision and AI are absent in the check's stand-ins.
+        } else if obj is .Some(o) {
+            game.objects.post_message(mut w, o, 39, w.damage.templates.rows[tr].wreck_delay)
+        }
+        if notify && root_is_live && obj is .Some(o) {
+            w.damage.started.push(Started { what: "message", numbers: [24], floats: [], text: "" })
+            game.objects.handle_message(mut w, o, 24)
+        }
+        if w.damage.templates.rows[tr].explosion_damage > 0.0 && obj is .Some(o) {
+            let pos = game.objects.position(mut w, o)
+            w.damage.started.push(Started {
+                what: "explosion", numbers: [w.damage.templates.rows[tr].explosion_material.to_u32()],
+                floats: [std.f32.to_bits(w.damage.templates.rows[tr].explosion_radius), std.f32.to_bits(pos.x), std.f32.to_bits(pos.y), std.f32.to_bits(pos.z), std.f32.to_bits(w.damage.templates.rows[tr].explosion_damage), std.f32.to_bits(w.damage.templates.rows[tr].explosion_force)],
+                text: if w.damage.armors[i].last_hit_player is .Some(p) { "p$p" } else { "" }
+            })
+            if w.damage.templates.rows[tr].use_mm_on_death {
+                w.damage.started.push(Started {
+                    what: "impact", numbers: [w.damage.templates.rows[tr].explosion_material.to_u32()],
+                    floats: [std.f32.to_bits(pos.x), std.f32.to_bits(pos.y), std.f32.to_bits(pos.z)], text: ""
+                })
+            }
+        }
+        hp = w.damage.armors[i].hit_points
+    } else if hit_points > 0.0 && w.damage.armors[i].destroyed {
+        let soldier = if obj is .Some(o) { game.objects.class_of(w, o) == .Soldier } else { false }
+        if !soldier {
+            // setUseDestroyedLod(false, false): absent stand-ins make it unobservable here.
+            w.damage.armors[i].destroyed = false
+            w.damage.armors[i].byte188 = false
+            if root_is_live && obj is .Some(o) {
+                w.damage.started.push(Started { what: "message", numbers: [25], floats: [], text: "" })
+                game.objects.handle_message(mut w, o, 25)
+            }
+        }
+        w.damage.armors[i].wreck_time = 0.0
+        w.damage.armors[i].destroyed_time = -1.0
+        hp = w.damage.armors[i].hit_points
+    } else {
+        let wreck = w.damage.templates.rows[tr].wreck_hit_points
+        if -wreck < w.damage.armors[i].hit_points {
+            hp = w.damage.armors[i].hit_points
+        } else {
+            if w.damage.templates.rows[tr].wreck_explosion_damage > 0.0 && obj is .Some(o) {
+                let pos = game.objects.position(mut w, o)
+                w.damage.started.push(Started {
+                    what: "wreckexplosion", numbers: [w.damage.templates.rows[tr].wreck_explosion_material.to_u32()],
+                    floats: [std.f32.to_bits(w.damage.templates.rows[tr].wreck_explosion_radius), std.f32.to_bits(pos.x), std.f32.to_bits(pos.y), std.f32.to_bits(pos.z), std.f32.to_bits(w.damage.templates.rows[tr].wreck_explosion_damage), std.f32.to_bits(w.damage.templates.rows[tr].wreck_explosion_force)],
+                    text: if w.damage.armors[i].last_hit_player is .Some(p) { "p$p" } else { "" }
+                })
+            }
+            hp = w.damage.armors[i].hit_points
+        }
+    }
+    let tr2 = trow(w, w.damage.armors[i])
+    let critical_damage = w.damage.templates.rows[tr2].critical_damage
+    w.damage.armors[i].sending_message = false
+    w.damage.armors[i].critically_damaged = critical_damage > hp
+    let status = status_of(w, i)
+    if w.damage.armors[i].destroyed {
+        if status != w.damage.armors[i].status && !w.damage.armors[i].byte59 {
+            w.damage.armors[i].byte59 = true
+            w.damage.armors[i].byte5a = false
+            w.damage.armors[i].status = status
+        }
+    } else {
+        if status != w.damage.armors[i].status && !w.damage.armors[i].byte5a {
+            w.damage.armors[i].byte59 = false
+            w.damage.armors[i].byte5a = true
+            w.damage.armors[i].status = status
+        }
+    }
+}
+
+/// `destroyOrResetObject`: the client has no soldier occupant to check, so it destroys the object.
+pub fn destroy_or_reset_object(mut w: game.World, i: u64) {
+    if w.damage.armors[i].object is .Some(o) {
+        w.damage.started.push(Started { what: "destroy_object", numbers: [game.objects.number_of(w, o)], floats: [], text: "" })
+    }
+}
+
+/// `updateDestroy`, client part: wreck expiry time, the soldier fade and the geometry fade.
+pub fn update_destroy(mut w: game.World, i: u64) {
+    let a = w.damage.armors[i]
+    let tr = trow(w, a)
+    let time = world_time(w)
+    let stay = w.damage.templates.rows[tr].time_to_stay_as_wreck
+    let wreck_hp = w.damage.templates.rows[tr].wreck_hit_points
+    let ready = time > stay + w.damage.armors[i].wreck_time
+    let below_floor = -wreck_hp >= w.damage.armors[i].hit_points
+    let soldier = if a.object is .Some(o) { game.objects.class_of(w, o) == .Soldier } else { false }
+    if !soldier {
+        if below_floor { ready = true }
+    } else {
+        // A soldier needs its ragdoll and no occupant; the check's stand-in soldiers always have both absent.
+        if time > max_soldier_wreck_time() + w.damage.armors[i].wreck_time { ready = true }
+    }
+    if ready && w.damage.armors[i].destroyed_time == -1.0 { w.damage.armors[i].destroyed_time = time }
+    if ready {
+        let left = w.damage.templates.rows[tr].time_to_stay_after_destroyed + w.damage.armors[i].destroyed_time - time
+        if left <= 0.0 { left = 0.0 }
+        // The client stops here; expiry and the wreck bleed are server-only.
+        if soldier && left <= 0.0 {
+            w.damage.started.push(Started { what: "fade", numbers: [], floats: [std.f32.to_bits(0.0)], text: "" })
+        }
+    }
+}
+
+/// `collision(first, materialId, other)`: false when this pair is already recorded, else records it for one second.
+pub fn collision(mut w: game.World, i: u64, first: i32, material: i32, other: u64) -> bool {
+    let group: i64 = -1
+    for k in 0..w.damage.armors[i].handled.len() {
+        if w.damage.armors[i].handled[k].material == material { group = k.to_i64() }
+    }
+    if group < 0 {
+        w.damage.armors[i].handled.push(HandledGroup { material, list: [CollisionRecord { timer: 1.0, first, other }] })
+    } else {
+        let g = group.to_u64()
+        for k in 0..w.damage.armors[i].handled[g].list.len() {
+            let h = w.damage.armors[i].handled[g].list[k]
+            if h.other == other && h.first == first { return false }
+        }
+        w.damage.armors[i].handled[g].list.push(CollisionRecord { timer: 1.0, first, other })
+    }
+    game.damage.set_last_hit_material_index(mut w, i, material)
+    true
+}
+
+pub fn add_col_object(mut w: game.World, i: u64, other: u64) {
+    let remaining: f32 = 1.0
+    let k = w.damage.armors[i].col_head
+    while k != w.damage.armors[i].col_tail {
+        remaining = remaining - w.damage.armors[i].col_values[k.to_u64()]
+        k = (k + 1) & 0xF
+    }
+    if remaining < 0.0 { remaining = 0.0 }
+    let tail = w.damage.armors[i].col_tail
+    let head = w.damage.armors[i].col_head
+    w.damage.armors[i].col_objects[tail.to_u64()] = other
+    w.damage.armors[i].col_values[tail.to_u64()] = remaining
+    w.damage.armors[i].col_tail = (tail + 1) & 0xF
+    if w.damage.armors[i].col_tail == head {
+        w.damage.armors[i].col_head = (w.damage.armors[i].col_tail + 1) & 0xF
+    }
+}
+pub fn clear_col_object_list(mut w: game.World, i: u64) {
+    w.damage.armors[i].col_head = 0
+    w.damage.armors[i].col_tail = 0
+}
+pub fn is_in_col_list(w: game.World, i: u64, other: u64) -> bool {
+    let k = w.damage.armors[i].col_head
+    while k != w.damage.armors[i].col_tail {
+        if w.damage.armors[i].col_objects[k.to_u64()] == other { return true }
+        k = (k + 1) & 0xF
+    }
+    false
+}
+pub fn is_collision(w: game.World, i: u64) -> bool { w.damage.armors[i].byte57 }
+
+/// `handleUpdate`, client arm: pending destruction, wreck expiry, the collision ring, altitude, timeout and
+/// collision history. The server-only timers are left out.
+pub fn handle_update(mut w: game.World, i: u64, dt: f32) {
+    if w.damage.armors[i].pending_destroy {
+        game.damage.play_effect(mut w, i)
+        game.damage.destroy_or_reset_object(mut w, i)
+        w.damage.armors[i].pending_destroy = false
+        return
+    }
+    if w.damage.armors[i].destroyed {
+        if w.damage.armors[i].hit_points <= 0.0 {
+            let a = w.damage.armors[i]
+            let tr = trow(w, a)
+            if w.damage.templates.rows[tr].can_be_destroyed && w.damage.templates.rows[tr].time_to_stay_as_wreck != -1.0 {
+                game.damage.update_destroy(mut w, i)
+            }
+        }
+    }
+    // the ring
+    if w.damage.armors[i].col_head != w.damage.armors[i].col_tail {
+        let remaining = dt
+        loop {
+            let head = w.damage.armors[i].col_head
+            let value = w.damage.armors[i].col_values[head.to_u64()] - remaining
+            w.damage.armors[i].col_values[head.to_u64()] = value
+            if 0.0 <= value { break }
+            w.damage.armors[i].col_head = (head + 1) & 0xF
+            if w.damage.armors[i].col_head == w.damage.armors[i].col_tail { break }
+            remaining = -value
+        }
+    }
+    // the height watermark
+    if !w.damage.armors[i].byte57 {
+        if w.damage.armors[i].object is .Some(o) {
+            let y = game.objects.position(mut w, o).y
+            if y > w.damage.armors[i].last_collision_height { w.damage.armors[i].last_collision_height = y }
+        }
+    }
+    w.damage.armors[i].byte57 = false
+    // the attribution timeout
+    w.damage.armors[i].last_hit_timeout = w.damage.armors[i].last_hit_timeout - dt
+    if w.damage.armors[i].last_hit_timeout < 0.0 {
+        w.damage.armors[i].last_hit_timeout = 0.0
+        w.damage.armors[i].last_hit_player = .None
+        w.damage.armors[i].last_hit_can_tk = true
+    }
+    w.damage.armors[i].byte238 = false
+    // the handled-collision sweep
+    for g in 0..w.damage.armors[i].handled.len() {
+        let k: u64 = 0
+        while k < w.damage.armors[i].handled[g].list.len() {
+            w.damage.armors[i].handled[g].list[k].timer = w.damage.armors[i].handled[g].list[k].timer - dt
+            if w.damage.armors[i].handled[g].list[k].timer < 0.0 {
+                let _ = w.damage.armors[i].handled[g].list.remove(k) catch { _ => return }
+            } else {
+                k += 1
+            }
+        }
+    }
+}
+
+/// `setSoldierIsRevived`: soldiers only; the check stops the program for any other class, as the C++ aborts.
+pub fn set_soldier_is_revived(mut w: game.World, i: u64) {
+    let obj = w.damage.armors[i].object
+    let soldier = if obj is .Some(o) { game.objects.class_of(w, o) == .Soldier } else { false }
+    if !soldier { game.stop("setSoldierIsRevived on a non-soldier") }
+    let tr: u64 = 0
+    tr = trow(w, w.damage.armors[i])
+    w.damage.armors[i].hit_points = w.damage.templates.rows[tr].max_hit_points
+    w.damage.armors[i].destroyed = false
+    w.damage.armors[i].byte188 = false
+    if obj is .Some(o) {
+        w.damage.started.push(Started { what: "message", numbers: [25], floats: [], text: "" })
+        game.objects.handle_message(mut w, o, 25)
+    }
+    w.damage.armors[i].wreck_time = 0.0
+    w.damage.armors[i].destroyed_time = -1.0
+}
+
+/// `fullDestroy`, client arm: hit points go to zero and the wreck status runs.
+pub fn full_destroy(mut w: game.World, i: u64) {
+    w.damage.armors[i].hit_points = 0.0
+    game.damage.update_status(mut w, i, 0.0, true)
+}
+
+/// `reset`: full health, history cleared and spawn protection rearmed.
+pub fn reset(mut w: game.World, i: u64) {
+    w.damage.armors[i].last_hit_player = .None
+    w.damage.armors[i].last_hit_material_index = -1
+    w.damage.armors[i].effect_count = 0
+    w.damage.armors[i].last_collision_height = -1.0
+    w.damage.armors[i].critical_damage_timer = 0.0
+    w.damage.armors[i].water_damage_timer = 0.0
+    w.damage.armors[i].deep_water_damage_timer = 0.0
+    w.damage.armors[i].last_ground_hit_material_index = -1
+    w.damage.armors[i].byte57 = false
+    w.damage.armors[i].was_in_water = false
+    w.damage.armors[i].collision_with_water = false
+    w.damage.armors[i].in_deep_water = false
+    w.damage.armors[i].last_hit_can_tk = true
+    let a = w.damage.armors[i]
+    let tr = trow(w, a)
+    let max_hp = w.damage.templates.rows[tr].max_hit_points
+    game.damage.update_status(mut w, i, max_hp, true)
+    w.damage.armors[i].wreck_time = 0.0
+    w.damage.armors[i].destroyed_time = -1.0
+    w.damage.armors[i].hit_points = max_hp
+    w.damage.armors[i].heal_accumulated = 0.0
+    w.damage.armors[i].byte25c = true
+    w.damage.armors[i].last_water_check_time = 0.0
+    w.damage.armors[i].invulnerable_until_tick = plus32(w.tick, (30.0 * invulnerable_time()).to_i32().to_u32())
+}

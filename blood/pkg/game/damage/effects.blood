@@ -1,0 +1,112 @@
+/// The damage-state effects of ArmorGLCompTemplate, after ArmorGLCompTemplate.cpp and DamageEffects.cpp.
+namespace game.damage
+
+/// Where a row with this state is, or would go, in the effects or the wreck effects of one row.
+priv fn place_in(w: game.World, row: u64, wreck: bool, state: i32) -> u64 {
+    let low: u64 = 0
+    let high = if wreck { w.damage.templates.rows[row].wreck_effects.len() } else { w.damage.templates.rows[row].effects.len() }
+    while low < high {
+        let middle = (low + high) / 2
+        let key = if wreck { w.damage.templates.rows[row].wreck_effects[middle].state } else { w.damage.templates.rows[row].effects[middle].state }
+        if key < state { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Adds one effect to one of a template's two maps, resolving its name as `objectTemplateManager->getTemplate`
+/// does. An unresolvable name is dropped; "none" inserts a null row only when the state has none.
+pub fn add_effect(mut w: game.World, template: u64, wreck: bool, state: i32, name: str, position: game.Vec3, direction: game.Vec3, spectacular: bool) {
+    let row = w.damage.templates.row(template, ArmorTemplate {})
+    let known: Option<u64> = if std.text.eq_ignore_ascii_case(name, "none") { .None } else { game.objects.find_template(w, name) }
+    let i = place_in(w, row, wreck, state)
+    match known {
+        .None => {
+            if std.text.eq_ignore_ascii_case(name, "none") {
+                let missing = if wreck {
+                    i == w.damage.templates.rows[row].wreck_effects.len() || w.damage.templates.rows[row].wreck_effects[i].state != state
+                } else {
+                    i == w.damage.templates.rows[row].effects.len() || w.damage.templates.rows[row].effects[i].state != state
+                }
+                if missing {
+                    let entry = EffectsRow { state, none: true, set: EffectSet { plain: [], spectacular: [] } }
+                    if wreck {
+                        w.damage.templates.rows[row].wreck_effects.insert(i, entry) catch { _ => () }
+                    } else {
+                        w.damage.templates.rows[row].effects.insert(i, entry) catch { _ => () }
+                    }
+                }
+            }
+        }
+        .Some(t) => {
+            let total = if wreck { w.damage.templates.rows[row].wreck_effects.len() } else { w.damage.templates.rows[row].effects.len() }
+            let same = i < total && (if wreck { w.damage.templates.rows[row].wreck_effects[i].state == state } else { w.damage.templates.rows[row].effects[i].state == state })
+            let effect = Effect { name: w.objects.templates[t].name.clone(), position, direction }
+            if same {
+                let is_none = if wreck { w.damage.templates.rows[row].wreck_effects[i].none } else { w.damage.templates.rows[row].effects[i].none }
+                if is_none { game.stop("an effect was added to a state whose row is none") }
+                if wreck {
+                    if spectacular { w.damage.templates.rows[row].wreck_effects[i].set.spectacular.push(effect) } else { w.damage.templates.rows[row].wreck_effects[i].set.plain.push(effect) }
+                } else {
+                    if spectacular { w.damage.templates.rows[row].effects[i].set.spectacular.push(effect) } else { w.damage.templates.rows[row].effects[i].set.plain.push(effect) }
+                }
+            } else {
+                let set = if spectacular { EffectSet { plain: [], spectacular: [effect] } } else { EffectSet { plain: [effect], spectacular: [] } }
+                let entry = EffectsRow { state, none: false, set }
+                if wreck {
+                    w.damage.templates.rows[row].wreck_effects.insert(i, entry) catch { _ => () }
+                } else {
+                    w.damage.templates.rows[row].effects.insert(i, entry) catch { _ => () }
+                }
+            }
+        }
+    }
+}
+
+/// The first build of an armour template: the two hit-point clamps, then the queued effects. As createComponent.
+pub fn build_template(mut w: game.World, template: u64) {
+    let row = w.damage.templates.row(template, ArmorTemplate {})
+    if !w.damage.templates.rows[row].needs_build { return }
+    if w.damage.templates.rows[row].hit_points > w.damage.templates.rows[row].max_hit_points {
+        w.damage.templates.rows[row].hit_points = w.damage.templates.rows[row].max_hit_points
+    }
+    if w.damage.templates.rows[row].wreck_hit_points > w.damage.templates.rows[row].max_wreck_hit_points {
+        w.damage.templates.rows[row].wreck_hit_points = w.damage.templates.rows[row].max_wreck_hit_points
+    }
+    w.damage.templates.rows[row].effects = []
+    w.damage.templates.rows[row].wreck_effects = []
+    let count = w.damage.templates.rows[row].queued_effects.len()
+    for i in 0..count {
+        let q_state = w.damage.templates.rows[row].queued_effects[i].state
+        let q_name = w.damage.templates.rows[row].queued_effects[i].name.clone()
+        let q_position = w.damage.templates.rows[row].queued_effects[i].position
+        let q_direction = w.damage.templates.rows[row].queued_effects[i].direction
+        let q_spectacular = w.damage.templates.rows[row].queued_effects[i].spectacular
+        add_effect(mut w, template, false, q_state, q_name, q_position, q_direction, q_spectacular)
+    }
+    let wrecks = w.damage.templates.rows[row].queued_wreck.len()
+    for i in 0..wrecks {
+        let q_state = w.damage.templates.rows[row].queued_wreck[i].state
+        let q_name = w.damage.templates.rows[row].queued_wreck[i].name.clone()
+        let q_position = w.damage.templates.rows[row].queued_wreck[i].position
+        // addWreckEffect pushes the one vector into both the positions and the directions.
+        add_effect(mut w, template, true, q_state, q_name, q_position, q_position, false)
+    }
+    w.damage.templates.rows[row].needs_build = false
+}
+
+/// The three selectors of DamageEffects: each answers its spectacular list only when one was asked for and it is not
+/// empty.
+pub fn selected(set: EffectSet, spectacular: bool) -> Vec<Effect> {
+    let out: Vec<Effect> = []
+    let use_spectacular = spectacular && !set.spectacular.is_empty()
+    if use_spectacular {
+        for k in 0..set.spectacular.len() {
+            out.push(Effect { name: set.spectacular[k].name.clone(), position: set.spectacular[k].position, direction: set.spectacular[k].direction })
+        }
+    } else {
+        for k in 0..set.plain.len() {
+            out.push(Effect { name: set.plain[k].name.clone(), position: set.plain[k].position, direction: set.plain[k].direction })
+        }
+    }
+    out
+}

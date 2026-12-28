@@ -1,9 +1,279 @@
-/// Armour, wounds, explosions and materials.
+/// Armour, wounds, explosions and materials: the client half of GameLogicDamage, GameLogicExplosion, the armour
+/// component and the destroyable, kit, item and supply templates. The server decides damage; what follows is what
+/// the client shows and what the scripts put on templates.
 namespace game.damage
 
-pub struct State {}
+pub struct Effect { name: str, position: game.Vec3, direction: game.Vec3 }
 
-pub fn State.new() -> State { State {} }
+/// The six lists of one damage state, as DamageEffects keeps them.
+pub struct EffectSet {
+    plain: Vec<Effect>
+    spectacular: Vec<Effect>
+}
+
+/// One damage state of a template. `none` is the null entry that a "none" effect name inserts.
+pub struct EffectsRow { state: i32, none: bool, set: EffectSet }
+
+pub struct QueuedEffect { state: i32, name: str, position: game.Vec3, direction: game.Vec3, spectacular: bool }
+pub struct QueuedWreck { state: i32, name: str, position: game.Vec3, unused: game.Vec3 }
+pub struct RepairPoint { position: game.Vec3, radius: f32 }
+
+/// The fields of ArmorGLCompTemplate, with the values its constructor gives them.
+pub struct ArmorTemplate {
+    needs_build: bool = true
+    align_last_effect_to_hit_direction: bool = false
+    show_damage_as_dirt: f32 = -1.0
+    wreck_hit_points: f32 = 10.0
+    hit_points: f32 = 10.0
+    max_hit_points: f32 = 10.0
+    max_wreck_hit_points: f32 = 10.0
+    attack_damage: f32 = 1.0
+    angle_mod: f32 = 0.0
+    speed_mod: f32 = 1.0
+    default_material: i32 = -1
+    explosion_radius: f32 = 0.0
+    explosion_damage: f32 = 0.0
+    explosion_material: i32 = 0
+    explosion_force: f32 = 0.0
+    explosion_force_mod: f32 = 1.0
+    explosion_force_max: f32 = 10.0
+    wreck_explosion_radius: f32 = 0.0
+    wreck_explosion_damage: f32 = 0.0
+    wreck_explosion_material: i32 = 0
+    wreck_explosion_force: f32 = 0.0
+    wreck_explosion_force_mod: f32 = 1.0
+    wreck_explosion_force_max: f32 = 100.0
+    hp_lost_while_critical_damage: f32 = 1.0
+    hp_lost_while_up_side_down: f32 = 0.0
+    hp_lost_while_in_water: f32 = 0.0
+    hp_lost_while_in_deep_water: f32 = 0.0
+    water_damage_delay: f32 = 3.0
+    deep_water_damage_delay: f32 = 1.0
+    water_level: f32 = -0.30000001
+    deep_water_level: f32 = 1.0
+    can_be_repaired_when_wreck: bool = false
+    critical_damage: f32 = 0.0
+    time_to_stay_as_wreck: f32 = 20.0
+    time_to_stay_after_destroyed: f32 = 0.0
+    wreck_delay: f32 = 0.0
+    hide_children_on_spectacular_death: bool = false
+    destroy_on_spectacular_death: bool = false
+    can_be_destroyed: bool = true
+    use_mm_on_death: bool = true
+    repair_points: Vec<RepairPoint> = []
+    queued_effects: Vec<QueuedEffect> = []
+    queued_wreck: Vec<QueuedWreck> = []
+    effects: Vec<EffectsRow> = []
+    wreck_effects: Vec<EffectsRow> = []
+}
+
+pub struct AbilityTemplate { has_healing_ability: bool = false, has_repairing_ability: bool = false, has_ammo_ability: bool = false, radar_radius: i32 = 0 }
+pub struct RadioTemplate {
+    fail_message: str = ""
+    use_message: str = ""
+    destroyed_message: str = ""
+    repaired_message: str = ""
+    spotted_message: str = ""
+}
+pub struct DestroyableTemplate {
+    respawn_delay: f32 = 0.0
+    nr_of_respawns: i32 = 0
+    used_by_ai: bool = false
+    initially_walkable: bool = false
+    min_corner: game.Vec3 = game.NOWHERE
+    max_corner: game.Vec3 = game.NOWHERE
+}
+pub struct WindowsTemplate {
+    respawn_delay: f32 = 0.0
+    effect_template_base_name: str = ""
+    client_hit_detection: bool = false
+    window_size_vector: game.Vec3 = game.NOWHERE
+    num_windows: i32 = 0
+}
+pub struct ItemTemplate { item_type: i32 = 0, team: i32 = 0, team_change: bool = false }
+pub struct ItemContainerTemplate {
+    index: i32 = 0
+    item_index: i32 = 0
+    item_type: i32 = 0
+    unlock_level: i32 = 0
+    items: Vec<str> = []
+}
+pub struct TeamGeometry { team: i32, geometry: str }
+pub struct KitPartTemplate {
+    bone_name: str = ""
+    copy_links_count: i32 = 0
+    team_geometry: Vec<TeamGeometry> = []
+    kit_part_index: i32 = 0
+    rank: i32 = 0
+}
+pub struct KitVehicleMod { name: str, vehicle_mod: i32 }
+pub struct KitTemplate {
+    default_geom_index: i32 = 0
+    time_to_live_after_death: f32 = 0.0
+    kit_type: i32 = 0
+    kit_team: i32 = 0
+    creation_index: i32 = 0
+    default_weapon_index: i32 = 0
+    drop_geom: i32 = 0
+    drop_headwear: str = ""
+    sprint_stamina_dissipation_factor: f32 = 0.0
+    ability_restore_rate: f32 = 0.0
+    ability_update: f32 = 0.0
+    ability_in_vehicle_material: i32 = 0
+    ability_in_vehicle_strength: f32 = 0.0
+    ability_in_vehicle_radius: f32 = 0.0
+    kit_vehicle_mods: Vec<KitVehicleMod> = []
+}
+pub struct SupplyDepotTemplate {
+    radius: f32 = 0.0
+    team: i32 = 0
+    work_on_vehicles: bool = false
+    work_on_soldiers: bool = false
+    ammo_types: Vec<i32> = []
+    vehicle_names: Vec<str> = []
+}
+pub struct SupplyObjectTemplate {
+    radius: f32 = 0.0
+    team: i32 = 0
+    work_on_vehicles: bool = false
+    work_on_soldiers: bool = false
+    damage_speed: f32 = 0.0
+    heal_speed: f32 = 0.0
+    refill_ammo_speed: f32 = 0.0
+    restore_speed: f32 = 0.0
+    heal_storage_size: f32 = 0.0
+    ammo_storage_size: f32 = 0.0
+    shared_storage_size: f32 = 0.0
+    visible_on_3d_map: bool = false
+    map_icon_3d: i32 = 0
+    destroy_when_empty_storage: bool = false
+    vehicle_types: Vec<i32> = []
+    team_from_closest_cp: bool = false
+}
+
+/// One collision the armour has already answered, with its one-second expiry.
+pub struct CollisionRecord { timer: f32, first: i32, other: u64 }
+pub struct HandledGroup { material: i32, list: Vec<CollisionRecord> }
+
+/// A played effect: what the client started, and whether it was attached or placed in the world.
+pub struct PlayedEffect {
+    name: str
+    attached: bool
+    /// The origin in world space (the transform's last row).
+    origin: game.Vec3
+    /// The transform's three axes after the choice above.
+    right: game.Vec3
+    up: game.Vec3
+    forward: game.Vec3
+}
+
+/// One ArmorGLComp. Its fields carry the C++ names in small letters.
+pub struct Armor {
+    generation: u32 = 0
+    object: Option<game.objects.ObjectId> = .None
+    /// The template row in `State.templates`, by the template place in `game.objects.State.templates`.
+    template: u64
+    hit_points: f32
+    previous_hit_points: f32
+    sending_message: bool = false
+    destroyed: bool = false
+    critically_damaged: bool = false
+    last_collision_height: f32 = -1.0
+    last_hit_material_index: i32 = -1
+    last_ground_hit_material_index: i32 = -1
+    last_hit_player: Option<u64> = .None
+    last_hit_weapon: Option<u64> = .None
+    last_hit_vehicle: Option<u64> = .None
+    last_hit_timeout: f32 = 0.0
+    last_hit_can_tk: bool = true
+    last_hit_bone_index: i32 = -1
+    last_hit_place: game.Vec3 = game.NOWHERE
+    last_hit_direction: game.Vec3 = game.NOWHERE
+    in_deep_water: bool = false
+    was_in_water: bool = false
+    collision_with_water: bool = false
+    byte57: bool = false
+    byte58: bool = false
+    byte59: bool = false
+    byte5a: bool = false
+    status: i32 = 0
+    wreck_time: f32 = 0.0
+    destroyed_time: f32 = -1.0
+    col_objects: [u64; 16]
+    col_values: [f32; 16]
+    col_head: i32 = 0
+    col_tail: i32 = 0
+    critical_damage_timer: f32 = 0.0
+    deep_water_damage_timer: f32 = 0.0
+    water_damage_timer: f32 = 0.0
+    effect_count: i32 = 0
+    effect_ids: Vec<u64> = []
+    /// The ids of the attached effect children that exist.
+    children: Vec<u64> = []
+    /// True once ClearEffects nulls the pointer to the intact map.
+    cleared: bool = false
+    /// The index of the world effect that the last `get_effect` gave, if any.
+    last_damage_effects: Option<i32> = .None
+    byte188: bool = false
+    wreck_effect_count: i32 = 0
+    last_damage_type: i32 = 0
+    side_left: f32 = 0.0
+    side_right: f32 = 0.0
+    invulnerable_until_tick: u32 = 0
+    byte238: bool = false
+    pending_destroy: bool = false
+    up_side_down_timer: f32 = 0.0
+    up_side_down_latch: bool = false
+    accumulated_damage_norm: f32 = 0.0
+    heal_accumulated: f32 = 0.0
+    handled: Vec<HandledGroup> = []
+    byte25c: bool = false
+    last_water_check_time: f32 = 0.0
+    /// True once the component's first build has run.
+    built: bool = false
+    /// The damage state whose effects are running, for the tick comparison.
+    effects_running: Option<i32> = .None
+}
+
+/// What the server told the client, or what the client asked its game for, kept as the check prints it.
+pub struct Started { what: str, numbers: Vec<u32>, floats: Vec<u32>, text: str }
+
+pub struct State {
+    templates: game.objects.templates.reader.Table<ArmorTemplate>
+    abilities: game.objects.templates.reader.Table<AbilityTemplate>
+    radios: game.objects.templates.reader.Table<RadioTemplate>
+    destroyables: game.objects.templates.reader.Table<DestroyableTemplate>
+    windows: game.objects.templates.reader.Table<WindowsTemplate>
+    items: game.objects.templates.reader.Table<ItemTemplate>
+    item_containers: game.objects.templates.reader.Table<ItemContainerTemplate>
+    kit_parts: game.objects.templates.reader.Table<KitPartTemplate>
+    kits: game.objects.templates.reader.Table<KitTemplate>
+    depots: game.objects.templates.reader.Table<SupplyDepotTemplate>
+    supplies: game.objects.templates.reader.Table<SupplyObjectTemplate>
+    armors: Vec<Armor>
+    /// Effects the client started, in order.
+    played: Vec<PlayedEffect>
+    /// Explosions and impacts the client asked its game for, in order.
+    started: Vec<Started>
+    /// Children whose effect ids were stopped.
+    stopped: Vec<u64>
+    next_effect_id: u64
+}
+
+pub fn State.new() -> State {
+    State {
+        templates: game.objects.templates.reader.Table.new(), abilities: game.objects.templates.reader.Table.new()
+        radios: game.objects.templates.reader.Table.new(), destroyables: game.objects.templates.reader.Table.new()
+        windows: game.objects.templates.reader.Table.new(), items: game.objects.templates.reader.Table.new()
+        item_containers: game.objects.templates.reader.Table.new(), kit_parts: game.objects.templates.reader.Table.new()
+        kits: game.objects.templates.reader.Table.new(), depots: game.objects.templates.reader.Table.new()
+        supplies: game.objects.templates.reader.Table.new(), armors: [], played: [], started: [], stopped: []
+        next_effect_id: 1
+    }
+}
+
+/// The armour component attached to an object. At most one per object; the index in `State.armors`.
+pub fn armor_id(at: u64) -> u64 { at }
 
 /// Whether the armour of the nearest object up from this one tells others that it broke.
 /// Until this system keeps armour, an object's armour number says it by being odd.
