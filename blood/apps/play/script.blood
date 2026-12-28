@@ -1,0 +1,317 @@
+/// A player that needs no person: it does everything the game offers, and says whether each worked.
+/// It gives the same wishes a person's mouse and keys give, and learns only what the server sends.
+namespace play
+
+/// What a player wants in one frame, from the mouse and keys or from the script.
+struct Wish {
+    forward: f32
+    sideways: f32
+    /// Degrees to turn right and down.
+    yaw: f32
+    pitch: f32
+    /// The bridge's buttons that are held.
+    buttons: u32
+    /// The aim button went down.
+    aim: bool
+    weapon_slot: u8
+    controls: hud.Controls
+}
+
+fn no_controls() -> hud.Controls { hud.Controls { mouse_x: 0.0, mouse_y: 0.0, clicked: false, keys: [] } }
+
+fn no_wish() -> Wish {
+    Wish { forward: 0.0, sideways: 0.0, yaw: 0.0, pitch: 0.0, buttons: 0, aim: false, weapon_slot: 0, controls: no_controls() }
+}
+
+@derive(Copy, Eq)
+enum Step { Side, SideBack, Choose, Wait, Look, Walk, Draw, Aim, Shoot, Lower, Reload, Crouch, Prone, Jump, Fight, Down }
+
+/// What the ten minutes must show, in the order of `DONE_NAMES`.
+const DONE_NAMES: [str; 14] = [
+    "picked a side", "picked a kit", "spawned", "looked", "walked", "aimed", "fired", "reloaded", "crouched",
+    "lay down", "jumped", "was hurt", "died", "respawned",
+]
+
+struct Player {
+    step: Step
+    since: f64
+    done: [bool; 14]
+    /// The next wish, taken by the frame that asks for it.
+    next: Wish
+    /// Degrees still to turn; a frame takes its share.
+    turn_yaw: f32
+    turn_pitch: f32
+    home: u8
+    from: bridge.Vec3
+    last: bridge.Vec3
+    looked: f32
+    stuck: f64
+    detour: f64
+    lives: u64
+    deaths: u64
+    was_alive: bool
+    health: f32
+    lowest: f32
+    magazine: u16
+    shots: u64
+    reloads: u64
+    kills: u64
+    key_at: f64
+    seen_reloading: bool
+    picture: str
+    waited: f64
+    wait_from: f64
+}
+
+fn Player.new() -> Player {
+    let zero = bridge.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    Player {
+        step: .Side, since: 0.0, done: [false; 14], next: no_wish(), turn_yaw: 0.0, turn_pitch: 0.0, home: 0, from: zero,
+        last: zero, looked: 0.0, stuck: 0.0, detour: 0.0, lives: 0, deaths: 0, was_alive: false, health: 0.0, lowest: 100.0,
+        magazine: 0, shots: 0, reloads: 0, kills: 0, key_at: 0.0, seen_reloading: false, picture: "", waited: 0.0, wait_from: 0.0,
+    }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("script: $text") }
+
+fn Player.finish(mut p: Player, what: u64, now: f64) needs { std.sys.Stdio } {
+    if !p.done[what] { say("${tenths(now)} s ${DONE_NAMES[what]}") }
+    p.done[what] = true
+}
+
+priv fn Player.enter(mut p: Player, step: Step, now: f64) {
+    p.step = step
+    p.since = now
+    p.next.buttons = 0
+    p.next.forward = 0.0
+    p.next.sideways = 0.0
+}
+
+priv fn flat_distance(a: bridge.Vec3, b: bridge.Vec3) -> f32 {
+    let x = a.x - b.x
+    let z = a.z - b.z
+    std.f32.sqrt(x * x + z * z)
+}
+
+/// Asks the frame to save a picture under this name.
+priv fn Player.show(mut p: Player, name: str) { p.picture = name.clone() }
+
+priv fn Player.press(mut p: Player, key: hud.Key, now: f64) {
+    p.next.controls.keys.push(key)
+    p.key_at = now + 0.4
+}
+
+/// Looks at a new state from the server and decides what to do next.
+fn Player.think(mut p: Player, s: bridge.State, t: bridge.Tables, h: hud.Hud, now: f64) needs { std.sys.Stdio } {
+    let own = entity_in(s, s.own.entity)
+    if s.own.alive && !p.was_alive {
+        p.lives += 1
+        p.finish(2, now)
+        if p.lives > 1 { p.finish(13, now) }
+        if p.wait_from > 0.0 { p.waited = std.num.max(p.waited, now - p.wait_from) }
+        p.wait_from = 0.0
+        p.stuck = now
+        if own is .Some(me) { p.last = me.position }
+        let next: Step = if p.lives == 1 || !p.done[7] { .Look } else { .Fight }
+        p.enter(next, now)
+        p.next.weapon_slot = 0
+        p.health = s.own.health
+    }
+    if !s.own.alive && p.was_alive {
+        p.deaths += 1
+        p.finish(12, now)
+        p.enter(.Down, now)
+        say("${tenths(now)} s died, life ${p.lives}")
+    }
+    p.was_alive = s.own.alive
+    if !s.own.alive {
+        if p.wait_from == 0.0 { p.wait_from = now }
+        p.choose(s, t, h, now)
+        return
+    }
+    let .Some(me) = own else { return }
+    if s.own.health < p.health { p.finish(11, now); p.lowest = std.num.min(p.lowest, s.own.health) }
+    p.health = s.own.health
+    if s.own.magazine < p.magazine { p.shots += (p.magazine - s.own.magazine).to_u64() }
+    if me.flags & bridge.RELOADING != 0 {
+        if !p.seen_reloading { p.reloads += 1 }
+        p.seen_reloading = true
+    } else { p.seen_reloading = false }
+    let before = p.magazine
+    p.magazine = s.own.magazine
+    p.act(s, me, before, now)
+}
+
+/// The spawn screen, worked with the keys a person would press.
+priv fn Player.choose(mut p: Player, s: bridge.State, t: bridge.Tables, h: hud.Hud, now: f64) needs { std.sys.Stdio } {
+    if now < p.key_at || h.team == 0 { return }
+    if !(p.step is .Side) && !(p.step is .SideBack) && !(p.step is .Choose) && !(p.step is .Wait) {
+        // A look at the body first, as a person would.
+        if now - p.since > 1.2 && now - p.since < 1.25 { p.show("dead") }
+        if now - p.since < 2.0 { return }
+        p.enter(.Choose, now)
+    }
+    match p.step {
+        .Side => {
+            if p.home == 0 { p.home = h.team; p.show("choosing") }
+            if h.team != p.home { say("${tenths(now)} s moved from team ${p.home} to team ${h.team}"); p.enter(.SideBack, now); p.show("other-side"); p.key_at = now + 1.5; return }
+            if h.column > 0 { p.press(.Left, now) } else if h.pending == 0 { p.press(if p.home == 1 { .Down } else { .Up }, now) }
+            if now - p.since > 20.0 { say("the server refused the other side"); p.enter(.Choose, now) }
+        },
+        .SideBack => {
+            if h.team == p.home { p.finish(0, now); p.enter(.Choose, now); return }
+            if h.column > 0 { p.press(.Left, now) } else if h.pending == 0 { p.press(if p.home == 1 { .Up } else { .Down }, now) }
+        },
+        .Choose => {
+            let kits: u64 = 0
+            for k in t.kits { if k.team == h.team { kits += 1 } }
+            if kits == 0 { return }
+            // Another kit for every life, the rifleman's first.
+            let wanted = (5 + p.lives * 3) % kits
+            if h.column == 0 { p.press(.Right, now); return }
+            if h.column == 1 && h.kit_row != wanted { p.press(if h.kit_row < wanted { .Down } else { .Up }, now); p.key_at = now + 0.1; return }
+            if h.column == 1 { p.finish(1, now); p.press(.Right, now); return }
+            if !h.asked { p.press(.Confirm, now); return }
+            p.enter(.Wait, now)
+        },
+        .Wait => {
+            if t.spawn_points.is_empty() && now - p.since > 1.0 && now - p.since < 1.2 { p.show("no-spawn-point") }
+            if !h.asked { p.press(.Confirm, now) }
+        },
+        _ => {},
+    }
+}
+
+priv fn Player.act(mut p: Player, s: bridge.State, me: bridge.Entity, before: u16, now: f64) needs { std.sys.Stdio } {
+    let held = now - p.since
+    match p.step {
+        .Look => {
+            if held < 2.0 { p.looked = me.rotation.x; return }
+            if held < 2.2 { p.turn_yaw = 30.0; p.turn_pitch = 6.0; p.since = now - 2.5; p.show("spawned"); return }
+            if held > 4.0 {
+                let turned = wrapped(me.rotation.x - p.looked)
+                if std.f32.abs(turned - 30.0) < 1.0 { p.finish(3, now) } else { say("asked to turn 30.0 and turned ${tenths(turned.to_f64())}") }
+                p.turn_pitch = -6.0
+                p.from = me.position
+                p.enter(.Walk, now)
+            }
+        },
+        .Walk => {
+            p.next.forward = 1.0
+            p.avoid(me.position, now)
+            if flat_distance(p.from, me.position) > 10.0 { p.finish(4, now); p.show("walking"); p.enter(.Draw, now) }
+        },
+        .Draw => {
+            p.next.weapon_slot = 3
+            if held > 4.0 && s.own.magazine > 1 { p.next.aim = true; p.enter(.Aim, now) }
+            else if held > 12.0 { say("no loaded weapon in slot 3"); p.enter(.Crouch, now) }
+        },
+        .Aim => {
+            p.next.buttons = if held < 0.2 { bridge.ALT_FIRE } else { 0 }
+            if held > 1.0 && held < 1.05 { p.show("aiming") }
+            if held > 1.5 { p.finish(5, now); p.enter(.Shoot, now) }
+        },
+        .Shoot => {
+            p.next.buttons = if held % 0.5 < 0.15 { bridge.FIRE } else { 0 }
+            if s.own.magazine < before { p.finish(6, now); if s.own.magazine % 2 == 0 { p.show("firing") } }
+            if held > 3.0 { p.next.aim = true; p.enter(.Lower, now) }
+        },
+        .Lower => {
+            p.next.buttons = if held < 0.2 { bridge.ALT_FIRE } else { 0 }
+            if held > 1.0 { p.shots = 0; p.enter(.Reload, now) }
+        },
+        .Reload => {
+            p.next.buttons = if held < 0.2 { bridge.RELOAD } else { 0 }
+            if held > 2.0 && held < 2.05 { p.show("reloading") }
+            if held > 1.0 && !p.seen_reloading && p.reloads > 0 { p.finish(7, now); p.enter(.Crouch, now) }
+            else if held > 15.0 { say("the weapon did not reload"); p.enter(.Crouch, now) }
+        },
+        .Crouch => {
+            p.next.buttons = bridge.CROUCH
+            if me.flags & bridge.CROUCHING != 0 && held > 1.5 { p.finish(8, now); p.enter(.Prone, now) }
+            else if held > 5.0 { p.enter(.Prone, now) }
+        },
+        .Prone => {
+            p.next.buttons = if held < 0.2 || held > 3.0 && held < 3.2 { bridge.LIE_DOWN } else { 0 }
+            if me.flags & bridge.PRONE != 0 { p.finish(9, now); if held > 2.0 && held < 2.05 { p.show("lying") } }
+            if held > 5.0 { p.enter(.Jump, now) }
+        },
+        .Jump => {
+            p.next.buttons = if held < 0.2 { bridge.JUMP } else { 0 }
+            if me.flags & bridge.IN_AIR != 0 { p.finish(10, now) }
+            if held > 2.0 { p.enter(.Fight, now) }
+        },
+        .Fight => { p.fight(s, me, now) },
+        _ => { p.enter(.Fight, now) },
+    }
+}
+
+/// Turns away when something stops the player.
+priv fn Player.avoid(mut p: Player, at: bridge.Vec3, now: f64) {
+    if flat_distance(p.last, at) > 0.5 { p.last = at; p.stuck = now }
+    if now - p.stuck > 1.5 {
+        p.turn_yaw = 75.0
+        p.stuck = now
+        p.detour = now + 1.5
+    }
+}
+
+/// Runs at the nearest living enemy and shoots when he is near and ahead. Nothing here sees walls.
+priv fn Player.fight(mut p: Player, s: bridge.State, me: bridge.Entity, now: f64) {
+    p.next.buttons = 0
+    p.next.forward = 1.0
+    p.next.weapon_slot = 3
+    if s.own.magazine == 0 && (now - p.since) % 1.0 < 0.2 { p.next.buttons = bridge.RELOAD }
+    p.avoid(me.position, now)
+    let near: Option<bridge.Entity> = .None
+    let best: f32 = 0.0
+    for e in s.entities {
+        if e.kind != bridge.SOLDIER || e.team == me.team || e.health <= 0.0 { continue }
+        let d = flat_distance(me.position, e.position)
+        if near.is_none() || d < best { near = .Some(e); best = d }
+    }
+    // A life in which nobody shoots back ends by itself, so that dying and spawning are played too.
+    if now - p.since > 150.0 && (now - p.since) % 1.0 < 0.2 { p.next.buttons = bridge.GIVE_UP; return }
+    let .Some(enemy) = near else { return }
+    if now < p.detour { return }
+    let down = me.position.y + 0.7 - enemy.position.y
+    let yaw = std.f32.atan2(enemy.position.x - me.position.x, enemy.position.z - me.position.z) * 57.29578
+    let aside = wrapped(yaw - me.rotation.x)
+    let below = std.f32.atan2(down, best) * 57.29578 - me.rotation.y
+    // The answer to a turn comes a tick or two later, so each tick asks for a part of what is left.
+    p.turn_yaw = std.num.clamp(aside * 0.25, -8.0, 8.0)
+    p.turn_pitch = std.num.clamp(below * 0.25, -8.0, 8.0)
+    if best > 100.0 { p.next.buttons = p.next.buttons | bridge.SPRINT }
+    if best < 30.0 && std.f32.abs(aside) < 15.0 && now % 1.0 < 0.04 { p.show("enemy-${now.to_u64()}") }
+    if best < 80.0 && std.f32.abs(aside) < 2.0 && std.f32.abs(below) < 2.0 {
+        // Standing still, the rifle spreads its shots less.
+        if now % 6.0 < 3.0 { p.next.forward = 0.0; p.stuck = now }
+        if now % 0.4 < 0.15 && s.own.magazine > 0 { p.next.buttons = bridge.FIRE }
+    }
+}
+
+/// The wish for one frame of `dt` seconds.
+fn Player.wish(mut p: Player, dt: f32) -> Wish {
+    let share = std.num.min(dt * 30.0, 1.0)
+    let w = std.mem.replace(mut p.next, no_wish())
+    p.next.forward = w.forward
+    p.next.sideways = w.sideways
+    p.next.buttons = w.buttons
+    p.next.weapon_slot = w.weapon_slot
+    w.yaw = p.turn_yaw * share
+    w.pitch = p.turn_pitch * share
+    p.turn_yaw -= w.yaw
+    p.turn_pitch -= w.pitch
+    w
+}
+
+/// Whether every part was done, after saying what was not.
+fn Player.verdict(p: Player) -> bool needs { std.sys.Stdio } {
+    let missing: Vec<str> = []
+    for i in 0..p.done.len() { if !p.done[i] { missing.push(DONE_NAMES[i].clone()) } }
+    say("${p.lives} lives, ${p.deaths} deaths, ${p.reloads} reloads, lowest health ${tenths(p.lowest.to_f64())}, longest wait to spawn ${tenths(p.waited)} s")
+    if missing.is_empty() { say("passed: every part was done"); return true }
+    let list = std.text.join(missing, ", ")
+    say("NOT done: $list")
+    false
+}

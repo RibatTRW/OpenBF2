@@ -1,0 +1,275 @@
+/// The player's side of the round: the link to the server, what it said last, and what goes back.
+namespace play
+
+const HURT_TIME: f64 = 0.45
+/// Seconds without a word from the server before the screen says so.
+const QUIET: f64 = 1.5
+
+struct View { camera: scene.Camera, own_eyes: bool, yaw: f32, pitch: f32 }
+
+struct Game {
+    /// None or one.
+    links: Vec<bridge.Link>
+    next_try: f64
+    next_send: f64
+    sequence: u32
+    /// A state has come and the link is still there.
+    connected: bool
+    gone: bool
+    gone_at: f64
+    heard_at: f64
+    state: bridge.State
+    shown_state: hud.State
+    shown_tables: hud.Tables
+    playback: Playback
+    reported: u32
+    look: Look
+    display: hud.Hud
+    script: bool
+    player: Player
+    kit: u8
+    spawn_point: u16
+    buttons: u32
+    /// Buttons pressed since the last message, so that a short tap is not lost.
+    tapped: u32
+    forward: f32
+    sideways: f32
+    slot: u8
+    /// The slots of the kit in use that hold a weapon.
+    slots: Vec<u8>
+    /// Weapons of the chosen kit still to load, so that drawing one later does not stop the picture.
+    to_load: Vec<str>
+    paused: bool
+    zoomed: bool
+    zoom_at: f64
+    angle_now: f32
+    hurt_until: f64
+    eye: scene.V3
+    eye_height: f32
+    eye_yaw: f32
+    has_lived: bool
+    lost_ticks: u64
+    damaged: u64
+}
+
+fn Game.new(script: bool) -> Game {
+    Game {
+        links: [], next_try: 0.0, next_send: 0.0, sequence: 0, connected: false, gone: false, gone_at: 0.0, heard_at: 0.0,
+        state: zeroed(), shown_state: hud_state(zeroed()), shown_tables: hud_tables(bridge.no_tables()),
+        playback: Playback.new(), reported: 0, look: Look.new(), display: hud.Hud.new(), script, player: Player.new(),
+        kit: bridge.NO_KIT, spawn_point: 0, buttons: 0, tapped: 0, forward: 0.0, sideways: 0.0, slot: 0, slots: [], to_load: [],
+        paused: false, zoomed: false, zoom_at: 0.0, angle_now: PLAIN_ANGLE, hurt_until: 0.0,
+        eye: scene.v3(0.0, 0.0, 0.0), eye_height: 0.47, eye_yaw: 0.0, has_lived: false, lost_ticks: 0, damaged: 0,
+    }
+}
+
+/// What the title screen says while there is no round to show.
+fn Game.waiting_for(g: Game, now: f64) -> str {
+    if g.gone { return "The server has stopped. Esc closes the game." }
+    let seconds = now.to_u64()
+    if g.links.is_empty() { return "The server is starting: $seconds s" }
+    "The server is loading Gaza for its bots: $seconds s"
+}
+
+/// Opens the link when a server is there, and takes in everything it has sent.
+fn Game.listen(mut g: Game, path: str, now: f64, level: hud.Level) needs { bridge.Sock, std.sys.Stdio } {
+    if g.links.is_empty() {
+        if now < g.next_try { return }
+        g.next_try = now + 0.25
+        let link = bridge.open(path) catch { bridge.NoServer {} => return }
+        g.links.push(move link)
+    }
+    while bridge.receive(mut g.links[0]) is .Some(s) { g.hear(move s, now) }
+    g.damaged = g.links[0].damaged
+    for e in bridge.take_events(mut g.links[0].tables) { g.tell(e, level) }
+}
+
+priv fn Game.hear(mut g: Game, move s: bridge.State, now: f64) needs { std.sys.Stdio } {
+    let old = g.state.own
+    let was_connected = g.connected
+    if was_connected && s.tick > g.state.tick + 1 { g.lost_ticks += (s.tick - g.state.tick - 1).to_u64() }
+    if entity_in(s, s.own.entity) is .Some(me) {
+        if s.own.alive && !(old.alive && was_connected) { g.look.start(me.rotation.x, me.rotation.y) }
+        else if s.own.alive { g.look.answer(me.rotation.x, me.rotation.y) }
+        if me.flags & bridge.RELOADING != 0 { g.zoomed = false }
+    }
+    if s.own.alive && old.alive && s.own.health < old.health { g.hurt_until = now + HURT_TIME }
+    if s.own.weapon != old.weapon || !s.own.alive { g.zoomed = false }
+    if s.own.alive && !old.alive { g.slot = 0; g.paused = false }
+    g.has_lived = g.has_lived || s.own.alive
+    g.connected = true
+    g.gone = false
+    g.heard_at = now
+    g.shown_state = hud_state(s)
+    g.shown_tables = hud_tables(g.links[0].tables)
+    if g.script { g.player.think(s, g.links[0].tables, g.display, now) }
+    g.state = s.clone()
+    g.playback.push(move s, now)
+}
+
+/// Puts a kill or a hit into the display's messages.
+priv fn Game.tell(mut g: Game, e: bridge.Event, level: hud.Level) {
+    let t: view bridge.Tables = g.links[0].tables
+    if e.what == bridge.HIT { g.display.notice("HIT", hud.WHITE, g.state.tick) }
+    if e.what != bridge.KILL { return }
+    let victim = if e.own & bridge.DIED != 0 { "YOU" } else { bridge.name_of(t, e.victim) }
+    let text = "$victim DIED"
+    if e.killer != bridge.NONE && e.killer != e.victim {
+        let killer = if e.own & bridge.DID_IT != 0 { "YOU" } else { bridge.name_of(t, e.killer) }
+        text = "$killer KILLED $victim"
+    }
+    if e.own & bridge.DID_IT != 0 && e.own & bridge.DIED == 0 { g.player.kills += 1 }
+    g.display.notice(text, if e.victim_team == g.display.team { hud.ENEMY } else { hud.FRIENDLY }, g.state.tick)
+}
+
+/// Lets go of the server.
+fn Game.lose(mut g: Game, now: f64) needs { bridge.Sock } {
+    let link = g.links.pop() catch { _ => return }
+    bridge.close(move link)
+    g.connected = false
+    g.gone = true
+    g.gone_at = now
+}
+
+/// Takes one frame's wishes, from a person or from the script.
+fn Game.take(mut g: Game, w: Wish, level: hud.Level, size: window.Size, mut actors: Actors, now: f64)
+    needs { std.sys.Fs } {
+    let team = g.links[0].tables.own_team
+    if team != 0 { g.display.team = team }
+    let choice = g.display.update(level, g.shown_tables, g.shown_state, true, w.controls, hud.Size { width: size.width, height: size.height })
+    if choice.kit != hud.NO_KIT && (choice.kit != g.kit || g.slots.is_empty()) {
+        g.kit = choice.kit
+        for k in g.links[0].tables.kits {
+            if k.team == g.display.team && k.slot == g.kit {
+                g.slots.clear()
+                g.to_load.clear()
+                for held in actors.kit_weapons(bridge.name_of(g.links[0].tables, k.name)) {
+                    g.slots.push(held.0)
+                    g.to_load.push(held.1.clone())
+                }
+            }
+        }
+    }
+    g.spawn_point = choice.spawn_point
+    if choice.switch_team { g.tapped = g.tapped | bridge.SWITCH_TEAM; g.slots.clear() }
+    g.forward = w.forward
+    g.sideways = w.sideways
+    g.buttons = w.buttons
+    g.tapped = g.tapped | w.buttons
+    g.slot = w.weapon_slot
+    if !g.state.own.alive { return }
+    if w.yaw != 0.0 || w.pitch != 0.0 { g.look.turn(w.yaw, w.pitch, now) }
+    if w.aim && actors.arms.len() > 0 && actors.weapons[actors.arms[0].weapon].zooms.len() > 1 {
+        // The engine's aiming is a switch: each press changes it.
+        g.zoomed = !g.zoomed
+        g.zoom_at = now
+    }
+}
+
+/// Sends what the player does, 60 times a second. False when the server is gone.
+fn Game.send(mut g: Game, now: f64) -> bool needs { bridge.Sock } {
+    if g.links.is_empty() || now < g.next_send { return true }
+    g.next_send = if now > g.next_send + 0.1 { now + SEND_EVERY } else { g.next_send + SEND_EVERY }
+    g.sequence += 1
+    let sent = bridge.send_input(g.links[0], bridge.Input {
+        sequence: g.sequence, buttons: g.buttons | g.tapped | bridge.SEND_EVENTS, forward: g.forward, sideways: g.sideways,
+        yaw: g.look.yaw, pitch: g.look.pitch, weapon_slot: g.slot, kit: g.kit, spawn_point: g.spawn_point,
+    })
+    g.tapped = 0
+    sent
+}
+
+/// Moves the picture's moment on and gives every tick it passes to the soldiers.
+fn Game.move_on(mut g: Game, mut actors: Actors, level: hud.Level, now: f64, dt: f32) needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    g.playback.advance(now, dt.to_f64())
+    while g.playback.due() is .Some(i) {
+        let s: view bridge.State = g.playback.states[i]
+        let ticks = if s.tick > g.reported { s.tick - g.reported } else { 1 }
+        g.reported = s.tick
+        // The time between two reports is the server's. When a message arrives says nothing about it.
+        let step = std.num.min(ticks, 30).to_f32() / TICKS_A_SECOND.to_f32()
+        let tables: view bridge.Tables = g.links[0].tables
+        actors.report(s, tables, level.team_codes, step)?
+        let template = if entity_in(s, s.own.entity) is .Some(me) { bridge.name_of(tables, me.name) } else { "" }
+        let weapon = if s.own.alive && s.own.weapon != bridge.NONE { bridge.name_of(tables, s.own.weapon) } else { "" }
+        if s.own.alive && !template.is_empty() { actors.hold(weapon, template)? } else { actors.arms.clear() }
+    }
+    g.playback.forget()
+    if !g.state.own.alive && g.to_load.len() > 0 {
+        let name = g.to_load.pop() ?? ""
+        let _ = actors.weapon(name, true)?
+    }
+    actors.step(g.state.own.entity, g.state.own.alive, g.zoomed, dt)
+    g.look.step(dt)
+}
+
+/// Whether the weapon is up at the eye.
+fn Game.aimed(g: Game, actors: Actors, now: f64) -> bool {
+    if !g.zoomed || actors.arms.is_empty() { return false }
+    now - g.zoom_at >= actors.weapons[actors.arms[0].weapon].zoom_delay.to_f64()
+}
+
+/// The world's whole vertical angle in degrees, which a sight makes narrower.
+fn Game.angle(mut g: Game, actors: Actors, now: f64, dt: f32) -> f32 {
+    let wanted = PLAIN_ANGLE
+    if g.aimed(actors, now) {
+        let zoom = actors.weapons[actors.arms[0].weapon].zooms[1]
+        if zoom > 0.0 { wanted = zoom * 57.29578 }
+    }
+    g.angle_now += (wanted - g.angle_now) * std.num.min(dt * 18.0, 1.0)
+    g.angle_now
+}
+
+/// The camera: the player's own eyes, or his body from above, or the town before his first life.
+fn Game.camera(mut g: Game, s: scene.Scene, angle: f32, now: f64, dt: f32) -> View {
+    let id = g.state.own.entity
+    if g.state.own.alive {
+        if g.playback.spot(id) is .Some(spot) {
+            let flags = if entity_in(g.playback.states[0], id) is .Some(me) { me.flags } else { 0 }
+            g.eye_height += (eye_height(flags) - g.eye_height) * std.num.min(dt * 9.0, 1.0)
+            let shown = g.look.shown()
+            let yaw = shown[0]
+            let pitch = shown[1]
+            let turned = scene.world_matrix(scene.v3(0.0, 0.0, 0.0), yaw, 0.0, 0.0)
+            let p = spot.position
+            g.eye = scene.v3(p.x + turned[8] * EYE_AHEAD, p.y + g.eye_height, p.z + turned[10] * EYE_AHEAD)
+            g.eye_yaw = yaw
+            return View { camera: scene.Camera { fov: angle, ..scene.camera(g.eye, yaw, pitch) }, own_eyes: true, yaw, pitch }
+        }
+    }
+    if g.has_lived {
+        let back = scene.world_matrix(scene.v3(0.0, 0.0, 0.0), g.eye_yaw, 0.0, 0.0)
+        let x = g.eye.x - back[8] * 2.6
+        let z = g.eye.z - back[10] * 2.6
+        let y = std.num.max(g.eye.y + 1.6, s.height(x, z) + 0.6)
+        return View { camera: scene.camera(scene.v3(x, y, z), g.eye_yaw, 38.0), own_eyes: false, yaw: g.eye_yaw, pitch: 38.0 }
+    }
+    let yaw = -164.0 + std.f32.sin(now.to_f32() * 0.05) * 25.0
+    View { camera: scene.camera(scene.v3(112.0, 38.0, -36.0), yaw, 9.0), own_eyes: false, yaw, pitch: 9.0 }
+}
+
+/// Plain messages for what would otherwise look like a game that hangs.
+fn Game.banners(g: Game, mut d: window.Draw2d, size: window.Size, now: f64, alive: bool) {
+    let quiet = now - g.heard_at
+    if quiet > QUIET {
+        banner(mut d, size, 0.3, ["THE SERVER IS LOADING THE NEXT ROUND", "It has said nothing for ${tenths(quiet)} s."], 0xFFC030FF)
+        return
+    }
+    if alive && g.paused {
+        banner(mut d, size, 0.3, ["THE MATCH GOES ON", "Click to play on. Esc closes the game."], 0xFFC030FF)
+        return
+    }
+    if !alive && g.shown_tables.spawn_points.is_empty() && g.display.team != 0 {
+        // The empty list of spawn points is the one place where this covers nothing.
+        let l = hud.spawn_layout(hud.Size { width: size.width, height: size.height })
+        for i in 0..NO_PLACE.len() {
+            d.text(l.points.x + 12.0 * l.u, l.points.y + (72.0 + i.to_f32() * 24.0) * l.u, 2.0 * l.u, if i == 0 { 0xFFC030FF } else { 0xE0E4E8FF }, NO_PLACE[i])
+        }
+    }
+}
+
+/// Lines of at most 17 letters, which is what the list is wide enough for.
+const NO_PLACE: [str; 12] = [
+    "NO PLACE TO SPAWN", "", "The other side", "holds every flag", "yours can spawn", "at. You spawn", "once your side", "takes one back.",
+    "", "You can also pick", "the other side.", "",
+]

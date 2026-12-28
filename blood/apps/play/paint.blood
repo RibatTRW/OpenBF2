@@ -1,0 +1,119 @@
+/// Drawing the soldiers over the level, and the player's own arms over everything.
+namespace play
+
+/// The whole vertical angle, in degrees, the player's own arms and weapon are drawn with. The engine
+/// draws them with 0.82 radians whatever the world's angle is.
+const ARMS_ANGLE: f32 = 46.98
+
+/// The level's fog as its shaders take it: see `FOG` in the scene package.
+struct Fog { range: [f32; 4], tint: [f32; 4] }
+
+fn fog_of(s: scene.Scene) -> Fog {
+    let f = s.level.fog
+    let inverse = 1.0 / std.num.max(f.end - f.start, 0.001)
+    Fog {
+        range: [inverse, 0.0 - f.base * inverse, 0.0 - f.start * inverse, f.end * inverse],
+        tint: [f.color.x / 255.0, f.color.y / 255.0, f.color.z / 255.0, f.extra],
+    }
+}
+
+priv fn fill(mut out: Vec<f32>, d: soldiers.Detail, p: soldiers.Pose) {
+    out.clear()
+    for m in soldiers.palette(d, p) { for i in 0..16u64 { out.push(m.m[i]) } }
+}
+
+/// The level of detail for a distance, of as many as the geometry has.
+fn detail_for(levels: u64, distance: f32) -> u64 {
+    let wanted: u64 = if distance < NEAR_DETAIL { 0 } else if distance < MIDDLE_DETAIL { 1 } else { 2 }
+    std.num.min(wanted, if levels > 0 { levels - 1 } else { 0 })
+}
+
+/// Draws one geometry with the bone matrices in `matrices`.
+priv fn Actors.part(mut a: Actors, model: u64, geometry: u64, level: u64) needs { window.Gl } fails { window.Error } {
+    let m: view Model = a.models[model]
+    if level >= m.pictures[geometry].len() { return }
+    let count = a.matrices.len() / 16
+    if count == 0 || count > BONES { return }
+    window.Gl.uniform_matrices(a.at.bones, count.to_i32(), 0, a.matrices)
+    let d: view soldiers.Detail = m.geometries[geometry].details[level]
+    for i in 0..d.draws.len() {
+        let blend = d.draws[i].alpha == .Blend
+        window.set_blend(if blend { .Alpha } else { .Off })?
+        window.set_depth(if blend { .Read } else { .ReadWrite })?
+        window.set_cull(if d.draws[i].two_sided { .Off } else { .Back }, true)?
+        window.Gl.uniform_1f(a.at.cut, if d.draws[i].alpha == .Test { 1.0 } else { 0.0 })
+        window.bind_texture(a.pictures.textures[m.pictures[geometry][level][i].to_u64()], 0)?
+        window.draw(m.mesh, d.draws[i].first_index, d.draws[i].index_count)?
+    }
+}
+
+/// Draws a mesh with a soldier's bones; `who` is an index into `bodies`.
+priv fn Actors.wear(mut a: Actors, who: u64, model: u64, geometry: u64, distance: f32) needs { window.Gl } fails { window.Error } {
+    if model == NOTHING || geometry >= a.models[model].geometries.len() { return }
+    let levels = a.models[model].geometries[geometry].details.len()
+    if levels == 0 { return }
+    let level = detail_for(levels, distance)
+    fill(mut a.matrices, a.models[model].geometries[geometry].details[level], a.bodies[who].soldier.pose)
+    a.part(model, geometry, level)?
+}
+
+priv fn Actors.begin(a: Actors, view: [f32; 16], eye: scene.V3, fog: Fog) needs { window.Gl } fails { window.Error } {
+    let p = a.at.program
+    p.set_mat4(a.at.view, view)?
+    p.set_vec3(a.at.eye, eye.x, eye.y, eye.z)?
+    p.set_vec4(a.at.fog_range, fog.range[0], fog.range[1], fog.range[2], fog.range[3])?
+    p.set_vec4(a.at.fog_color, fog.tint[0], fog.tint[1], fog.tint[2], fog.tint[3])?
+}
+
+/// Draws every soldier in view except the player's own while he lives. Returns how many.
+fn Actors.draw(mut a: Actors, p: Playback, c: scene.Camera, aspect: f32, fog: Fog, own: u16, own_alive: bool) -> u64
+    needs { window.Gl } fails { window.Error } {
+    let view = scene.view_projection(c, aspect)
+    let seen = scene.frustum(view)
+    a.begin(view, c.eye, fog)?
+    let count: u64 = 0
+    for i in 0..a.bodies.len() {
+        if a.bodies[i].id == own && own_alive { continue }
+        let .Some(s) = p.spot(a.bodies[i].id) else { continue }
+        let at = scene.v3(s.position.x, s.position.y, s.position.z)
+        if !seen.sees(at, 1.8) { continue }
+        let x = at.x - c.eye.x
+        let y = at.y - c.eye.y
+        let z = at.z - c.eye.z
+        // What looks larger through a sight needs the detail of something nearer.
+        let distance = std.f32.sqrt(x * x + y * y + z * z) * c.fov / 63.0
+        if distance > c.far { continue }
+        window.Gl.uniform_matrices(a.at.world, 1, 0, scene.world_matrix(at, s.yaw, 0.0, 0.0))
+        a.wear(i, a.bodies[i].model, OUTSIDE, distance)?
+        if a.bodies[i].soldier.armed() {
+            a.wear(i, a.bodies[i].kit, a.bodies[i].kit_number, distance)?
+            a.wear(i, a.weapons[a.bodies[i].weapon].model, OUTSIDE, distance)?
+        }
+        count += 1
+    }
+    window.set_blend(.Off)?
+    count
+}
+
+/// Draws the player's arms and weapon over the finished picture. `sight` picks the weapon's aiming
+/// detail, which some weapons have for the look through their sight.
+fn Actors.draw_arms(mut a: Actors, eye: scene.V3, yaw: f32, pitch: f32, aspect: f32, fog: Fog, sight: bool)
+    needs { window.Gl } fails { window.Error } {
+    if a.arms.is_empty() { return }
+    window.set_depth(.ReadWrite)?
+    window.Gl.clear(0x100)
+    let c = scene.Camera { fov: ARMS_ANGLE, near: 0.02, far: 20.0, ..scene.camera(eye, yaw, pitch) }
+    a.begin(scene.view_projection(c, aspect), eye, fog)?
+    window.Gl.uniform_matrices(a.at.world, 1, 0, scene.world_matrix(eye, yaw, pitch, 0.0))
+    let weapon = a.weapons[a.arms[0].weapon].model
+    let wanted: u64 = if sight { a.weapons[a.arms[0].weapon].zoom_detail } else { 0 }
+    for model in [a.arms[0].model, weapon] {
+        if model == NOTHING || a.models[model].geometries.is_empty() { continue }
+        let levels = a.models[model].geometries[FIRST_PERSON].details.len()
+        if levels == 0 { continue }
+        let level = if model == weapon { std.num.min(wanted, levels - 1) } else { 0 }
+        fill(mut a.matrices, a.models[model].geometries[FIRST_PERSON].details[level], a.arms[0].soldier.pose)
+        a.part(model, FIRST_PERSON, level)?
+    }
+    window.set_blend(.Off)?
+}

@@ -1,0 +1,396 @@
+/// The soldiers, kits and weapons on the graphics card, and the bones that move them.
+namespace play
+
+const NOTHING: u64 = 0xFFFFFFFF
+/// The most bones one draw may use; the shader keeps this many.
+const BONES: u64 = 120
+/// Up to these distances a body or kit shows its first and second level of detail, as
+/// `setSubGeometryLodDistance` sets for the kits.
+const NEAR_DETAIL: f32 = 40.0
+const MIDDLE_DETAIL: f32 = 100.0
+const OUTSIDE: u64 = 1
+const FIRST_PERSON: u64 = 0
+
+struct Model {
+    mesh: window.Mesh
+    geometries: Vec<soldiers.Geometry>
+    /// For each geometry, level and draw the picture's slot; empty for geometries nobody asked for.
+    pictures: Vec<Vec<Vec<u32>>>
+}
+
+/// One weapon template with what its scripts say.
+struct Weapon {
+    name: str
+    model: u64
+    /// Indexes into `Actors.sets`, or `NOTHING`.
+    first: u64
+    others: u64
+    shot_time: f32
+    /// Whole vertical angles in radians for each step of aiming; 0 stands for the normal one.
+    zooms: Vec<f32>
+    zoom_delay: f32
+    zoom_detail: u64
+}
+
+/// One soldier of the round.
+struct Body {
+    id: u16
+    team: u8
+    soldier: soldiers.Soldier
+    model: u64
+    kit: u64
+    kit_number: u64
+    weapon: u64
+    /// The tick being reported holds this soldier.
+    seen: bool
+}
+
+/// The player's own arms.
+struct Arms {
+    soldier: soldiers.Soldier
+    weapon: u64
+    model: u64
+}
+
+struct At { program: window.Program, view: i32, world: i32, bones: i32, eye: i32, fog_color: i32, fog_range: i32, cut: i32 }
+
+struct Actors {
+    files: archives.Archives
+    /// The game path of every weapon and soldier file, by its name without folders.
+    paths: Map<str, str>
+    pictures: scene.Assets
+    library: soldiers.Library
+    sets: Vec<soldiers.Set>
+    models: Vec<Model>
+    model_index: Map<str, u64>
+    weapons: Vec<Weapon>
+    weapon_index: Map<str, u64>
+    bodies: Vec<Body>
+    /// None or one.
+    arms: Vec<Arms>
+    at: At
+    matrices: Vec<f32>
+    /// Files that did not load, once each.
+    refused: Vec<str>
+}
+
+const VERTEX_SHADER: str = """
+#version 330 core
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec3 normal;
+layout(location = 2) in vec2 uv;
+layout(location = 3) in vec3 tangent;
+layout(location = 4) in float weight;
+layout(location = 5) in vec2 bone;
+uniform mat4 bones[120];
+uniform mat4 world;
+uniform mat4 view_projection;
+out vec3 at;
+out vec3 facing;
+out vec2 picture_uv;
+void main() {
+    mat4 moved = world * (bones[int(bone.x)] * weight + bones[int(bone.y)] * (1.0 - weight));
+    vec4 p = moved * vec4(position, 1.0);
+    at = p.xyz;
+    facing = mat3(moved) * normal;
+    picture_uv = uv;
+    gl_Position = view_projection * p;
+}
+"""
+
+/// The light is what an object of the level without its own lightmap gets, and the fog is the level's.
+const FRAGMENT_SHADER: str = """
+#version 330 core
+in vec3 at;
+in vec3 facing;
+in vec2 picture_uv;
+uniform sampler2D base_map;
+uniform vec3 sun_direction;
+uniform vec3 sun_color;
+uniform vec3 sky_color;
+uniform vec3 eye;
+uniform vec4 fog_color;
+uniform vec4 fog_range;
+uniform float cut;
+out vec4 color;
+void main() {
+    vec4 c = texture(base_map, picture_uv);
+    if (cut > 0.5 && c.a <= 0.5) discard;
+    vec3 n = normalize(facing);
+    if (!gl_FrontFacing) n = -n;
+    float turn = dot(n, -sun_direction);
+    float lit = clamp(turn * 0.5 + 0.5, 0.0, 1.0);
+    lit *= lit;
+    vec3 ambient = sky_color * clamp((1.0 - turn / 5.0) * 0.65, 0.0, 1.0);
+    vec3 rgb = c.rgb * (lit * sun_color + ambient) * 2.0;
+    float d = length(at - eye);
+    vec2 v = d * fog_range.xy + fog_range.zw;
+    float close = max(v.y, fog_color.a);
+    float far = pow(max(v.x, 0.0), 3.0);
+    color = vec4(mix(fog_color.rgb, rgb, smoothstep(0.0, 1.0, close - far)), c.a);
+}
+"""
+
+fn plain(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '"' { continue }
+        out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else if c == '\\' { '/' } else { c })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn file_name(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { from = i + 1 } }
+    path[from..path.len()].clone()
+}
+
+/// The words after a setting's name in a game script, for each line that sets it.
+fn settings(text: str, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let l = plain(line).trim()
+        if l.starts_with(name) && l.len() > name.len() && (l.byte(name.len()) == ' ' || l.byte(name.len()) == '\t') {
+            out.push(l[name.len()..l.len()].trim().clone())
+        }
+    }
+    out
+}
+
+fn first_number(values: Vec<str>, otherwise: f32) -> f32 {
+    if values.is_empty() { return otherwise }
+    (std.num.parse_f64(values[0]) catch { _ => return otherwise }).to_f32()
+}
+
+fn bone_place(p: bridge.Vec3) -> soldiers.Vec3 { soldiers.Vec3 { x: p.x, y: p.y, z: p.z } }
+
+fn Actors.new(game: str, level: str, s: scene.Scene) -> Actors needs { std.sys.Fs, window.Gl } fails { Refused, window.Error } {
+    let files = archives.open("$game/mods/pr") catch { _ => fail Refused { why: "cannot read $game/mods/pr" } }
+    archives.mount_level(mut files, "levels/$level", true) catch { _ => fail Refused { why: "cannot read the level $level" } }
+    let paths: Map<str, str> = Map.new()
+    for f in files.list_files() {
+        if !f.starts_with("objects/weapons/") && !f.starts_with("objects/soldiers/") && !f.starts_with("objects/kits/") { continue }
+        if f.ends_with(".con") || f.ends_with(".tweak") || f.ends_with(".bundledmesh") || f.ends_with(".skinnedmesh") {
+            paths.insert(file_name(f), f.clone())
+        }
+    }
+    let p = window.program(VERTEX_SHADER, FRAGMENT_SHADER)?
+    p.set_i32(p.location("base_map")?, 0)?
+    let sun = s.level.sun
+    let d = sun.direction
+    let far = std.num.max(std.f32.sqrt(d.x * d.x + d.y * d.y + d.z * d.z), 0.0001)
+    p.set_vec3(p.location("sun_direction")?, d.x / far, d.y / far, d.z / far)?
+    p.set_vec3(p.location("sun_color")?, sun.static_sun_color.x, sun.static_sun_color.y, sun.static_sun_color.z)?
+    p.set_vec3(p.location("sky_color")?, sun.static_sky_color.x, sun.static_sky_color.y, sun.static_sky_color.z)?
+    let at = At {
+        program: p, view: p.location("view_projection")?, world: p.location("world")?, bones: p.location("bones[0]")?,
+        eye: p.location("eye")?, fog_color: p.location("fog_color")?, fog_range: p.location("fog_range")?, cut: p.location("cut")?,
+    }
+    let library = soldiers.new_library()
+    let a = Actors {
+        files, paths, pictures: scene.Assets.new("gaza")?, library: move library, sets: [], models: [], model_index: Map.new(),
+        weapons: [], weapon_index: Map.new(), bodies: [], arms: [], at, matrices: [], refused: [],
+    }
+    let holders = a.text("objects/soldiers/common/animations/valueholders.inc")
+    a.library.read_holders(holders)
+    a
+}
+
+fn Actors.refuse(mut a: Actors, what: str) { if !a.refused.contains(what) { a.refused.push(what.clone()) } }
+
+fn Actors.bytes(mut a: Actors, path: str) -> Vec<u8> needs { std.sys.Fs } {
+    a.files.read(path) catch { _ => { a.refuse(path); return [] } }
+}
+
+fn Actors.text(mut a: Actors, path: str) -> str needs { std.sys.Fs } { std.text.from_utf8_lossy(a.bytes(path)) }
+
+/// Reads one animation script and every animation it names.
+fn Actors.moves(mut a: Actors, path: str) -> soldiers.Moves needs { std.sys.Fs } {
+    let text = a.text(path)
+    for name in soldiers.animations_in(text) {
+        if a.library.has(name) || !a.files.has(name) { continue }
+        let bytes = a.bytes(name)
+        let read = soldiers.read_animation(bytes) catch { soldiers.Bad { .. } => { a.refuse(name); continue } }
+        a.library.add(name, move read)
+    }
+    a.library.read_moves(text)
+}
+
+/// Joins a body's scripts to a weapon's, and returns the pair's index.
+fn Actors.set(mut a: Actors, script: str, first_person: bool) -> u64 needs { std.sys.Fs } {
+    let person = if first_person { "1p" } else { "3p" }
+    let common = "objects/soldiers/common/animations"
+    let bytes = a.bytes("$common/${person}_setup.ske")
+    let skeleton = soldiers.read_skeleton(bytes) catch { soldiers.Bad { .. } => { a.refuse("${person}_setup.ske"); return NOTHING } }
+    let body = a.moves("$common/animationsystem$person.inc")
+    let item = a.moves(plain(script))
+    body.settle_lengths(a.library)
+    item.settle_lengths(a.library)
+    a.sets.push(soldiers.Set { skeleton: move skeleton, body: move body, item: move item })
+    a.sets.len() - 1
+}
+
+/// Puts a mesh file on the graphics card once and returns its index, or `NOTHING`.
+fn Actors.model(mut a: Actors, file: str) -> u64 needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    if a.model_index.get_cloned(file) is .Some(known) { return known }
+    let found = NOTHING
+    let .Some(path) = a.paths.get_cloned(file) else {
+        a.refuse(file)
+        a.model_index.insert(file.clone(), found)
+        return found
+    }
+    let bytes = a.bytes(path)
+    let read = if file.ends_with(".bundledmesh") { try soldiers.read_weapon(bytes) } else { try soldiers.read_skinned(bytes) }
+    if read is .Ok(m) {
+        let soldiers.Mesh { vertices, indices, geometries } = m
+        let mesh = window.mesh(vertices, [3u32, 3, 2, 3, 1, 2], indices)?
+        let pictures: Vec<Vec<Vec<u32>>> = []
+        for _ in 0..geometries.len() { pictures.push([]) }
+        found = a.models.len()
+        a.models.push(Model { mesh, geometries: move geometries, pictures: move pictures })
+    } else { a.refuse(file) }
+    a.model_index.insert(file.clone(), found)
+    found
+}
+
+/// Loads the pictures of one of a model's geometries, once.
+fn Actors.dress(mut a: Actors, model: u64, geometry: u64) needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    if model == NOTHING || geometry >= a.models[model].pictures.len() || !a.models[model].pictures[geometry].is_empty() { return }
+    let levels: Vec<Vec<u32>> = []
+    for l in 0..a.models[model].geometries[geometry].details.len() {
+        let slots: Vec<u32> = []
+        for d in 0..a.models[model].geometries[geometry].details[l].draws.len() {
+            let name = a.models[model].geometries[geometry].details[l].draws[d].textures.get_cloned(0) ?? ""
+            let slot = a.pictures.picture(a.files, soldiers.texture_path(name))? ?? 0
+            slots.push(slot)
+        }
+        levels.push(move slots)
+    }
+    a.models[model].pictures[geometry] = move levels
+}
+
+/// Everything about a weapon that the round has not asked for before; `first_person` loads what the
+/// player sees of his own, otherwise what others see.
+fn Actors.weapon(mut a: Actors, name: str, first_person: bool) -> u64 needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let key = plain(name)
+    let index: u64 = 0
+    if a.weapon_index.get_cloned(key) is .Some(known) { index = known } else {
+        let con = if a.paths.get_cloned("$key.con") is .Some(p) { a.text(p) } else { "" }
+        let text = if a.paths.get_cloned("$key.tweak") is .Some(p) { a.text(p) } else { "" }
+        let geometry = settings(con, "objecttemplate.geometry")
+        for g in settings(text, "objecttemplate.geometry") { geometry.push(g.clone()) }
+        let model = if geometry.is_empty() { NOTHING } else { a.model("${geometry[0]}.bundledmesh")? }
+        let zooms: Vec<f32> = []
+        for z in settings(text, "objecttemplate.zoom.addzoomfactor") { zooms.push(first_number([z.clone()], 0.0)) }
+        let a_minute = first_number(settings(text, "objecttemplate.fire.roundsperminute"), 750.0)
+        index = a.weapons.len()
+        a.weapons.push(Weapon {
+            name: key.clone(), model, first: NOTHING, others: NOTHING, shot_time: 60.0 / std.num.max(a_minute, 1.0), zooms: move zooms,
+            zoom_delay: first_number(settings(text, "objecttemplate.zoom.zoomdelay"), 0.0),
+            zoom_detail: std.num.max(first_number(settings(text, "objecttemplate.zoom.zoomlod"), 0.0), 0.0).to_u64(),
+        })
+        a.weapon_index.insert(key.clone(), index)
+    }
+    let loaded = if first_person { a.weapons[index].first } else { a.weapons[index].others }
+    if loaded == NOTHING {
+        let tweak = if a.paths.get_cloned("$key.tweak") is .Some(p) { a.text(p) } else { "" }
+        let scripts = settings(tweak, if first_person { "objecttemplate.animationsystem1p" } else { "objecttemplate.animationsystem3p" })
+        if scripts.is_empty() { a.refuse("$key's animations") } else {
+            let set = a.set(scripts[scripts.len() - 1], first_person)
+            if first_person { a.weapons[index].first = set } else { a.weapons[index].others = set }
+        }
+        a.dress(a.weapons[index].model, if first_person { FIRST_PERSON } else { OUTSIDE })?
+    }
+    index
+}
+
+/// The weapons of a kit with the slots their templates name, in the slots' order.
+fn Actors.kit_weapons(mut a: Actors, kit: str) -> Vec<(u8, str)> needs { std.sys.Fs } {
+    let out: Vec<(u8, str)> = []
+    let .Some(path) = a.paths.get_cloned("${plain(kit)}.tweak") else { return out }
+    for name in settings(a.text(path), "objecttemplate.addtemplate") {
+        let .Some(tweak) = a.paths.get_cloned("$name.tweak") else { continue }
+        let slot = first_number(settings(a.text(tweak), "objecttemplate.itemindex"), 0.0).to_u8()
+        if slot >= 1 && slot <= 9 { out.push((slot, name.clone())) }
+    }
+    out.sort_by({ x, y => if x.0 < y.0 { .Less } else if x.0 > y.0 { .Greater } else { .Equal } })
+    out
+}
+
+/// What the soldiers of a team carry. The server does not say it, so all carry their rifleman's.
+priv fn carried(team_code: str) -> (str, str, u64) {
+    if team_code == "idf" { ("idfrif_mtar21mepro", "idf_kits_md.skinnedmesh", 5) } else { ("chrif_type56_1", "hamas_kits.skinnedmesh", 0) }
+}
+
+/// The body a soldier's template draws. A template's geometry has the template's name.
+fn Actors.enlist(mut a: Actors, e: bridge.Entity, template: str, team_code: str) needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let (weapon_name, kit_file, kit_number) = carried(team_code)
+    let model = a.model("${plain(template)}.skinnedmesh")?
+    a.dress(model, OUTSIDE)?
+    let kit = a.model(kit_file)?
+    a.dress(kit, kit_number)?
+    let weapon = a.weapon(weapon_name, false)?
+    let set = a.weapons[weapon].others
+    if model == NOTHING || set == NOTHING { return }
+    let soldier = soldiers.new_soldier(a.sets[set], false, e.id.to_u32() + 1)
+    soldier.shot_time = a.weapons[weapon].shot_time
+    a.bodies.push(Body { id: e.id, team: e.team, soldier: move soldier, model, kit, kit_number, weapon, seen: true })
+}
+
+/// Tells every soldier what the server said about him, `dt` seconds after the tick before.
+fn Actors.report(mut a: Actors, s: bridge.State, t: bridge.Tables, team_codes: [str; 2], dt: f32)
+    needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    for i in 0..a.bodies.len() { a.bodies[i].seen = false }
+    for e in s.entities {
+        if e.kind != bridge.SOLDIER { continue }
+        let found = NOTHING
+        for i in 0..a.bodies.len() { if a.bodies[i].id == e.id && a.bodies[i].team == e.team { found = i } }
+        if found == NOTHING {
+            let count = a.bodies.len()
+            a.enlist(e, bridge.name_of(t, e.name), if e.team == 2 { team_codes[1] } else { team_codes[0] })?
+            if a.bodies.len() == count { continue }
+            found = count
+        }
+        a.bodies[found].seen = true
+        let r = soldiers.Report { place: bone_place(e.position), turn: bone_place(e.rotation), health: e.health, flags: e.flags }
+        a.bodies[found].soldier.report(r, dt)
+        if e.id == s.own.entity { for i in 0..a.arms.len() { a.arms[i].soldier.report(r, dt) } }
+    }
+    let i: u64 = 0
+    while i < a.bodies.len() {
+        if a.bodies[i].seen { i += 1; continue }
+        let last = a.bodies.len() - 1
+        if i < last { a.bodies.swap(i, last) }
+        let _ = a.bodies.pop() ?? { break }
+    }
+}
+
+/// Puts the weapon the server says into the player's hands.
+fn Actors.hold(mut a: Actors, weapon_name: str, soldier_template: str) needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    if weapon_name.is_empty() { a.arms.clear(); return }
+    if a.arms.len() > 0 && a.weapons[a.arms[0].weapon].name == plain(weapon_name) { return }
+    let weapon = a.weapon(weapon_name, true)?
+    let set = a.weapons[weapon].first
+    a.arms.clear()
+    if set == NOTHING { return }
+    let model = a.model("${plain(soldier_template)}.skinnedmesh")?
+    a.dress(model, FIRST_PERSON)?
+    let soldier = soldiers.new_soldier(a.sets[set], true, 7)
+    soldier.shot_time = a.weapons[weapon].shot_time
+    a.arms.push(Arms { soldier: move soldier, weapon, model })
+}
+
+fn Actors.step(mut a: Actors, own: u16, own_alive: bool, zoomed: bool, dt: f32) {
+    for i in 0..a.bodies.len() {
+        if a.bodies[i].id == own && own_alive { continue }
+        let set = a.weapons[a.bodies[i].weapon].others
+        a.bodies[i].soldier.step(a.sets[set], a.library, dt)
+    }
+    for i in 0..a.arms.len() {
+        a.arms[i].soldier.zoomed = zoomed
+        let set = a.weapons[a.arms[i].weapon].first
+        a.arms[i].soldier.step(a.sets[set], a.library, dt)
+    }
+}

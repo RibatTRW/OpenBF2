@@ -1,0 +1,211 @@
+/// Where everything is between two server ticks, and where the player looks before the server answers.
+namespace play
+
+const TICKS_A_SECOND: f64 = 30.0
+/// Ticks the picture stays behind the newest one, so that there is nearly always a next tick to move to.
+const BEHIND: f64 = 1.5
+/// Further off than this many ticks, the picture jumps instead of catching up.
+const FAR_OFF: f64 = 10.0
+
+/// The last few ticks and the moment between them that is on screen, counted in the server's ticks.
+struct Playback {
+    /// Oldest first. The first is the last one at or before `at`.
+    states: Vec<bridge.State>
+    at: f64
+    came: f64
+    running: bool
+    /// The newest tick `due` has given out, or -1.
+    given: i64
+}
+
+/// A thing's place and turn between two ticks.
+@derive(Copy)
+struct Spot { position: bridge.Vec3, yaw: f32, pitch: f32, roll: f32 }
+
+fn Playback.new() -> Playback { Playback { states: [], at: 0.0, came: 0.0, running: false, given: -1 } }
+
+/// Takes a tick that arrived at `now`, in seconds. Every round counts its ticks from 0 again.
+fn Playback.push(mut p: Playback, move s: bridge.State, now: f64) {
+    if p.states.len() > 0 {
+        let last = p.states[p.states.len() - 1].tick
+        if s.tick <= last {
+            if last - s.tick < 30 { return }
+            p.states.clear()
+            p.running = false
+            p.given = -1
+        }
+    }
+    p.states.push(move s)
+    p.came = now
+}
+
+/// Moves the moment on by `dt` seconds. The server's ticks and this computer's clock do not run
+/// alike, so it also closes a part of the distance to where it should be.
+fn Playback.advance(mut p: Playback, now: f64, dt: f64) {
+    if p.states.is_empty() { return }
+    let oldest = p.states[0].tick.to_f64()
+    let newest = p.states[p.states.len() - 1].tick.to_f64()
+    let wanted = newest + std.num.min((now - p.came) * TICKS_A_SECOND, 1.0) - BEHIND
+    if !p.running || std.f64.abs(wanted - p.at) > FAR_OFF {
+        p.at = wanted
+        p.running = true
+    } else {
+        p.at += dt * TICKS_A_SECOND
+        p.at += (wanted - p.at) * std.num.min(dt * 2.0, 1.0)
+    }
+    p.at = std.num.clamp(p.at, oldest, newest)
+}
+
+/// The next tick the moment has passed and `due` has not given yet, as an index into `states`.
+fn Playback.due(mut p: Playback) -> Option<u64> {
+    for i in 0..p.states.len() {
+        let tick = p.states[i].tick
+        if tick.to_f64() > p.at { break }
+        if tick.to_i64() > p.given {
+            p.given = tick.to_i64()
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Lets go of the ticks before the two on either side of the moment. Call after `due` has given all.
+fn Playback.forget(mut p: Playback) {
+    let done: u64 = 0
+    while done + 1 < p.states.len() && p.states[done + 1].tick.to_f64() <= p.at { done += 1 }
+    if done == 0 { return }
+    let kept: Vec<bridge.State> = []
+    let all = std.mem.take(mut p.states)
+    let i: u64 = 0
+    for s in move all {
+        if i >= done { kept.push(move s) }
+        i += 1
+    }
+    p.states = move kept
+}
+
+/// Ticks between the picture and the newest state.
+fn Playback.behind(p: Playback) -> f64 {
+    if p.states.is_empty() { 0.0 } else { p.states[p.states.len() - 1].tick.to_f64() - p.at }
+}
+
+/// -180 to 180.
+fn wrapped(degrees: f32) -> f32 {
+    let d = degrees - std.f32.floor(degrees / 360.0) * 360.0
+    if d > 180.0 { d - 360.0 } else { d }
+}
+
+fn mixed(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+fn spot_of(e: bridge.Entity) -> Spot {
+    Spot { position: e.position, yaw: e.rotation.x, pitch: e.rotation.y, roll: e.rotation.z }
+}
+
+fn between(a: Spot, b: Spot, ticks: f32, t: f32) -> Spot {
+    let x = b.position.x - a.position.x
+    let y = b.position.y - a.position.y
+    let z = b.position.z - a.position.z
+    // Nobody on foot covers two metres in a tick: a longer step is somebody spawning elsewhere.
+    if x * x + y * y + z * z > 4.0 * ticks * ticks { return if t < 1.0 { a } else { b } }
+    Spot {
+        position: bridge.Vec3 { x: a.position.x + x * t, y: a.position.y + y * t, z: a.position.z + z * t },
+        yaw: a.yaw + wrapped(b.yaw - a.yaw) * t,
+        pitch: mixed(a.pitch, b.pitch, t),
+        roll: a.roll + wrapped(b.roll - a.roll) * t,
+    }
+}
+
+fn entity_in(s: bridge.State, id: u16) -> Option<bridge.Entity> {
+    for e in s.entities { if e.id == id { return .Some(e) } }
+    .None
+}
+
+/// Where an entity is at the moment on screen, or nothing when the tick on screen does not hold it.
+fn Playback.spot(p: Playback, id: u16) -> Option<Spot> {
+    if p.states.is_empty() { return .None }
+    let .Some(from) = entity_in(p.states[0], id) else { return .None }
+    let a = spot_of(from)
+    if p.states.len() < 2 { return .Some(a) }
+    let .Some(to) = entity_in(p.states[1], id) else { return .Some(a) }
+    let ticks = p.states[1].tick.to_f64() - p.states[0].tick.to_f64()
+    let t = std.num.clamp((p.at - p.states[0].tick.to_f64()) / ticks, 0.0, 1.0)
+    .Some(between(a, spot_of(to), ticks.to_f32(), t.to_f32()))
+}
+
+/// How long the server may take to answer a turn: its answer is somewhere between the oldest and the
+/// newest turn asked for within this many seconds.
+const ANSWER_TIME: f64 = 0.15
+/// Neither up nor down does the picture follow the mouse further than this.
+const STEEPEST: f32 = 85.0
+
+@derive(Copy)
+struct Asked { at: f64, yaw: f32, pitch: f32 }
+
+/// Where the player looks. The mouse turns the picture at once, and the server's answer only changes
+/// what the player did not ask for: recoil, the limits of a stance, and the body turning along.
+struct Look {
+    /// How far the player has turned altogether, as `bridge.Input` sends it.
+    yaw: f32
+    pitch: f32
+    /// What the server's soldier has turned beside that.
+    more_yaw: f32
+    more_pitch: f32
+    /// The part of `more` on screen, which follows within a few frames.
+    shown_yaw: f32
+    shown_pitch: f32
+    asked: Vec<Asked>
+}
+
+fn Look.new() -> Look {
+    Look { yaw: 0.0, pitch: 0.0, more_yaw: 0.0, more_pitch: 0.0, shown_yaw: 0.0, shown_pitch: 0.0, asked: [] }
+}
+
+fn Look.turn(mut l: Look, yaw: f32, pitch: f32, now: f64) {
+    l.yaw += yaw
+    l.pitch += pitch
+    l.asked.push(Asked { at: now, yaw: l.yaw, pitch: l.pitch })
+    let old: u64 = 0
+    // The last one before the time counts too: it held until the next.
+    while old + 1 < l.asked.len() && l.asked[old + 1].at < now - ANSWER_TIME { old += 1 }
+    if old > 0 { l.asked = l.asked.slice(old, l.asked.len()) }
+}
+
+/// How far `off` lies outside `low` to `high`.
+priv fn outside(off: f32, low: f32, high: f32) -> f32 {
+    if off > high { off - high } else if off < low { off - low } else { 0.0 }
+}
+
+/// Takes the turn the server gives the player's soldier.
+fn Look.answer(mut l: Look, yaw: f32, pitch: f32) {
+    let low_yaw: f32 = 0.0
+    let high_yaw: f32 = 0.0
+    let low_pitch: f32 = 0.0
+    let high_pitch: f32 = 0.0
+    for a in l.asked {
+        low_yaw = std.num.min(low_yaw, a.yaw - l.yaw)
+        high_yaw = std.num.max(high_yaw, a.yaw - l.yaw)
+        low_pitch = std.num.min(low_pitch, a.pitch - l.pitch)
+        high_pitch = std.num.max(high_pitch, a.pitch - l.pitch)
+    }
+    l.more_yaw += outside(wrapped(yaw - l.yaw - l.more_yaw), low_yaw, high_yaw)
+    l.more_pitch += outside(pitch - l.pitch - l.more_pitch, low_pitch, high_pitch)
+}
+
+/// Looks where a soldier who just appeared looks.
+fn Look.start(mut l: Look, yaw: f32, pitch: f32) {
+    l.more_yaw = yaw - l.yaw
+    l.more_pitch = pitch - l.pitch
+    l.shown_yaw = l.more_yaw
+    l.shown_pitch = l.more_pitch
+    l.asked.clear()
+}
+
+fn Look.step(mut l: Look, dt: f32) {
+    let share = std.num.min(dt * 25.0, 1.0)
+    l.shown_yaw += (l.more_yaw - l.shown_yaw) * share
+    l.shown_pitch += (l.more_pitch - l.shown_pitch) * share
+}
+
+fn Look.shown(l: Look) -> [f32; 2] {
+    [wrapped(l.yaw + l.shown_yaw), std.num.clamp(l.pitch + l.shown_pitch, 0.0 - STEEPEST, STEEPEST)]
+}

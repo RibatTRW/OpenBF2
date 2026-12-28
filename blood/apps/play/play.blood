@@ -1,0 +1,382 @@
+/// Project Reality in Blood: the client in Blood, playing on the C++ server with its bots.
+namespace play
+
+const USAGE: str = """
+blood-play: Project Reality's Gaza against 16 bots. The client is in Blood; the server and its bots are in C++.
+bf2-blood starts this program and its server together.
+
+Options:
+  --game DIR              the game folder that holds mods/pr (default: BF2_BLOOD_DATA)
+  --width N --height N    window size in screen units (default 1280 720)
+  --fullscreen            start full screen
+  --no-vsync              draw as fast as possible
+  --seconds N             quit after N seconds
+  --script                let a scripted player play, and say at the end what it could do
+  --pictures DIR          with --script, save pictures of what it does
+  --log                   print seconds, frames, longest frame in ms, memory in KiB, soldiers and
+                          the ticks behind, every second
+
+The server's socket comes from BF2_BLOOD_BRIDGE.
+"""
+
+struct Options {
+    game: str = ""
+    width: i32 = 1280
+    height: i32 = 720
+    fullscreen: bool = false
+    vsync: bool = true
+    seconds: f64 = 0.0
+    script: bool = false
+    pictures: str = ""
+    log: bool = false
+}
+
+struct Refused { why: str }
+
+const LEVEL: str = "gaza_2"
+/// How long the server may take to load the level.
+const PATIENCE: f64 = 180.0
+/// Degrees the view turns for one step of the mouse.
+const MOUSE: f32 = 0.12
+/// The whole vertical angle, in degrees, a soldier sees without a sight.
+const PLAIN_ANGLE: f32 = 63.025
+const SEND_EVERY: f64 = 1.0 / 60.0
+
+const KEY_C: u32 = 6
+const KEY_G: u32 = 10
+const KEY_K: u32 = 14
+const KEY_Z: u32 = 29
+
+fn options(args: Vec<str>) -> Options fails { Refused } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let name = args[i].clone()
+        i += 1
+        if name == "--fullscreen" { o.fullscreen = true; continue }
+        if name == "--no-vsync" { o.vsync = false; continue }
+        if name == "--script" { o.script = true; continue }
+        if name == "--log" { o.log = true; continue }
+        if name != "--game" && name != "--width" && name != "--height" && name != "--seconds" && name != "--pictures" {
+            fail Refused { why: "unknown option $name" }
+        }
+        let .Some(value) = args.get_cloned(i) else { fail Refused { why: "$name needs a value" } }
+        i += 1
+        if name == "--game" { o.game = value; continue }
+        if name == "--pictures" { o.pictures = value; continue }
+        let number = std.num.parse_f64(value) catch { _ => fail Refused { why: "'$value' is not a number" } }
+        if name == "--seconds" { o.seconds = number } else {
+            if number < 160.0 || number > 16384.0 { fail Refused { why: "$name must be 160 to 16384" } }
+            if name == "--width" { o.width = number.to_i32() } else { o.height = number.to_i32() }
+        }
+    }
+    o
+}
+
+fn tenths(x: f64) -> str {
+    let n = std.f64.round(std.f64.abs(x) * 10.0).to_u64()
+    let sign = if x < 0.0 && n > 0 { "-" } else { "" }
+    "$sign${n / 10}.${n % 10}"
+}
+
+/// This process's resident memory in KiB, from Linux's own count; 0 where it cannot be read.
+fn memory_kib() -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/self/status") catch { _ => return 0 }
+    for l in text.lines() {
+        if l.starts_with("VmRSS:") {
+            let digits = l.replace("VmRSS:", "").replace("kB", "")
+            return std.num.parse_u64(digits.trim()) ?? 0
+        }
+    }
+    0
+}
+
+const WHAT_IS_WHAT: str = "The client is in Blood. The server and its bots are in C++."
+
+/// The whole-window screen before the round can be drawn.
+fn title_screen(screen: window.Window, mut d: window.Draw2d, line: str) needs { window.Gfx } fails { window.Error } {
+    let size = screen.begin_frame(0.055, 0.065, 0.075)?
+    let k = std.f32.floor(std.num.max(size.height.to_f32() / 360.0, 1.0))
+    let mid = size.width.to_f32() * 0.5
+    let y = size.height.to_f32() * 0.16
+    let rows: [(str, f32, u32); 12] = [
+        ("PROJECT REALITY IN BLOOD", 2.0, 0xFFFFFFFF),
+        (WHAT_IS_WHAT, 1.0, 0xE8C060FF),
+        ("Gaza, you and 16 bots", 1.0, 0xC8D0D8FF),
+        ("", 1.0, 0),
+        (line.clone(), 1.0, 0xFFFFFFFF),
+        ("", 1.0, 0),
+        ("W A S D  move        Mouse  look, fire", 1.0, 0x98A4B0FF),
+        ("Right button  aim    R  reload", 1.0, 0x98A4B0FF),
+        ("Shift  sprint        Space  jump", 1.0, 0x98A4B0FF),
+        ("Ctrl  crouch         Z  lie down", 1.0, 0x98A4B0FF),
+        ("1 to 9, wheel  weapon   E  use   G  drop kit", 1.0, 0x98A4B0FF),
+        ("Esc  free the mouse, then quit   F11  full screen", 1.0, 0x98A4B0FF),
+    ]
+    for r in rows {
+        let scale = r.1 * k
+        d.text(mid - r.0.len().to_f32() * 4.0 * scale, y, scale, r.2, r.0)
+        y += 8.0 * scale + 8.0 * k
+    }
+    d.flush(size)?
+    screen.swap()?
+}
+
+/// A message over the picture, `at` of the window's height from the top.
+fn banner(mut d: window.Draw2d, size: window.Size, at: f32, lines: Vec<str>, color: u32) {
+    let k = std.f32.floor(std.num.max(size.height.to_f32() / 360.0, 1.0))
+    let widest: u64 = 0
+    for l in lines { widest = std.num.max(widest, l.len()) }
+    let w = (widest.to_f32() * 8.0 + 24.0) * k
+    let h = (lines.len().to_f32() * 13.0 + 11.0) * k
+    let x = (size.width.to_f32() - w) * 0.5
+    let y = size.height.to_f32() * at
+    d.rect(window.Rect { x, y, w, h }, 0x101418E0)
+    d.rect(window.Rect { x, y, w, h: k }, color)
+    for i in 0..lines.len() {
+        d.text((size.width.to_f32() - lines[i].len().to_f32() * 8.0 * k) * 0.5, y + (8.0 + i.to_f32() * 13.0) * k, k, if i == 0 { color } else { 0xE0E4E8FF }, lines[i])
+    }
+}
+
+/// The pictures the display asks for, each on the graphics card.
+struct Pictures { have: hud.Pictures, textures: Map<str, window.Texture> }
+
+fn load_pictures(game: str, files: archives.Archives, level: hud.Level) -> Pictures needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let out = Pictures { have: hud.Pictures { names: [] }, textures: Map.new() }
+    let menu = try archives.zip_open("$game/mods/pr/${hud.OWN_MENU_ARCHIVE}")
+    for name in hud.wanted_pictures(level) {
+        let image: Option<archives.Image> = .None
+        if hud.own_menu_entry(name) is .Some(entry) {
+            if menu is .Ok(zip) {
+                image = try {
+                    let bytes = archives.zip_read(zip, archives.lower_ascii(entry))?
+                    .Some(if entry.ends_with(".tga") { archives.parse_tga(bytes, name)? } else { archives.parse_dds(bytes, name)? })
+                } catch { _ => .None }
+            }
+        }
+        if image.is_none() { image = try { .Some(files.texture(name)?) } catch { _ => .None } }
+        let .Some(found) = image else { continue }
+        let format: window.PixelFormat = match found.format { .Bc1 => .Bc1, .Bc2 => .Bc2, .Bc3 => .Bc3, .Rgba8 => .Rgba8 }
+        let t = window.texture(found.width, found.height, format, found.mip_offsets, found.bytes)?
+        t.set_sampling(window.Sampling { repeat: false })?
+        out.textures.insert(name.clone(), t)
+        out.have.names.push(name.clone())
+    }
+    out
+}
+
+fn draw_frame(mut d: window.Draw2d, f: hud.Frame, pictures: Pictures, sight: bool) {
+    for w in f.widgets {
+        // The weapon's own sights take the crosshair's place.
+        if sight && w.name == "crosshair" { continue }
+        for item in w.items {
+            match item {
+                .Fill { at, color } => d.rect(window.Rect { x: at.x, y: at.y, w: at.w, h: at.h }, color),
+                .Text { x, y, scale, color, text } => d.text(x, y, scale, color, text),
+                .Picture { at, uv, color, name } => {
+                    if pictures.textures.get_cloned(name) is .Some(t) {
+                        d.quad(t, window.Rect { x: at.x, y: at.y, w: at.w, h: at.h }, window.Rect { x: uv.x, y: uv.y, w: uv.w, h: uv.h }, color)
+                    }
+                },
+            }
+        }
+    }
+}
+
+/// A key pressed and let go between two frames counts too.
+priv fn held(i: window.Input, key: u32) -> f32 { if i.down(key) || i.went_down(key) { 1.0 } else { 0.0 } }
+
+priv fn axis(i: window.Input, plus: u32, minus: u32) -> f32 { held(i, plus) - held(i, minus) }
+
+/// What the mouse and keys ask for. `playing` is false while the mouse belongs to the spawn screen.
+fn wish_of(i: window.Input, playing: bool, scale: f32, held_slot: u8, slots: Vec<u8>, pixels: f32) -> Wish {
+    let w = no_wish()
+    w.weapon_slot = held_slot
+    if !playing {
+        for code in 0..512u32 {
+            if i.went_down(code) { if hud.key_for_scancode(code) is .Some(key) { w.controls.keys.push(key) } }
+        }
+        w.controls.mouse_x = i.x * pixels
+        w.controls.mouse_y = i.y * pixels
+        w.controls.clicked = i.button_clicked(window.MOUSE_LEFT)
+        return w
+    }
+    w.forward = axis(i, window.KEY_W, window.KEY_S)
+    w.sideways = axis(i, window.KEY_D, window.KEY_A)
+    w.yaw = i.dx * MOUSE * scale
+    w.pitch = i.dy * MOUSE * scale
+    let keys: [(u32, u32); 9] = [
+        (window.KEY_SPACE, bridge.JUMP), (window.KEY_CTRL, bridge.CROUCH), (KEY_C, bridge.CROUCH), (KEY_Z, bridge.LIE_DOWN),
+        (window.KEY_SHIFT, bridge.SPRINT), (window.KEY_R, bridge.RELOAD), (window.KEY_E, bridge.USE), (KEY_G, bridge.DROP), (KEY_K, bridge.GIVE_UP),
+    ]
+    for k in keys { if i.down(k.0) || i.went_down(k.0) { w.buttons = w.buttons | k.1 } }
+    if i.button(window.MOUSE_LEFT) || i.button_clicked(window.MOUSE_LEFT) { w.buttons = w.buttons | bridge.FIRE }
+    if i.button(window.MOUSE_RIGHT) || i.button_clicked(window.MOUSE_RIGHT) { w.buttons = w.buttons | bridge.ALT_FIRE }
+    w.aim = i.button_clicked(window.MOUSE_RIGHT)
+    for n in 0..9u32 { if i.went_down(window.KEY_1 + n) { w.weapon_slot = (n + 1).to_u8() } }
+    if i.wheel != 0.0 && !slots.is_empty() {
+        let at: u64 = 0
+        for k in 0..slots.len() { if slots[k] == held_slot { at = k } }
+        let count = slots.len()
+        w.weapon_slot = slots[if i.wheel < 0.0 { (at + 1) % count } else { (at + count - 1) % count }]
+    }
+    w
+}
+
+/// How high a soldier's eyes are over his place, which is a metre above his feet: the template's
+/// `poseCameraPosition` for standing, crouching and lying.
+fn eye_height(flags: u16) -> f32 {
+    if flags & bridge.PRONE != 0 { -0.63 } else if flags & bridge.CROUCHING != 0 { -0.05 } else { 0.47 }
+}
+const EYE_AHEAD: f32 = 0.1
+
+fn zeroed() -> bridge.State {
+    bridge.State {
+        tick: 0, tickets: [0; 2], owners: [], entities: [],
+        own: bridge.Own { entity: bridge.NONE, alive: false, health: 0.0, magazine: 0, spare_magazines: 0, weapon: bridge.NONE, can_spawn: false, seconds_to_spawn: 0.0 },
+    }
+}
+
+fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, window.Gfx, bridge.Sock }
+    fails { Refused, window.Error, scene.Error, std.sys.IoError } {
+    let game = if o.game.is_empty() { std.sys.Env.var("BF2_BLOOD_DATA") ?? "" } else { o.game.clone() }
+    if game.is_empty() { fail Refused { why: "no game folder: set BF2_BLOOD_DATA or pass --game DIR" } }
+    std.sys.Stdio.eprintln(WHAT_IS_WHAT)
+    let screen = window.open(window.Config {
+        title: "Project Reality in Blood", width: o.width, height: o.height, vsync: o.vsync, fullscreen: o.fullscreen,
+    })?
+    std.sys.Stdio.eprintln(window.gl_description()?)
+    let letters = window.Draw2d.new()?
+    let input = window.Input.new()
+    window.poll(mut input)
+    title_screen(screen, mut letters, "Loading the map")?
+    let s = scene.load("$game/mods/pr", LEVEL, "gpm_coop", 16, { text => std.sys.Stdio.eprintln(text) })?
+    let painter = scene.Renderer.new(s)?
+    window.poll(mut input)
+    title_screen(screen, mut letters, "Loading the soldiers")?
+    let level = hud.Level { team_names: ["Hamas", "IDF"], team_codes: ["hamas", "idf"], half_size: 512.0, folder: "levels/$LEVEL" }
+    let actors = Actors.new(game, LEVEL, s)?
+    let pictures = load_pictures(game, actors.files, level)?
+    for name in ["idfrif_mtar21mepro", "chrif_type56_1"] { let _ = actors.weapon(name, false)? }
+    let fog = fog_of(s)
+    let path = bridge.default_path()
+
+    let g = Game.new(o.script)
+    let clock = window.Clock.new()
+    let looking = false
+    let full = o.fullscreen
+    let frames: u64 = 0
+    let since: u64 = 0
+    let worst: f64 = 0.0
+    let slow: u64 = 0
+    let next_log: f64 = 1.0
+    let running = true
+    let ok = true
+    while running {
+        window.poll(mut input)
+        clock.tick()
+        let now = clock.seconds()
+        let dt = std.num.min(clock.dt, 0.1)
+        worst = std.num.max(worst, clock.dt.to_f64())
+        if input.quit { running = false }
+        if o.seconds > 0.0 && now >= o.seconds { running = false }
+        if input.went_down(window.KEY_F11) { full = !full; screen.set_fullscreen(full)? }
+
+        g.listen(path, now, level)
+        if !g.connected {
+            // The server answers the first message, so asking comes before hearing anything.
+            if !g.send(now) { g.lose(now) }
+            title_screen(screen, mut letters, g.waiting_for(now))?
+            if input.went_down(window.KEY_ESCAPE) { running = false }
+            if g.gone && (o.script || now - g.gone_at > PATIENCE) { ok = false; running = false }
+            continue
+        }
+
+        let alive = g.state.own.alive
+        // The mouse belongs to the soldier while he lives, and to the spawn screen while he does not.
+        if input.went_down(window.KEY_ESCAPE) {
+            if looking { g.paused = true } else { running = false }
+        }
+        if g.paused && input.button_clicked(window.MOUSE_LEFT) { g.paused = false; input.clicked = 0 }
+        if !input.focused && !o.script { g.paused = true }
+        let wanted = alive && !g.paused && !o.script
+        if wanted != looking { looking = wanted; screen.set_mouse_capture(looking)?; input.dx = 0.0; input.dy = 0.0 }
+
+        let window_size = screen.window_size()?
+        let drawable = screen.pixel_size()?
+        let pixels = drawable.width.to_f32() / std.num.max(window_size.width, 1).to_f32()
+        let angle = g.angle(actors, now, dt)
+        let wish = if o.script { g.player.wish(dt) } else {
+            wish_of(input, looking, angle / PLAIN_ANGLE, g.slot, g.slots, pixels)
+        }
+        if g.paused && alive { wish = no_wish(); wish.weapon_slot = g.slot }
+        g.take(wish, level, drawable, mut actors, now)
+        if !g.send(now) { g.lose(now) }
+        g.move_on(mut actors, level, now, dt)?
+
+        let haze = s.level.fog.color
+        let size = screen.begin_frame(haze.x / 255.0, haze.y / 255.0, haze.z / 255.0)?
+        let aspect = size.width.to_f32() / std.num.max(size.height, 1).to_f32()
+        let view = g.camera(s, angle, now, dt)
+        let _ = painter.frame(s, view.camera, size)?
+        let shown = actors.draw(g.playback, view.camera, aspect, fog, g.state.own.entity, view.own_eyes)?
+        if view.own_eyes { actors.draw_arms(view.camera.eye, view.yaw, view.pitch, aspect, fog, g.aimed(actors, now))? }
+        let hurt = g.hurt_until - now
+        if hurt > 0.0 {
+            let red = (hurt / HURT_TIME * 90.0).to_u32()
+            letters.rect(window.Rect { x: 0.0, y: 0.0, w: size.width.to_f32(), h: size.height.to_f32() }, 0xA0100000 | red)
+        }
+        draw_frame(mut letters, g.display.draw(level, g.shown_tables, g.shown_state, true, pictures.have, hud.Size { width: size.width, height: size.height }), pictures, g.zoomed)
+        g.banners(mut letters, size, now, alive)
+        letters.flush(size)?
+        if o.script && !g.player.picture.is_empty() && !o.pictures.is_empty() {
+            let file = "${o.pictures}/${g.player.picture}.png"
+            window.save_png(file, size, window.read_frame(size)?)?
+        }
+        g.player.picture = ""
+        screen.swap()?
+        frames += 1
+        since += 1
+        if clock.dt > 0.0205 { slow += 1 }
+        if now >= next_log {
+            if o.log {
+                std.sys.Stdio.eprintln("log ${tenths(now)} $since ${tenths(worst * 1000.0)} ${memory_kib()} $shown ${tenths(g.playback.behind())}")
+            }
+            next_log = now + 1.0
+            since = 0
+            worst = 0.0
+        }
+    }
+    let took = clock.seconds()
+    g.lose(took)
+    std.sys.Stdio.eprintln("$frames frames in ${tenths(took)} s, $slow of them longer than 20.5 ms, ${memory_kib()} KiB, ${g.lost_ticks} ticks lost, ${g.damaged} messages damaged")
+    for r in actors.refused { std.sys.Stdio.eprintln("  not loaded: $r") }
+    for r in actors.pictures.missing { std.sys.Stdio.eprintln("  missing picture $r") }
+    if o.script && !g.player.verdict() { ok = false }
+    window.close(move screen)?
+    ok
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    if args.contains("--help") || args.contains("-h") {
+        std.sys.Stdio.eprintln(USAGE)
+        return 0
+    }
+    let o = options(args) catch {
+        Refused { why } => {
+            std.sys.Stdio.eprintln("blood-play: $why")
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        },
+    }
+    provide { window.Gfx, bridge.Sock } {
+        let ok = try { run(o)? } catch {
+            Refused { why } => { std.sys.Stdio.eprintln("blood-play: $why"); return 1 },
+            window.Error { call, detail } => { std.sys.Stdio.eprintln("blood-play: $call: $detail"); return 1 },
+            scene.Error { why } => { std.sys.Stdio.eprintln("blood-play: $why"); return 1 },
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("blood-play: cannot write $path"); return 1 },
+        }
+        return if ok { 0 } else { 1 }
+    }
+}

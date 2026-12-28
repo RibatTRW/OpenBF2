@@ -1,0 +1,43 @@
+#!/bin/bash
+# Installs the Blood client, its server, the bf2-blood command and its app menu entry for this user.
+set -eu
+
+if [ $# -ne 2 ]; then
+    cat >&2 <<'TEXT'
+usage: install-bf2-blood CLIENT SERVER_DIR
+
+  CLIENT      the built client: in blood/, blood build play.main --release -o blood-play
+  SERVER_DIR  a server folder ready to run Project Reality's Gaza with bots: the Linux build's
+              bf2, libaidll.so and libdice_py.so (built with BF2_BLOOD_BRIDGE) beside the game
+              data and settings the server reads
+
+Everything goes to ~/Games/openbf2-blood/blood-client, or to blood-client in the folder
+BF2_BLOOD_HOME names. The client's game files are not installed: the command reads them from
+game/pr-gaza2 beside blood-client.
+TEXT
+    exit 2
+fi
+
+source=$(cd "$(dirname "$0")" && pwd)
+home=${BF2_BLOOD_HOME:-$HOME/Games/openbf2-blood}
+client=$home/blood-client
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+[ -x "$1" ] || { echo "install-bf2-blood: no client at $1" >&2; exit 1; }
+[ -x "$2/bf2" ] || { echo "install-bf2-blood: no server at $2/bf2" >&2; exit 1; }
+
+mkdir -p "$client/bin" "$HOME/.local/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
+exec 9>"$client/lock"
+flock -n 9 || { echo "install-bf2-blood: a match is running; close it first" >&2; exit 1; }
+# The new server is whole before it takes the old one's place.
+rm -rf "$client/server.new"
+cp -a --reflink=auto "$2" "$client/server.new"
+rm -rf "$client/server"
+mv "$client/server.new" "$client/server"
+install -m 755 "$1" "$client/bin/blood-play"
+install -m 755 "$source/bf2-blood" "$client/bf2-blood"
+install -m 644 "$source/bf2-blood.svg" "$data/icons/hicolor/scalable/apps/bf2-blood.svg"
+ln -sfn "$client/bf2-blood" "$HOME/.local/bin/bf2-blood"
+# App menus do not always have ~/.local/bin on their PATH.
+sed "s|^Exec=bf2-blood|Exec=\"$client/bf2-blood\"|" "$source/bf2-blood.desktop" > "$data/applications/bf2-blood.desktop"
+if command -v update-desktop-database > /dev/null; then update-desktop-database "$data/applications"; fi
+echo "Installed to $client. Start it with bf2-blood, or from the app menu: Project Reality in Blood."

@@ -1,0 +1,85 @@
+#!/bin/bash
+# Starts Project Reality in Blood: the client in Blood, and its own C++ server with bots beside it.
+set -u
+
+usage() {
+    cat <<'TEXT'
+bf2-blood: Project Reality in Blood, a match on Gaza against 16 bots.
+The client is in Blood. The server and its bots are in C++.
+
+usage: bf2-blood [--fullscreen] [-- client options]
+
+It starts the server and the client together, and closing the window ends both.
+The game files, the client and the server are read from the folder it is installed in, normally
+~/Games/openbf2-blood, or from the folder BF2_BLOOD_HOME names. The logs of the last match are in
+blood-client/log there.
+TEXT
+}
+
+here=$(dirname "$(readlink -f "$0")")
+home=$HOME/Games/openbf2-blood
+[ -x "$here/bin/blood-play" ] && home=$(dirname "$here")
+home=${BF2_BLOOD_HOME:-$home}
+options=()
+while [ $# -gt 0 ]; do
+    case $1 in
+        --fullscreen) options+=(--fullscreen) ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; options+=("$@"); break ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
+
+fail() {
+    echo "bf2-blood: $1" >&2
+    [ -t 2 ] || notify-send -a "Project Reality in Blood" "Project Reality in Blood" "$1" 2>/dev/null
+    exit 1
+}
+
+client=$home/blood-client
+server=$client/server
+content=$home/game/pr-gaza2
+[ -x "$client/bin/blood-play" ] || fail "The client is missing: $client/bin/blood-play"
+[ -x "$server/bf2" ] || fail "The server is missing: $server/bf2"
+[ -d "$content/mods/pr" ] || fail "The game files are missing: $content/mods/pr"
+log=${BF2_BLOOD_LOG_DIR:-$client/log}
+mkdir -p "$log" || fail "Cannot write to $log"
+
+# One match at a time: two servers would write the same files in the server's folder.
+exec 9>"$client/lock"
+flock -n 9 || fail "Project Reality in Blood is already running."
+
+# Only this user may reach the server's socket. Its path has to stay under 108 bytes.
+private=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/bf2-blood.XXXXXX") || fail "Cannot make a private folder"
+export BF2_BLOOD_SERVER_LOG=$log/server.err
+export BF2_BLOOD_BRIDGE=$private/server.sock
+
+# The server runs in a network of its own, so nothing outside can reach it and no port is taken, and
+# in a process space of its own, whose first process takes all others with it. That one dies with
+# the outer unshare, and the outer unshare dies with this script, however this script ends.
+(
+    cd "$server" || exit 1
+    BF2_AI_SPAWN_WITHOUT_HUMAN=1 TERM=xterm exec setpriv --pdeathsig KILL unshare -rn sh -c '
+        ip link set lo up
+        exec setpriv --pdeathsig KILL unshare --pid --fork --kill-child=KILL \
+            script -qec "exec ./bf2 +modPath mods/pr +ai 1 +config mods/pr/settings/ssbots.con +mapList mods/pr/settings/ml.con 2>\"\$BF2_BLOOD_SERVER_LOG\"" /dev/null
+    ' </dev/null 9>&-
+) >"$log/server.out" 2>&1 &
+job=$!
+finish() {
+    kill -KILL "$job" 2>/dev/null
+    wait "$job" 2>/dev/null
+    rm -rf "$private"
+}
+trap finish EXIT
+trap 'exit 143' TERM INT HUP
+
+export SDL_APP_ID=bf2-blood
+setpriv --pdeathsig TERM "$client/bin/blood-play" --game "$content" ${options[@]+"${options[@]}"} \
+    >"$log/client.log" 2>&1 9>&- &
+play=$!
+wait "$play"
+result=$?
+[ "$result" = 0 ] || [ -t 2 ] || notify-send -a "Project Reality in Blood" "Project Reality in Blood" "$(tail -1 "$log/client.log")" 2>/dev/null
+exit "$result"
