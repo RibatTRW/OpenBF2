@@ -1,0 +1,145 @@
+/// Objects that the server makes, and players that enter and leave them. After GameClient.cpp's createNetworkedObject,
+/// enterVehicle and exitVehicle.
+namespace game.network.events
+
+/// Every object that the server made has it.
+const FROM_SERVER: u32 = 0x20000
+
+/// Makes the object that the server knows by `net`. One that is there already and belongs to the pool stays as it is.
+/// It is switched off until the server sends more about it; kits, which the server announces with an event of their
+/// own, are seen at once. None when the template is not known: the C++ client only complains too.
+pub fn make(mut w: game.World, template: u32, net: u32, position: net.Vec3, rotation: net.Vec3, is_kit: bool) -> Option<game.objects.ObjectId> {
+    let .Some(t) = template_of(w, template) else {
+        miss(mut w, "template", template.to_u64())
+        return .None
+    }
+    if object_of(w, net) is .Some(old) {
+        let o = game.objects.get(w, old)
+        if o.cache_id != 0 && o.flags & game.objects.POOLED == 0 { return .Some(old) }
+    }
+    let place = game.IDENTITY
+    if w.objects.templates[t].class == .Zipline {
+        // The C++ writes the rope's direction over the second row.
+        place.m[4] = rotation.x
+        place.m[5] = rotation.y
+        place.m[6] = rotation.z
+    } else {
+        place = turned(-rotation.z, -rotation.y, -rotation.x)
+    }
+    let id = game.objects.create(mut w, t, net, .Some(place.moved(spot_of(position))))
+    game.objects.update_flags(mut w, id, FROM_SERVER, 0)
+    be_still(mut w, id)
+    let .Some(own) = game.objects.get(w, id).net else { return .Some(id) }
+    if own == 0 { let _ = game.network.add_object(mut w, id, net) }
+    if !is_kit {
+        stop_ghost(mut w, id)
+        if !is_always_sent(mut w, id) { switch_off(mut w, id) }
+    }
+    if game.objects.get(w, id).net != .Some(net) { miss(mut w, "same id", net.to_u64()) }
+    .Some(id)
+}
+
+/// A template by the number the server uses.
+pub fn template_of(w: game.World, number: u32) -> Option<u64> {
+    for i in 0..w.objects.templates.len() { if w.objects.templates[i].number == number { return .Some(i) } }
+    .None
+}
+
+/// Only an object of its own, or one that a player controls, can be switched off or on.
+pub fn switch_off(mut w: game.World, id: game.objects.ObjectId) {
+    if game.objects.get(w, id).parent.is_none() || is_control(w, id) { game.objects.update_flags(mut w, id, game.objects.DISABLED, 0) }
+}
+pub fn switch_on(mut w: game.World, id: game.objects.ObjectId) {
+    if game.objects.get(w, id).flags & game.objects.POOLED != 0 { game.stop("an object in the pool was switched on") }
+    if game.objects.get(w, id).parent.is_none() || is_control(w, id) { game.objects.update_flags(mut w, id, 0, game.objects.DISABLED) }
+}
+
+/// Whether a player can control it. Its class is asked, as the C++ asks for `IPlayerControlObject`.
+priv fn is_control(w: game.World, id: game.objects.ObjectId) -> bool {
+    match game.objects.class_of(w, id) {
+        .PlayerControlObject | .Soldier => true
+        .Plain | .Simple | .Bundle | .LightSource | .Engine | .GenericFireArm | .EffectBundle | .AirDraftEffectBundle => false
+        .WheelEffectBundle | .OverheadCamera | .Zipline | .GrapplingHookRope => false
+    }
+}
+
+/// The object itself or the nearest above it that a player can control.
+pub fn control_above(w: game.World, id: game.objects.ObjectId) -> Option<game.objects.ObjectId> {
+    let next: Option<game.objects.ObjectId> = .Some(id)
+    while next is .Some(o) {
+        if is_control(w, o) { return next }
+        next = game.objects.get(w, o).parent
+    }
+    .None
+}
+
+/// Takes all movement from the object and everything below it. `resetPhysics`.
+priv fn be_still(mut w: game.World, id: game.objects.ObjectId) {
+    if game.objects.get(w, id).node is .Some(node) { game.movement.reset_node(mut w, node) }
+    if game.objects.get(w, id).response is .Some(response) { game.movement.reset_response(mut w, response) }
+    let child = game.objects.get(w, id).child
+    while child is .Some(c) {
+        be_still(mut w, c)
+        child = game.objects.get(w, c).sibling
+    }
+}
+
+/// The server says that a player sits in `into` now, or with `as_soldier` that it is the player's soldier.
+pub fn enter(mut w: game.World, id: game.rules.players.PlayerId, into: game.objects.ObjectId, as_soldier: bool) {
+    let .Some(seat) = control_above(w, into) else { return }
+    sit(mut w, id, seat)
+    let i = game.rules.players.at(w, id)
+    if as_soldier { w.players.list[i].soldier = w.players.list[i].vehicle }
+    if !w.players.list[i].remote { switch_on(mut w, into) }
+    let _ = game.events.post(mut w, .Game, 9, .Player(id), 0.0)
+}
+
+/// The server says that a player left the vehicle, or with `at_exit` that he stands at its exit.
+pub fn leave(mut w: game.World, id: game.rules.players.PlayerId, at_exit: bool) {
+    let .Some(vehicle) = game.rules.players.get(w, id).vehicle else { return }
+    if !game.objects.is_there(w, vehicle) { return }
+    let .Some(seat) = control_above(w, vehicle) else { return }
+    stand(mut w, id, seat, at_exit)
+    let _ = game.events.post(mut w, .Game, 11, .Player(id), 0.0)
+}
+
+const RADIANS: f32 = 0.017453292
+
+/// Which product of each cell the C++ adds first, second and third, by row times three plus column.
+const ORDER: [[u64; 3]; 9] = [[0, 2, 1], [2, 1, 0], [0, 2, 1], [2, 1, 0], [2, 1, 0], [2, 1, 0], [1, 2, 0], [1, 0, 2], [1, 2, 0]]
+
+/// A turn around z, then x, then y, in degrees. `setRotationZXY`.
+pub fn turned(z: f32, x: f32, y: f32) -> game.Mat4 {
+    let turn: Option<[f32; 9]> = .None
+    if y != 0.0 {
+        let s = std.f32.sin(y * RADIANS)
+        let c = std.f32.cos(y * RADIANS)
+        turn = .Some([c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c])
+    }
+    if x != 0.0 {
+        let s = std.f32.sin(x * RADIANS)
+        let c = std.f32.cos(x * RADIANS)
+        turn = .Some(before([1.0, 0.0, 0.0, 0.0, c, -s, 0.0, s, c], turn))
+    }
+    if z != 0.0 {
+        let s = std.f32.sin(z * RADIANS)
+        let c = std.f32.cos(z * RADIANS)
+        turn = .Some(before([c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0], turn))
+    }
+    let out = game.IDENTITY
+    if turn is .Some(t) { for i in 0..9 { out.m[i / 3 * 4 + i % 3] = t[i] } }
+    out
+}
+
+/// `left` followed by `right`, if there is one: the C++ does not multiply by a turn of nothing.
+priv fn before(left: [f32; 9], right: Option<[f32; 9]>) -> [f32; 9] {
+    let .Some(r) = right else { return left }
+    let out: [f32; 9] = [0.0; 9]
+    for i in 0..9 {
+        let row = i / 3
+        let col = i % 3
+        let o = ORDER[i]
+        out[i] = (left[row * 3 + o[0]] * r[o[0] * 3 + col] + left[row * 3 + o[1]] * r[o[1] * 3 + col]) + left[row * 3 + o[2]] * r[o[2] * 3 + col]
+    }
+    out
+}
