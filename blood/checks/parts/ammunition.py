@@ -26,7 +26,7 @@ CALLS = {"update": 30, "fire": 14, "fired": 8, "reload": 8, "want": 6, "mayfire"
 
 
 def weapons(r, lines):
-    names = ["Rifle", "RIFLE_gl", "bag"][:r.choice([1, 2, 2, 3])]
+    names = ["Rifle", "RIFLE_gl", "Knife"][:r.choice([1, 2, 2, 3])]
     if len(names) == 3 and r.random() < 0.3:
         names[2] = "rifle_GL"  # two weapons of one name: the last one is linked
     soldier = r.choice([1, 1, 2])
