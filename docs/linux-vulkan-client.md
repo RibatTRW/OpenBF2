@@ -293,6 +293,13 @@ Profiles, caches and the last log (`cpp-client/log`) stay inside `cpp-client`. T
 hosted in its own network space on port 16697, so it is not reachable from other computers.
 The first start of a map compiles its effects and can take more than a minute.
 
+- **Compiled shaders.** The client keeps both games' compiled effects in `mods/bf2/cache`, sorted
+  by graphics card only, and reuses a file whatever source it was compiled from. Battlefield 2's
+  set then draws Project Reality's ground over its buildings. The command therefore gives each
+  game its own folder, `cpp-client/state/shaders/pr` and `shaders/bf2`, and links `mods/bf2/cache`
+  to the one being played. A cache folder that both games shared is moved to
+  `state/shaders/shared-<time>` and not read again. Running `bf2_client` without the command does
+  not separate them.
 - **Project Reality content.** The client runs Battlefield 2's menu scripts, because Project
   Reality's use engine variables that the client lacks. `tools/linux/prepare-pr-content.py` adds
   Project Reality's list of picture atlases and Battlefield 2's English text to the installed

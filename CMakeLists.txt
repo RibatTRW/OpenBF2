@@ -2620,6 +2620,9 @@ if(BF2_LINUX_CLIENT)
         "${CMAKE_CURRENT_SOURCE_DIR}/Code/Tests/linux_client_launcher.py"
         --scratch "${CMAKE_CURRENT_BINARY_DIR}/launcher-fixtures" --edge-cases --profile-port-check)
     set_tests_properties(linux_client_launcher PROPERTIES TIMEOUT 60)
+    add_test(NAME linux_openbf2_cpp_launcher COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Code/Tests/linux_openbf2_cpp_launcher.py")
+    set_tests_properties(linux_openbf2_cpp_launcher PROPERTIES TIMEOUT 60)
     target_compile_definitions(bf2_aidll PRIVATE BF2_NATIVE_X87=1)
     target_link_libraries(bf2_client_objects PRIVATE OpenSSL::Crypto)
     target_link_libraries(bf2_client PRIVATE OpenSSL::Crypto)
