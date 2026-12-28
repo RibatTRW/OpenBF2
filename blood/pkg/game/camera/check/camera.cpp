@@ -74,6 +74,15 @@ using namespace dice::hfe::world;
 using std::string;
 using std::vector;
 
+// Zeroed storage for global pointers the linked camera code only null-checks; the engine sources
+// that define them are not part of this harness.
+extern "C" {
+void* ck_null_serverSettings asm("_ZN4dice3hfe14serverSettingsE") = 0;
+void* ck_null_geometryTemplateManager asm("_ZN4dice3hfe25g_geometryTemplateManagerE") = 0;
+void* ck_null_gBfSound asm("_ZN4dice3hfe9g_bfSoundE") = 0;
+unsigned char ck_null_Rand[1024] asm("_ZN4dice3hfe4RandE");
+}
+
 namespace dice { namespace hfe {
 extern ClassManager* classManager;
 extern SettingsRepostitory* settings;
@@ -95,6 +104,7 @@ static vector<string> steps;
 static vector<string> drops(2);
 static bool level_loaded;
 static int line_number;
+static string current_line;
 
 static string text(const char* format, ...)
 {
@@ -202,10 +212,12 @@ static Table& armour_table()
         .on(&IArmorGLComp::isSendingMessage, +[](StandIn* s) { note("armour tells ", s->number); return s->number % 2 == 1; });
     return t;
 }
+static world::IPlayer* ck_pco_occupant;
 static Table& seats_table()
 {
     static Table t;
     t.on(&IPlayerControlObject::queryInterface, +[](StandIn* s, unsigned iid) -> void* { return iid == IID_IObject ? s->object : 0; })
+        .on(&IPlayerControlObject::getOccupingPlayer, +[](StandIn*) -> world::IPlayer* { return ck_pco_occupant; })
         .on(&IPlayerControlObject::removeChildVehicle, +[](StandIn* s, IObject* soldier) {
             note(text("passenger %u left ", soldier->getObjectId()), s->object->getObjectId());
         });
@@ -372,7 +384,7 @@ template <class Base> struct Tested : Base
         const unsigned id = this->getTemplate()->getClassID();
         if (iid == IID_ISoldier) return id == CID_SoldierTemplate ? stand_in(soldier_table()) : 0;
         if (iid == IID_IPlayerControlObject)
-            return id == CID_PlayerControlObjectTemplate ? stand_in(seats_table(), 0, const_cast<Tested*>(this)) : 0;
+            return stand_in(seats_table(), 0, const_cast<Tested*>(this));
         return Base::queryInterface(iid);
     }
 };
@@ -989,7 +1001,7 @@ static void start_again()
 
 static void stopped(int signal)
 {
-    fprintf(stderr, "the C++ stopped with signal %d at line %d\n", signal, line_number);
+    fprintf(stderr, "the C++ stopped with signal %d at line %d: %s\n", signal, line_number, current_line.c_str());
     for (const string& s : out) fprintf(stderr, "  %s\n", s.c_str());
     _exit(3);
 }
@@ -1051,6 +1063,7 @@ static FreeCamera* ck_free;
 static OverheadCamera* ck_over;
 static IObject* ck_root;
 static IObject* ck_child;
+static float ck_root_radius;
 static ObjectTemplate* ck_root_template;
 static ObjectTemplate* ck_child_template;
 static double ck_exact_time;
@@ -1121,11 +1134,12 @@ static string ck_vec(const Vec3& v) { return text("%u,%u,%u", bits(v.x), bits(v.
 static string ck_f(float f) { return text("%u", bits(f)); }
 
 
-static Vec3 ck_velocity;
+static Vec3 ck_velocity, ck_acceleration;
 static Table& ck_node_table()
 {
     static Table t;
-    t.on(&IPhysicsNode::getPositionalSpeed, +[](void*) -> const Vec3& { return ck_velocity; });
+    t.on(&IPhysicsNode::getPositionalSpeed, +[](void*) -> const Vec3& { return ck_velocity; })
+        .on(&IPhysicsNode::getPositionalAcceleration, +[](void*) -> const Vec3& { return ck_acceleration; });
     return t;
 }
 static Table& ck_player_table()
@@ -1229,6 +1243,7 @@ static void ck_new()
     ck_template->m_cameraShakeSensitivity = 0.1f; ck_template->m_cameraShakeStartSpeed = 0.0f; ck_template->m_cameraShakeMaxSpeed = 0.0f;
     ck_template->m_toggleMouseLook = false;
     ck_height = 0; ck_water = 0; ck_map_dim = 0;
+    ck_velocity = Vec3{0, 0, 0}; ck_acceleration = Vec3{0, 0, 0};
     ck_spring_a = CameraSpring(); ck_spring_b = CameraSpring();
 }
 
@@ -1254,6 +1269,7 @@ static int ck_main(int argc, char** argv)
     eventManager->unregisterEventHandler(ECCore, network);
     objectManager = Object::mObjectManager = new ObjectManager;
     playerManager = new PlayerManager;
+    ck_pco_occupant = ck_make_player(-1, 0, true, false);
     g_system = as<System>(stand_in(ck_system_table()));
     serverInfo = new ServerInfo;
     serverInfo->m_block.allowNoseCam = 1;
@@ -1266,6 +1282,8 @@ static int ck_main(int argc, char** argv)
     string line;
     while (std::getline(script, line))
     {
+        ++line_number;
+        current_line = line;
         if (line.empty()) continue;
         const Words w = split(line, ' ');
         const string& op = w[0];
@@ -1307,7 +1325,8 @@ static int ck_main(int argc, char** argv)
             ck_root_template->m_templateName = "camera_root";
             Tested<Object>* r = new Tested<Object>(ck_root_template);
             r->m_flags &= ~0x20000001u;
-            r->m_physicBoundingRadius = from_bits(w[13]);
+            ck_root_radius = from_bits(w[13]);
+            r->m_physicBoundingRadius = ck_root_radius;
             r->m_flags &= ~0x20000000u;
             r->setAbsoluteTransformation(m);
             static_cast<IObject*>(r)->m_physicsNode = stand_in(ck_node_table());
@@ -1317,7 +1336,7 @@ static int ck_main(int argc, char** argv)
         {
             Mat4 m = ck_read_mat(w, 1);
             ck_child_template = new PlainTemplate;
-            static_cast<PlainTemplate*>(ck_child_template)->extra.id = (w.size() > 13 && w[13] == "1") ? CID_SoldierTemplate : CID_ObjectTemplate;
+            static_cast<PlainTemplate*>(ck_child_template)->extra.id = (w.size() > 13 && w[13] == "1") ? CID_SoldierTemplate : CID_PlayerControlObjectTemplate;
             ck_child_template->m_templateName = "camera_child";
             Tested<Object>* c = new Tested<Object>(ck_child_template);
             ck_root->addChild(c);
@@ -1347,6 +1366,11 @@ static int ck_main(int argc, char** argv)
                 ot->m_activeFOV = 2.3f; ot->m_speed = 10.0f; ot->m_height = 160.0f;
                 ck_over = new OverheadCamera(ot);
                 if (ck_root) ((Object*)ck_root)->addChild(ck_over);
+            }
+            if (ck_root)
+            {
+                ((Object*)ck_root)->m_physicBoundingRadius = ck_root_radius;
+                ((Object*)ck_root)->m_flags &= ~0x20000000u;
             }
         }
         else if (op == "mode")
