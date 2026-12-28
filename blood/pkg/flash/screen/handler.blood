@@ -1,0 +1,283 @@
+/// SwiffRenderHandler: drives the screen renderer from the movie player's draw commands,
+/// following Code/BF2/External/gameswf/SwiffPlayer/SwiffPlayer.cpp from line 10,379 and the
+/// font wrapper slots of RendDX9/SwiffRender.
+namespace flash.screen
+
+pub struct BitmapInfo {
+    pub id: i32 = 0,
+    pub tex_id: i32 = 0,
+    pub width: u32 = 0,
+    pub height: u32 = 0,
+    pub name: str = "",
+}
+
+pub struct Screen {
+    pub r: RenderState,
+    pub fonts: Vec<DifFont>,
+    pub font_keys: Vec<str>,
+    pub bitmaps: Vec<BitmapInfo>,
+    pub texts: Vec<FontObject>,
+    pub drawn: Vec<Drawn>,
+    pub movie_w: u32 = 0,
+    pub movie_h: i32 = 0,
+    pub scale_x: f32 = 1.0,
+    pub scale_y: f32 = 1.0,
+    pub bg_rgb: u32 = 0,
+    pub next_text: i32 = 0,
+    pub frame: i32 = 0,
+}
+
+pub fn screen_new(movie_w: u32, movie_h: i32) -> Screen {
+    let r = render_new()
+    r.movie_width = movie_w
+    r.movie_height = movie_h
+    let fonts: Vec<DifFont> = Vec.new()
+    let keys: Vec<str> = Vec.new()
+    let bitmaps: Vec<BitmapInfo> = Vec.new()
+    let texts: Vec<FontObject> = Vec.new()
+    let drawn: Vec<Drawn> = Vec.new()
+    Screen { r, fonts, font_keys: keys, bitmaps, texts, drawn, movie_w, movie_h }
+}
+
+pub fn screen_set_movie(mut sc: Screen, w: u32, h: i32, bg_rgb: u32) {
+    sc.movie_w = w
+    sc.movie_h = h
+    sc.bg_rgb = bg_rgb
+    sc.r.movie_width = w
+    sc.r.movie_height = h
+    render_set_background(mut sc.r, bg_rgb)
+}
+
+pub fn screen_set_scale(mut sc: Screen, sx: f32, sy: f32) {
+    sc.scale_x = sx
+    sc.scale_y = sy
+    sc.r.scale_x = sx
+    sc.r.scale_y = sy
+}
+
+/// Registers a bitmap descriptor; the gradient placeholder has id 0 and a zero texture.
+pub fn screen_add_bitmap(mut sc: Screen, id: i32, tex_id: i32, w: u32, h: u32, name: str) {
+    sc.bitmaps.push(BitmapInfo { id, tex_id, width: w, height: h, name: name.clone() })
+}
+
+/// Loads a .dif font keyed `name_size` (lowercase), recording the atlas name for texture capture.
+pub fn screen_add_font(mut sc: Screen, key: str, dif_raw: Vec<u8>, atlas_name: str) -> bool {
+    let f = dif_new()
+    let ok = dif_parse(mut f, dif_raw)
+    f.key = key.clone()
+    f.atlas_name = atlas_name.clone()
+    f.atlas_handle = 1
+    let idx = sc.fonts.len().to_i32()
+    sc.fonts.push(f)
+    sc.font_keys.push(flash.lower_ascii_str(key))
+    ok
+}
+
+pub fn screen_font_index(sc: Screen, name: str, size: i32) -> i32 {
+    let low = flash.lower_ascii_str(name)
+    let sz = std.text.show(size)
+    let key = "_"
+    for i in 0..sc.font_keys.len() {
+        if sc.font_keys[i] == key { return i.to_i32() }
+    }
+    -1
+}
+
+priv fn cx_to_array(cx: flash.Cxform) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity(8)
+    v.push(cx.r_mul); v.push(cx.r_add)
+    v.push(cx.g_mul); v.push(cx.g_add)
+    v.push(cx.b_mul); v.push(cx.b_add)
+    v.push(cx.a_mul); v.push(cx.a_add)
+    v
+}
+
+priv fn mat_to_array(m: flash.Matrix) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity(6)
+    v.push(m.m00); v.push(m.m01); v.push(m.m02)
+    v.push(m.m10); v.push(m.m11); v.push(m.m12)
+    v
+}
+
+pub fn rgba_dword(c: flash.Rgba) -> u32 {
+    c.r.to_u32() | (c.g.to_u32() << 8) | (c.b.to_u32() << 16) | (c.a.to_u32() << 24)
+}
+
+priv fn find_bitmap(sc: Screen, id: i32) -> BitmapInfo {
+    for i in 0..sc.bitmaps.len() {
+        if sc.bitmaps[i].id == id { return sc.bitmaps[i].clone() }
+    }
+    BitmapInfo { id: 0, tex_id: 0, width: 0, height: 0, name: "" }
+}
+
+/// A flash.DrawCmd.Mesh / flash.DrawCmd.Line transform + cxform pair, as SwiffPlayer's handler forwards them.
+pub fn screen_set_matrix(mut sc: Screen, m: flash.Matrix) {
+    render_set_transform(mut sc.r, mat_to_array(m))
+}
+
+pub fn screen_set_cxform(mut sc: Screen, cx: flash.Cxform) {
+    render_set_cxform(mut sc.r, cx_to_array(cx))
+}
+
+pub fn screen_begin_display(mut sc: Screen, bg: flash.Rgba, vx0: i32, vy0: i32, vw: i32, vh: i32, rect: flash.Rect) {
+    sc.frame = sc.frame + 1
+    render_begin_display(
+        mut sc.r,
+        mut sc.drawn,
+        rgba_dword(bg).to_i32(),
+        vx0, vy0, vw, vh,
+        rect.x_min, rect.x_max, rect.y_min, rect.y_max,
+    )
+    // Reset per-display styles matching beginDisplay's ring advance; styles persist otherwise.
+}
+
+pub fn screen_end_display(mut sc: Screen) {
+    render_end_display(mut sc.r, mut sc.drawn)
+}
+
+pub fn screen_mesh(mut sc: Screen, depth: i32, fill: flash.DrawFill, matrix: flash.Matrix, cx: flash.Cxform, coords: Vec<i16>) {
+    render_set_cxform(mut sc.r, cx_to_array(cx))
+    render_set_transform(mut sc.r, mat_to_array(matrix))
+    render_record_stat(mut sc.r, depth)
+    match fill {
+        .Color { color } => {
+            render_fill_style_color(mut sc.r, 0, rgba_dword(color))
+        }
+        .Bitmap { bitmap_id, wrap_clamp, matrix: bm } => {
+            let bi = find_bitmap(sc, bitmap_id)
+            render_set_texture(
+                mut sc.r, 0, bi.tex_id, bi.width.to_i32(), bi.height.to_i32(),
+                mat_to_array(bm), if wrap_clamp { 1 } else { 0 },
+            )
+        }
+        .None => {
+            render_fill_style_disable(mut sc.r, 0)
+        }
+    }
+    render_draw_vertices(mut sc.r, mut sc.drawn, coords, (coords.len() / 2).to_u32())
+}
+
+pub fn screen_line(mut sc: Screen, depth: i32, color: flash.Rgba, width: f32, matrix: flash.Matrix, cx: flash.Cxform, coords: Vec<i16>) {
+    render_set_cxform(mut sc.r, cx_to_array(cx))
+    render_set_transform(mut sc.r, mat_to_array(matrix))
+    render_record_stat(mut sc.r, depth)
+    render_line_style_color(mut sc.r, rgba_dword(color))
+    render_line_style_width(mut sc.r, width)
+    render_draw_line_strip(mut sc.r, mut sc.drawn, coords, (coords.len() / 2).to_u32())
+}
+
+pub fn screen_mask_begin(mut sc: Screen) {
+    render_begin_mask(mut sc.r, mut sc.drawn)
+}
+
+pub fn screen_mask_end(mut sc: Screen) {
+    render_end_mask(mut sc.r, mut sc.drawn)
+}
+
+pub fn screen_mask_disable(mut sc: Screen) {
+    render_disable_mask(mut sc.r, mut sc.drawn)
+}
+
+/// UTF-8 string to UTF-16 code units (with U+00A0 folded to plain space by glyph lookup).
+pub fn utf8_to_utf16(s: str) -> Vec<u16> {
+    let out: Vec<u16> = Vec.with_capacity(s.len())
+    let bytes = std.bytes.of_str(s)
+    let n = bytes.len()
+    let i: u64 = 0
+    loop {
+        if i >= n { break }
+        let b0 = bytes[i]
+        if b0 < 0x80 {
+            out.push(b0.to_u16())
+            i = i + 1
+        } else if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+            let b1 = bytes[i + 1]
+            let cp = ((b0 & 0x1F).to_u32() << 6) | (b1 & 0x3F).to_u32()
+            out.push(cp.to_u16())
+            i = i + 2
+        } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+            let b1 = bytes[i + 1]
+            let b2 = bytes[i + 2]
+            let cp = ((b0 & 0x0F).to_u32() << 12) | ((b1 & 0x3F).to_u32() << 6) | (b2 & 0x3F).to_u32()
+            out.push(cp.to_u16())
+            i = i + 3
+        } else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+            let b1 = bytes[i + 1]
+            let b2 = bytes[i + 2]
+            let b3 = bytes[i + 3]
+            let cp = ((b0 & 0x07).to_u32() << 18) | ((b1 & 0x3F).to_u32() << 12)
+                | ((b2 & 0x3F).to_u32() << 6) | (b3 & 0x3F).to_u32()
+            if cp >= 0x10000 {
+                let v = cp - 0x10000
+                out.push((0xD800 + (v >> 10)).to_u16())
+                out.push((0xDC00 + (v & 0x3FF)).to_u16())
+            } else {
+                out.push(cp.to_u16())
+            }
+            i = i + 4
+        } else {
+            out.push(b0.to_u16())
+            i = i + 1
+        }
+    }
+    out
+}
+
+/// SwiffRenderHandler::text_draw: create the line wrapper, configure its box/alignment, set the
+/// text and draw the glyph run under the current cxform.
+pub fn screen_text(mut sc: Screen, font_name: str, height_px: i32, size: f32, color: u32, align: i32, matrix: flash.Matrix, text: str) {
+    render_set_transform(mut sc.r, mat_to_array(matrix))
+    let fi = screen_font_index(sc, font_name, height_px)
+    if fi < 0 { return }
+    let text16 = utf8_to_utf16(text)
+    let obj = font_object_new(fi, text16)
+    sc.texts.push(obj)
+    let h = sc.texts.len() - 1
+    let box = (size * sc.scale_x + 0.5).to_i32().to_f32()
+    font_object_configure(mut sc.texts[h], box, align)
+    font_object_set_text(mut sc.texts[h], text16, true)
+    font_object_recompute_align(mut sc.texts[h], sc.fonts)
+    font_object_recompute_window(mut sc.texts[h], sc.fonts)
+
+    // drawGlyphBitmap: flush pending geometry, cxform the color, snap translation, draw glyphs.
+    flush_strip(mut sc.r, mut sc.drawn)
+    let tcolor = apply_cxform(sc.r.cxform, color)
+    let m = mat4_zero()
+    m[0] = matrix.m00
+    m[1] = matrix.m10
+    m[4] = matrix.m01
+    m[5] = matrix.m11
+    m[10] = 1.0
+    m[15] = 1.0
+    m[12] = std.f32.trunc(matrix.m02 * 0.050000001 * sc.scale_x + 0.5)
+    m[13] = std.f32.trunc(matrix.m12 * 0.050000001 * sc.scale_y + 0.5)
+    sc.r.stats[5] = sc.r.stats[5] + 1
+    font_object_draw(mut sc.r, mut sc.texts[h], mut sc.drawn, sc.fonts, m, tcolor)
+}
+
+/// Applies one movie player command; returns false for EndDisplay (frame end).
+pub fn screen_apply(mut sc: Screen, cmd: flash.DrawCmd) {
+    match cmd {
+        .BeginDisplay { bg, vx0, vy0, vw, vh, rect } => {
+            screen_begin_display(mut sc, bg, vx0, vy0, vw, vh, rect)
+        }
+        .EndDisplay => {
+            screen_end_display(mut sc)
+        }
+        .Mesh { depth, fill, matrix, cxform, coords } => {
+            screen_mesh(mut sc, depth, fill, matrix, cxform, coords)
+        }
+        .Line { depth, color, width, matrix, cxform, coords } => {
+            screen_line(mut sc, depth, color, width, matrix, cxform, coords)
+        }
+        .Bitmap { bitmap_id, matrix, coords, uv, color } => {
+            let _ = bitmap_id; let _ = matrix; let _ = coords; let _ = uv; let _ = color;
+        }
+        .Text { font, height_px, size, color, depth, matrix, text } => {
+            screen_text(mut sc, font, height_px, size, color, depth, matrix, text)
+        }
+        .MaskBegin => { screen_mask_begin(mut sc) }
+        .MaskEnd => { screen_mask_end(mut sc) }
+        .MaskDisable => { screen_mask_disable(mut sc) }
+    }
+}

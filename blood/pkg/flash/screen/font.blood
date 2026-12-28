@@ -25,7 +25,7 @@ pub struct GlyphCell {
     pub top: f32 = 0.0,
 }
 
-@derive(Clone)]
+
 pub struct DifFont {
     pub loaded: bool = false,
     pub version: u32 = 0,
@@ -33,18 +33,18 @@ pub struct DifFont {
     pub size: f32 = 0.0,
     pub atlas_w: u32 = 0,
     pub atlas_h: u32 = 0,
-    pub glyphs: Map<u16, DifGlyph> = Map.new(),
-    pub kerns: Map<u32, f32> = Map.new(),
+    pub glyphs: Map<u16, DifGlyph>,
+    pub kerns: Map<u32, f32>,
     pub scale_x: f32 = 1.0,
     pub scale_y: f32 = 1.0,
-    pub projection: Vec<f32> = Vec.new(),
+    pub projection: Vec<f32>,
     pub atlas_handle: i32 = -1,
     pub atlas_name: str = "",
     pub key: str = "",
 }
 
 pub struct FontRenderer {
-    pub texture: i32 = -1,
+    pub texture: str = "",
     pub texture_w: i32 = 0,
     pub texture_h: i32 = 0,
     pub count: u32 = 0,
@@ -58,21 +58,21 @@ pub struct FontRenderer {
     pub ring_generation: u32 = 0,
     pub selection_frame: u32 = 0,
     pub runs: u32 = 0,
-    pub verts: Vec<GlyphVertex> = Vec.new(),
+    pub verts: Vec<GlyphVertex>,
 }
 
-@derive(Clone)]
+
 pub struct FontObject {
     pub alive: bool = false,
     pub font: i32 = -1,
-    pub text: Vec<u16> = Vec.new(),
+    pub text: Vec<u16>,
     pub color: u32 = 0xFFFFFFFFu32,
     pub previous_color: u32 = 0,
     pub col_b: f32 = 1.0,
     pub col_g: f32 = 1.0,
     pub col_r: f32 = 1.0,
     pub col_a: f32 = 1.0,
-    pub cells: Vec<GlyphCell> = Vec.new(),
+    pub cells: Vec<GlyphCell>,
     pub run_start: u32 = 0,
     pub run_count: u32 = 0,
     pub run_generation: u32 = 0,
@@ -108,11 +108,14 @@ priv fn vec4_from(a: f32, b: f32, c: f32, d: f32) -> Vec<f32> {
 
 pub fn dif_new() -> DifFont {
     DifFont {
+        glyphs: Map.new(),
+        kerns: Map.new(),
         projection: mat4_identity(),
     }
 }
 
-priv fn next_word(bytes: Vec<u8>, mut pos: u64) -> (str, u64) {
+priv fn next_word(bytes: Vec<u8>, start: u64) -> (str, u64) {
+    let pos = start
     let n = bytes.len()
     loop {
         if pos >= n { break }
@@ -133,21 +136,21 @@ priv fn next_word(bytes: Vec<u8>, mut pos: u64) -> (str, u64) {
 priv fn word_u32(bytes: Vec<u8>, pos: u64, fallback: u32) -> (u32, u64) {
     let (w, p) = next_word(bytes, pos)
     if w.len() == 0 { return (fallback, p) }
-    (std.num.parse_u64(w.trim()) ?? fallback.to_u64()).to_u32()
+    ((std.num.parse_u64(w.trim()) ?? fallback.to_u64()).to_u32(), p)
 }
 
 priv fn word_f32(bytes: Vec<u8>, pos: u64, fallback: f32) -> (f32, u64) {
     let (w, p) = next_word(bytes, pos)
     if w.len() == 0 { return (fallback, p) }
-    (std.num.parse_f64(w.trim()) ?? fallback.to_f64()).to_f32()
+    ((std.num.parse_f64(w.trim()) ?? fallback.to_f64()).to_f32(), p)
 }
 
 /// Parses a .dif file's text (header, glyphs, kerning) into a DifFont.
 pub fn dif_parse(mut f: DifFont, raw: Vec<u8>) -> bool {
     let bytes = raw
     let n = bytes.len()
-    let mut pos: u64 = 0
-    let mut saw_glyphs = false
+    let pos: u64 = 0
+    let saw_glyphs = false
     loop {
         if pos >= n { break }
         let (word, p1) = next_word(bytes, pos)
@@ -157,21 +160,23 @@ pub fn dif_parse(mut f: DifFont, raw: Vec<u8>) -> bool {
             let (version, p2) = word_u32(bytes, pos, 0); pos = p2
             let (name, p3) = next_word(bytes, pos); pos = p3
             let (aw, p4) = word_u32(bytes, pos, 0); pos = p4
-            let mut ah = aw
+            let ah = aw
             if version > 1 {
                 let (h, p5) = word_u32(bytes, pos, 0); pos = p5
                 ah = h
             }
             let (sz, p6) = word_f32(bytes, pos, 0.0); pos = p6
             f.version = version
-            f.display_name = f.display_name.clone() + name
+            let dn = f.display_name.clone()
+            dn.push(name)
+            f.display_name = dn
             f.atlas_w = aw
             f.atlas_h = ah
             f.size = sz
         } else if word == "glyphs" {
             saw_glyphs = true
             let (count0, p2) = word_u32(bytes, pos, 0); pos = p2
-            let mut count = count0
+            let count = count0
             loop {
                 if count == 0 || pos >= n { break }
                 count = count - 1
@@ -202,7 +207,7 @@ pub fn dif_parse(mut f: DifFont, raw: Vec<u8>) -> bool {
             }
         } else if word == "kerning" {
             let (count0, p2) = word_u32(bytes, pos, 0); pos = p2
-            let mut count = count0
+            let count = count0
             loop {
                 if count == 0 || pos >= n { break }
                 count = count - 1
@@ -237,9 +242,9 @@ pub fn dif_kerning(f: DifFont, a: u16, b: u16) -> f32 {
 }
 
 /// Lays `text` out into cell records: left bearing, right edge, cell left and top.
-pub fn dif_layout(f: DifFont, text: Vec<u16>, out: Vec<GlyphCell>) {
-    let mut pen: f32 = 0.0
-    let mut cell = GlyphCell { }
+pub fn dif_layout(f: DifFont, text: Vec<u16>, mut out: Vec<GlyphCell>) {
+    let pen: f32 = 0.0
+    let cell = GlyphCell { }
     for i in 0..text.len() {
         let raw = text[i]
         let (has, g) = dif_glyph(f, raw)
@@ -264,7 +269,7 @@ pub fn dif_layout(f: DifFont, text: Vec<u16>, out: Vec<GlyphCell>) {
 pub fn dif_hit_test(f: DifFont, text: Vec<u16>, x: f32, first: u32, end: u32) -> (bool, i32) {
     let px = x / f.scale_x
     let cells: Vec<GlyphCell> = Vec.with_capacity(text.len())
-    dif_layout(f, text, cells)
+    dif_layout(f, text, mut cells)
     let n = text.len()
     if n == 0 { return (true, first.to_i32()) }
     let last = n - 1
@@ -272,7 +277,7 @@ pub fn dif_hit_test(f: DifFont, text: Vec<u16>, x: f32, first: u32, end: u32) ->
     let e = if last < end.to_u64() { last } else { end.to_u64() }
     if px < cells[s].cell_left { return (true, first.to_i32()) }
     if !(px < cells[e].right) { return (true, end.to_i32()) }
-    let mut i = s
+    let i = s
     loop {
         if i >= n { break }
         if i > e { break }
@@ -299,7 +304,7 @@ pub fn dif_select_range(
     if sy2 < 0.0 { return (false, 0, 0) }
     if sy1 > f.size { return (false, 0, 0) }
     let cells: Vec<GlyphCell> = Vec.with_capacity(text.len())
-    dif_layout(f, text, cells)
+    dif_layout(f, text, mut cells)
     let n = text.len()
     if n == 0 { return (false, 0, 0) }
     let last = n - 1
@@ -307,11 +312,11 @@ pub fn dif_select_range(
     let e = if last < end.to_u64() { last } else { end.to_u64() }
     if sx2 < cells[s].cell_left { return (false, 0, 0) }
     if !(sx1 < cells[e].right) { return (false, 0, 0) }
-    let mut have_start = false
-    let mut have_end = false
-    let mut sel_start: i32 = first.to_i32()
-    let mut sel_end: i32 = end.to_i32()
-    let mut i = s
+    let have_start = false
+    let have_end = false
+    let sel_start: i32 = first.to_i32()
+    let sel_end: i32 = end.to_i32()
+    let i = s
     loop {
         if i >= n || i > e || (have_start && have_end) { break }
         let l = cells[i].cell_left
@@ -345,7 +350,7 @@ pub fn font_renderer_begin(mut fr: FontRenderer) {
     fr.runs = 0
 }
 
-pub fn font_renderer_end_frame(mut fr: FontRenderer, mut s: RenderState) {
+pub fn font_renderer_end_frame(mut fr: FontRenderer) {
     if fr.selection_frame != 0 && fr.selection_frame + 2 < fr.frame {
         fr.selection_frame = 0
     }
@@ -365,7 +370,7 @@ pub fn font_renderer_flush(mut s: RenderState, mut rec: Vec<Drawn>) {
     }
     rec.push(Drawn.Glyphs {
         technique: tech,
-        texture: s.fr.texture,
+        texture: s.fr.texture.clone(),
         verts,
     })
     s.fr.count = 0
@@ -396,8 +401,8 @@ pub fn font_renderer_unlock(mut fr: FontRenderer) {
     fr.locked = false
 }
 
-pub fn font_renderer_set_texture(mut fr: FontRenderer, id: i32, w: i32, h: i32) {
-    fr.texture = id
+pub fn font_renderer_set_texture(mut fr: FontRenderer, name: str, w: i32, h: i32) {
+    fr.texture = name.clone()
     fr.texture_w = w
     fr.texture_h = h
 }
@@ -469,7 +474,7 @@ pub fn font_object_recompute_window(mut o: FontObject, fonts: Vec<DifFont>) {
     if o.first_visible >= len { o.first_visible = (len - 1).to_u32() }
     let box = std.f32.floor(o.box_width / f.scale_x + 0.5)
     let cells: Vec<GlyphCell> = Vec.with_capacity(len)
-    dif_layout(f, o.text, cells)
+    dif_layout(f, o.text, mut cells)
     loop {
         if !(o.scroll_index > o.first_visible) { break }
         let a = cells[(o.scroll_index - 1).to_u64()].right
@@ -527,17 +532,13 @@ pub fn font_object_measure(o: FontObject, fonts: Vec<DifFont>, index: u32) -> (b
     }
     let f = fonts[o.font.to_u64()]
     let cells: Vec<GlyphCell> = Vec.with_capacity(o.text.len())
-    dif_layout(f, o.text, cells)
-    let cell: GlyphCell
-    let x: f32
+    dif_layout(f, o.text, mut cells)
     if index.to_u64() < o.text.len() {
-        cell = cells[index.to_u64()]
-        x = cell.cell_left
-    } else {
-        cell = cells[o.text.len() - 1]
-        x = cell.right
+        let cell = cells[index.to_u64()]
+        return (true, f.scale_x * cell.cell_left, cell.top * f.scale_y)
     }
-    (true, f.scale_x * x, cell.top * f.scale_y)
+    let cell = cells[o.text.len() - 1]
+    (true, f.scale_x * cell.right, cell.top * f.scale_y)
 }
 
 pub fn font_object_recompute_align(mut o: FontObject, fonts: Vec<DifFont>) {
@@ -553,9 +554,9 @@ pub fn font_object_get_cells(mut o: FontObject, fonts: Vec<DifFont>) -> Vec<Glyp
     if o.font < 0 || o.font.to_u64() >= fonts.len() { return Vec.with_capacity(0) }
     if o.cells.len() != o.text.len() {
         o.cells = Vec.with_capacity(o.text.len())
-        dif_layout(fonts[o.font.to_u64()], o.text, o.cells)
+        dif_layout(fonts[o.font.to_u64()], o.text, mut o.cells)
     }
-    o.cells
+    o.cells.clone()
 }
 
 fn glyph_round_pixel(value: f64) -> i32 {
@@ -595,9 +596,9 @@ pub fn font_object_draw_run(
         font_renderer_flush(mut s, mut rec)
         font_renderer_advance_ring(mut s.fr)
     }
-    if s.fr.texture != f.atlas_handle {
+    if s.fr.texture != f.atlas_name {
         font_renderer_flush(mut s, mut rec)
-        font_renderer_set_texture(mut s.fr, f.atlas_handle, f.atlas_w.to_i32(), f.atlas_h.to_i32())
+        font_renderer_set_texture(mut s.fr, f.atlas_name.clone(), f.atlas_w.to_i32(), f.atlas_h.to_i32())
     }
     if o.last_x == m[12] && o.last_y == m[13] && !o.dirty
         && o.run_generation == s.fr.ring_generation
@@ -618,7 +619,7 @@ pub fn font_object_draw_run(
     // Round horizontal placement with floor(x + offsets + 0.5); vertical uses floor(y).
     let t = vec16_copy(m)
     let translated_x = m[12] + offset
-    t[12] = std.f32.floor((translated_x.to_f64() + 0.5)).to_f32()
+    t[12] = std.f32.floor(translated_x + 0.5)
     t[13] = std.f32.floor(m[13])
     t[0] = 1.0
     t[5] = 1.0
@@ -635,8 +636,8 @@ pub fn font_object_draw_run(
     }
 
     let end = first + vertex_count / 6u32
-    let mut present: u32 = 0
-    let mut i = first
+    let present: u32 = 0
+    let i = first
     loop {
         if i >= end || i.to_u64() >= o.text.len() { break }
         let ch = o.text[i.to_u64()]
@@ -652,16 +653,16 @@ pub fn font_object_draw_run(
     let cells = font_object_get_cells(mut o, fonts)
     let snap_x = f.scale_x != 1.0
     let snap_y = f.scale_y != 1.0
-    let mut snapped_left_vec: Vec<i32> = Vec.with_capacity(cells.len())
+    let snapped_left_vec: Vec<i32> = Vec.with_capacity(cells.len())
     if snap_x {
         let count = if cells.len() < o.text.len() { cells.len() } else { o.text.len() }
         for k in 0..count {
             snapped_left_vec.push(glyph_round_pixel(cells[k].left.to_f64() * f.scale_x.to_f64()))
         }
     }
-    let mut vc: u64 = 0
-    let mut out_verts: Vec<GlyphVertex> = Vec.with_capacity(present.to_u64() * 6u64)
-    let mut ii = first
+    let vc: u64 = 0
+    let out_verts: Vec<GlyphVertex> = Vec.with_capacity(present.to_u64() * 6u64)
+    let ii = first
     loop {
         if ii >= end || ii.to_u64() >= o.text.len() { break }
         let ch0 = o.text[ii.to_u64()]
@@ -672,7 +673,7 @@ pub fn font_object_draw_run(
         let v1 = (g.y.to_f32() + bias) * inv_h
         let u2 = (g.x2.to_f32() + bias) * inv_w
         let v2 = (g.y2.to_f32() + bias) * inv_h
-        let glyph_h = (g.y2.to_u16().to_i64() - g.y.to_u16().to_i64()).to_f32()
+        let glyph_h = (g.y2.to_i64() - g.y.to_i64()).to_f32()
         let left = if snap_x && ii.to_u64() < snapped_left_vec.len() {
             glyph_quad_edge(snapped_left_vec[ii.to_u64()], f.scale_x)
         } else {
