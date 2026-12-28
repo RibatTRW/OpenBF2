@@ -10,6 +10,7 @@ pub struct LocalProfile {
     pub email: str
     pub password: str
     pub protected_password: str
+    pub loaded_password: str
     pub credential_change: bool
     pub total_played_time: f32
     pub num_times_logged_in: i32
@@ -18,7 +19,7 @@ pub struct LocalProfile {
 pub fn profile_new() -> LocalProfile {
     LocalProfile {
         name: "", profile_name: "", nick: "", gamespy_nick: "", email: "", password: "",
-        protected_password: "", credential_change: false,
+        protected_password: "", loaded_password: "", credential_change: false,
         total_played_time: 0.0, num_times_logged_in: 0,
     }
 }
@@ -39,7 +40,8 @@ pub fn profile_apply(mut p: LocalProfile, line: Line) -> () {
         // PasswordCodec rows are opaque platform-protected blobs. Keep the loaded row verbatim;
         // a different row is a credential change this package cannot encode.
         if p.protected_password.len() == 0 && p.password.len() == 0 {
-            p.protected_password = v
+            p.protected_password = v.clone()
+            p.loaded_password = v
         } else if p.protected_password != v {
             p.credential_change = true
         }
@@ -56,7 +58,10 @@ pub fn profile_parse(text: str) -> LocalProfile {
 
 /// Profile.con text written by LocalProfileManager::saveCurrentProfile. A loaded protected
 /// password row is kept opaque and written back verbatim; a changed row is refused instead.
-pub fn profile_save(p: LocalProfile) -> str {
+pub fn profile_save(p: LocalProfile) -> str fails { Error } {
+    if profile_unsupported_change(p.clone()) || p.password.len() > 0 {
+        fail Error.BadLine { line: 0, why: "unsupported credential change" }
+    }
     let out = ""
     out.push("LocalProfile.setName ")
     out.push(quote(p.profile_name.clone()))
@@ -219,4 +224,6 @@ pub fn valid_profile_name(name: str) -> bool {
 }
 
 /// True when a protected password row changed and cannot be re-encoded here.
-pub fn profile_unsupported_change(p: LocalProfile) -> bool { p.credential_change }
+pub fn profile_unsupported_change(p: LocalProfile) -> bool {
+    p.credential_change || p.protected_password != p.loaded_password
+}

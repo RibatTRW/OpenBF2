@@ -118,14 +118,25 @@ pub fn audio_set_defaults(mut s: AudioSettings) -> () {
 
 /// Promotes pending to current when a change exists, applying the provider selection and the
 /// non-creative UltraHigh downgrade and recording a failed selection in status.
+fn audio_apply_record(mut d: AudioData) -> bool {
+    let code = pending_provider_code(d.clone())
+    if code < 0 { return false }
+    let quality = audio_quality_value(d.sound_quality.clone())
+    if code != 3 && code != 4 && quality == 3 { d.sound_quality = "High" }
+    true
+}
+
 pub fn audio_apply_commit(mut s: AudioSettings) -> () {
     if !audio_has_changes(s) { return }
-    let code = pending_provider_code(s.pending)
-    if code < 0 { s.status = 1; return }
-    let quality = audio_quality_value(s.pending.sound_quality.clone())
-    if code != 3 && code != 4 && quality == 3 { s.pending.sound_quality = "High" }
-    s.current = s.pending.clone()
-    s.status = 0
+    if audio_apply_record(mut s.pending) {
+        s.current = s.pending.clone()
+        s.status = 0
+        return
+    }
+    // The client retries the current record, ignores its result for the apply verdict and
+    // leaves the pending request in place; status reflects the retry.
+    let retry = audio_apply_record(mut s.current)
+    s.status = if retry { 0 } else { 1 }
 }
 
 /// AudioSettingsData::write: rows fixed to current.
@@ -172,8 +183,7 @@ pub fn audio_parse(text: str) -> AudioSettings {
 const PROVIDER_CODES: [i32; 6] = [6, 0, 1, 2, 3, 4]
 
 fn provider_index(name: str) -> i32 {
-    let low = lower_ascii(name.clone())
-    if low == "software" { 0 } else if low == "hardware" { 2 } else if low == "creative" { 4 } else { -1 }
+    audio_provider_value(name)
 }
 
 fn pending_provider_code(d: AudioData) -> i32 {

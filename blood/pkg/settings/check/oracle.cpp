@@ -2,11 +2,13 @@
 // LocalProfileManager::loadCurrentProfile reads every settings file, then getSettingsScript()
 // and saveCurrentProfile() produce the files the client writes. Nothing here restates a setting.
 //
-//   oracle profile PROFILE_NAME OUT_DIR
+//   oracle profile SCRATCH_ROOT PROFILE_NAME OUT_DIR
 //
-// XDG_DATA_HOME must name the folder whose OpenBF2/Profiles holds the profile copy.
+// SCRATCH_ROOT must be an existing absolute scratch directory; it becomes XDG_DATA_HOME
+// and holds OpenBF2/Profiles for the profile copy.
 #include <cstdio>
 #include <cstdlib>
+#include <sys/stat.h>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -49,17 +51,25 @@ namespace dice { namespace hfe {
 // The client promotes loaded pending settings once its renderer/audio are up; these fixtures
 // expose that commit so getSettingsScript reports the loaded values without a device.
 struct AudioSettingsFixture {
-    static void commit(AudioSettings& s) {
-        if (!s.m_pending.differsFrom(s.m_current)) return;
-        const int index = s.m_providers.getValue(s.m_pending.provider.c_str()) + (s.m_pending.enableEAX ? 1 : 0);
-        if (index < 0 || index >= 6) { s.m_status = 1; return; }
+    static bool apply_record(AudioSettings& s, AudioSettingsData& data) {
+        const int index = s.m_providers.getValue(data.provider.c_str()) + (data.enableEAX ? 1 : 0);
+        if (index < 0 || index >= 6) return false;
         static const int codes[6] = {6, 0, 1, 2, 3, 4};
         const int code = codes[index];
-        const int quality = s.m_qualities.getValue(s.m_pending.soundQuality.c_str());
+        const int quality = s.m_qualities.getValue(data.soundQuality.c_str());
         if (code != 3 && code != 4 && quality == 3)
-            s.m_pending.soundQuality = s.m_qualities.getName(2);
-        s.m_current = s.m_pending;
-        s.m_status = 0;
+            data.soundQuality = s.m_qualities.getName(2);
+        return true;
+    }
+    static void commit(AudioSettings& s) {
+        if (!s.m_pending.differsFrom(s.m_current)) return;
+        if (apply_record(s, s.m_pending)) {
+            s.m_current = s.m_pending;
+            s.m_status = 0;
+            return;
+        }
+        const bool retry = apply_record(s, s.m_current);
+        s.m_status = retry ? 0 : 1;
     }
 };
 struct VideoSettingsFixture { static void commit(VideoSettings& s) { s.m_current = s.m_pending; } };
@@ -147,8 +157,33 @@ void dump_script(std::ofstream& out, const char* tag, T* object)
     out << "== end\n";
 }
 
-void profile_mode(const std::string& name, const std::string& outdir)
+static std::string hidden_value(const std::string& value)
 {
+    return std::to_string(value.size());
+}
+
+static bool safe_profile_name(const std::string& name)
+{
+    if (name.empty() || name == "." || name == "..") return false;
+    return name.find('/') == std::string::npos && name.find('\\') == std::string::npos;
+}
+
+void profile_mode(const std::string& root, const std::string& name, const std::string& outdir)
+{
+    if (root.empty() || root[0] != '/') {
+        std::fprintf(stderr, "oracle profile: scratch root must be absolute\n");
+        return;
+    }
+    struct stat st;
+    if (stat(root.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+        std::fprintf(stderr, "oracle profile: scratch root missing\n");
+        return;
+    }
+    if (!safe_profile_name(name)) {
+        std::fprintf(stderr, "oracle profile: invalid profile name\n");
+        return;
+    }
+    setenv("XDG_DATA_HOME", root.c_str(), 1);
     setup();
     LocalProfileManager* lpm = static_cast<LocalProfileManager*>(g_localProfileManager);
     LocalProfile* current = new LocalProfile;
@@ -165,17 +200,18 @@ void profile_mode(const std::string& name, const std::string& outdir)
     out << "== Controls\n" << static_cast<ControlSettings*>(g_controlSettings)->getSettingsScript() << "== end\n";
     out << "== Global\n" << static_cast<GlobalSettings*>(g_globalSettings)->getSettingsScript() << "== end\n";
     out << "== Profile\n";
-    out << "name=" << lpm->getName() << "\n";
-    out << "nick=" << lpm->getNick() << "\n";
-    out << "gamespyNick=" << lpm->getGamespyNick() << "\n";
-    out << "email=" << lpm->getEmail() << "\n";
-    out << "password=" << lpm->getPassword() << "\n";
+    out << "name=" << hidden_value(lpm->getName()) << "\n";
+    out << "nick=" << hidden_value(lpm->getNick()) << "\n";
+    out << "gamespyNick=" << hidden_value(lpm->getGamespyNick()) << "\n";
+    out << "email=" << hidden_value(lpm->getEmail()) << "\n";
+    out << "password=" << hidden_value(lpm->getPassword()) << "\n";
     out << "totalPlayedTime=" << lpm->getTotalPlayedTime() << "\n";
     out << "numTimesLoggedIn=" << lpm->getNumTimesLoggedIn() << "\n";
     out << "numDemoBookmarks=" << lpm->getNumDemoBookmarks() << "\n";
     for (unsigned int i = 0; i < lpm->getNumDemoBookmarks(); ++i) {
         LocalDemoBookmark* b = lpm->getDemoBookmark(i);
-        out << "bookmark=" << b->field00 << "|" << b->field1c << "|" << b->field38 << "|" << b->field54 << "\n";
+        out << "bookmark=" << hidden_value(b->field00) << "|" << hidden_value(b->field1c) << "|"
+            << hidden_value(b->field38) << "|" << hidden_value(b->field54) << "\n";
     }
     out << "== end\n";
     // The saved files land under XDG_DATA_HOME/OpenBF2/Profiles/<name>; compare.py reads them.
@@ -201,14 +237,14 @@ void controls_mode(const std::string& path, const std::string& outpath)
 
 int main(int argc, char** argv)
 {
-    if (argc == 4 && std::string(argv[1]) == "profile") {
-        profile_mode(argv[2], argv[3]);
+    if (argc == 5 && std::string(argv[1]) == "profile") {
+        profile_mode(argv[2], argv[3], argv[4]);
         return 0;
     }
     if (argc == 4 && std::string(argv[1]) == "controls") {
         controls_mode(argv[2], argv[3]);
         return 0;
     }
-    std::fprintf(stderr, "usage: oracle profile NAME OUT_DIR | oracle controls FILE OUT\n");
+    std::fprintf(stderr, "usage: oracle profile ROOT NAME OUT_DIR | oracle controls FILE OUT\n");
     return 2;
 }

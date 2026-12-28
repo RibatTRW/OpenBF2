@@ -59,9 +59,8 @@ def compare_bytes(label, a, b):
             y = bl[i] if i < len(bl) else ""
             if x == y:
                 continue
-            k = line_key(x if x else y)
-            if not is_private_key(k) and shown < 8:
-                print(f"  {k}: {x.strip()[:160]} -> {y.strip()[:160]}")
+            if shown < 12:
+                print(f"  line {i + 1}")
                 shown += 1
     except Exception:
         print(f"DIFF {label}: bytes differ")
@@ -108,9 +107,9 @@ def compare_profiles(name, data_dir, work, oracle, blood_bin):
         os.makedirs(profiles)
         shutil.copytree(data_dir, profiles, dirs_exist_ok=True)
         env = dict(os.environ, XDG_DATA_HOME=oroot)
-        rc, _, err = run([oracle, "profile", name, out_dir], env=env)
+        rc, _, err = run([oracle, "profile", oroot, name, out_dir], env=env)
         if rc != 0:
-            print(f"FAIL oracle rc={rc}\n{err}")
+            print(f"FAIL oracle rc={rc}")
             return False
         oracle_txt = read_bytes(os.path.join(out_dir, "oracle.txt"))
         now = awards_value(oracle_txt)
@@ -119,7 +118,7 @@ def compare_profiles(name, data_dir, work, oracle, blood_bin):
         os.makedirs(bout)
         rc, _, err = run([blood_bin, "dump", data_dir, name, bout, now])
         if rc != 0:
-            print(f"FAIL blood rc={rc}\n{err}")
+            print(f"FAIL blood rc={rc}")
             return False
         blood_txt = read_bytes(os.path.join(bout, "blood.txt"))
         ok = compare_bytes(f"{name}: loaded values", oracle_txt, blood_txt)
@@ -161,9 +160,9 @@ def compare_profiles(name, data_dir, work, oracle, blood_bin):
         out2 = os.path.join(run_dir, "out2")
         os.makedirs(out2)
         env2 = dict(os.environ, XDG_DATA_HOME=rroot)
-        rc, _, err = run([oracle, "profile", name, out2], env=env2)
+        rc, _, err = run([oracle, "profile", rroot, name, out2], env=env2)
         if rc != 0:
-            print(f"FAIL oracle reload rc={rc}\n{err}")
+            print(f"FAIL oracle reload rc={rc}")
             return False
         reloaded_oracle = read_bytes(os.path.join(out2, "oracle.txt"))
         b2 = os.path.join(run_dir, "blood-reload")
@@ -172,7 +171,7 @@ def compare_profiles(name, data_dir, work, oracle, blood_bin):
         rnow = awards_value(reloaded_oracle)
         rc, _, err = run([blood_bin, "dump", brprofiles, name, b2, rnow])
         if rc != 0:
-            print(f"FAIL blood reload rc={rc}\n{err}")
+            print(f"FAIL blood reload rc={rc}")
             return False
         reloaded_blood = read_bytes(os.path.join(b2, "blood.txt"))
         ok &= compare_bytes(f"{name}: Blood reload", reloaded_oracle, reloaded_blood)
