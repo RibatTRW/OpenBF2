@@ -1,0 +1,118 @@
+/// dice.bf2.Mod natives, as SwiffNativesRecovered.inl 1152..1290. The selected Mod record is
+/// encoded through `ISwiffHost.getModAt` as [flag, [path, name, title, desc, url, music, logo,
+/// icon, version, maps, gameModes, importLevels, spStartupMap]] in Mod field order.
+namespace flash.natives.match
+
+fn mod_at<H: Storable>(mut m: flash.script.Machine<H>) -> (bool, flash.script.Data) {
+    let index = m.match_menu.selected_mod_index
+    if index == -1 { return (false, .Nothing) }
+    let ans = flash.script.ask(mut m, "ISwiffHost.getModAt", [.Whole(index.to_i64())])
+    let ok = flash.script.data_flag(flash.script.data_at(ans, 0))
+    (ok, flash.script.data_at(ans, 1))
+}
+
+fn mod_field(record: flash.script.Data, at: u64) -> str {
+    flash.script.data_text(flash.script.data_at(record, at))
+}
+
+/// `as_mod_browseHomepage`.
+pub fn as_mod_browseHomepage<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let (ok, record) = mod_at(mut m)
+    if ok {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.requestBrowseModHomepage", [record]))
+    }
+}
+
+/// `as_mod_activateMod`.
+pub fn as_mod_activateMod<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let (ok, record) = mod_at(mut m)
+    if ok {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.requestActivateMod", [.Text(mod_field(record, 0))]))
+    }
+}
+
+/// `as_mod_getModTitle`: localized title of the selected mod as a wide String object.
+pub fn as_mod_getModTitle<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let (ok, record) = mod_at(mut m)
+    let text = ""
+    if ok {
+        let ans = flash.script.ask(mut m, "ISwiffHost.getLocalizedString", [.Text(mod_field(record, 2))])
+        let _ = flash.script.data_len(ans)
+        text = flash.script.data_text(flash.script.data_at(ans, 1))
+    }
+    result = .Object(flash.script.new_words(mut m, text))
+}
+
+/// `as_mod_getModDesc`: localized description of the selected mod as a wide String object.
+pub fn as_mod_getModDesc<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let (ok, record) = mod_at(mut m)
+    let text = ""
+    if ok {
+        let ans = flash.script.ask(mut m, "ISwiffHost.getLocalizedString", [.Text(mod_field(record, 3))])
+        let _ = flash.script.data_len(ans)
+        text = flash.script.data_text(flash.script.data_at(ans, 1))
+    }
+    result = .Object(flash.script.new_words(mut m, text))
+}
+
+fn mod_string<H: Storable>(mut m: flash.script.Machine<H>, at: u64) -> flash.script.Value {
+    let (ok, record) = mod_at(mut m)
+    if !ok { return .Text("") }
+    .Text(mod_field(record, at))
+}
+
+/// `as_mod_getModPath`.
+pub fn as_mod_getModPath<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = mod_string(mut m, 0)
+}
+
+/// `as_mod_getModUrl`.
+pub fn as_mod_getModUrl<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = mod_string(mut m, 4)
+}
+
+/// `as_mod_getModLogo`.
+pub fn as_mod_getModLogo<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = mod_string(mut m, 6)
+}
+
+/// `as_mod_getModVersion`.
+pub fn as_mod_getModVersion<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = mod_string(mut m, 8)
+}
+
+/// `as_mod_getModPathShort`: the path after its first slash or backslash.
+pub fn as_mod_getModPathShort<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let (ok, record) = mod_at(mut m)
+    if !ok {
+        result = .Text("")
+        return
+    }
+    let path = mod_field(record, 0)
+    let past = false
+    let tail = ""
+    let i = 0u64
+    while i < path.len() {
+        let piece = path[i..i + 1].clone()
+        if !past {
+            if piece == "/" || piece == "\\" { past = true }
+        } else {
+            tail = "$tail$piece"
+        }
+        i = i + 1
+    }
+    result = .Text(tail)
+}
+
+/// Offers the Mod rows in C++ registration order.
+pub fn offer_mod<H: Storable>(mut m: flash.script.Machine<H>) {
+    flash.script.offer(mut m, "bf2.Mod", "browseHomepage", as_mod_browseHomepage)
+    flash.script.offer(mut m, "bf2.Mod", "activateMod", as_mod_activateMod)
+    flash.script.offer(mut m, "bf2.Mod", "getModTitle", as_mod_getModTitle)
+    flash.script.offer(mut m, "bf2.Mod", "getModDesc", as_mod_getModDesc)
+    flash.script.offer(mut m, "bf2.Mod", "getModPath", as_mod_getModPath)
+    flash.script.offer(mut m, "bf2.Mod", "getModUrl", as_mod_getModUrl)
+    flash.script.offer(mut m, "bf2.Mod", "getModLogo", as_mod_getModLogo)
+    flash.script.offer(mut m, "bf2.Mod", "getModVersion", as_mod_getModVersion)
+    flash.script.offer(mut m, "bf2.Mod", "getModPathShort", as_mod_getModPathShort)
+}
