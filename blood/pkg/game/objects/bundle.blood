@@ -1,0 +1,140 @@
+/// Objects made of others, after Base/Bundle.cpp and BundleTemplate.cpp.
+namespace game.objects
+
+/// Makes the children that the template lists, each ready before the next is made.
+pub fn init_bundle(mut w: game.World, id: ObjectId) {
+    let t = get(w, id).template
+    for i in 0..w.objects.templates[t].entries.len() {
+        let .Some(child_template) = resolve(mut w, t, i) else { continue }
+        let child = construct(mut w, child_template)
+        w.objects.list[at(w, child)].child_id = low_byte(i.to_i32())
+        add_child(mut w, id, child)
+        let simple = w.objects.templates[child_template].kind != .Plain
+        if simple && w.objects.templates[child_template].flags & 0x1000 != 0 && !w.objects.templates[t].entries[i].settled {
+            let offset = w.objects.templates[child_template].offset
+            let p = w.objects.templates[t].entries[i].place.place()
+            let moved = game.Vec3 { x: p.x + offset.x, y: p.y + offset.y, z: p.z + offset.z }
+            w.objects.templates[t].entries[i].place = w.objects.templates[t].entries[i].place.moved(moved)
+            w.objects.templates[t].entries[i].settled = true
+        }
+        set_placement_within(mut w, child, w.objects.templates[t].entries[i].place)
+        init(mut w, child)
+    }
+    let first = get(w, id).child
+    sink_children(mut w, first)
+
+    let .Some(parent) = get(w, id).parent else { return }
+    let above = get(w, parent).template
+    let child_id = get(w, id).child_id
+    if w.objects.templates[above].kind != .Bundle || child_id < 0 { return }
+    w.objects.list[at(w, id)].kind = .Bundle { seat: .Some(Seat { template: above, entry: child_id.to_u64() }) }
+}
+
+priv fn resolve(mut w: game.World, template: u64, entry: u64) -> Option<u64> {
+    match w.objects.templates[template].entries[entry].found {
+        .At(known) => return .Some(known)
+        .Missing => return .None
+        .NotYet => ()
+    }
+    let found = find_template(w, w.objects.templates[template].entries[entry].name)
+    // A bundle that lists itself would never be finished.
+    if found == .Some(template) { found = .None }
+    w.objects.templates[template].entries[entry].found = if found is .Some(t) { .At(t) } else { .Missing }
+    found
+}
+
+/// Parts of a bundle do not float by themselves. The C++ says so in their template, for every later object too.
+priv fn sink_children(mut w: game.World, id: Option<ObjectId>) {
+    let .Some(o) = id else { return }
+    let t = get(w, o).template
+    if w.objects.templates[t].kind != .Plain { w.objects.templates[t].floater = 0.0 }
+    let child = get(w, o).child
+    let sibling = get(w, o).sibling
+    sink_children(mut w, child)
+    sink_children(mut w, sibling)
+}
+
+/// The number that is left in 8 bits, as C++ narrows it.
+priv fn low_byte(n: i32) -> i8 {
+    let low = n & 255
+    (if low > 127 { low - 256 } else { low }).to_i8()
+}
+
+pub fn bundle_input(mut w: game.World, id: ObjectId, input: i8) {
+    let t = get(w, id).template
+    let child = get(w, id).child
+    while child is .Some(c) {
+        let entry = get(w, c).child_id
+        if entry >= 0 && entry.to_u64() < w.objects.templates[t].entries.len() {
+            let own = w.objects.templates[t].entries[entry.to_u64()].input_id
+            set_input_id(mut w, c, if own < 0 { input } else { low_byte(own) })
+        }
+        child = get(w, c).sibling
+    }
+}
+
+/// A bundle's children hear a message first. On message 24 a part of a broken vehicle may fly off.
+pub fn bundle_message(mut w: game.World, id: ObjectId, message: i32) {
+    let child = get(w, id).child
+    while child is .Some(c) {
+        handle_message(mut w, c, message)
+        child = get(w, c).sibling
+    }
+    if message == 24 && w.objects.templates[get(w, id).template].explode_part && broken_armour(mut w, id) { fly_off(mut w, id) }
+    simple_message(mut w, id, message)
+}
+
+priv fn broken_armour(mut w: game.World, id: ObjectId) -> bool {
+    let above: Option<ObjectId> = .Some(id)
+    while above is .Some(o) {
+        if get(w, o).armour is .Some(armour) { return game.damage.tells_others(mut w, armour) }
+        above = get(w, o).parent
+    }
+    false
+}
+
+/// Throws the part away from the middle of what it was on, at 10 metres a second.
+priv fn fly_off(mut w: game.World, id: ObjectId) {
+    update_flags(mut w, id, UPDATES, 0)
+    let .Some(parent) = get(w, id).parent else { return }
+    remove_child(mut w, parent, id)
+    let radius = hit_radius(mut w, root_of(mut w, parent))
+    let p = position(mut w, id)
+    let from = position(mut w, root_of(mut w, parent))
+    let raised: f32 = radius + radius + p.y
+    let way = unit(game.Vec3 { x: p.x - from.x, y: raised - from.y, z: p.z - from.z })
+    let speed = game.Vec3 { x: way.x * 10.0, y: way.y * 10.0, z: way.z * 10.0 }
+    if get(w, id).node is .Some(node) {
+        let _ = game.movement.is_mobile(mut w, node)
+        game.movement.set_speed(mut w, node, speed, game.NOWHERE)
+    }
+}
+
+priv fn unit(v: game.Vec3) -> game.Vec3 {
+    let square: f32 = v.x * v.x + v.y * v.y + v.z * v.z
+    if std.f32.abs(square - 1.0) < 1.1920929e-7 { return v }
+    if !(std.f32.abs(square) >= 1.1920929e-7) { return game.NOWHERE }
+    let inverse: f32 = 1.0 / std.f32.sqrt(square)
+    game.Vec3 { x: v.x * inverse, y: v.y * inverse, z: v.z * inverse }
+}
+
+/// Adds a child to a bundle's template, the way a script line does. A name that starts with "S_" is a sound, and is
+/// added only once. Gives the entry that following lines are about.
+pub fn add_entry(mut t: Template, name: str) -> u64 {
+    if name.starts_with("S_") {
+        for i in 0..t.entries.len() { if std.text.eq_ignore_ascii_case(t.entries[i].name, name) { return i } }
+    }
+    t.entries.push(Entry { name: name.clone() })
+    t.entries.len() - 1
+}
+
+/// Where a bundle that hangs on another bundle belongs on it, as the parent's template now says.
+pub fn seat_place(w: game.World, id: ObjectId) -> game.Mat4 {
+    match get(w, id).kind {
+        .Bundle { seat } => {
+            let .Some(s) = seat else { return game.IDENTITY }
+            if s.entry < w.objects.templates[s.template].entries.len() { w.objects.templates[s.template].entries[s.entry].place } else { game.IDENTITY }
+        }
+        .Plain | .Simple => game.IDENTITY
+    }
+}

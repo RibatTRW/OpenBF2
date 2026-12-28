@@ -1,0 +1,413 @@
+/// All objects together: making and deleting them, the lists they are in, what they are told and when.
+/// After Scene/Object/ObjectManager.cpp and ObjectCache.cpp.
+namespace game.objects
+
+pub fn new_number(mut w: game.World) -> u32 {
+    w.objects.last_number += 1
+    w.objects.last_number
+}
+
+/// Takes the object off every list that goes by its number.
+pub fn unregister(mut w: game.World, id: ObjectId) {
+    remove_from_grid(mut w, id)
+    let number = get(w, id).number
+    drop_number(mut w.objects.framing, number)
+    drop_number(mut w.objects.registered, number)
+    drop_number(mut w.objects.updating, number)
+}
+
+/// The object with this number, if it exists.
+pub fn find(w: game.World, number: u32) -> Option<ObjectId> { find_number(w.objects.registered, number) }
+
+/// Adds a template and gives its place in `State.templates`.
+pub fn add_template(mut w: game.World, move template: Template) -> u64 {
+    w.objects.templates.push(move template)
+    w.objects.templates.len() - 1
+}
+
+pub fn find_template(w: game.World, name: str) -> Option<u64> {
+    for i in 0..w.objects.templates.len() {
+        if std.text.eq_ignore_ascii_case(w.objects.templates[i].name, name) { return .Some(i) }
+    }
+    .None
+}
+
+// Making an object.
+
+/// What the game calls for a new object: one from the pool if there is one, else a fresh one, ready for play.
+/// `key` asks for the one that had this network id; when the pool does not have it the object is fresh.
+pub fn create(mut w: game.World, template: u64, key: u32, place: Option<game.Mat4>) -> ObjectId {
+    let pooled = w.objects.use_pool && !w.objects.precaching && match w.objects.templates[template].class {
+        .OverheadCamera | .Zipline | .GrapplingHookRope => false
+        .Plain | .Simple | .Bundle | .LightSource | .Soldier | .PlayerControlObject | .Engine | .GenericFireArm => true
+        .EffectBundle | .AirDraftEffectBundle | .WheelEffectBundle => true
+    }
+    if pooled && take_from_pool(mut w, template, key, place) is .Some(old) { return old }
+    let id = construct(mut w, template)
+    if place is .Some(p) { set_placement(mut w, id, p) }
+    init(mut w, id)
+    if pooled {
+        w.objects.last_cache_id += 1
+        let number = w.objects.last_cache_id
+        mark(mut w, .Some(id), number)
+    }
+    id
+}
+
+/// Marks an object, everything below it and its siblings.
+priv fn mark(mut w: game.World, id: Option<ObjectId>, cache_id: u32) {
+    let next = id
+    while next is .Some(o) {
+        set_cache_id(mut w, o, cache_id)
+        let child = get(w, o).child
+        mark(mut w, child, cache_id)
+        next = get(w, o).sibling
+    }
+}
+priv fn unmark(mut w: game.World, id: Option<ObjectId>) {
+    let next = id
+    while next is .Some(o) {
+        set_cache_id(mut w, o, 0)
+        update_flags(mut w, o, 0, POOLED)
+        let child = get(w, o).child
+        unmark(mut w, child)
+        next = get(w, o).sibling
+    }
+}
+
+// The pool.
+
+/// The place of a template's pool in `State.pools`, or where it would be.
+priv fn pool_place(w: game.World, template: u32) -> u64 {
+    for i in 0..w.objects.pools.len() { if w.objects.pools[i].template >= template { return i } }
+    w.objects.pools.len()
+}
+
+priv fn put_in_pool(mut w: game.World, id: ObjectId) {
+    if has(w, id, POOLED) { return }
+    if get(w, id).parent.is_some() { game.stop("a part of another object was put in the pool") }
+    let key = get(w, id).net ?? 0
+    let template = w.objects.templates[get(w, id).template].number
+    sleep(mut w, id)
+    renumber(mut w, id)
+    if key == 0 { key = get(w, id).number + 0xffff }
+    let i = pool_place(w, template)
+    if i == w.objects.pools.len() || w.objects.pools[i].template != template {
+        w.objects.pools.insert(i, Pool { template, waiting: [] }) catch { _ => () }
+    }
+    // The first one with a key stays. A second one is lost to the pool until the level ends, as shipped.
+    if find_number(w.objects.pools[i].waiting, key).is_none() { put(mut w.objects.pools[i].waiting, key, id) }
+}
+
+priv fn take_from_pool(mut w: game.World, template: u64, key: u32, place: Option<game.Mat4>) -> Option<ObjectId> {
+    let number = w.objects.templates[template].number
+    let i = pool_place(w, number)
+    if i == w.objects.pools.len() || w.objects.pools[i].template != number { return .None }
+    let waiting = w.objects.pools[i].waiting.len()
+    if waiting == 0 { return .None }
+    let from = w.objects.pools[i].waiting[waiting - 1]
+    if key != 0 {
+        let .Some(id) = find_number(w.objects.pools[i].waiting, key) else { return .None }
+        from = Numbered { number: key, id }
+    }
+    drop_number(mut w.objects.pools[i].waiting, from.number)
+    if place is .Some(p) { set_placement(mut w, from.id, p) }
+    wake(mut w, from.id)
+    if get(w, from.id).net is .Some(net) { game.network.start_again(mut w, net) }
+    .Some(from.id)
+}
+
+priv fn empty_pools(mut w: game.World) {
+    while !w.objects.pools.is_empty() {
+        while first_in(w.objects.pools[0].waiting) is .Some(first) {
+            drop_number(mut w.objects.pools[0].waiting, first.number)
+            unmark(mut w, .Some(first.id))
+            destroy(mut w, first.id, true)
+        }
+        let _ = w.objects.pools.remove(0) catch { _ => Pool { template: 0, waiting: [] } }
+    }
+    w.objects.last_cache_id = 0
+}
+
+// Deleting objects.
+
+/// What the game calls when an object has to go. It is out of the grid at once, and deleted, or put in the pool,
+/// when the tick's updates are done.
+pub fn destroy_object(mut w: game.World, id: ObjectId) {
+    if class_of(w, id) == .Soldier {
+        let above = get(w, id).parent
+        while above is .Some(o) {
+            if class_of(w, o) == .PlayerControlObject {
+                game.vehicles.passenger_gone(mut w, o, id)
+                break
+            }
+            above = get(w, o).parent
+        }
+    }
+    let cache_id = get(w, id).cache_id
+    if cache_id == 0 {
+        destroy(mut w, id, true)
+        return
+    }
+    if get(w, id).parent is .Some(parent) {
+        // A part that was made with its parent goes when the parent goes.
+        if get(w, parent).cache_id == cache_id { return }
+        remove_child(mut w, parent, id)
+    }
+    if has(w, id, POOLED) { return }
+    remove_from_grid(mut w, id)
+    if get(w, id).net.is_some() { let _ = game.events.post(mut w, .Network, 17, .Object(id), 0.0) }
+    queue_leaving(mut w, id)
+}
+
+pub fn add_to_leaving(mut w: game.World, id: ObjectId) {
+    if has(w, id, POOLED) || get(w, id).cache_id != 0 || !get(w, id).destroyed {
+        game.stop("an object was to be deleted before its end")
+    }
+    queue_leaving(mut w, id)
+}
+
+priv fn queue_leaving(mut w: game.World, id: ObjectId) {
+    w.objects.list[at(w, id)].leaving = true
+    let now = w.objects.leaving_at
+    w.objects.leaving[now].push(id)
+}
+
+/// Deletes what waits for it, and what that adds, until nothing waits.
+pub fn delete_leaving(mut w: game.World) {
+    while !w.objects.leaving[w.objects.leaving_at].is_empty() {
+        let now = w.objects.leaving_at
+        w.objects.leaving_at = (now + 1) % 2
+        let i: u64 = 0
+        while i < w.objects.leaving[now].len() {
+            let id = w.objects.leaving[now][i]
+            i += 1
+            // An object above it may have taken it along.
+            if !is_there(w, id) || !has(w, id, ALIVE) { continue }
+            if get(w, id).cache_id != 0 { put_in_pool(mut w, id) } else { take_apart(mut w, id) }
+            if w.objects.active == .Some(id) { w.objects.active = .None }
+        }
+        w.objects.leaving[now].clear()
+    }
+}
+
+/// Deletes every object: the level ends.
+pub fn delete_all(mut w: game.World) {
+    w.objects.client_tick = 0
+    w.objects.deleting_all = true
+    let next = first_in(w.objects.registered)
+    while next is .Some(o) {
+        if get(w, o.id).cache_id != 0 { destroy_object(mut w, o.id) }
+        next = next_in(w.objects.registered, o.number)
+    }
+    delete_leaving(mut w)
+    empty_pools(mut w)
+    delete_leaving(mut w)
+    next = first_in(w.objects.registered)
+    while next is .Some(o) {
+        if get(w, o.id).parent is .Some(parent) { remove_child(mut w, parent, o.id) }
+        next = next_in(w.objects.registered, o.number)
+    }
+    next = first_in(w.objects.registered)
+    while next is .Some(o) {
+        destroy(mut w, o.id, true)
+        next = next_in(w.objects.registered, o.number)
+    }
+    delete_leaving(mut w)
+    if !w.objects.registered.is_empty() { game.stop("an object outlived its level") }
+    w.objects.names.clear()
+    if !w.objects.updating.is_empty() || !w.objects.framing.is_empty() { game.stop("a deleted object is still updated") }
+    w.objects.refresh.clear()
+    w.objects.deleting_all = false
+    w.objects.last_number = 0
+    w.objects.active = .None
+    w.objects.still_lists_closed = false
+}
+
+// Ticks.
+
+pub fn add_to_update(mut w: game.World, id: ObjectId) {
+    let number = get(w, id).number
+    put(mut w.objects.updating, number, id)
+}
+pub fn remove_from_update(mut w: game.World, id: ObjectId) {
+    if w.objects.in_update {
+        w.objects.leave_updating.push(id)
+        return
+    }
+    drop_number(mut w.objects.updating, number_of(w, id))
+}
+pub fn add_to_frames(mut w: game.World, id: ObjectId) {
+    if w.objects.in_frame {
+        w.objects.join_framing.push(id)
+        return
+    }
+    let number = get(w, id).number
+    put(mut w.objects.framing, number, id)
+}
+pub fn remove_from_frames(mut w: game.World, id: ObjectId) {
+    if w.objects.in_frame {
+        w.objects.leave_framing.push(id)
+        return
+    }
+    drop_number(mut w.objects.framing, number_of(w, id))
+}
+
+/// One tick for every object of this group: updates, then deletions, then messages that are due.
+/// An object far from the camera is left out, but for some classes, and but for one tick in fifteen.
+pub fn update_objects(mut w: game.World, dt: f32, group: i32) {
+    w.objects.in_update = true
+    let camera = w.objects.camera
+    let reach: f32 = 0.5 * w.objects.view_distance
+    if reach >= 200.0 { if reach > 2000.0 { reach = 2000.0 } } else { reach = 200.0 }
+    let tick = w.tick
+    let everyone = tick >= w.objects.client_tick
+    let now = first_in(w.objects.updating)
+    while now is .Some(o) {
+        // Chosen before the call: an object that the call adds right after this one waits for the next tick.
+        let next = next_in(w.objects.updating, o.number)
+        if !has(w, o.id, DISABLED) && get(w, o.id).update_group == group {
+            let p = position(mut w, o.id)
+            let x: f32 = camera.x - p.x
+            let y: f32 = camera.y - p.y
+            let z: f32 = camera.z - p.z
+            let near = reach * reach > y * y + x * x + z * z
+            if near || everyone || updates_far_away(class_of(w, o.id)) { handle_update(mut w, o.id, dt) }
+        }
+        now = next
+    }
+    if everyone { w.objects.client_tick = tick + 15 }
+    w.objects.in_update = false
+    let leave_updating = w.objects.leave_updating.clone()
+    w.objects.leave_updating.clear()
+    for id in leave_updating { if is_there(w, id) { remove_from_update(mut w, id) } }
+    delete_leaving(mut w)
+    send_messages(mut w, dt)
+}
+
+priv fn updates_far_away(class: Class) -> bool {
+    match class {
+        .Engine | .GenericFireArm | .EffectBundle | .AirDraftEffectBundle | .WheelEffectBundle => true
+        .Plain | .Simple | .Bundle | .LightSource | .Soldier | .PlayerControlObject => false
+        .OverheadCamera | .Zipline | .GrapplingHookRope => false
+    }
+}
+
+/// Before each picture. Objects that join or leave during the walk do so after it: first all joins, then all leaves.
+pub fn update_frames(mut w: game.World, dt: f32) {
+    w.objects.in_frame = true
+    let now = first_in(w.objects.framing)
+    while now is .Some(o) {
+        if !has(w, o.id, DISABLED) { handle_frame(mut w, o.id, dt) }
+        now = next_in(w.objects.framing, o.number)
+    }
+    w.objects.in_frame = false
+    let join_framing = w.objects.join_framing.clone()
+    w.objects.join_framing.clear()
+    for id in join_framing { if is_there(w, id) { add_to_frames(mut w, id) } }
+    let leave_framing = w.objects.leave_framing.clone()
+    w.objects.leave_framing.clear()
+    for id in leave_framing { if is_there(w, id) { remove_from_frames(mut w, id) } }
+}
+
+// Messages.
+
+/// Tells an object something after `delay` seconds. Nothing is told to an object that has ended.
+pub fn post_message(mut w: game.World, id: ObjectId, message: i32, delay: f32) {
+    if get(w, id).destroyed { return }
+    let due = w.objects.clock + delay.to_f64()
+    let i: u64 = 0
+    while i < w.objects.messages.len() && !(w.objects.messages[i].due > due) { i += 1 }
+    let to = weak(w, id)
+    w.objects.messages.insert(i, Message { due, to, what: message }) catch { _ => () }
+}
+
+/// Forgets what waits for the object, and with it whatever waits for objects that are gone.
+pub fn drop_messages(mut w: game.World, id: ObjectId) {
+    let i: u64 = 0
+    while i < w.objects.messages.len() {
+        let to = find_weak(w, w.objects.messages[i].to)
+        if to.is_none() || to == .Some(id) { let _ = w.objects.messages.remove(i) catch { e => return } } else { i += 1 }
+    }
+}
+
+priv fn send_messages(mut w: game.World, dt: f32) {
+    w.objects.clock = w.objects.clock + dt.to_f64()
+    while !w.objects.messages.is_empty() {
+        let first = w.objects.messages[0]
+        let to = find_weak(w, first.to)
+        if to.is_some() && first.due > w.objects.clock { return }
+        let _ = w.objects.messages.remove(0) catch { e => return }
+        if to is .Some(id) { handle_message(mut w, id, first.what) }
+    }
+}
+
+// Names. The first object with a name keeps it, and any object with that name takes it away, as shipped.
+
+priv fn name_place(w: game.World, name: str) -> Option<u64> {
+    for i in 0..w.objects.names.len() {
+        if std.text.eq_ignore_ascii_case(w.objects.names[i].name, name) { return .Some(i) }
+    }
+    .None
+}
+pub fn add_name(mut w: game.World, id: ObjectId) {
+    let name = get(w, id).name.clone()
+    if name_place(w, name).is_none() { w.objects.names.push(Named { name, id }) }
+}
+pub fn remove_name(mut w: game.World, id: ObjectId) {
+    if name_place(w, get(w, id).name) is .Some(i) { let _ = w.objects.names.remove(i) catch { e => return } }
+}
+/// The object that scripts find by this name, in any case of letters.
+pub fn find_name(w: game.World, name: str) -> Option<ObjectId> {
+    let .Some(i) = name_place(w, name) else { return .None }
+    if is_there(w, w.objects.names[i].id) { .Some(w.objects.names[i].id) } else { .None }
+}
+
+// The grid: which spatial list an object is in, and with what size.
+
+/// Has the object's list looked at again after the tick.
+pub fn refresh_grid(mut w: game.World, id: ObjectId) {
+    let i = at(w, id)
+    if w.objects.list[i].waits_for_grid { return }
+    w.objects.list[i].waits_for_grid = true
+    let waiting = weak(w, id)
+    w.objects.refresh.push(waiting)
+}
+pub fn add_to_grid(mut w: game.World, id: ObjectId) { refresh_grid(mut w, id) }
+pub fn remove_from_grid(mut w: game.World, id: ObjectId) {
+    w.objects.list[at(w, id)].waits_for_grid = false
+    w.objects.list[id.at].spot = .None
+}
+
+/// Puts everything that moved or changed since the last tick in the right spatial list.
+/// Until the level is loaded, what does not move by physics goes to the lists for still objects.
+pub fn update_grid(mut w: game.World) {
+    let i: u64 = 0
+    while i < w.objects.refresh.len() {
+        let waiting = w.objects.refresh[i]
+        i += 1
+        let .Some(id) = find_weak(w, waiting) else { continue }
+        if get(w, id).destroyed { continue }
+        w.objects.list[id.at].waits_for_grid = false
+        let flags = get(w, id).flags
+        if flags & IN_GRID == 0 || flags & DISABLED != 0 || flags & ROOT == 0 {
+            remove_from_grid(mut w, id)
+            continue
+        }
+        let old = get(w, id).spot
+        if old.is_some() && flags & 0x300000 == 0 { continue }
+        update_flags(mut w, id, 0, 0x300000)
+        let list: List = if old is .Some(spot) { spot.list } else { list_for(w, id) }
+        let radius = seen_radius(mut w, id)
+        let place = position(mut w, id)
+        w.objects.list[id.at].spot = .Some(Spot { list, place, radius })
+    }
+    if !w.objects.still_lists_closed && w.rules.level_loaded { w.objects.still_lists_closed = true }
+    w.objects.refresh.clear()
+}
+
+priv fn list_for(w: game.World, id: ObjectId) -> List {
+    let still = !w.objects.still_lists_closed && !has(w, id, MOBILE)
+    if has(w, id, COLLIDES) { return if still { .Still } else { .Moving } }
+    if still { .StillUntouched } else { .MovingUntouched }
+}
