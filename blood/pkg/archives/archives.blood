@@ -22,6 +22,7 @@ pub struct Mount {
 /// at a matching mount key first, and archives before loose files.
 pub struct Archives {
     pub root: str
+    pub base: str
     pub mounts: Vec<Mount>
 }
 
@@ -88,9 +89,9 @@ fn loose_resolve(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
     .Some(cur)
 }
 
-/// Reads a loose file by game path relative to `root`.
-fn read_loose(root: str, rel_lower: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
-    let actual = match loose_resolve(root, rel_lower) {
+/// Reads a loose file by game path, searching the mod first and the base mod folder second.
+fn read_loose(a: Archives, rel_lower: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let actual = match loose_resolve_in(a, rel_lower.clone()) {
         .Some(p) => p,
         .None => fail Error.NotFound { path: rel_lower.clone() },
     }
@@ -166,14 +167,15 @@ fn run_mount_script(mut a: Archives, script_path: str) -> () needs { std.sys.Fs 
                 let have = if a.has(target) { "1" } else { "0" }
                 vars.insert(var, have)
             } else if method == "mountarchive" && clean.len() >= 3 {
-                a.mount(clean[1], clean[2])?
+                // The console reports a failed mountArchive and keeps running the script.
+                try { a.mount(clean[1], clean[2])? } catch { _ => () }
             }
         }
     }
 }
 
 pub fn Archives.mount(mut a: Archives, archive_rel: str, mount_path: str) -> () needs { std.sys.Fs } fails { Error } {
-    let actual = match loose_resolve(a.root, norm_path(archive_rel)) {
+    let actual = match loose_resolve_in(a, norm_path(archive_rel)) {
         .Some(p) => p,
         .None => fail Error.NotFound { path: archive_rel.clone() },
     }
@@ -186,11 +188,50 @@ pub fn Archives.mount(mut a: Archives, archive_rel: str, mount_path: str) -> () 
     a.mounts.push(Mount { key: mount_key(mount_path), zip })
 }
 
+fn parent_dir(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == '/' { end -= 1 }
+    let cut: i64 = -1
+    for i in 0..end {
+        if path.byte(i) == '/' { cut = i.to_i64() }
+    }
+    if cut < 0 { "" } else { path[0 .. cut.to_u64()].clone() }
+}
+
+fn leaf_name(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == '/' { end -= 1 }
+    let start: u64 = 0
+    for i in 0..end {
+        if path.byte(i) == '/' { start = i + 1 }
+    }
+    path[start .. end].clone()
+}
+
+/// Finds `rel` under the mod folder, then under the sibling mods/bf2 folder. BF2Engine::initEngine
+/// adds mods/bf2 first and the mod folder second; FileManager prepends each path, so the mod's
+/// loose files win and mods/bf2 is the fallback.
+pub fn loose_resolve_in(a: Archives, rel: str) -> Option<str> needs { std.sys.Fs } {
+    match loose_resolve(a.root, rel.clone()) {
+        .Some(p) => return .Some(p),
+        .None => (),
+    }
+    if a.base.len() > 0 {
+        return loose_resolve(a.base, rel)
+    }
+    .None
+}
+
 /// Mounts the zips that serverarchives.con and clientarchives.con list, in that order.
 pub fn open(root: str) -> Archives needs { std.sys.Fs } fails { Error } {
-    let a = Archives { root: root.clone(), mounts: Vec.new() }
-    run_mount_script(mut a, "serverarchives.con")?
-    run_mount_script(mut a, "clientarchives.con")?
+    let parent = parent_dir(root.clone())
+    let base = ""
+    if parent.len() > 0 && lower_ascii(leaf_name(root.clone())) != "bf2" {
+        base = "${parent}/bf2"
+    }
+    let a = Archives { root: root.clone(), base: base, mounts: Vec.new() }
+    try { run_mount_script(mut a, "serverarchives.con")? } catch { _ => () }
+    try { run_mount_script(mut a, "clientarchives.con")? } catch { _ => () }
     a
 }
 
@@ -205,14 +246,15 @@ pub fn mount_level(mut a: Archives, level_path: str, client: bool) -> () needs {
     a.mount(server_zip, lp)?
     let server_con = key.clone()
     server_con.push("serverarchives.con")
-    run_mount_script(mut a, server_con)?
+    // GameLogic ignores runFullAccess's false return when a level has no archive script.
+    try { run_mount_script(mut a, server_con)? } catch { _ => () }
     if client {
         let client_zip = lp.clone()
         client_zip.push("/client.zip")
         a.mount(client_zip, lp)?
         let client_con = key.clone()
         client_con.push("clientarchives.con")
-        run_mount_script(mut a, client_con)?
+        try { run_mount_script(mut a, client_con)? } catch { _ => () }
     }
 }
 
@@ -248,13 +290,13 @@ pub fn Archives.read(a: Archives, path: str) -> Vec<u8> needs { std.sys.Fs } fai
     if find_entry(a, p) is .Some(hit) {
         return zip_read(a.mounts[hit.0].zip, hit.1)?
     }
-    read_loose(a.root, p)?
+    read_loose(a, p)?
 }
 
 pub fn Archives.has(a: Archives, path: str) -> bool needs { std.sys.Fs } {
     let p = norm_path(path)
     if find_entry(a, p) is .Some(_) { return true }
-    match loose_resolve(a.root, p) {
+    match loose_resolve_in(a, p) {
         .Some(_) => true,
         .None => false,
     }
@@ -278,6 +320,7 @@ fn walk_loose(root: str, rel: str, mut out: Map<str, u8>) -> () needs { std.sys.
 pub fn Archives.list_files(a: Archives) -> Vec<str> needs { std.sys.Fs } {
     let all = Map.new()
     walk_loose(a.root, "", mut all)
+    if a.base.len() > 0 { walk_loose(a.base, "", mut all) }
     for i in 0..a.mounts.len() {
         let key = a.mounts[i].key.clone()
         for j in 0..a.mounts[i].zip.names.len() {

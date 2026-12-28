@@ -1,0 +1,240 @@
+namespace settings
+
+/// Why a settings script could not be read.
+@derive(Show)
+pub enum Error {
+    BadLine { line: u64, why: str }
+    Missing { what: str }
+}
+
+/// One console command of a settings script: the command name and its arguments with the
+/// surrounding quotes removed, in source order.
+pub struct Line {
+    pub head: str
+    pub args: Vec<str>
+}
+
+/// Splits one console line into whitespace-separated tokens; a token wrapped in double quotes
+/// keeps its spaces. An unclosed quote runs to the end of the line.
+pub fn tokenize(line: str) -> Vec<str> {
+    let out = Vec.new()
+    let bytes = std.bytes.of_str(line)
+    let n = bytes.len()
+    let i = 0u64
+    while i < n {
+        while i < n && is_space(bytes[i]) { i = i + 1 }
+        if i >= n { break }
+        if bytes[i] == '\"' {
+            i = i + 1
+            let start = i
+            while i < n && bytes[i] != '\"' { i = i + 1 }
+            out.push(std.text.from_utf8_lossy(bytes[start .. i]))
+            if i < n { i = i + 1 }
+        } else {
+            let start = i
+            while i < n && !is_space(bytes[i]) { i = i + 1 }
+            out.push(std.text.from_utf8_lossy(bytes[start .. i]))
+        }
+    }
+    out
+}
+
+priv fn is_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+/// Parses a settings script into non-empty, non-comment lines. A line whose first word is
+/// `rem` (any letter case) is a comment, as the engine's console treats it.
+pub fn parse_script(text: str) -> Vec<Line> {
+    let out = Vec.new()
+    for raw in text.lines() {
+        let trimmed = raw.trim().clone()
+        if trimmed.len() == 0 { continue }
+        let tokens = tokenize(trimmed)
+        if tokens.len() == 0 { continue }
+        let head = tokens[0].clone()
+        if lower_ascii(head.clone()) == "rem" { continue }
+        let args = Vec.new()
+        for k in 1..tokens.len() { args.push(tokens[k].clone()) }
+        out.push(Line { head: head, args: args })
+    }
+    out
+}
+
+/// ASCII lowercase, the letter matching the engine uses for command names.
+pub fn lower_ascii(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let out = Vec.with_capacity(b.len())
+    for i in 0..b.len() {
+        let c = b[i]
+        if c >= 'A' && c <= 'Z' { out.push(c + 32) } else { out.push(c) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+pub fn same_ignore_case(a: str, b: str) -> bool {
+    lower_ascii(a.clone()) == lower_ascii(b.clone())
+}
+
+/// Boolean token as the console reads it: 0 is false, any other integer is true; the words
+/// false/true are accepted for hand-written files.
+pub fn parse_bool(token: str) -> bool {
+    let t = lower_ascii(token.trim())
+    if t == "true" { return true }
+    if t == "false" { return false }
+    (std.num.parse_i64(t) ?? 0) != 0
+}
+
+pub fn format_bool(value: bool) -> str {
+    if value { "1" } else { "0" }
+}
+
+pub fn parse_i32(token: str) -> i32 {
+    let v = std.num.parse_i64(token.trim()) ?? 0
+    if v > 2147483647 { 2147483647 } else if v < -2147483648 { -2147483648 } else { v.to_i32() }
+}
+
+pub fn parse_u16(token: str) -> u16 {
+    let v = parse_i32(token)
+    if v < 0 { 0 } else if v > 65535 { 65535 } else { v.to_u16() }
+}
+
+pub fn parse_f32(token: str) -> f32 {
+    (std.num.parse_f64(token.trim()) ?? 0.0).to_f32()
+}
+
+/// Decimal text for an integer with no sign decoration beyond a leading minus.
+pub fn format_i32(value: i32) -> str {
+    let n = if value < 0 { -(value.to_i64()) } else { value.to_i64() }
+    let digits = format_u64(n.to_u64())
+    if value < 0 {
+        let out = "-"
+        out.push(digits)
+        out
+    } else {
+        digits
+    }
+}
+
+pub fn format_u64(value: u64) -> str {
+    if value == 0 { return "0" }
+    let buf = Vec.new()
+    let v = value
+    while v > 0 {
+        buf.push((48 + (v % 10)).to_u8())
+        v = v / 10
+    }
+    let out = Vec.with_capacity(buf.len())
+    for k in 0..buf.len() { out.push(buf[buf.len() - 1 - k]) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Decimal text matching C++ ostream's default float format (six significant digits, trailing
+/// zeros dropped, fixed notation for exponents from -4 through 5).
+pub fn format_float(x: f32) -> str {
+    if x != x { return "nan" }
+    let neg = x < 0.0
+    let ax = if neg { -x } else { x }
+    let whole = std.f32.trunc(ax)
+    if whole == ax && ax < 1000000.0 {
+        let body = format_u64(whole.to_u64())
+        if neg && whole != 0.0 {
+            let out = "-"
+            out.push(body)
+            return out
+        }
+        return body
+    }
+    // Six significant digits: scale ax to 100000..999999 and round.
+    let v = ax
+    let ex = 0i32
+    while v >= 10.0 { v = v / 10.0; ex = ex + 1 }
+    while v > 0.0 && v < 1.0 { v = v * 10.0; ex = ex - 1 }
+    let scaled = v * 100000.0
+    let rounded = (scaled + 0.5).to_u64()
+    let digits = format_u64(rounded)
+    // digits has six characters (or seven if rounding carried to 1000000).
+    if ex >= 6 || ex < -4 {
+        // Scientific notation is not produced by the settings values written by the client.
+        let body = scientific(digits, ex, neg)
+        return body
+    }
+    let body = fixed_from_digits(digits, ex)
+    if neg {
+        let out = "-"
+        out.push(body)
+        return out
+    }
+    body
+}
+
+priv fn scientific(digits: str, ex: i32, neg: bool) -> str {
+    let d = digits.clone()
+    let e = ex
+    if d.len() > 6 {
+        // carry pushed 999999.5 to 1000000
+        d = d[0 .. 1].clone()
+        e = e + 1
+    }
+    let frac = trim_trailing_zeros(d[1 .. d.len()].clone())
+    let out = ""
+    if neg { out.push("-") }
+    out.push(d[0 .. 1].clone())
+    if frac.len() > 0 {
+        out.push(".")
+        out.push(frac)
+    }
+    out.push("e")
+    if e >= 0 { out.push("+") } else { out.push("-") }
+    let ae = if e < 0 { -e } else { e }
+    if ae < 10 { out.push("0") }
+    out.push(format_i32(ae))
+    out
+}
+
+priv fn fixed_from_digits(digits: str, ex: i32) -> str {
+    let d = digits.clone()
+    let e = ex
+    if d.len() > 6 {
+        // rounding carried: 999999.5 became 1000000, so one more integer digit
+        d = d[0 .. 6].clone()
+        e = e + 1
+    }
+    let out = ""
+    if e >= 0 {
+        let int_len = (e + 1).to_u64()
+        let whole = if int_len <= d.len() { d[0 .. int_len].clone() } else { d.clone() }
+        out.push(whole)
+        let frac_start = int_len
+        if frac_start < d.len() {
+            let frac = trim_trailing_zeros(d[frac_start .. d.len()].clone())
+            if frac.len() > 0 {
+                out.push(".")
+                out.push(frac)
+            }
+        }
+    } else {
+        out.push("0.")
+        let zeros = -e - 1
+        for _ in 0..zeros { out.push("0") }
+        let frac = trim_trailing_zeros(d.clone())
+        out.push(frac)
+    }
+    out
+}
+
+priv fn trim_trailing_zeros(s: str) -> str {
+    let n = s.len()
+    let b = std.bytes.of_str(s)
+    while n > 0 && b[n - 1] == '0' { n = n - 1 }
+    s[0 .. n].clone()
+}
+
+/// Quotes a string the way the settings scripts do: wrapped in double quotes, with no escaping
+/// (the engine's own writer does not escape).
+pub fn quote(value: str) -> str {
+    let out = "\""
+    out.push(value.clone())
+    out.push("\"")
+    out
+}

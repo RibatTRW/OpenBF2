@@ -1,0 +1,432 @@
+namespace settings
+
+/// One `<maptype>` row of a level descriptor.
+pub struct MapType {
+    pub players: i32
+    pub type_name: str
+    pub loc_id: str
+    pub ai: bool
+    pub description: str
+}
+
+/// One `<mode>` row of a level descriptor and its map types.
+pub struct GameModeEntry {
+    pub name: str
+    pub map_types: Vec<MapType>
+}
+
+/// A level's Info/<level>.desc, in the shape ModInfo::parseMapDesc builds.
+pub struct MapRecord {
+    pub path: str
+    pub name: str
+    pub briefing: str
+    pub briefing_loc_id: str
+    pub music: str
+    pub is_night_map: bool
+    pub game_spy_id: i32
+    pub plasma: bool
+    pub game_modes: Vec<GameModeEntry>
+}
+
+pub struct ModRecord {
+    pub path: str
+    pub name: str
+    pub title: str
+    pub url: str
+    pub music: str
+    pub logo: str
+    pub icon: str
+    pub desc: str
+    pub version: str
+    pub default_soldier_template: str
+    pub default_soldier_kit_template: str
+    pub editor_version: str
+    pub import_levels: str
+    pub sp_startup_map: str
+    pub maps: Vec<MapRecord>
+    pub game_modes: Vec<str>
+}
+
+/// The game-mode display names ModInfo::addNameForGameMode keeps; keys are stored lowercased
+/// when looked up.
+pub struct ModInfo {
+    pub mods: Vec<ModRecord>
+    pub initialised: bool
+    pub game_mode_names: Vec<(str, str)>
+}
+
+pub fn modinfo_new() -> ModInfo {
+    ModInfo { mods: Vec.new(), initialised: false, game_mode_names: Vec.new() }
+}
+
+fn atoi(s: str) -> i32 {
+    let t = s.trim()
+    let n = t.len()
+    if n == 0 { return 0 }
+    let _neg = false
+    // atoi skips leading whitespace already trimmed; accept an optional sign and digits.
+    let i: u64 = 0
+    if t.byte(0) == '-' { _neg = true; i = 1 } else if t.byte(0) == '+' { i = 1 }
+    let value: i64 = 0
+    let any = false
+    while i < n {
+        let ch = t.byte(i)
+        if ch >= '0' && ch <= '9' {
+            value = value * 10 + (ch - '0').to_i64()
+            any = true
+            i += 1
+        } else { break }
+    }
+    if !any { return 0 }
+    if _neg { (-value).to_i32() } else { value.to_i32() }
+}
+
+/// ModInfo::parseModDesc. `path` is the mod's directory as "mods/<folder>"; the mod name is the
+/// last component lowercased, and sp_startup_map defaults to gulf_of_oman before the XML is read.
+pub fn parse_mod_desc(path: str, text: str) -> Option<ModRecord> {
+    let name = path.clone()
+    let last: i64 = -1
+    for k in 0..name.len() {
+        if name.byte(k) == '/' { last = k.to_i64() }
+    }
+    if last >= 0 {
+        let start = (last + 1).to_u64()
+        name = lower_ascii(name[start .. name.len()].clone())
+    }
+    let mod = ModRecord {
+        path: path.clone(), name: name, title: "", url: "", music: "", logo: "", icon: "",
+        desc: "", version: "", default_soldier_template: "", default_soldier_kit_template: "",
+        editor_version: "", import_levels: "", sp_startup_map: "gulf_of_oman",
+        maps: Vec.new(), game_modes: Vec.new(),
+    }
+    let doc = match xml_parse(text) {
+        .Some(d) => d,
+        .None => return .None,
+    }
+    for i in 0..doc.nodes.len() {
+        let e = doc.nodes[i]
+        let tag = lower_ascii(e.name.clone())
+        if tag == "title" { mod.title = e.value.clone() }
+        else if tag == "url" { mod.url = e.value.clone() }
+        else if tag == "music" { mod.music = e.value.clone() }
+        else if tag == "logo" { mod.logo = e.value.clone() }
+        else if tag == "icon" { mod.icon = e.value.clone() }
+        else if tag == "desc" { mod.desc = e.value.clone() }
+        else if tag == "version" { mod.version = e.value.clone() }
+        else if tag == "importlevels" { mod.import_levels = e.value.clone() }
+        else if tag == "sp_startup_map" { mod.sp_startup_map = e.value.clone() }
+        else if tag == "default_soldier_template" { mod.default_soldier_template = e.value.clone() }
+        else if tag == "default_soldier_kit_template" { mod.default_soldier_kit_template = e.value.clone() }
+        else if tag == "editorversion" { mod.editor_version = e.value.clone() }
+    }
+    .Some(mod)
+}
+
+/// What ModInfo::parseMapDesc produces: the map record plus the new mode names it appends to
+/// the enclosing mod's mod-wide list (deduplicated case-insensitively, as the C++ does).
+pub struct MapParse {
+    pub map: MapRecord
+    pub new_mod_modes: Vec<str>
+}
+
+/// ModInfo::parseMapDesc. `path` is the level directory name, used for the record's path.
+pub fn parse_map_desc(path: str, text: str) -> Option<MapParse> {
+    let map = MapRecord {
+        path: path.clone(), name: "", briefing: "", briefing_loc_id: "", music: "",
+        is_night_map: false, game_spy_id: -1, plasma: false, game_modes: Vec.new(),
+    }
+    let doc = match xml_parse(text) {
+        .Some(d) => d,
+        .None => return .None,
+    }
+    for i in 0..doc.attrs.len() {
+        let a = doc.attrs[i]
+        if a.name == "gsid" {
+            map.game_spy_id = atoi(xml_attr(doc.clone(), "gsid"))
+        } else if a.name == "plasma" {
+            map.plasma = atoi(xml_attr(doc.clone(), "plasma")) == 1
+        }
+    }
+    let new_mod_modes: Vec<str> = Vec.new()
+    for j in 0..doc.nodes.len() {
+        let node = doc.nodes[j]
+        let tag = lower_ascii(node.name.clone())
+        if tag == "name" {
+            map.name = node.value.clone()
+        } else if tag == "briefing" {
+            map.briefing = node.value.clone()
+            map.briefing_loc_id = xml_attr(node, "locid")
+        } else if tag == "music" {
+            map.music = node.value.clone()
+        } else if tag == "isnightmap" {
+            let v = node.value.clone()
+            let is_true = same_ignore_case(v.clone(), "true")
+            let is_yes = same_ignore_case(v.clone(), "yes")
+            if !is_true && !is_yes {
+                map.is_night_map = atoi(v) != 0
+            } else {
+                map.is_night_map = true
+            }
+        } else if tag == "modes" {
+            for k in 0..node.nodes.len() {
+                let mode_node = node.nodes[k]
+                if !same_ignore_case(mode_node.name.clone(), "mode") { continue }
+                let mode_name = xml_attr(mode_node.clone(), "type")
+                let known = false
+                for m in 0..new_mod_modes.len() {
+                    if same_ignore_case(new_mod_modes[m].clone(), mode_name.clone()) { known = true }
+                }
+                if !known { new_mod_modes.push(mode_name.clone()) }
+                let entry = GameModeEntry { name: mode_name, map_types: Vec.new() }
+                for n in 0..mode_node.nodes.len() {
+                    let type_node = mode_node.nodes[n]
+                    if !same_ignore_case(type_node.name.clone(), "maptype") { continue }
+                    let players = atoi(xml_attr(type_node.clone(), "players"))
+                    let type_name = xml_attr(type_node.clone(), "type")
+                    let loc_id = xml_attr(type_node.clone(), "locid")
+                    let ai_attr = xml_attr(type_node.clone(), "ai")
+                    let ai = if ai_attr.len() > 0 { atoi(ai_attr) != 0 } else { false }
+                    entry.map_types.push(MapType {
+                        players: players, type_name: type_name, loc_id: loc_id, ai: ai,
+                        description: type_node.value.clone(),
+                    })
+                }
+                map.game_modes.push(entry)
+            }
+        }
+    }
+    .Some(MapParse { map: map, new_mod_modes: new_mod_modes })
+}
+
+/// Adds a parsed map to a mod: map-wide mode deduplication happens in parse_map_desc's caller
+/// exactly as init() does it (list append only for unseen names).
+pub fn mod_add_map(mut mod: ModRecord, mp: MapParse) -> () {
+    for i in 0..mp.new_mod_modes.len() {
+        let m = mp.new_mod_modes[i].clone()
+        let known = false
+        for k in 0..mod.game_modes.len() {
+            if same_ignore_case(mod.game_modes[k].clone(), m.clone()) { known = true }
+        }
+        if !known { mod.game_modes.push(m) }
+    }
+    mod.maps.push(mp.map.clone())
+}
+
+pub fn mod_from_text(path: str, mod_desc: str, levels: Vec<(str, str)>) -> Option<ModRecord> {
+    let m = match parse_mod_desc(path, mod_desc) {
+        .Some(m) => m,
+        .None => return .None,
+    }
+    for i in 0..levels.len() {
+        match parse_map_desc(levels[i].0.clone(), levels[i].1.clone()) {
+            .Some(mp) => mod_add_map(mut m, mp),
+            .None => (),
+        }
+    }
+    .Some(m)
+}
+
+fn mod_by_path(mi: ModInfo, path: str) -> Option<u64> {
+    for i in 0..mi.mods.len() {
+        if same_ignore_case(mi.mods[i].path.clone(), path.clone()) { return .Some(i) }
+    }
+    .None
+}
+
+fn mod_by_name(mi: ModInfo, name: str) -> Option<u64> {
+    for i in 0..mi.mods.len() {
+        if same_ignore_case(mi.mods[i].name.clone(), name.clone()) { return .Some(i) }
+    }
+    .None
+}
+
+/// ModInfo::getMap: searches the current mod, whose path comes from GSModDirectory (default
+/// mods/bf2). A missing current mod returns None rather than dereferencing null.
+pub fn modinfo_get_map(mi: ModInfo, current_mod_path: str, map_path: str) -> Option<MapRecord> {
+    let ci = match mod_by_path(mi, current_mod_path) {
+        .Some(i) => i,
+        .None => return .None,
+    }
+    for j in 0..mi.mods[ci].maps.len() {
+        if same_ignore_case(mi.mods[ci].maps[j].path.clone(), map_path.clone()) {
+            return .Some(mi.mods[ci].maps[j].clone())
+        }
+    }
+    .None
+}
+
+pub fn modinfo_get_map_from_gamespy_id(mi: ModInfo, id: i32) -> Option<MapRecord> {
+    for i in 0..mi.mods.len() {
+        for j in 0..mi.mods[i].maps.len() {
+            if mi.mods[i].maps[j].game_spy_id == id { return .Some(mi.mods[i].maps[j].clone()) }
+        }
+    }
+    .None
+}
+
+/// ModInfo::getMapNameFromMap: converts a map path in the named mod to its display name;
+/// unmatched arguments are returned unchanged.
+pub fn modinfo_map_name(mi: ModInfo, mod_path: str, map: str) -> str {
+    match mod_by_path(mi, mod_path) {
+        .Some(ci) => {
+            for j in 0..mi.mods[ci].maps.len() {
+                if same_ignore_case(mi.mods[ci].maps[j].path.clone(), map.clone()) {
+                    return mi.mods[ci].maps[j].name.clone()
+                }
+            }
+            map
+        },
+        .None => map.clone(),
+    }
+}
+
+/// ModInfo::getMapPathFromMap: the reverse conversion, on the map's display name.
+pub fn modinfo_map_path(mi: ModInfo, mod_path: str, map_name: str) -> str {
+    match mod_by_path(mi, mod_path) {
+        .Some(ci) => {
+            for j in 0..mi.mods[ci].maps.len() {
+                if same_ignore_case(mi.mods[ci].maps[j].name.clone(), map_name.clone()) {
+                    return mi.mods[ci].maps[j].path.clone()
+                }
+            }
+            map_name
+        },
+        .None => map_name.clone(),
+    }
+}
+
+pub fn modinfo_add_game_mode_name(mut mi: ModInfo, game_mode: str, name: str) -> () {
+    for i in 0..mi.game_mode_names.len() {
+        if mi.game_mode_names[i].0 == game_mode {
+            mi.game_mode_names[i] = (game_mode.clone(), name.clone())
+            return
+        }
+    }
+    mi.game_mode_names.push((game_mode.clone(), name.clone()))
+}
+
+/// ModInfo::getNameFromGameMode: lowercases the lookup key and returns "" when absent.
+pub fn modinfo_game_mode_name(mi: ModInfo, game_mode: str) -> str {
+    let key = lower_ascii(game_mode)
+    for i in 0..mi.game_mode_names.len() {
+        if mi.game_mode_names[i].0 == key { return mi.game_mode_names[i].1.clone() }
+    }
+    ""
+}
+
+pub fn modinfo_get_mod_from_name(mi: ModInfo, name: str) -> Option<ModRecord> {
+    match mod_by_name(mi, name) {
+        .Some(i) => .Some(mi.mods[i].clone()),
+        .None => .None,
+    }
+}
+
+pub fn modinfo_get_mod_from_path(mi: ModInfo, path: str) -> Option<ModRecord> {
+    match mod_by_path(mi, path) {
+        .Some(i) => .Some(mi.mods[i].clone()),
+        .None => .None,
+    }
+}
+
+/// Finds `rel` under `root`, matching each component without regard to letter case; the same
+/// lookup FileManager's virtual folders provide on a case-sensitive disk.
+pub fn resolve_path(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    let cur = root.clone()
+    let parts = rel.split("/")
+    for part in parts {
+        if part.len() == 0 { continue }
+        let direct = std.path.join(cur, part)
+        if std.sys.Fs.exists(direct) ?? false {
+            cur = direct
+            continue
+        }
+        let entries = std.sys.Fs.list(cur) ?? []
+        let found: Option<str> = .None
+        for e in entries {
+            if lower_ascii(e.name) == lower_ascii(part) { found = .Some(e.name.clone()) }
+        }
+        let name = match found {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        let next = std.path.join(cur, name)
+        if !(std.sys.Fs.exists(next) ?? false) { return .None }
+        cur = next
+    }
+    .Some(cur)
+}
+
+fn read_text_if(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    let path = match resolve_path(root, rel) {
+        .Some(p) => p,
+        .None => return .None,
+    }
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+fn dir_names(root: str, rel: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    let path = match resolve_path(root, rel) {
+        .Some(p) => p,
+        .None => return out,
+    }
+    let entries = std.sys.Fs.list(path) ?? []
+    for e in entries {
+        if e.kind is .Dir { out.push(e.name.clone()) }
+    }
+    out
+}
+
+/// ModInfo::init: discovers mods from their mod.desc, then each mod's own Levels (and imported
+/// Levels when importlevels names one). Fails (returns None, leaving nothing discovered) when no
+/// descriptor parses.
+pub fn modinfo_init(root: str) -> Option<ModInfo> needs { std.sys.Fs } {
+    let mi = ModInfo { mods: Vec.new(), initialised: false, game_mode_names: Vec.new() }
+    let mod_dirs = dir_names(root, "mods")
+    for n in 0..mod_dirs.len() {
+        let folder = mod_dirs[n].clone()
+        let mod_path = "mods/${folder}"
+        let mod_desc = match read_text_if(root, "${mod_path}/mod.desc") {
+            .Some(t) => t,
+            .None => continue,
+        }
+        let mod = match parse_mod_desc(mod_path.clone(), mod_desc) {
+            .Some(m) => m,
+            .None => continue,
+        }
+        mod_add_own_maps(mut mod, root)
+        mi.mods.push(mod)
+    }
+    if mi.mods.len() == 0 { return .None }
+    mi.initialised = true
+    .Some(mi)
+}
+
+fn mod_add_own_maps(mut mod: ModRecord, root: str) -> () needs { std.sys.Fs } {
+    let own = "${mod.path}/Levels"
+    collect_levels(mut mod, root, own)
+    if mod.import_levels.len() > 0 {
+        let imported = "${mod.import_levels}/Levels"
+        collect_levels(mut mod, root, imported)
+    }
+}
+
+fn collect_levels(mut mod: ModRecord, root: str, levels_rel: str) -> () needs { std.sys.Fs } {
+    let dirs = dir_names(root, levels_rel)
+    for d in 0..dirs.len() {
+        let level = dirs[d].clone()
+        let desc_rel = "${levels_rel}/${level}/Info/${level}.desc"
+        match read_text_if(root, desc_rel) {
+            .Some(text) => {
+                match parse_map_desc(level.clone(), text) {
+                    .Some(mp) => mod_add_map(mut mod, mp),
+                    .None => (),
+                }
+            },
+            .None => (),
+        }
+    }
+}

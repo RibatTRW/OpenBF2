@@ -1,0 +1,184 @@
+namespace settings
+
+/// LocalProfile fields from Code/BF2/Game/LocalProfileManager.h. `name` is the directory name
+/// under the profiles root; the display strings follow the setters that write them.
+pub struct LocalProfile {
+    pub name: str
+    pub profile_name: str
+    pub nick: str
+    pub gamespy_nick: str
+    pub email: str
+    pub password: str
+    pub total_played_time: f32
+    pub num_times_logged_in: i32
+}
+
+pub fn profile_new() -> LocalProfile {
+    LocalProfile {
+        name: "", profile_name: "", nick: "", gamespy_nick: "", email: "", password: "",
+        total_played_time: 0.0, num_times_logged_in: 0,
+    }
+}
+
+/// Applies one LocalProfile.* line from Profile.con.
+pub fn profile_apply(mut p: LocalProfile, line: Line) -> () {
+    let head = lower_ascii(line.head.clone())
+    if !head.starts_with("localprofile.") { return }
+    let method = head[13 .. head.len()].clone()
+    let a = line.args
+    let v = if a.len() > 0 { a[0].clone() } else { "" }
+    if method == "setname" { p.profile_name = v }
+    else if method == "setnick" { p.nick = v }
+    else if method == "setgamespynick" { p.gamespy_nick = v }
+    else if method == "setemail" { p.email = v }
+    else if method == "setpassword" { p.password = v }
+    else if method == "settotalplayedtime" { p.total_played_time = parse_f32(v) }
+    else if method == "setnumtimesloggedin" { p.num_times_logged_in = parse_i32(v) }
+}
+
+pub fn profile_parse(text: str) -> LocalProfile {
+    let p = profile_new()
+    for line in parse_script(text) { profile_apply(mut p, line) }
+    p
+}
+
+/// Profile.con text written by LocalProfileManager::saveCurrentProfile, excluding the
+/// encoded password row when the profile has no password. The retail Windows password row
+/// uses DPAPI encoding, which this package leaves to the platform and names as a gap.
+pub fn profile_save(p: LocalProfile) -> str {
+    let out = ""
+    out.push("LocalProfile.setName ")
+    out.push(quote(p.profile_name.clone()))
+    out.push("\n")
+    out.push("LocalProfile.setNick ")
+    out.push(quote(p.nick.clone()))
+    out.push("\n")
+    out.push("LocalProfile.setGamespyNick ")
+    out.push(quote(p.gamespy_nick.clone()))
+    out.push("\n")
+    if p.email.len() > 0 {
+        out.push("LocalProfile.setEmail ")
+        out.push(quote(p.email.clone()))
+        out.push("\n")
+    }
+    // A non-empty password is DPAPI-encoded by PasswordCodec::encode on Windows; this package
+    // writes no encoded row and names the password codec as a gap.
+    out.push("LocalProfile.setTotalPlayedTime ${format_float(p.total_played_time)}\n")
+    out.push("LocalProfile.setNumTimesLoggedIn ${format_i32(p.num_times_logged_in)}\n")
+    out
+}
+
+/// Global.con from Code/BF2/Game/GlobalSettings.cpp.
+pub struct GlobalSettings {
+    pub default_user: str
+    pub name_prefix: str
+}
+
+pub fn global_new() -> GlobalSettings { GlobalSettings { default_user: "", name_prefix: "" } }
+
+pub fn global_apply(mut g: GlobalSettings, line: Line) -> () {
+    let head = lower_ascii(line.head.clone())
+    let a = line.args
+    let v = if a.len() > 0 { a[0].clone() } else { "" }
+    if head == "globalsettings.setdefaultuser" { g.default_user = v }
+    else if head == "globalsettings.setnameprefix" {
+        // The shipped setter refuses a value containing the section sign byte.
+        if !contains_byte(v.clone(), 0xA7) { g.name_prefix = v }
+    }
+}
+
+fn contains_byte(s: str, wanted: u8) -> bool {
+    let b = std.bytes.of_str(s)
+    for i in 0..b.len() { if b[i] == wanted { return true } }
+    false
+}
+
+pub fn global_parse(text: str) -> GlobalSettings {
+    let g = global_new()
+    for line in parse_script(text) { global_apply(mut g, line) }
+    g
+}
+
+/// GlobalSettings::getNamePrefix: at most the first six characters.
+pub fn global_get_name_prefix(g: GlobalSettings) -> str {
+    if g.name_prefix.len() <= 6 { g.name_prefix.clone() } else { g.name_prefix[0 .. 6].clone() }
+}
+
+pub fn global_save(g: GlobalSettings) -> str {
+    let out = ""
+    out.push("GlobalSettings.setDefaultUser ")
+    out.push(quote(g.default_user.clone()))
+    out.push("\n")
+    out.push("GlobalSettings.setNamePrefix ")
+    out.push(quote(g.name_prefix.clone()))
+    out.push("\n")
+    out
+}
+
+/// One demo bookmark row (DemoBookmarks.con).
+pub struct DemoBookmark {
+    pub field00: str
+    pub field1c: str
+    pub field38: str
+    pub field54: str
+}
+
+pub fn bookmarks_parse(text: str) -> Vec<DemoBookmark> {
+    let out = Vec.new()
+    for line in parse_script(text) {
+        if lower_ascii(line.head.clone()) != "localprofile.adddemobookmark" { continue }
+        let a = line.args
+        let f0 = if 0 < a.len() { a[0].clone() } else { "" }
+        let f1 = if 1 < a.len() { a[1].clone() } else { "" }
+        let f2 = if 2 < a.len() { a[2].clone() } else { "" }
+        let f3 = if 3 < a.len() { a[3].clone() } else { "" }
+        out.push(DemoBookmark { field00: f0, field1c: f1, field38: f2, field54: f3 })
+    }
+    out
+}
+
+pub fn bookmarks_save(rows: Vec<DemoBookmark>) -> str {
+    let out = ""
+    for i in 0..rows.len() {
+        let b = rows[i]
+        out.push("LocalProfile.addDemoBookmark ")
+        out.push(quote(b.field00.clone())); out.push(" ")
+        out.push(quote(b.field1c.clone())); out.push(" ")
+        out.push(quote(b.field38.clone())); out.push(" ")
+        out.push(quote(b.field54.clone())); out.push("\n")
+    }
+    out
+}
+
+/// Voice defaults (BattleCommoDefaultUserSettings.con): playback, capture, threshold, boost.
+pub struct VoiceSettings {
+    pub playback: f32
+    pub capture: f32
+    pub threshold: f32
+    pub boost: bool
+}
+
+pub fn voice_new() -> VoiceSettings {
+    VoiceSettings { playback: 1.0, capture: 1.0, threshold: 0.1, boost: false }
+}
+
+/// Reads the four whitespace-separated values; a missing value keeps the seeded default, as
+/// VC7.1 extraction left its target untouched on failure.
+pub fn voice_parse(text: str) -> VoiceSettings {
+    let v = voice_new()
+    let tokens = tokenize(text)
+    if tokens.len() > 0 { v.playback = parse_f32(tokens[0].clone()) }
+    if tokens.len() > 1 { v.capture = parse_f32(tokens[1].clone()) }
+    if tokens.len() > 2 { v.threshold = parse_f32(tokens[2].clone()) }
+    if tokens.len() > 3 { v.boost = parse_bool(tokens[3].clone()) }
+    v
+}
+
+pub fn voice_save(v: VoiceSettings) -> str {
+    let out = ""
+    out.push("${format_float(v.playback)}\n")
+    out.push("${format_float(v.capture)}\n")
+    out.push("${format_float(v.threshold)}\n")
+    out.push("${format_bool(v.boost)}\n")
+    out
+}

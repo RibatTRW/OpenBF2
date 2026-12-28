@@ -1,0 +1,125 @@
+namespace settings
+
+/// One VideoSettings record. Field names follow Code/BF2/Game/VideoSettings.h.
+pub struct VideoData {
+    pub terrain_quality: i32
+    pub geometry_quality: i32
+    pub lighting_quality: i32
+    pub dynamic_lighting_quality: i32
+    pub dynamic_shadows_quality: i32
+    pub effects_quality: i32
+    pub texture_quality: i32
+    pub texture_filtering_quality: i32
+    pub resolution: str
+    pub antialiasing: str
+    pub view_distance_scale: f32
+    pub video_option_scheme: i32
+}
+
+/// VideoSettingsData constructor defaults.
+pub fn video_defaults() -> VideoData {
+    VideoData {
+        terrain_quality: 2, geometry_quality: 2, lighting_quality: 2, dynamic_lighting_quality: 2,
+        dynamic_shadows_quality: 2, effects_quality: 2, texture_quality: 2,
+        texture_filtering_quality: 2, resolution: "800x600@60Hz", antialiasing: "Off",
+        view_distance_scale: 1.0, video_option_scheme: 1,
+    }
+}
+
+pub struct VideoSettings {
+    pub current: VideoData
+    pub pending: VideoData
+    pub restart_required: bool
+}
+
+pub fn video_new() -> VideoSettings {
+    let d = video_defaults()
+    VideoSettings { current: d.clone(), pending: d, restart_required: false }
+}
+
+/// Applies one VideoSettings.* line to the pending record.
+pub fn video_apply(mut s: VideoSettings, line: Line) -> () {
+    let head = lower_ascii(line.head.clone())
+    if !head.starts_with("videosettings.") { return }
+    let method = head[14 .. head.len()].clone()
+    let a = line.args
+    let v = if a.len() > 0 { a[0].clone() } else { "" }
+    if method == "setterrainquality" { s.pending.terrain_quality = parse_i32(v) }
+    else if method == "setgeometryquality" { s.pending.geometry_quality = parse_i32(v) }
+    else if method == "setlightingquality" { s.pending.lighting_quality = parse_i32(v) }
+    else if method == "setdynamiclightingquality" { s.pending.dynamic_lighting_quality = parse_i32(v) }
+    else if method == "setdynamicshadowsquality" { s.pending.dynamic_shadows_quality = parse_i32(v) }
+    else if method == "seteffectsquality" { s.pending.effects_quality = parse_i32(v) }
+    else if method == "settexturequality" { s.pending.texture_quality = parse_i32(v) }
+    else if method == "settexturefilteringquality" { s.pending.texture_filtering_quality = parse_i32(v) }
+    else if method == "setresolution" { s.pending.resolution = v }
+    else if method == "setantialiasing" { s.pending.antialiasing = v }
+    else if method == "setviewdistancescale" { s.pending.view_distance_scale = parse_f32(v) }
+    else if method == "setvideooptionscheme" { s.pending.video_option_scheme = parse_i32(v) }
+}
+
+/// Records the resolution push in VideoSettings::setResolution, which apply consumes.
+pub fn video_differs(a: VideoData, b: VideoData) -> bool {
+    a.terrain_quality != b.terrain_quality
+        || a.geometry_quality != b.geometry_quality
+        || a.lighting_quality != b.lighting_quality
+        || a.dynamic_lighting_quality != b.dynamic_lighting_quality
+        || a.dynamic_shadows_quality != b.dynamic_shadows_quality
+        || a.effects_quality != b.effects_quality
+        || a.texture_quality != b.texture_quality
+        || a.texture_filtering_quality != b.texture_filtering_quality
+        || a.resolution != b.resolution
+        || a.view_distance_scale != b.view_distance_scale
+        || a.video_option_scheme != b.video_option_scheme
+        || a.antialiasing != b.antialiasing
+}
+
+pub fn video_has_changes(s: VideoSettings) -> bool { video_differs(s.pending, s.current) }
+pub fn video_revert_changes(mut s: VideoSettings) -> () { s.pending = s.current.clone() }
+
+pub fn video_set_defaults(mut s: VideoSettings) -> () { s.pending = video_defaults() }
+
+/// Applies pending to current as a successful renderer-less apply does.
+pub fn video_apply_commit(mut s: VideoSettings) -> () {
+    if video_has_changes(s) { s.current = s.pending.clone() }
+}
+
+/// VideoSettingsData::write.
+pub fn video_write(d: VideoData) -> str {
+    let out = ""
+    out.push("VideoSettings.setTerrainQuality ${format_i32(d.terrain_quality)}\n")
+    out.push("VideoSettings.setGeometryQuality ${format_i32(d.geometry_quality)}\n")
+    out.push("VideoSettings.setLightingQuality ${format_i32(d.lighting_quality)}\n")
+    out.push("VideoSettings.setDynamicLightingQuality ${format_i32(d.dynamic_lighting_quality)}\n")
+    out.push("VideoSettings.setDynamicShadowsQuality ${format_i32(d.dynamic_shadows_quality)}\n")
+    out.push("VideoSettings.setEffectsQuality ${format_i32(d.effects_quality)}\n")
+    out.push("VideoSettings.setTextureQuality ${format_i32(d.texture_quality)}\n")
+    out.push("VideoSettings.setTextureFilteringQuality ${format_i32(d.texture_filtering_quality)}\n")
+    out.push("VideoSettings.setResolution ${d.resolution}\n")
+    out.push("VideoSettings.setAntialiasing ${d.antialiasing}\n")
+    out.push("VideoSettings.setViewDistanceScale ${format_float(d.view_distance_scale)}\n")
+    out.push("VideoSettings.setVideoOptionScheme ${format_i32(d.video_option_scheme)}\n")
+    out
+}
+
+/// VideoSettings::getSettingsScript writes the applied record without quoting the strings.
+pub fn video_save(s: VideoSettings) -> str { video_write(s.current) }
+
+pub fn video_parse(text: str) -> VideoSettings {
+    let s = video_new()
+    for line in parse_script(text) { video_apply(mut s, line) }
+    video_apply_commit(mut s)
+    s
+}
+
+pub fn video_quality_names() -> Vec<str> {
+    let v = Vec.new()
+    v.push("Off"); v.push("Low"); v.push("Medium"); v.push("High"); v.push("UltraHigh")
+    v
+}
+
+pub fn video_scheme_names() -> Vec<str> {
+    let v = Vec.new()
+    v.push("Low"); v.push("Medium"); v.push("High"); v.push("Custom")
+    v
+}

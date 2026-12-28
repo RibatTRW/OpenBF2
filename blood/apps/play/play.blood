@@ -6,7 +6,8 @@ blood-play: Project Reality's Gaza against 16 bots. The client is in Blood; the 
 bf2-blood starts this program and its server together.
 
 Options:
-  --game DIR              the game folder that holds mods/pr (default: BF2_BLOOD_DATA)
+  --game DIR              the game folder that holds mods/ (default: BF2_BLOOD_DATA)
+  --mod NAME              the mod folder under mods/ to play (default: pr)
   --width N --height N    window size in screen units (default 1280 720)
   --fullscreen            start full screen
   --no-vsync              draw as fast as possible
@@ -22,6 +23,7 @@ The server's socket comes from BF2_BLOOD_BRIDGE.
 
 struct Options {
     game: str = ""
+    mod: str = "pr"
     width: i32 = 1280
     height: i32 = 720
     fullscreen: bool = false
@@ -58,12 +60,13 @@ fn options(args: Vec<str>) -> Options fails { Refused } {
         if name == "--no-vsync" { o.vsync = false; continue }
         if name == "--script" { o.script = true; continue }
         if name == "--log" { o.log = true; continue }
-        if name != "--game" && name != "--width" && name != "--height" && name != "--seconds" && name != "--pictures" {
+        if name != "--game" && name != "--mod" && name != "--width" && name != "--height" && name != "--seconds" && name != "--pictures" {
             fail Refused { why: "unknown option $name" }
         }
         let .Some(value) = args.get_cloned(i) else { fail Refused { why: "$name needs a value" } }
         i += 1
         if name == "--game" { o.game = value; continue }
+        if name == "--mod" { o.mod = value; continue }
         if name == "--pictures" { o.pictures = value; continue }
         let number = std.num.parse_f64(value) catch { _ => fail Refused { why: "'$value' is not a number" } }
         if name == "--seconds" { o.seconds = number } else {
@@ -166,9 +169,9 @@ fn draw_dot(mut d: window.Draw2d, size: window.Size, pictures: Pictures) {
 /// The pictures the display asks for, each on the graphics card.
 struct Pictures { have: hud.Pictures, textures: Map<str, window.Texture> }
 
-fn load_pictures(game: str, files: archives.Archives, level: hud.Level) -> Pictures needs { std.sys.Fs, window.Gl } fails { window.Error } {
+fn load_pictures(mod_path: str, files: archives.Archives, level: hud.Level) -> Pictures needs { std.sys.Fs, window.Gl } fails { window.Error } {
     let out = Pictures { have: hud.Pictures { names: [] }, textures: Map.new() }
-    let menu = try archives.zip_open("$game/mods/pr/${hud.OWN_MENU_ARCHIVE}")
+    let menu = try archives.zip_open("${mod_path}/${hud.OWN_MENU_ARCHIVE}")
     let names = hud.wanted_pictures(level)
     names.push(DOT_PICTURE.clone())
     for name in names {
@@ -283,14 +286,15 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
     let input = window.Input.new()
     window.poll(mut input)
     title_screen(screen, mut letters, "Loading the map")?
-    let s = scene.load("$game/mods/pr", LEVEL, "gpm_coop", 16, { text => std.sys.Stdio.eprintln(text) })?
+    let mod_path = "$game/mods/${o.mod}"
+    let s = scene.load(mod_path.clone(), LEVEL, "gpm_coop", 16, { text => std.sys.Stdio.eprintln(text) })?
     let painter = scene.Renderer.new(s)?
     window.poll(mut input)
     title_screen(screen, mut letters, "Loading the soldiers")?
     let level = hud.Level { team_names: ["Hamas", "IDF"], team_codes: ["hamas", "idf"], half_size: 512.0, folder: "levels/$LEVEL" }
-    let actors = Actors.new(game, LEVEL, s)?
+    let actors = Actors.new(mod_path.clone(), LEVEL, s)?
     actors.recruit(level.team_codes)?
-    let pictures = load_pictures(game, actors.files, level)?
+    let pictures = load_pictures(mod_path.clone(), actors.files, level)?
     let blasts = Blasts.new(actors)
     while blasts.prepare(mut s, mut actors)? {}
     let ears = Ears.new(std.sys.Env.var("BF2_BLOOD_SOUNDS") ?? "", actors.files)

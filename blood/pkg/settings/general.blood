@@ -1,0 +1,278 @@
+namespace settings
+
+/// One favourite or history server row of GeneralSettings.
+pub struct ServerEntry {
+    pub address: str
+    pub query_port: i32
+    pub name: str
+    pub last_played: i32
+}
+
+/// GeneralSettings fields and defaults from Code/BF2/Game/GeneralSettings.cpp. Field names
+/// follow the console commands that read and write them.
+pub struct GeneralSettings {
+    pub played_vo_help: Vec<str>
+    pub sort_order: i32
+    pub sort_key: str
+    pub num_rounds_played: i32
+    pub server_filter: str
+    pub favourite_servers: Vec<ServerEntry>
+    pub server_history: Vec<ServerEntry>
+    pub hud_transparency: f32
+    pub crosshair_color: [i32; 4]
+    pub buddytag_color: [i32; 3]
+    pub squadtag_color: [i32; 3]
+    pub minimap_rotate: bool
+    pub minimap_transparency: f32
+    pub view_intro_movie: bool
+    pub out_of_voting: bool
+    pub bftv_save_directory: str
+    pub confirm_quit: bool
+    pub map_icon_alpha_transparency: f32
+    pub use_advanced_server_browser: bool
+    pub use_bots: bool
+    pub max_bots: i32
+    pub max_bots_include_humans: bool
+    pub bot_skill: f32
+    pub last_awards_check_date: i32
+    pub allow_punkbuster: bool
+    pub item_selection_reverse_items: bool
+    pub toggle_filters: i32
+    pub auto_reload: bool
+    pub auto_ready: bool
+    pub connection_type: i32
+    pub lcd_display_modes: bool
+    pub show_tutorial_messages: bool
+}
+
+/// A freshly constructed GeneralSettings: the store defaults, with the awards check date set
+/// to `now` as the client's setDefaults does from the 32-bit clock.
+pub fn general_default(now: i32) -> GeneralSettings {
+    GeneralSettings {
+        played_vo_help: Vec.new(),
+        sort_order: 0,
+        sort_key: "",
+        num_rounds_played: 0,
+        server_filter: "",
+        favourite_servers: Vec.new(),
+        server_history: Vec.new(),
+        hud_transparency: 204.0,
+        crosshair_color: [255, 255, 0, 204],
+        buddytag_color: [0, 0, 0],
+        squadtag_color: [0, 255, 0],
+        minimap_rotate: false,
+        minimap_transparency: 204.0,
+        view_intro_movie: true,
+        out_of_voting: false,
+        bftv_save_directory: "",
+        confirm_quit: false,
+        map_icon_alpha_transparency: 255.0,
+        use_advanced_server_browser: false,
+        use_bots: false,
+        max_bots: 64,
+        max_bots_include_humans: false,
+        bot_skill: 0.5,
+        last_awards_check_date: now,
+        allow_punkbuster: true,
+        item_selection_reverse_items: true,
+        toggle_filters: 63616,
+        auto_reload: true,
+        auto_ready: false,
+        connection_type: 5,
+        lcd_display_modes: false,
+        show_tutorial_messages: true,
+    }
+}
+
+/// The option values setDefaults pushes through setDefaultValues; the lists, the awards date,
+/// the browser and bot choices keep their current values.
+pub fn general_reset_option_values(mut g: GeneralSettings) -> () {
+    g.sort_key = ""
+    g.sort_order = 0
+    g.server_filter = ""
+    g.crosshair_color = [255, 255, 0, 204]
+    g.buddytag_color = [0, 0, 0]
+    g.squadtag_color = [0, 255, 0]
+    g.hud_transparency = 204.0
+    g.minimap_rotate = false
+    g.minimap_transparency = 204.0
+    g.view_intro_movie = true
+    g.out_of_voting = false
+    g.bftv_save_directory = ""
+    g.confirm_quit = false
+    g.lcd_display_modes = false
+    g.map_icon_alpha_transparency = 255.0
+    g.allow_punkbuster = true
+    g.item_selection_reverse_items = true
+    g.auto_reload = true
+    g.toggle_filters = 63616
+    g.show_tutorial_messages = true
+}
+
+fn arg(args: Vec<str>, index: u64) -> str {
+    if index < args.len() { args[index].clone() } else { "" }
+}
+
+fn compare_ignore_case(a: str, b: str) -> bool {
+    same_ignore_case(a, b)
+}
+
+/// Applies one GeneralSettings.* console line to `g`. Unknown commands are ignored, as the
+/// client console ignores a command it does not know.
+pub fn general_apply(mut g: GeneralSettings, line: Line) -> () {
+    let head = lower_ascii(line.head.clone())
+    if !head.starts_with("generalsettings.") { return }
+    let method = head[16 .. head.len()].clone()
+    let a = line.args
+    if method == "setplayedvohelp" {
+        let name = arg(a, 0)
+        let found = false
+        for i in 0..g.played_vo_help.len() {
+            if compare_ignore_case(g.played_vo_help[i].clone(), name.clone()) { found = true }
+        }
+        if !found { g.played_vo_help.push(name) }
+    } else if method == "setsortorder" { g.sort_order = parse_i32(arg(a, 0)) }
+    else if method == "setsortkey" { g.sort_key = arg(a, 0) }
+    else if method == "setnumroundsplayed" { g.num_rounds_played = parse_i32(arg(a, 0)) }
+    else if method == "setserverfilter" { g.server_filter = arg(a, 0) }
+    else if method == "addfavouriteserver" {
+        let exists = false
+        for i in 0..g.favourite_servers.len() {
+            if g.favourite_servers[i].address == arg(a, 0) && g.favourite_servers[i].query_port == parse_i32(arg(a, 1)) { exists = true }
+        }
+        if !exists {
+            g.favourite_servers.push(ServerEntry {
+                address: arg(a, 0), query_port: parse_i32(arg(a, 1)), name: arg(a, 2), last_played: 0,
+            })
+            let kept = Vec.new()
+            for i in 0..g.server_history.len() {
+                if !(g.server_history[i].address == arg(a, 0) && g.server_history[i].query_port == parse_i32(arg(a, 1))) {
+                    kept.push(g.server_history[i].clone())
+                }
+            }
+            if kept.len() != g.server_history.len() {
+                g.server_history.clear()
+                for i in 0..kept.len() { g.server_history.push(kept[i].clone()) }
+            }
+        }
+    } else if method == "addserverhistory" {
+        if !general_is_favourite(g, arg(a, 0), parse_i32(arg(a, 1))) {
+            g.server_history.push(ServerEntry {
+                address: arg(a, 0), query_port: parse_i32(arg(a, 1)), name: arg(a, 2), last_played: parse_i32(arg(a, 3)),
+            })
+            if g.server_history.len() >= 50 {
+                let kept = Vec.new()
+                for i in 1..g.server_history.len() { kept.push(g.server_history[i].clone()) }
+                g.server_history.clear()
+                for i in 0..kept.len() { g.server_history.push(kept[i].clone()) }
+            }
+        }
+    } else if method == "sethudtransparency" { g.hud_transparency = parse_f32(arg(a, 0)) }
+    else if method == "setcrosshaircolor" {
+        g.crosshair_color = [parse_i32(arg(a, 0)), parse_i32(arg(a, 1)), parse_i32(arg(a, 2)), parse_i32(arg(a, 3))]
+    } else if method == "setbuddytagcolor" {
+        g.buddytag_color = [parse_i32(arg(a, 0)), parse_i32(arg(a, 1)), parse_i32(arg(a, 2))]
+    } else if method == "setsquadtagcolor" {
+        g.squadtag_color = [parse_i32(arg(a, 0)), parse_i32(arg(a, 1)), parse_i32(arg(a, 2))]
+    } else if method == "setminimaprotate" { g.minimap_rotate = parse_bool(arg(a, 0)) }
+    else if method == "setminimaptransparency" { g.minimap_transparency = parse_f32(arg(a, 0)) }
+    else if method == "setviewintromovie" { g.view_intro_movie = parse_bool(arg(a, 0)) }
+    else if method == "setoutofvoting" { g.out_of_voting = parse_bool(arg(a, 0)) }
+    else if method == "setbftvsavedirectory" { g.bftv_save_directory = arg(a, 0) }
+    else if method == "setconfirmquit" { g.confirm_quit = parse_bool(arg(a, 0)) }
+    else if method == "setmapiconalphatransparency" { g.map_icon_alpha_transparency = parse_f32(arg(a, 0)) }
+    else if method == "setuseadvancedserverbrowser" { g.use_advanced_server_browser = parse_bool(arg(a, 0)) }
+    else if method == "setusebots" { g.use_bots = parse_bool(arg(a, 0)) }
+    else if method == "setmaxbots" { g.max_bots = parse_i32(arg(a, 0)) }
+    else if method == "setmaxbotsincludehumans" { g.max_bots_include_humans = parse_bool(arg(a, 0)) }
+    else if method == "setbotskill" { g.bot_skill = parse_f32(arg(a, 0)) }
+    else if method == "setallowpunkbuster" { g.allow_punkbuster = parse_bool(arg(a, 0)) }
+    else if method == "setitemselectionreverseitems" { g.item_selection_reverse_items = parse_bool(arg(a, 0)) }
+    else if method == "settogglefilters" { g.toggle_filters = parse_i32(arg(a, 0)) }
+    else if method == "setautoreload" { g.auto_reload = parse_bool(arg(a, 0)) }
+    else if method == "setautoready" { g.auto_ready = parse_bool(arg(a, 0)) }
+    else if method == "setconnectiontype" { g.connection_type = parse_i32(arg(a, 0)) }
+    else if method == "setlcddisplaymodes" { g.lcd_display_modes = parse_bool(arg(a, 0)) }
+    else if method == "setshowtutorialmessages" { g.show_tutorial_messages = parse_bool(arg(a, 0)) }
+}
+
+fn general_is_favourite(g: GeneralSettings, address: str, query_port: i32) -> bool {
+    for i in 0..g.favourite_servers.len() {
+        if g.favourite_servers[i].address == address && g.favourite_servers[i].query_port == query_port { return true }
+    }
+    false
+}
+
+/// Reads a General.con script into fresh GeneralSettings defaults seeded with `now`.
+/// The client has no console setter for lastAwardsCheckDate, so a file row is ignored and
+/// the load time from GeneralSettings::setDefaults stands.
+pub fn general_parse_at(text: str, now: i32) -> GeneralSettings {
+    let g = general_default(now)
+    for line in parse_script(text) { general_apply(mut g, line) }
+    g
+}
+
+/// Reads a General.con script with load time 0 for deterministic comparisons.
+pub fn general_parse(text: str) -> GeneralSettings { general_parse_at(text, 0) }
+
+/// The exact General.con text GeneralSettings::getSettingsScript writes.
+pub fn general_save(g: GeneralSettings) -> str {
+    let out = ""
+    for i in 0..g.played_vo_help.len() {
+        out.push("GeneralSettings.setPlayedVOHelp ")
+        out.push(quote(g.played_vo_help[i].clone()))
+        out.push("\n")
+    }
+    out.push("GeneralSettings.setSortOrder ${format_i32(g.sort_order)}\n")
+    out.push("GeneralSettings.setSortKey ")
+    out.push(quote(g.sort_key.clone()))
+    out.push("\n")
+    out.push("GeneralSettings.setNumRoundsPlayed ${format_i32(g.num_rounds_played)}\n")
+    out.push("GeneralSettings.setServerFilter ")
+    out.push(quote(g.server_filter.clone()))
+    out.push("\n")
+    for i in 0..g.favourite_servers.len() {
+        let e = g.favourite_servers[i]
+        out.push("GeneralSettings.addFavouriteServer ")
+        out.push(quote(e.address.clone()))
+        out.push(" ${format_i32(e.query_port)} ")
+        out.push(quote(e.name.clone()))
+        out.push("\n")
+    }
+    for i in 0..g.server_history.len() {
+        let e = g.server_history[i]
+        out.push("GeneralSettings.addServerHistory ")
+        out.push(quote(e.address.clone()))
+        out.push(" ${format_i32(e.query_port)} ")
+        out.push(quote(e.name.clone()))
+        out.push(" ${format_i32(e.last_played)}\n")
+    }
+    out.push("GeneralSettings.setHUDTransparency ${format_float(g.hud_transparency)}\n")
+    out.push("GeneralSettings.setCrosshairColor ${format_i32(g.crosshair_color[0])} ${format_i32(g.crosshair_color[1])} ${format_i32(g.crosshair_color[2])} ${format_i32(g.crosshair_color[3])}\n")
+    out.push("GeneralSettings.setBuddytagColor ${format_i32(g.buddytag_color[0])} ${format_i32(g.buddytag_color[1])} ${format_i32(g.buddytag_color[2])}\n")
+    out.push("GeneralSettings.setSquadtagColor ${format_i32(g.squadtag_color[0])} ${format_i32(g.squadtag_color[1])} ${format_i32(g.squadtag_color[2])}\n")
+    out.push("GeneralSettings.setMinimapRotate ${format_bool(g.minimap_rotate)}\n")
+    out.push("GeneralSettings.setMinimapTransparency ${format_float(g.minimap_transparency)}\n")
+    out.push("GeneralSettings.setViewIntroMovie ${format_bool(g.view_intro_movie)}\n")
+    out.push("GeneralSettings.setOutOfVoting ${format_bool(g.out_of_voting)}\n")
+    out.push("GeneralSettings.setBFTVSaveDirectory ")
+    out.push(quote(g.bftv_save_directory.clone()))
+    out.push("\n")
+    out.push("GeneralSettings.setConfirmQuit ${format_bool(g.confirm_quit)}\n")
+    out.push("GeneralSettings.setMapIconAlphaTransparency ${format_float(g.map_icon_alpha_transparency)}\n")
+    out.push("GeneralSettings.setUseAdvancedServerBrowser ${format_bool(g.use_advanced_server_browser)}\n")
+    out.push("GeneralSettings.setUseBots ${format_bool(g.use_bots)}\n")
+    out.push("GeneralSettings.setMaxBots ${format_i32(g.max_bots)}\n")
+    out.push("GeneralSettings.setMaxBotsIncludeHumans ${format_bool(g.max_bots_include_humans)}\n")
+    out.push("GeneralSettings.setBotSkill ${format_float(g.bot_skill)}\n")
+    out.push("GeneralSettings.setLastAwardsCheckDate ${format_i32(g.last_awards_check_date)}\n")
+    out.push("GeneralSettings.setAllowPunkBuster ${format_bool(g.allow_punkbuster)}\n")
+    out.push("GeneralSettings.setItemSelectionReverseItems ${format_bool(g.item_selection_reverse_items)}\n")
+    out.push("GeneralSettings.setToggleFilters ${format_i32(g.toggle_filters)}\n")
+    out.push("GeneralSettings.setAutoReload ${format_bool(g.auto_reload)}\n")
+    out.push("GeneralSettings.setAutoReady ${format_bool(g.auto_ready)}\n")
+    out.push("GeneralSettings.setConnectionType ${format_i32(g.connection_type)}\n")
+    out.push("GeneralSettings.setLCDDisplayModes ${format_bool(g.lcd_display_modes)}\n")
+    out.push("GeneralSettings.setShowTutorialMessages ${format_bool(g.show_tutorial_messages)}\n")
+    out
+}

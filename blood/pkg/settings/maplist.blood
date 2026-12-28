@@ -1,0 +1,205 @@
+namespace settings
+
+/// One rotation row of MapList (a level folder, a game mode and the 16-bit player count).
+pub struct MapEntry {
+    pub name: str
+    pub game_mode: str
+    pub map_size: u16
+}
+
+/// MapList state from Code/BF2/Game/MapList.cpp. Validation against a level list is
+/// `maplist_check_entry`, which follows MapList::checkIfValidEntry.
+pub struct MapList {
+    pub config_file: str
+    pub current_map: i32
+    pub entries: Vec<MapEntry>
+    pub dirty: bool
+    pub data_block_valid: bool
+    pub modifiable_override: bool
+}
+
+pub fn maplist_new() -> MapList {
+    MapList {
+        config_file: "", current_map: -1, entries: Vec.new(), dirty: false,
+        data_block_valid: false, modifiable_override: false,
+    }
+}
+
+pub struct MapDesc {
+    pub path: str
+    pub name: str
+    pub modes: Vec<str>
+}
+
+/// Reads maplist.con: `maplist.append "name" "mode" size`, `maplist.clear`, and
+/// `maplist.setcurrent N`. Rows are appended without level validation, which the console
+/// binding would do against ModInfo.
+pub fn maplist_parse(text: str) -> MapList {
+    let m = maplist_new()
+    for line in parse_script(text) {
+        let head = lower_ascii(line.head.clone())
+        let a = line.args
+        if head == "maplist.append" {
+            let name = if a.len() > 0 { a[0].clone() } else { "" }
+            let mode = if a.len() > 1 { a[1].clone() } else { "" }
+            let size = if a.len() > 2 { clamp_map_size(parse_i32(a[2].clone())) } else { 0u16 }
+            m.entries.push(MapEntry { name: name, game_mode: mode, map_size: size })
+            m.current_map = m.current_map
+            m.dirty = true
+            m.data_block_valid = false
+        } else if head == "maplist.clear" {
+            m.entries.clear()
+            m.current_map = -1
+            m.dirty = true
+            m.data_block_valid = false
+        } else if head == "maplist.setcurrent" {
+            if a.len() > 0 { m.current_map = parse_i32(a[0].clone()) }
+            m.dirty = true
+            m.data_block_valid = false
+        }
+    }
+    m
+}
+
+pub fn clamp_map_size(value: i32) -> u16 {
+    if value < 0 { 0u16 } else if value >= 65 { 64u16 } else { value.to_u16() }
+}
+
+/// MapList::save: one append row per entry.
+pub fn maplist_save(m: MapList) -> str {
+    let out = ""
+    for i in 0..m.entries.len() {
+        let e = m.entries[i]
+        out.push("maplist.append ")
+        out.push(quote(e.name.clone()))
+        out.push(" ")
+        out.push(quote(e.game_mode.clone()))
+        out.push(" ${e.map_size}\n")
+    }
+    out
+}
+/// MapList::formatListForConsole. `bare` selects `name mode size`; otherwise the indexed form
+/// omits the size when it is zero.
+pub fn maplist_format_console(m: MapList, bare: bool) -> str {
+    let out = ""
+    for i in 0..m.entries.len() {
+        let e = m.entries[i]
+        if bare {
+            out.push("${e.name} ${e.game_mode} ${e.map_size}\n")
+        } else {
+            out.push("${i}: ")
+            out.push(quote(e.name.clone()))
+            out.push(" ${e.game_mode}")
+            if e.map_size != 0 { out.push(" ${e.map_size}") }
+            out.push("\n")
+        }
+    }
+    out
+}
+pub fn maplist_index_from_name(m: MapList, name: str) -> i32 {
+    for i in 0..m.entries.len() {
+        if m.entries[i].name == name { return i.to_i32() }
+    }
+    -1
+}
+
+pub fn maplist_validate_index(m: MapList, idx: i32) -> bool {
+    idx >= 0 && idx.to_u64() < m.entries.len()
+}
+
+/// MapList::checkIfValidEntry: the map must exist in `maps`; mode "sp1" skips validation.
+/// Otherwise the mode must be one of the map's modes, and for the stock mods a nonempty list
+/// requires the new mode to match the first entry's mode.
+pub fn maplist_check_entry(m: MapList, mod_path: str, map_name: str, game_mode: str,
+                           maps: Vec<MapDesc>) -> bool {
+    let found_map = false
+    let map_modes: Vec<str> = Vec.new()
+    for i in 0..maps.len() {
+        if same_ignore_case(maps[i].path.clone(), map_name.clone()) {
+            found_map = true
+            for k in 0..maps[i].modes.len() { map_modes.push(maps[i].modes[k].clone()) }
+        }
+    }
+    if !found_map { return false }
+    let found_mode = false
+    if !same_ignore_case(game_mode.clone(), "sp1") {
+        for k in 0..map_modes.len() {
+            if same_ignore_case(map_modes[k].clone(), game_mode.clone()) { found_mode = true }
+        }
+        let stock_mod = same_ignore_case(mod_path.clone(), "mods/bf2")
+            || same_ignore_case(mod_path.clone(), "mods/xpack")
+        if stock_mod && m.entries.len() > 0 {
+            if !same_ignore_case(m.entries[0].game_mode.clone(), game_mode.clone()) { return false }
+        }
+    } else {
+        found_mode = true
+    }
+    found_mode
+}
+
+fn m_entries_len(m: MapList) -> u64 { m.entries.len() }
+
+pub fn maplist_append(mut m: MapList, name: str, game_mode: str, map_size: i32) -> bool {
+    m.entries.push(MapEntry { name: name.clone(), game_mode: game_mode.clone(), map_size: clamp_map_size(map_size) })
+    m.dirty = true
+    m.data_block_valid = false
+    true
+}
+
+pub fn maplist_set_current(mut m: MapList, idx: i32) -> () {
+    m.current_map = idx
+    m.dirty = true
+    m.data_block_valid = false
+}
+
+/// Wire block from MapList::generateDataBlock: u16 count, u16 current map, then each entry's
+/// two length-prefixed byte strings and u16 size.
+pub fn maplist_data_block(m: MapList) -> Vec<u8> {
+    let out = Vec.new()
+    put_u16(mut out, m.entries.len().to_u16())
+    put_u16(mut out, m.current_map.to_u16())
+    for i in 0..m.entries.len() {
+        let e = m.entries[i]
+        put_str(mut out, e.name.clone())
+        put_str(mut out, e.game_mode.clone())
+        put_u16(mut out, e.map_size)
+    }
+    out
+}
+
+priv fn put_u16(mut out: Vec<u8>, value: u16) -> () {
+    out.push((value & 0xFF).to_u8())
+    out.push((value >> 8).to_u8())
+}
+
+priv fn put_str(mut out: Vec<u8>, s: str) -> () {
+    let b = std.bytes.of_str(s)
+    put_u16(mut out, b.len().to_u16())
+    out.push_bytes(b)
+}
+
+pub fn maplist_from_data_block(mut m: MapList, data: Vec<u8>) -> bool {
+    if data.len() < 4 { return false }
+    let count = data[0].to_u64() | (data[1].to_u64() << 8)
+    let current = data[2].to_u64() | (data[3].to_u64() << 8)
+    m.entries.clear()
+    let at = 4u64
+    for _ in 0..count {
+        let (name, a) = take_str(data.clone(), at.clone())
+        let (mode, b) = take_str(data.clone(), a)
+        if b + 2 > data.len() { return false }
+        let size = data[b].to_u16() | (data[b + 1].to_u16() << 8)
+        m.entries.push(MapEntry { name: name, game_mode: mode, map_size: size })
+        at = b + 2
+    }
+    m.current_map = current.to_i32()
+    true
+}
+
+priv fn take_str(data: Vec<u8>, at: u64) -> (str, u64) {
+    if at + 2 > data.len() { return ("", data.len()) }
+    let n = data[at].to_u64() | (data[at + 1].to_u64() << 8)
+    let start = at + 2
+    if start + n > data.len() { return ("", data.len()) }
+    (std.text.from_utf8_lossy(data[start .. start + n].to_vec()), start + n)
+}

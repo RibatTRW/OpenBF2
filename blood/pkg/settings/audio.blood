@@ -1,0 +1,209 @@
+namespace settings
+
+/// One AudioSettings record (current or pending). Field names and order follow
+/// Code/BF2/Game/AudioSettings.h.
+pub struct AudioData {
+    pub voip_enabled: bool
+    pub voip_playback_volume: f32
+    pub voip_capture_volume: f32
+    pub voip_capture_threshold: f32
+    pub voip_boost_enabled: bool
+    pub voip_use_push_to_talk: bool
+    pub provider: str
+    pub sound_quality: str
+    pub effects_volume: f32
+    pub music_volume: f32
+    pub help_voice_volume: f32
+    pub english_only_voices: bool
+    pub enable_eax: bool
+    pub always_allow_system_openal: bool
+    pub force_number_of_voices: i32
+}
+
+/// AudioSettingsData::reset defaults for a machine with at least 768 MB of memory.
+pub fn audio_defaults() -> AudioData {
+    AudioData {
+        voip_enabled: true,
+        voip_playback_volume: 1.0,
+        voip_capture_volume: 1.0,
+        voip_capture_threshold: 0.1,
+        voip_boost_enabled: false,
+        voip_use_push_to_talk: true,
+        provider: "hardware",
+        sound_quality: "High",
+        effects_volume: 1.0,
+        music_volume: 0.33,
+        help_voice_volume: 1.0,
+        english_only_voices: false,
+        enable_eax: true,
+        always_allow_system_openal: false,
+        force_number_of_voices: -1,
+    }
+}
+
+pub struct AudioSettings {
+    pub current: AudioData
+    pub pending: AudioData
+    pub status: i32
+}
+
+pub fn audio_new() -> AudioSettings {
+    let d = audio_defaults()
+    AudioSettings { current: d.clone(), pending: d, status: 0 }
+}
+
+/// Applies one AudioSettings.* line to the pending record.
+pub fn audio_apply(mut s: AudioSettings, line: Line) -> () {
+    let head = lower_ascii(line.head.clone())
+    if !head.starts_with("audiosettings.") { return }
+    let method = head[14 .. head.len()].clone()
+    let a = line.args
+    let v = if a.len() > 0 { a[0].clone() } else { "" }
+    if method == "setvoipenabled" { s.pending.voip_enabled = parse_bool(v) }
+    else if method == "setvoipplaybackvolume" { s.pending.voip_playback_volume = parse_f32(v) }
+    else if method == "setvoipcapturevolume" { s.pending.voip_capture_volume = parse_f32(v) }
+    else if method == "setvoipcapturethreshold" { s.pending.voip_capture_threshold = parse_f32(v) }
+    else if method == "setvoipboostenabled" { s.pending.voip_boost_enabled = parse_bool(v) }
+    else if method == "setvoipusepushtotalk" { s.pending.voip_use_push_to_talk = parse_bool(v) }
+    else if method == "setprovider" { s.pending.provider = v }
+    else if method == "setsoundquality" { s.pending.sound_quality = v }
+    else if method == "seteffectsvolume" { s.pending.effects_volume = parse_f32(v) }
+    else if method == "setmusicvolume" { s.pending.music_volume = parse_f32(v) }
+    else if method == "sethelpvoicevolume" { s.pending.help_voice_volume = parse_f32(v) }
+    else if method == "setenglishonlyvoices" { s.pending.english_only_voices = parse_bool(v) }
+    else if method == "setenableeax" { s.pending.enable_eax = parse_bool(v) }
+    else if method == "setalwaysallowsystemopenal" { s.pending.always_allow_system_openal = parse_bool(v) }
+    else if method == "setforcenumberofvoices" { s.pending.force_number_of_voices = parse_i32(v) }
+}
+
+/// AudiosSettingsData::differsFrom.
+pub fn audio_differs(a: AudioData, b: AudioData) -> bool {
+    a.voip_enabled != b.voip_enabled
+        || a.voip_playback_volume != b.voip_playback_volume
+        || a.voip_capture_volume != b.voip_capture_volume
+        || a.voip_capture_threshold != b.voip_capture_threshold
+        || a.voip_boost_enabled != b.voip_boost_enabled
+        || a.voip_use_push_to_talk != b.voip_use_push_to_talk
+        || a.provider != b.provider
+        || a.sound_quality != b.sound_quality
+        || a.effects_volume != b.effects_volume
+        || a.music_volume != b.music_volume
+        || a.help_voice_volume != b.help_voice_volume
+        || a.english_only_voices != b.english_only_voices
+        || a.enable_eax != b.enable_eax
+        || a.always_allow_system_openal != b.always_allow_system_openal
+        || a.force_number_of_voices != b.force_number_of_voices
+}
+
+/// The shipped sense: true when any of the five restart-relevant fields is equal.
+pub fn audio_any_restart_field_equal(a: AudioData, b: AudioData) -> bool {
+    a.provider == b.provider
+        || a.sound_quality == b.sound_quality
+        || a.enable_eax == b.enable_eax
+        || a.always_allow_system_openal == b.always_allow_system_openal
+        || a.force_number_of_voices == b.force_number_of_voices
+}
+
+pub fn audio_has_changes(s: AudioSettings) -> bool { audio_differs(s.pending, s.current) }
+
+pub fn audio_revert_changes(mut s: AudioSettings) -> () { s.pending = s.current.clone() }
+
+pub fn audio_set_defaults(mut s: AudioSettings) -> () {
+    s.status = 0
+    s.pending = audio_defaults()
+}
+
+/// Promotes pending to current when a change exists, as a successful apply does.
+pub fn audio_apply_commit(mut s: AudioSettings) -> () {
+    if audio_has_changes(s) { s.current = s.pending.clone() }
+}
+
+/// AudioSettingsData::write: rows fixed to current.
+pub fn audio_write(d: AudioData) -> str {
+    let out = ""
+    out.push("AudioSettings.setVoipEnabled ${format_bool(d.voip_enabled)}\n")
+    out.push("AudioSettings.setVoipPlaybackVolume ${format_float(d.voip_playback_volume)}\n")
+    out.push("AudioSettings.setVoipCaptureVolume ${format_float(d.voip_capture_volume)}\n")
+    out.push("AudioSettings.setVoipCaptureThreshold ${format_float(d.voip_capture_threshold)}\n")
+    out.push("AudioSettings.setVoipBoostEnabled ${format_bool(d.voip_boost_enabled)}\n")
+    out.push("AudioSettings.setVoipUsePushToTalk ${format_bool(d.voip_use_push_to_talk)}\n")
+    out.push("AudioSettings.setProvider ")
+    out.push(quote(d.provider.clone()))
+    out.push("\n")
+    out.push("AudioSettings.setSoundQuality ")
+    out.push(quote(d.sound_quality.clone()))
+    out.push("\n")
+    out.push("AudioSettings.setEffectsVolume ${format_float(d.effects_volume)}\n")
+    out.push("AudioSettings.setMusicVolume ${format_float(d.music_volume)}\n")
+    out.push("AudioSettings.setHelpVoiceVolume ${format_float(d.help_voice_volume)}\n")
+    out.push("AudioSettings.setEnglishOnlyVoices ${format_bool(d.english_only_voices)}\n")
+    out.push("AudioSettings.setEnableEAX ${format_bool(d.enable_eax)}\n")
+    if d.always_allow_system_openal {
+        out.push("AudioSettings.setAlwaysAllowSystemOpenAL 1\n")
+    }
+    if d.force_number_of_voices > 0 {
+        out.push("AudioSettings.setForceNumberOfVoices ${format_i32(d.force_number_of_voices)}\n")
+    }
+    out
+}
+
+/// AudioSettings::getSettingsScript writes the applied record.
+pub fn audio_save(s: AudioSettings) -> str { audio_write(s.current) }
+
+/// Parses Audio.con into fresh AudioSettings and applies it, as the client does on load.
+pub fn audio_parse(text: str) -> AudioSettings {
+    let s = audio_new()
+    for line in parse_script(text) { audio_apply(mut s, line) }
+    audio_apply_commit(mut s)
+    s
+}
+
+/// Provider codes: software/hardware/creative without and with EAX.
+const PROVIDER_CODES: [i32; 6] = [6, 0, 1, 2, 3, 4]
+
+fn provider_index(name: str) -> i32 {
+    let low = lower_ascii(name.clone())
+    if low == "software" { 0 } else if low == "hardware" { 1 } else if low == "creative" { 2 } else { -1 }
+}
+
+fn pending_provider_code(d: AudioData) -> i32 {
+    let index = provider_index(d.provider.clone()) * 2 + if d.enable_eax { 1 } else { 0 }
+    if index == -1 { return -1 }
+    if index < 0 || index >= 6 { return -1 }
+    PROVIDER_CODES[index.to_u64()]
+}
+
+pub fn audio_has_eax(s: AudioSettings) -> bool {
+    let code = pending_provider_code(s.pending)
+    code == 4 || code == 2
+}
+
+pub fn audio_has_zenith_board(s: AudioSettings) -> bool {
+    let code = pending_provider_code(s.pending)
+    code == 3 || code == 4
+}
+
+/// AudioSettings enum rows for providers and sound quality.
+pub fn audio_provider_names() -> Vec<str> {
+    let v = Vec.new()
+    v.push("software"); v.push("hardware"); v.push("creative")
+    v
+}
+
+pub fn audio_quality_names() -> Vec<str> {
+    let v = Vec.new()
+    v.push("Low"); v.push("Medium"); v.push("High"); v.push("UltraHigh")
+    v
+}
+
+pub fn audio_provider_value(name: str) -> i32 {
+    let v = audio_provider_names()
+    for i in 0..v.len() { if v[i] == name { return (i * 2).to_i32() } }
+    -1
+}
+
+pub fn audio_quality_value(name: str) -> i32 {
+    let v = audio_quality_names()
+    for i in 0..v.len() { if v[i] == name { return i.to_i32() } }
+    -1
+}

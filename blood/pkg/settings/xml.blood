@@ -1,0 +1,305 @@
+namespace settings
+
+/// One XML element attribute; names keep their source case.
+pub struct XmlAttr { pub name: str, pub value: str }
+
+/// An XML element as XMLDocument keeps it: element children, attributes, and the last text child
+/// as `value`. Whitespace is condensed and trimmed, as TinyXML does by default.
+pub struct XmlNode {
+    pub name: str
+    pub value: str
+    pub attrs: Vec<XmlAttr>
+    pub nodes: Vec<XmlNode>
+}
+
+struct Cursor { bytes: Vec<u8>, at: u64 }
+
+fn peek(c: Cursor) -> i32 {
+    if c.at >= c.bytes.len() { -1 } else { c.bytes[c.at].to_i32() }
+}
+
+fn starts_with(c: Cursor, lit: str) -> bool {
+    let b = std.bytes.of_str(lit)
+    if c.at + b.len() > c.bytes.len() { return false }
+    for i in 0..b.len() {
+        if c.bytes[c.at + i] != b[i] { return false }
+    }
+    true
+}
+
+fn skip_ws(mut c: Cursor) -> () {
+    while c.at < c.bytes.len() {
+        let ch = c.bytes[c.at]
+        if ch == 32 || ch == 9 || ch == 10 || ch == 13 { c.at += 1 } else { break }
+    }
+}
+
+fn is_name_byte(ch: u8) -> bool {
+    (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+        || ch == '_' || ch == '-' || ch == ':' || ch == '.'
+}
+
+fn read_name(mut c: Cursor) -> str {
+    let out = Vec.new()
+    while c.at < c.bytes.len() && is_name_byte(c.bytes[c.at]) {
+        out.push(c.bytes[c.at])
+        c.at += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn hex_digit(ch: u8) -> i32 {
+    if ch >= '0' && ch <= '9' { (ch - '0').to_i32() }
+    else if ch >= 'a' && ch <= 'f' { (ch - 'a' + 10).to_i32() }
+    else if ch >= 'A' && ch <= 'F' { (ch - 'A' + 10).to_i32() }
+    else { -1 }
+}
+
+fn push_utf8(mut out: Vec<u8>, code: i32) -> () {
+    if code < 0x80 { out.push(code.to_u8()) }
+    else if code < 0x800 {
+        out.push((0xC0 | (code >> 6)).to_u8())
+        out.push((0x80 | (code & 0x3F)).to_u8())
+    } else if code < 0x10000 {
+        out.push((0xE0 | (code >> 12)).to_u8())
+        out.push((0x80 | ((code >> 6) & 0x3F)).to_u8())
+        out.push((0x80 | (code & 0x3F)).to_u8())
+    } else {
+        out.push((0xF0 | (code >> 18)).to_u8())
+        out.push((0x80 | ((code >> 12) & 0x3F)).to_u8())
+        out.push((0x80 | ((code >> 6) & 0x3F)).to_u8())
+        out.push((0x80 | (code & 0x3F)).to_u8())
+    }
+}
+
+/// Decodes the five XML entities and numeric character references; an unknown reference is
+/// kept as written.
+fn decode_entities(raw: Vec<u8>) -> str {
+    let out = Vec.new()
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] != '&' {
+            out.push(raw[i])
+            i += 1
+            continue
+        }
+        let semi: Option<u64> = .None
+        let j: u64 = i + 1
+        while j < raw.len() && j < i + 12 && raw[j] != ';' {
+            j += 1
+        }
+        if j < raw.len() && raw[j] == ';' { semi = .Some(j) }
+        let decoded: Option<str> = match semi {
+            .None => .None,
+            .Some(end) => {
+                let name = std.text.from_utf8_lossy(raw[i + 1 .. end].to_vec())
+                if name == "amp" { .Some("&".clone()) }
+                else if name == "lt" { .Some("<".clone()) }
+                else if name == "gt" { .Some(">".clone()) }
+                else if name == "quot" { .Some("\"".clone()) }
+                else if name == "apos" { .Some("'".clone()) }
+                else if name.starts_with("#x") || name.starts_with("#X") {
+                    let digits = name[2 .. name.len()]
+                    let code = 0i32
+                    let good = digits.len() > 0
+                    for k in 0..digits.len() {
+                        let d = hex_digit(digits.byte(k))
+                        if d < 0 { code = -1 } else { code = code * 16 + d }
+                    }
+                    if good && code > 0 { .Some(utf8_char(code)) } else { .None }
+                } else if name.starts_with("#") {
+                    let digits = name[1 .. name.len()]
+                    let n = std.num.parse_i64(digits) ?? -1
+                    if n > 0 && n < 0x110000 { .Some(utf8_char(n.to_i32())) } else { .None }
+                } else { .None }
+            },
+        }
+        match decoded {
+            .Some(text) => {
+                out.push_bytes(std.bytes.of_str(text))
+                i = match semi { .Some(end) => end + 1, .None => i + 1 }
+            },
+            .None => {
+                out.push(raw[i])
+                i += 1
+            },
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn utf8_char(code: i32) -> str {
+    let b = Vec.new()
+    push_utf8(mut b, code)
+    std.text.from_utf8_lossy(b)
+}
+
+fn is_ws(ch: u8) -> bool { ch == 32 || ch == 9 || ch == 10 || ch == 13 }
+
+/// Condenses runs of whitespace to one space and trims both ends, as TinyXML does.
+fn condense(raw: Vec<u8>) -> str {
+    let out = Vec.new()
+    let pending_space = false
+    for i in 0..raw.len() {
+        let ch = raw[i]
+        if is_ws(ch) {
+            if out.len() > 0 { pending_space = true }
+        } else {
+            if pending_space {
+                out.push(' ')
+                pending_space = false
+            }
+            out.push(ch)
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn parse_element(mut c: Cursor) -> Option<XmlNode> {
+    if peek(c) != '<' { return .None }
+    c.at += 1
+    let name = read_name(mut c)
+    if name.len() == 0 { return .None }
+    let attrs = Vec.new()
+    let node = XmlNode { name: name.clone(), value: "", attrs: attrs, nodes: Vec.new() }
+    // attributes
+    while true {
+        skip_ws(mut c)
+        let ch = peek(c)
+        if ch < 0 { return .None }
+        if ch == '/' || ch == '>' { break }
+        let aname = read_name(mut c)
+        if aname.len() == 0 {
+            // skip a stray byte to make progress
+            c.at += 1
+            continue
+        }
+        skip_ws(mut c)
+        let value = ""
+        if peek(c) == '=' {
+            c.at += 1
+            skip_ws(mut c)
+            let q = peek(c)
+            if q == '"' || q == '\'' {
+                c.at += 1
+                let start = c.at
+                while c.at < c.bytes.len() && c.bytes[c.at].to_i32() != q { c.at += 1 }
+                value = decode_entities(c.bytes[start .. c.at].to_vec())
+                if c.at < c.bytes.len() { c.at += 1 }
+            } else {
+                let start = c.at
+                while c.at < c.bytes.len() && !is_ws(c.bytes[c.at]) && c.bytes[c.at] != '>' && c.bytes[c.at] != '/' {
+                    c.at += 1
+                }
+                value = decode_entities(c.bytes[start .. c.at].to_vec())
+            }
+        }
+        node.attrs.push(XmlAttr { name: aname, value: value })
+    }
+    if peek(c) == '/' {
+        c.at += 1
+        if peek(c) == '>' { c.at += 1 }
+        return .Some(node)
+    }
+    if peek(c) == '>' { c.at += 1 } else { return .None }
+    // children
+    while c.at < c.bytes.len() {
+        if peek(c) == '<' {
+            if starts_with(c, "<!--") {
+                c.at += 4
+                while c.at < c.bytes.len() && !starts_with(c, "-->") { c.at += 1 }
+                if c.at < c.bytes.len() { c.at += 3 }
+                continue
+            }
+            if starts_with(c, "<![CDATA[") {
+                c.at += 9
+                let start = c.at
+                while c.at < c.bytes.len() && !starts_with(c, "]]>") { c.at += 1 }
+                node.value = std.text.from_utf8_lossy(c.bytes[start .. c.at].to_vec())
+                if c.at < c.bytes.len() { c.at += 3 }
+                continue
+            }
+            if starts_with(c, "<?") {
+                c.at += 2
+                while c.at < c.bytes.len() && !starts_with(c, "?>") { c.at += 1 }
+                if c.at < c.bytes.len() { c.at += 2 }
+                continue
+            }
+            if starts_with(c, "<!") {
+                c.at += 2
+                while c.at < c.bytes.len() && peek(c) != '>' { c.at += 1 }
+                if c.at < c.bytes.len() { c.at += 1 }
+                continue
+            }
+            if starts_with(c, "</") {
+                c.at += 2
+                let close = read_name(mut c)
+                while c.at < c.bytes.len() && peek(c) != '>' { c.at += 1 }
+                if c.at < c.bytes.len() { c.at += 1 }
+                let _ = close
+                return .Some(node)
+            }
+            match parse_element(mut c) {
+                .Some(child) => node.nodes.push(child),
+                .None => return .None,
+            }
+        } else {
+            let start = c.at
+            while c.at < c.bytes.len() && peek(c) != '<' { c.at += 1 }
+            let decoded = decode_entities(c.bytes[start .. c.at].to_vec())
+            let text = condense(std.bytes.of_str(decoded))
+            // TinyXML condenses whitespace-only text nodes to nothing; an empty value is
+            // indistinguishable from an absent one for XMLNode's last-text-wins value.
+            if text.len() > 0 { node.value = text }
+        }
+    }
+    .Some(node)
+}
+
+/// Parses the first root element of an XML document; comments, declarations and trailing
+/// content are ignored, like XMLDocument::parse.
+pub fn xml_parse(text: str) -> Option<XmlNode> {
+    let bytes = std.bytes.of_str(text)
+    let c = Cursor { bytes: bytes, at: 0 }
+    while c.at < c.bytes.len() {
+        if peek(c) == '<' {
+            if starts_with(c, "<!--") {
+                c.at += 4
+                while c.at < c.bytes.len() && !starts_with(c, "-->") { c.at += 1 }
+                if c.at < c.bytes.len() { c.at += 3 }
+                continue
+            }
+            if starts_with(c, "<?") {
+                c.at += 2
+                while c.at < c.bytes.len() && !starts_with(c, "?>") { c.at += 1 }
+                if c.at < c.bytes.len() { c.at += 2 }
+                continue
+            }
+            if starts_with(c, "<!") {
+                c.at += 2
+                while c.at < c.bytes.len() && peek(c) != '>' { c.at += 1 }
+                if c.at < c.bytes.len() { c.at += 1 }
+                continue
+            }
+            return parse_element(mut c)
+        }
+        c.at += 1
+    }
+    .None
+}
+
+/// Case-insensitive attribute lookup, as XMLNode::getAttribute.
+pub fn xml_attr(node: XmlNode, name: str) -> str {
+    for i in 0..node.attrs.len() {
+        if same_ignore_case(node.attrs[i].name.clone(), name.clone()) { return node.attrs[i].value.clone() }
+    }
+    ""
+}
+
+/// Case-insensitive first child element lookup.
+pub fn xml_child(node: XmlNode, name: str) -> Option<XmlNode> {
+    for i in 0..node.nodes.len() {
+        if same_ignore_case(node.nodes[i].name.clone(), name.clone()) { return .Some(node.nodes[i].clone()) }
+    }
+    .None
+}
