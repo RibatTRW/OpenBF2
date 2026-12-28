@@ -19,7 +19,7 @@ example. [Its guide](blood/apps/play/README.md) says how to build, start and pla
 <details>
 <summary>How the shares were measured</summary>
 
-Counted at commit `c96c6cc7`, as lines of this repository's own source, third-party code left out:
+Counted on December 29, 2026, as lines of this repository's own source, third-party code left out:
 
 - Blood: the `.blood` files of the `play` program and of the packages it builds with, tests left out.
 - C++: every file of this repository that the preprocessor opens to build `bf2`, `libaidll.so` and

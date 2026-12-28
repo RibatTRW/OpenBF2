@@ -336,7 +336,7 @@ def mesh_files(data, kind):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--data', help='directory with extracted static/ and bundled/')
-    ap.add_argument('--game', help='hand-over game folder to extract meshes from')
+    ap.add_argument('--game', help='game folder to extract meshes from')
     ap.add_argument('--out', help='write JSON report here')
     ap.add_argument('--work', help='keep scratch output in this directory')
     a = ap.parse_args()

@@ -13,7 +13,7 @@ nothing unless `BF2_BLOOD_BRIDGE` is set.
 | `Code/BloodBridge/Wire.h` | The byte layout in C++ |
 | `blood/pkg/bridge/` | The client's half: messages, socket, recordings and a test player without graphics |
 | `Code/BloodBridge/check.sh` | The checks |
-| `blood/pkg/bridge/testdata/` | A few messages cut from two real sessions, for the tests |
+| `blood/pkg/bridge/testdata/` | Made-up messages for the tests, and the script that writes them |
 
 `Code/BF2/Game/Main/BF2Engine.cpp` holds the one call, around the game's step. It queues the
 client's input before the step and sends the result after it.

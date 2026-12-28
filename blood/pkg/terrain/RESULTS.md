@@ -1,7 +1,8 @@
 # terrain package checks
 
-Run from this repository with `sh blood/pkg/terrain/check.sh` (needs the hand-over folder, whose
-`game/pr-gaza2` level archives supply the height maps and roads; no game file is committed).
+Run from this repository with `sh blood/pkg/terrain/check.sh`. It needs the Blood compiler on `PATH`
+or in `BLOOD`, and the game folder in `BF2_BLOOD_DATA` (default `~/Games/openbf2-blood/game/pr-gaza2`),
+whose level archives supply the height maps and roads; no game file is committed.
 
 The script extracts the gaza_2 raw height maps, material map and road meshes to a temporary folder,
 builds `oracle.cpp` and writes 100,000 records `(x, z, client_height_bits, dedicated_height_bits)`.

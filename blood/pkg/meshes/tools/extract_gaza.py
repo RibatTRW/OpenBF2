@@ -1,4 +1,4 @@
-"""Extract the meshes gaza_2 uses from the hand-over game folder.
+"""Extract the meshes gaza_2 uses from the game folder.
 
 Writes static/<zip entry> for every mesh file a staticobjects.con template points at,
 and bundled/<zip entry> for every .bundledmesh entry in the mod's archives.

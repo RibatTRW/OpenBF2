@@ -1,7 +1,8 @@
 """The messages between the C++ server and the Blood client, checked from both sides.
 
-The Blood tests read bytes recorded from a running C++ server and compare positions bit for bit;
-the C++ test reads the same thirty input bytes that the Blood tests pin.
+The Blood tests read made-up messages laid out as Code/BloodBridge/README.md says; the C++ test reads
+the same thirty input bytes that the Blood tests pin. Neither shows that a running server writes that
+layout: the live run of Code/BloodBridge/check.sh does.
 """
 import common
 from parts import tests
@@ -30,5 +31,5 @@ def server_reads(ctx, damaged):
 
 def check(ctx, damaged):
     client = tests.run(ctx, NAME, "pkg/bridge", DAMAGE if damaged else None,
-                       "the client's message tests, on bytes recorded from the C++ server", kind="client reads state")
+                       "the client's message tests, on made-up messages", kind="client reads state")
     return [client, server_reads(ctx, damaged)]
