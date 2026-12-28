@@ -1,0 +1,227 @@
+namespace game.network.soldier
+
+const NO_VECTOR: net.Vec3 = net.Vec3 {}
+
+priv fn vector(mut s: net.BitStream, from: net.Vec3, scale: f32) -> game.Vec3 {
+    game.network.ghosts.from_net(s.read_vector(from, scale, .Normal))
+}
+
+/// A number from -`range` to `range` in `bits` bits. What is as good as 0 is 0.
+priv fn signed(mut s: net.BitStream, bits: u32, zero: f32, range: f32) -> f32 {
+    let c: f32 = s.take(bits).to_f32() / ((1u32 << bits) - 1).to_f32()
+    c = c + c - 1.0
+    if game.network.ghosts.size_of_number(c) <= zero { c = 0.0 }
+    c * range
+}
+/// A number from 0 to 1 in `bits` bits.
+priv fn part_of(mut s: net.BitStream, bits: u32) -> f32 { s.take(bits).to_f32() / ((1u32 << bits) - 1).to_f32() }
+
+/// How many bits C++ takes for the number of an item, one up.
+@overflow(wrap)
+priv fn item_bits(items: i32) -> u32 {
+    if items == -2 { return 0 }
+    let bits: u32 = 1
+    while bits < 31 && (items + 2).to_u32() > (1u32 << bits) - 1 { bits += 1 }
+    bits
+}
+
+pub fn read(mut w: game.World, mut s: net.BitStream, id: game.objects.ObjectId, time: f32, anew: bool, full: bool) {
+    let i = game.network.ghosts.at(w, id)
+    let whole = w.network.ghosts.list[i].ring.make_room(anew)
+    let ring = w.network.ghosts.list[i].ring
+    let r = w.network.soldiers.list[i].records[ring.before]
+    r.time = time
+    let mask = s.take(21)
+    if s.error {
+        w.network.soldiers.list[i].records[ring.now] = r
+        game.network.ghosts.give_up(mut w, "a message about a soldier ended before it began")
+        return
+    }
+    if mask & 0x40 != 0 {
+        r.points = s.take(8).to_i32()
+        r.damage = s.take(1).to_i32()
+        if game.objects.get(w, id).armour is .Some(a) {
+            game.network.ghosts.set_damage_type(mut w, a, r.damage)
+            let part: f32 = r.points.to_f32() / 255.0
+            let points: f32 = game.network.ghosts.most_points(mut w, a) * part
+            game.network.ghosts.set_points(mut w, a, points)
+        }
+    }
+    if mask & 0x20 != 0 {
+        r.pose = s.take(3).to_i32()
+        r.wanted_pose = s.take(3).to_i32()
+    }
+    let falls = mask & 0x8000 != 0
+    if falls {
+        // The place of every bone, for a body that has fallen. Its bits are passed over until there are such bodies.
+        let bits = s.take(9)
+        let _ = s.skip(bits)
+        if w.network.soldiers.list[i].shown.ragdoll { game.network.ghosts.tell(mut w, "fallen body passed over", 0, id) }
+    } else {
+        read_moves(mut s, mut r, mask, full)
+        read_rest(mut s, mut r, mask, full, w.network.soldiers.items)
+    }
+    w.network.soldiers.list[i].records[ring.now] = r
+    if s.error {
+        game.network.ghosts.give_up(mut w, "a message about a soldier ended too early")
+        return
+    }
+    if falls { return }
+    apply_ways(mut w, id, r, whole)
+    if whole { apply_all(mut w, id, r, mask, full) }
+    w.network.soldiers.list[i].shown.dives = r.dives
+    w.network.soldiers.list[i].shown.swims = r.swims
+    if mask & 0x1000 != 0 { take_item(mut w, id, r) }
+    if mask & 0x2000 != 0 { w.network.soldiers.list[i].shown.pose_latch = r.pose_latch }
+    let far = true
+    if game.network.ghosts.player_of(mut w, id) is .Some(p) { far = game.rules.players.get(w, p).remote }
+    if game.network.ghosts.held_weapon(mut w, id, 0) is .Some(weapon) && far && game.objects.is_there(w, weapon) {
+        game.network.ghosts.tell(mut w, "weapon zoom", r.zoom.to_i64(), weapon)
+        game.network.ghosts.tell(mut w, "weapon state", r.weapon_state.to_i64(), weapon)
+    }
+    if mask & 0x80000 != 0 { w.network.soldiers.list[i].shown.ammo = r.ammo }
+}
+
+priv fn read_moves(mut s: net.BitStream, mut r: Record, mask: u32, full: bool) {
+    if mask & 0x1 != 0 { r.place = vector(mut s, s.origin, 0.001) }
+    if full {
+        if mask & 0x80 != 0 { r.speed = vector(mut s, NO_VECTOR, 0.001) }
+        if mask & 0x100 != 0 { r.push = vector(mut s, NO_VECTOR, 0.000099999997) }
+        if mask & 0x200 != 0 { r.drag = vector(mut s, NO_VECTOR, 0.000099999997) }
+        if mask & 0x40000 != 0 { r.local_speed = vector(mut s, NO_VECTOR, 0.001) }
+        if mask & 0x2 != 0 { r.facing = s.take_f32() }
+        if mask & 0x4 != 0 { r.look_side = s.take_f32() }
+        if mask & 0x8 != 0 { r.turn_left = s.take_f32() }
+        if mask & 0x10 != 0 { r.look_up = s.take_f32() }
+        return
+    }
+    if mask & 0x80 != 0 { r.speed = vector(mut s, NO_VECTOR, 0.010000001) }
+    if mask & 0x2 != 0 { r.facing = signed(mut s, 12, 0.00048840052, 360.0) }
+    if mask & 0x4 != 0 { r.look_side = signed(mut s, 12, 0.00048840052, 90.0) }
+    if mask & 0x8 != 0 { r.turn_left = signed(mut s, 12, 0.00048840052, 180.0) }
+    if mask & 0x10 != 0 { r.look_up = signed(mut s, 12, 0.00048840052, 90.0) }
+}
+
+priv fn read_rest(mut s: net.BitStream, mut r: Record, mask: u32, full: bool, items: i32) {
+    r.zoom = s.take(3).to_i32()
+    r.weapon_state = s.take(2).to_i32()
+    r.dives = s.take(1) == 1
+    r.swims = s.take(1) == 1
+    r.stowed = s.take(1) == 1
+    if full {
+        if mask & 0x400 != 0 { r.forward = signed(mut s, 16, 0.000030518044, 50.0) }
+        if mask & 0x800 != 0 { r.strafe = signed(mut s, 16, 0.000030518044, 50.0) }
+    } else {
+        if mask & 0x400 != 0 { r.forward = signed(mut s, 10, 0.0019550342, 50.0) }
+        if mask & 0x800 != 0 { r.strafe = signed(mut s, 10, 0.0019550342, 50.0) }
+    }
+    r.responds = s.take(1) == 1
+    if mask & 0x4000 != 0 {
+        if full {
+            r.stamina = part_of(mut s, 7)
+            r.sprints = s.take(1) == 1
+        } else {
+            r.stamina = part_of(mut s, 5)
+        }
+    }
+    if mask & 0x1000 != 0 { r.item = s.take(item_bits(items)).to_i32() - 1 }
+    if mask & 0x2000 != 0 { r.pose_latch = s.take(2).to_i32() }
+    if full && mask & 0x20000 != 0 { r.ability = signed(mut s, 7, 0.015748031, 1.0) }
+    if mask & 0x10000 != 0 {
+        r.ladder = s.take(9)
+        if r.ladder != 0 { r.ladder_at = part_of(mut s, 12) }
+    }
+    if mask & 0x100000 != 0 {
+        r.zipline = s.take(16)
+        if r.zipline != 0 { r.zipline_at = part_of(mut s, 12) }
+    }
+    if mask & 0x80000 != 0 { r.ammo = s.take(5).to_i32() }
+}
+
+/// Gets on and off ladders and ziplines.
+priv fn apply_ways(mut w: game.World, id: game.objects.ObjectId, r: Record, whole: bool) {
+    let now = w.network.soldiers.list[id.at].shown
+    if r.ladder != now.ladder {
+        if now.ladder != 0 { leave_ladder(mut w, id) }
+        put(mut w, id, game.IDENTITY.moved(r.place), whole)
+        if r.ladder != 0 { take_ladder(mut w, id, r.ladder) }
+    }
+    if r.zipline != now.zipline {
+        if now.zipline != 0 { leave_zipline(mut w, id) }
+        put(mut w, id, game.IDENTITY.moved(r.place), false)
+        if r.zipline != 0 { take_zipline(mut w, id, r.zipline) }
+    }
+}
+
+/// Puts the soldier somewhere on what it hangs on, or in the world. A jump also moves the place of a tick ago, so that
+/// nobody sees the way between.
+priv fn put(mut w: game.World, id: game.objects.ObjectId, place: game.Mat4, jump: bool) {
+    if game.objects.get(w, id).parent.is_some() { game.objects.set_placement_within(mut w, id, place) } else { game.objects.set_placement(mut w, id, place) }
+    if jump && game.objects.get(w, id).node is .Some(n) { game.network.ghosts.set_last_place(mut w, n, place) }
+}
+
+priv fn yaw_rate(low: Record, high: Record) -> f32 {
+    let span: f32 = high.time - low.time
+    if !(span > 0.0) { return 0.0 }
+    let seconds: f32 = span / 1000.0
+    (high.facing - low.facing) / seconds
+}
+
+/// What only a message that starts anew sets at once. Otherwise the guessing brings the soldier there.
+priv fn apply_all(mut w: game.World, id: game.objects.ObjectId, r: Record, mask: u32, full: bool) {
+    let i = id.at
+    if w.network.soldiers.list[i].shown.ladder != 0 { move_on_ladder(mut w, id, r.ladder, r.ladder_at) }
+    if w.network.soldiers.list[i].shown.zipline != 0 { move_on_zipline(mut w, id, r.zipline, r.zipline_at) }
+    if game.objects.get(w, id).parent.is_none() && !w.network.soldiers.list[i].shown.ragdoll { put(mut w, id, game.IDENTITY.moved(r.place), true) }
+    if mask & 0x2 != 0 { w.network.soldiers.list[i].shown.facing = r.facing }
+    if mask & 0x4 != 0 { w.network.soldiers.list[i].shown.look_side = r.look_side }
+    if mask & 0x8 != 0 { w.network.soldiers.list[i].shown.turn_left = r.turn_left }
+    if mask & 0x10 != 0 { w.network.soldiers.list[i].shown.look_up = r.look_up }
+    if mask & 0x20 != 0 {
+        w.network.soldiers.list[i].shown.pose = r.pose
+        w.network.soldiers.list[i].shown.wanted_pose = r.wanted_pose
+    }
+    if game.objects.get(w, id).node is .Some(n) {
+        if game.movement.is_mobile(mut w, n) {
+            let ring = w.network.ghosts.list[i].ring
+            let turning = if ring.count > 1 { yaw_rate(w.network.soldiers.list[i].records[(ring.now + 3) & 3], r) } else { 0.0 }
+            game.network.ghosts.set_vector(mut w, n, .Speed, r.speed)
+            game.network.ghosts.set_vector(mut w, n, .Spin, game.Vec3 { x: 0.0, y: turning, z: 0.0 })
+        }
+        if mask & 0x100 != 0 { game.network.ghosts.set_vector(mut w, n, .Push, r.push) }
+        if mask & 0x200 != 0 { game.network.ghosts.set_vector(mut w, n, .Drag, r.drag) }
+        if mask & 0x40000 != 0 { game.network.ghosts.set_vector(mut w, n, .LocalSpeed, r.local_speed) }
+        game.network.ghosts.set_vector(mut w, n, .SpinDrag, game.NOWHERE)
+        // This takes the turning back that was just set, as shipped.
+        game.network.ghosts.set_vector(mut w, n, .Spin, game.NOWHERE)
+        game.network.ghosts.set_vector(mut w, n, .SpinPush, game.NOWHERE)
+    }
+    if mask & 0x400 != 0 { w.network.soldiers.list[i].shown.forward = r.forward }
+    if mask & 0x800 != 0 { w.network.soldiers.list[i].shown.strafe = r.strafe }
+    if game.objects.get(w, id).response.is_some() { w.network.soldiers.list[i].shown.responds = r.responds }
+    w.network.soldiers.list[i].shown.stamina = r.stamina
+    if full { w.network.soldiers.list[i].shown.sprints = r.sprints }
+    if mask & 0x20000 != 0 { w.network.soldiers.list[i].shown.ability = r.ability }
+    place_parts(mut w, id)
+}
+
+/// Takes what the message says into the hands.
+priv fn take_item(mut w: game.World, id: game.objects.ObjectId, r: Record) {
+    w.network.soldiers.list[id.at].shown.stowed = r.stowed
+    if r.item != -1 && game.network.ghosts.seat_above(w, id) is .Some(seat) {
+        let crew = game.network.ghosts.crew_at(mut w, seat)
+        for k in 0..w.network.ghosts.crews[crew].weapons[0].len() {
+            let weapon = w.network.ghosts.crews[crew].weapons[0][k]
+            if weapon.item != r.item { continue }
+            if game.network.ghosts.held_weapon(mut w, seat, 0) != .Some(weapon.id) { game.network.ghosts.hold_weapon(mut w, seat, 0, weapon.id) }
+            break
+        }
+    }
+    hold_item(mut w, id, r.item)
+    let held = w.network.soldiers.list[id.at].shown.item
+    w.network.soldiers.list[id.at].shown.stowed = r.stowed
+    if held != -1 { game.network.ghosts.tell(mut w, if r.stowed { "item off" } else { "item on" }, held.to_i64(), id) }
+}
+
+/// The object came back from the pool. Its last messages stay as they were, as shipped: the next one starts anew.
+pub fn start_again(mut w: game.World, id: game.objects.ObjectId) { game.network.ghosts.tell(mut w, "soldier starts again", 0, id) }

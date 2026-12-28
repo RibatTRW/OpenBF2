@@ -1,0 +1,138 @@
+/// Turns of objects as the client works them out: Math/Quat.cpp and setRotationZXY of Math/Mat4.cpp.
+namespace game.network.ghosts
+
+const NEXT: [u64; 3] = [1, 2, 0]
+const DEGREE: f32 = 0.0174532924
+/// The difference that C++ calls FLT_EPSILON.
+pub const TINY: f32 = 0.00000011920929
+
+pub fn size_of_number(x: f32) -> f32 { std.f32.from_bits(std.f32.to_bits(x) & 0x7FFF_FFFF) }
+pub fn from_net(v: net.Vec3) -> game.Vec3 { game.Vec3 { x: v.x, y: v.y, z: v.z } }
+pub fn to_net(v: game.Vec3) -> net.Vec3 { net.Vec3 { x: v.x, y: v.y, z: v.z } }
+
+pub fn turn_of(t: game.Mat4) -> net.Quat {
+    let m = t.m
+    let w: f32 = 0.0
+    let v: [f32; 3] = [0.0; 3]
+    let trace = m[0] + m[5] + m[10]
+    if trace > 0.0 {
+        let s = std.f32.sqrt(trace + 1.0)
+        let part = 0.5f32 / s
+        w = 0.5 * s
+        v = [(m[9] - m[6]) * part, (m[2] - m[8]) * part, part * (m[4] - m[1])]
+    } else {
+        let i: u64 = if m[5] > m[0] { 1 } else { 0 }
+        if m[10] > m[5 * i] { i = 2 }
+        let j = NEXT[i]
+        let k = NEXT[j]
+        let s = std.f32.sqrt(m[5 * i] - (m[5 * k] + m[5 * j]) + 1.0)
+        v[i] = s * 0.5
+        // A tiny root is multiplied by, not divided by, as shipped.
+        if size_of_number(s) > 0.00000023841858 { s = 0.5 / s }
+        w = (m[4 * k + j] - m[4 * j + k]) * s
+        v[j] = (m[4 * i + j] + m[4 * j + i]) * s
+        v[k] = s * (m[4 * i + k] + m[4 * k + i])
+    }
+    let length = std.f32.sqrt(w * w + v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    if !(length >= TINY) { return net.Quat {} }
+    net.Quat { x: v[0] / length, y: v[1] / length, z: v[2] / length, w: w / length }
+}
+
+pub fn placed(q: net.Quat, p: game.Vec3) -> game.Mat4 {
+    let s = 2.0f32 / (q.y * q.y + q.x * q.x + q.z * q.z + q.w * q.w)
+    let xs = q.x * s
+    let ys = q.y * s
+    let zs = q.z * s
+    let xx = q.x * xs
+    let yy = q.y * ys
+    let zz = q.z * zs
+    let xy = q.x * ys
+    let xz = q.x * zs
+    let yz = q.y * zs
+    let xw = q.w * xs
+    let yw = q.w * ys
+    let zw = q.w * zs
+    game.Mat4 { m: [
+        1.0 - (yy + zz), xy - zw, xz + yw, 0.0
+        xy + zw, 1.0 - (zz + xx), yz - xw, 0.0
+        xz - yw, xw + yz, 1.0 - (xx + yy), 0.0
+        p.x, p.y, p.z, 1.0
+    ] }
+}
+
+/// How much of each of two turns there is a part `t` of the way along the arc between them.
+priv fn weights(cosine: f32, t: f32) -> (f32, f32) {
+    let c = cosine
+    if c >= 1.0 { c = 1.0 }
+    if !(c >= -1.0) { c = -1.0 }
+    let angle = if c == 1.0 { 0.0f64 } else { std.f64.atan2(std.f32.sqrt((1.0 + c) * (1.0 - c)).to_f64(), c.to_f64()) }
+    let kept = angle.to_f32()
+    let inverse = (1.0f64 / std.f64.sin(angle)).to_f32()
+    let first: f32 = (1.0 - t) * kept
+    let second: f32 = kept * t
+    ((std.f64.sin(first.to_f64()) * inverse.to_f64()).to_f32(), (std.f64.sin(second.to_f64()) * inverse.to_f64()).to_f32())
+}
+
+/// The turn a part `t` of the way from `a` to `b`, the short way round.
+pub fn between(a: net.Quat, b: net.Quat, t: f32) -> net.Quat {
+    let dot = ((b.z * a.z + b.y * a.y) + a.x * b.x) + b.w * a.w
+    // The rounded difference is compared with a 64-bit number.
+    let near: f64 = 0.000001
+    if !(dot < 0.0) {
+        let far: f32 = 1.0 - dot
+        let (p, q) = if far.to_f64() > near { weights(dot, t) } else { (1.0 - t, t) }
+        return net.Quat { x: a.x * p + b.x * q, y: a.y * p + b.y * q, z: a.z * p + b.z * q, w: a.w * p + b.w * q }
+    }
+    let far: f32 = dot + 1.0
+    let (p, q) = if far.to_f64() > near { weights(-dot, t) } else { (1.0 - t, t) }
+    net.Quat { x: a.x * p - b.x * q, y: a.y * p - b.y * q, z: a.z * p - b.z * q, w: a.w * p - b.w * q }
+}
+
+/// Which product of each cell C++ adds first, second and third, by row times three plus column.
+const ORDER: [[u64; 3]; 9] = [
+    [0, 2, 1], [2, 1, 0], [0, 2, 1]
+    [2, 1, 0], [2, 1, 0], [2, 1, 0]
+    [1, 2, 0], [1, 0, 2], [1, 2, 0]
+]
+
+/// A turn of `facing` degrees to the side and then `up` degrees, at `p`.
+pub fn faced(facing: f32, up: f32, p: game.Vec3) -> game.Mat4 {
+    let side: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    let rise = side
+    if facing != 0.0 {
+        let angle: f32 = facing * DEGREE
+        let sine = std.f64.sin(angle.to_f64()).to_f32()
+        let cosine = std.f64.cos(angle.to_f64()).to_f32()
+        side = [cosine, -sine, 0.0, sine, cosine, 0.0, 0.0, 0.0, 1.0]
+    }
+    if up != 0.0 {
+        let angle: f32 = up * DEGREE
+        let sine = std.f64.sin(angle.to_f64()).to_f32()
+        let cosine = std.f64.cos(angle.to_f64()).to_f32()
+        rise = [1.0, 0.0, 0.0, 0.0, cosine, -sine, 0.0, sine, cosine]
+    }
+    let both = if up == 0.0 { side } else { rise }
+    if facing != 0.0 && up != 0.0 {
+        for row in 0..3 {
+            for col in 0..3 {
+                let order = ORDER[row * 3 + col]
+                let sum = side[row * 3 + order[0]] * rise[order[0] * 3 + col]
+                sum = sum + side[row * 3 + order[1]] * rise[order[1] * 3 + col]
+                sum = sum + side[row * 3 + order[2]] * rise[order[2] * 3 + col]
+                both[row * 3 + col] = sum
+            }
+        }
+    }
+    game.Mat4 { m: [
+        both[0], both[1], both[2], 0.0
+        both[3], both[4], both[5], 0.0
+        both[6], both[7], both[8], 0.0
+        p.x, p.y, p.z, 1.0
+    ] }
+}
+
+/// The number a part `t` of the way from `low` to `high`.
+pub fn mix(low: f32, high: f32, t: f32) -> f32 { (high - low) * t + low }
+pub fn mix_vector(low: game.Vec3, high: game.Vec3, t: f32) -> game.Vec3 {
+    game.Vec3 { x: mix(low.x, high.x, t), y: mix(low.y, high.y, t), z: mix(low.z, high.z, t) }
+}

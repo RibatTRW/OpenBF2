@@ -1,0 +1,266 @@
+namespace game.network.simple
+
+const NO_VECTOR: net.Vec3 = net.Vec3 {}
+/// Which bit of a message says that a weapon of each slot follows.
+const SLOT_BITS: [u32; 3] = [0x800, 0x1000, 0x20000]
+
+/// Reads a vector that is sent as its distance from `from`.
+priv fn vector(mut s: net.BitStream, from: net.Vec3, scale: f32) -> game.Vec3 {
+    game.network.ghosts.from_net(s.read_vector(from, scale, .Normal))
+}
+
+/// How many bits C++ takes for a number from 0 to `most`: often one more than are needed, as shipped.
+@overflow(wrap)
+priv fn width(most: u32) -> u32 {
+    if most == 0xFFFF_FFFF { return 0 }
+    let bits: u32 = 1
+    while bits < 31 && most + 1 > (1u32 << bits) - 1 { bits += 1 }
+    bits
+}
+
+/// Reads one message about an object and brings the object to what it says. `full` messages are those about the own
+/// vehicle; with a `base` their first vectors go on from what was kept there.
+@overflow(wrap)
+pub fn read(
+    mut w: game.World, mut s: net.BitStream, id: game.objects.ObjectId, what: game.network.ghosts.Special
+    time: f32, anew: bool, full: bool, base: Option<u64>
+) {
+    let i = game.network.ghosts.at(w, id)
+    let node = game.objects.get(w, id).node
+    let whole = w.network.ghosts.list[i].ring.make_room(anew)
+    let ring = w.network.ghosts.list[i].ring
+    let r = w.network.simple.list[i].records[ring.before]
+    r.time = time
+    let mask = s.take(19)
+
+    if base is .Some(slot) {
+        let cursor = w.network.ghosts.baselines[slot].cursor
+        if mask & 0x2 != 0 { r.place = vector(mut s, game.network.ghosts.to_net(w.network.ghosts.baselines[slot].vector(cursor)), 0.00050000002) }
+        if is_mobile(mut w, node) {
+            if mask & 0x4 != 0 { r.speed = vector(mut s, game.network.ghosts.to_net(w.network.ghosts.baselines[slot].vector(cursor + 6)), 0.001) }
+            if mask & 0x8 != 0 { r.spin = vector(mut s, game.network.ghosts.to_net(w.network.ghosts.baselines[slot].vector(cursor + 12)), 0.001) }
+        }
+        w.network.ghosts.baselines[slot].cursor = (cursor + 36) & 0xFFFF
+    } else {
+        if mask & 0x2 != 0 { r.place = vector(mut s, s.origin, 0.00050000002) }
+        if is_mobile(mut w, node) {
+            if mask & 0x4 != 0 { r.speed = vector(mut s, NO_VECTOR, 0.001) }
+            if mask & 0x8 != 0 {
+                r.spin = if full { vector(mut s, NO_VECTOR, 0.001) } else { game.network.ghosts.from_net(s.read_vector(NO_VECTOR, 0.0099999998, .Fine)) }
+            }
+        }
+    }
+    if mask & 0x1 != 0 { r.turn = s.read_turn(14) }
+    if is_mobile(mut w, node) {
+        if mask & 0x4000 != 0 {
+            r.local_speed = vector(mut s, NO_VECTOR, 0.001)
+            r.local_spin = vector(mut s, NO_VECTOR, 0.001)
+        }
+        if mask & 0x20 != 0 { r.push = vector(mut s, NO_VECTOR, 0.000099999997) }
+        if mask & 0x40 != 0 { r.spin_push = vector(mut s, NO_VECTOR, 0.000099999997) }
+        if mask & 0x100 != 0 { r.drag = vector(mut s, NO_VECTOR, 0.000099999997) }
+        if mask & 0x200 != 0 { r.spin_drag = vector(mut s, NO_VECTOR, 0.000099999997) }
+        if mask & 0x80 != 0 { r.asleep = s.take(1) == 1 }
+        if mask & 0x8000 != 0 { r.landed = s.take(1) == 1 }
+    }
+    let armour = game.objects.get(w, id).armour
+    if armour is .Some(a) && mask & 0x10 != 0 {
+        let wreck = game.network.ghosts.wreck_points(mut w, a)
+        let lower = net.truncate(-wreck) + net.truncate(wreck)
+        let upper = net.truncate(game.network.ghosts.most_points(mut w, a)) + net.truncate(wreck)
+        r.points = s.take(width((upper - lower).to_u32())).to_i32() + lower - net.truncate(wreck)
+    }
+    if mask & 0x400 != 0 { r.stage = s.take(2) }
+    let seat = game.network.ghosts.seat_above(w, id)
+    let parachute = seat.is_some() && what == .Parachute
+    if parachute {
+        if mask & 0x2000 != 0 { r.trigger = s.take(4).to_i32() }
+    } else if seat.is_some() {
+        for slot in 0..3 { if mask & SLOT_BITS[slot] != 0 { r.weapons[slot] = s.take(4).to_i32() - 1 } }
+        if mask & 0x10000 != 0 { r.ammo = s.take(4).to_i32() }
+        if mask & 0x40000 != 0 { r.ducks = s.take(1) == 1 }
+    }
+    w.network.simple.list[i].records[ring.now] = r
+    if s.error {
+        game.network.ghosts.give_up(mut w, "a message about a simple object ended too early")
+        return
+    }
+
+    if parachute {
+        if mask & 0x2000 != 0 { game.network.ghosts.tell(mut w, "parachute trigger", r.trigger.to_i64(), id) }
+    } else if seat is .Some(on) {
+        for slot in 0..3 {
+            if mask & SLOT_BITS[slot] == 0 || r.weapons[slot] == -1 { continue }
+            let crew = game.network.ghosts.crew_at(mut w, on)
+            let n = r.weapons[slot].to_u64()
+            if n < w.network.ghosts.crews[crew].weapons[slot].len() {
+                let weapon = w.network.ghosts.crews[crew].weapons[slot][n].id
+                game.network.ghosts.hold_weapon(mut w, on, slot, weapon)
+            }
+        }
+        if mask & 0x10000 != 0 { game.network.ghosts.tell(mut w, "ammo", r.ammo.to_i64(), on) }
+        if mask & 0x40000 != 0 { game.network.ghosts.tell(mut w, "ducks", if r.ducks { 1 } else { 0 }, on) }
+    }
+    if whole {
+        put(mut w, id, game.network.ghosts.placed(r.turn, r.place))
+        if node is .Some(n) && is_mobile(mut w, node) {
+            // The speed is set also when the message has none.
+            game.network.ghosts.set_vector(mut w, n, .Speed, r.speed)
+            if mask & 0x20 != 0 { game.network.ghosts.set_vector(mut w, n, .Push, r.push) }
+            if mask & 0x8 != 0 { game.network.ghosts.set_vector(mut w, n, .Spin, r.spin) }
+            if mask & 0x40 != 0 { game.network.ghosts.set_vector(mut w, n, .SpinPush, r.spin_push) }
+            if mask & 0x100 != 0 { game.network.ghosts.set_vector(mut w, n, .Drag, r.drag) }
+            if mask & 0x200 != 0 { game.network.ghosts.set_vector(mut w, n, .SpinDrag, r.spin_drag) }
+            if mask & 0x4000 != 0 {
+                game.network.ghosts.set_vector(mut w, n, .LocalSpeed, r.local_speed)
+                game.network.ghosts.set_vector(mut w, n, .LocalSpin, r.local_spin)
+            }
+            if mask & 0x80 != 0 && !w.network.ghosts.list[i].ours {
+                if r.asleep { game.network.ghosts.set_sleepiness(mut w, n, -1) } else { game.network.ghosts.wake_node(mut w, n) }
+            }
+        }
+        w.network.ghosts.list[i].guessed = game.network.ghosts.NOT_GUESSED
+    }
+    if armour is .Some(a) && mask & 0x10 != 0 { game.network.ghosts.set_points(mut w, a, r.points.to_f32()) }
+    if mask & 0x400 != 0 { w.network.simple.list[i].stage = r.stage }
+    if mask & 0x8000 != 0 && what == .Supply { w.network.simple.list[i].landed = r.landed }
+}
+
+priv fn is_mobile(mut w: game.World, node: Option<u64>) -> bool {
+    if node is .Some(n) { game.movement.is_mobile(mut w, n) } else { false }
+}
+
+/// Puts the object somewhere on its parent, or in the world when it has none.
+priv fn put(mut w: game.World, id: game.objects.ObjectId, place: game.Mat4) {
+    if game.objects.get(w, id).parent.is_some() { game.objects.set_placement_within(mut w, id, place) } else { game.objects.set_placement(mut w, id, place) }
+}
+
+/// Keeps the newest place and speeds of an object for the messages that go on from them.
+pub fn keep_baseline(mut w: game.World, id: game.objects.ObjectId, slot: u64) -> bool {
+    let cursor = w.network.ghosts.baselines[slot].cursor
+    if cursor + 36 > game.network.ghosts.WORDS { return false }
+    let i = game.network.ghosts.at(w, id)
+    w.network.ghosts.list[i].ring.now = w.network.ghosts.list[i].ring.head
+    let r = w.network.simple.list[i].records[w.network.ghosts.list[i].ring.now]
+    w.network.ghosts.baselines[slot].set_vector(cursor, r.place)
+    w.network.ghosts.baselines[slot].set_vector(cursor + 6, r.speed)
+    w.network.ghosts.baselines[slot].set_vector(cursor + 12, r.spin)
+    // Twice what was written, as shipped.
+    w.network.ghosts.baselines[slot].cursor = cursor + 36
+    true
+}
+
+/// The object came back from the pool: the first record becomes what the object is now, for the next message to go on
+/// from.
+pub fn start_again(mut w: game.World, id: game.objects.ObjectId, what: game.network.ghosts.Special) {
+    let i = game.network.ghosts.at(w, id)
+    let place = if game.objects.get(w, id).parent.is_some() { game.objects.placement_within(w, id) } else { game.objects.placement(mut w, id) }
+    let r = w.network.simple.list[i].records[0]
+    r.turn = game.network.ghosts.turn_of(place)
+    r.place = place.place()
+    let node = game.objects.get(w, id).node
+    if node is .Some(n) && is_mobile(mut w, node) {
+        r.speed = game.network.ghosts.vector_of(mut w, n, .Speed)
+        r.push = game.network.ghosts.vector_of(mut w, n, .Push)
+        r.spin = game.network.ghosts.vector_of(mut w, n, .Spin)
+        r.spin_push = game.network.ghosts.vector_of(mut w, n, .SpinPush)
+        r.drag = game.network.ghosts.vector_of(mut w, n, .Drag)
+        r.spin_drag = game.network.ghosts.vector_of(mut w, n, .SpinDrag)
+        r.asleep = game.network.ghosts.sleepiness(mut w, n) == -1
+        if what == .Supply { r.landed = w.network.simple.list[i].landed }
+    }
+    if game.objects.get(w, id).armour is .Some(a) { r.points = net.truncate(std.f32.ceil(game.network.ghosts.points(mut w, a))) }
+    r.stage = 0
+    w.network.simple.list[i].records[0] = r
+}
+
+/// Moves the object to where it is thought to be at `now`, in milliseconds.
+pub fn guess(mut w: game.World, id: game.objects.ObjectId, now: f32) {
+    let i = game.network.ghosts.at(w, id)
+    w.network.ghosts.list[i].ring.now = w.network.ghosts.list[i].ring.head
+    let ring = w.network.ghosts.list[i].ring
+    if ring.anew { return }
+    let node = game.objects.get(w, id).node
+    let r = w.network.simple.list[i].records[ring.now]
+    if node is .Some(n) && is_mobile(mut w, node) {
+        if r.asleep || w.network.ghosts.list[i].held {
+            if game.network.ghosts.sleepiness(mut w, n) != -1 { game.network.ghosts.put_to_sleep(mut w, id) }
+        } else {
+            game.network.ghosts.wake_node(mut w, n)
+        }
+    }
+    let mode = w.network.ghosts.list[i].info.mode
+    if mode == .Linear && w.network.ghosts.mode == .Off { mode = .Off }
+    match mode {
+        .Off => ()
+        .Still => {
+            put(mut w, id, game.network.ghosts.placed(r.turn, r.place))
+            if node is .Some(n) && is_mobile(mut w, node) {
+                game.network.ghosts.set_vector(mut w, n, .Push, game.NOWHERE)
+                game.network.ghosts.set_vector(mut w, n, .Spin, game.NOWHERE)
+                game.network.ghosts.set_vector(mut w, n, .SpinPush, game.NOWHERE)
+                game.network.ghosts.set_vector(mut w, n, .SpinDrag, game.NOWHERE)
+                game.network.ghosts.set_vector(mut w, n, .Drag, game.NOWHERE)
+            }
+        }
+        .Linear => guess_linear(mut w, id, i, ring, now)
+    }
+}
+
+priv fn guess_linear(mut w: game.World, id: game.objects.ObjectId, i: u64, ring: game.network.ghosts.Ring, now: f32) {
+    let shown: f32 = now - w.network.ghosts.behind.to_f32()
+    let r = w.network.simple.list[i].records[ring.now]
+    r.speed = game.NOWHERE
+    if ring.count > 1 {
+        let last = w.network.simple.list[i].records[(ring.now + 3) & 3]
+        let span: f32 = r.time - last.time
+        if span > 0.0 {
+            let per_second: f32 = 1.0 / (span / 1000.0)
+            r.speed = game.Vec3 {
+                x: (r.place.x - last.place.x) * per_second
+                y: (r.place.y - last.place.y) * per_second
+                z: (r.place.z - last.place.z) * per_second
+            }
+        }
+    }
+    // The record keeps this speed instead of the one that was sent, as shipped.
+    w.network.simple.list[i].records[ring.now].speed = r.speed
+    let node = game.objects.get(w, id).node
+    if node is .Some(n) {
+        if is_mobile(mut w, node) { game.network.ghosts.set_vector(mut w, n, .Speed, r.speed) }
+        if is_mobile(mut w, node) {
+            game.network.ghosts.set_vector(mut w, n, .Push, game.NOWHERE)
+            game.network.ghosts.set_vector(mut w, n, .Spin, r.spin)
+            game.network.ghosts.set_vector(mut w, n, .SpinPush, game.NOWHERE)
+            game.network.ghosts.set_vector(mut w, n, .SpinDrag, game.NOWHERE)
+            game.network.ghosts.set_vector(mut w, n, .Drag, game.NOWHERE)
+        }
+    }
+    if shown <= r.time {
+        let times: [f32; 4] = [0.0; 4]
+        for k in 0..4 { times[k] = w.network.simple.list[i].records[k].time }
+        if ring.around(times, shown) is .Some((low, high)) {
+            let a = w.network.simple.list[i].records[low]
+            let b = w.network.simple.list[i].records[high]
+            let span: f32 = b.time - a.time
+            if span > 0.0 && span < 500.0 {
+                let part: f32 = if span <= 1.0 { 1.0 } else { (shown - a.time) / span }
+                let turn = game.network.ghosts.between(a.turn, b.turn, part)
+                put(mut w, id, game.network.ghosts.placed(turn, game.network.ghosts.mix_vector(a.place, b.place, part)))
+                w.network.ghosts.list[i].guessed = game.network.ghosts.BETWEEN
+                return
+            }
+        }
+        put(mut w, id, game.network.ghosts.placed(r.turn, r.place))
+        w.network.ghosts.list[i].guessed = game.network.ghosts.SNAPPED
+        return
+    }
+    let over: f32 = shown - r.time
+    let most = w.network.ghosts.ahead.to_f32()
+    // Long after the last message the object stays where it was shown last.
+    if !(most >= over) { return }
+    let seconds: f32 = over / 1000.0
+    let place = game.Vec3 { x: r.speed.x * seconds + r.place.x, y: r.speed.y * seconds + r.place.y, z: r.speed.z * seconds + r.place.z }
+    put(mut w, id, game.network.ghosts.placed(r.turn, place))
+    w.network.ghosts.list[i].guessed = game.network.ghosts.AHEAD
+}
