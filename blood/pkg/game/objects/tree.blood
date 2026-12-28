@@ -1,0 +1,110 @@
+/// Looking for objects: by what is above and below them, and by a test that they pass.
+/// After Object.cpp, ObjectUtil.cpp and ObjectPredicator.cpp.
+namespace game.objects
+
+/// What an object must be to count. The C++ has a class for each.
+pub enum Test {
+    Any
+    /// Has all these flags.
+    Flags(u32)
+    /// Has all of `set` and none of `clear`.
+    FlagsAndNot { set: u32, clear: u32 }
+    /// Is another object than this one.
+    Not { id: ObjectId, flags: u32 }
+    /// Belongs to another family than this root's.
+    NotUnder { root: ObjectId, flags: u32 }
+    Is { class: Class, flags: u32 }
+    IsNot { class: Class, flags: u32 }
+    /// Can be hit by a line from an object of the family `root`.
+    Hittable { root: Option<ObjectId>, ignore_soldiers: bool }
+}
+
+/// The test that leaves out the whole family that `id` belongs to now.
+pub fn not_family_of(mut w: game.World, id: ObjectId, flags: u32) -> Test { .NotUnder { root: root_of(mut w, id), flags } }
+
+pub fn passes(mut w: game.World, id: ObjectId, want: Test) -> bool {
+    match want {
+        .Any => true
+        .Flags(flags) => all_of(w, id, flags)
+        .FlagsAndNot { set, clear } => all_of(w, id, set) && !has(w, id, clear)
+        .Not { id: other, flags } => id != other && all_of(w, id, flags)
+        .NotUnder { root, flags } => root_of(mut w, id) != root && all_of(w, id, flags)
+        .Is { class, flags } => class_of(w, id) == class && all_of(w, id, flags)
+        .IsNot { class, flags } => class_of(w, id) != class && all_of(w, id, flags)
+        .Hittable { root, ignore_soldiers } => {
+            if ignore_soldiers && class_of(w, id) == .Soldier { return false }
+            // The root is looked up, and so kept, also when there is nothing to compare it with.
+            let mine = root_of(mut w, id)
+            if root == .Some(mine) { return false }
+            let t = w.objects.templates[get(w, id).template]
+            if t.class == .Simple && t.special_materials & 2 != 0 { return false }
+            all_of(w, id, COLLIDES)
+        }
+    }
+}
+priv fn all_of(w: game.World, id: ObjectId, flags: u32) -> bool { get(w, id).flags & flags == flags }
+
+/// Every object that nothing carries and that belongs in the grid, by number.
+pub fn all_in_grid(w: game.World) -> Vec<ObjectId> {
+    let out: Vec<ObjectId> = []
+    for o in w.objects.registered { if get(w, o.id).parent.is_none() && has(w, o.id, IN_GRID) { out.push(o.id) } }
+    out
+}
+
+/// The object, its siblings after it, and everything below them, but nothing that is disabled or below that.
+pub fn enabled_from(mut w: game.World, id: ObjectId, want: Test, mut out: Vec<ObjectId>) {
+    let next: Option<ObjectId> = .Some(id)
+    while next is .Some(o) {
+        if !has(w, o, DISABLED) {
+            if passes(mut w, o, want) { out.push(o) }
+            if get(w, o).child is .Some(c) { enabled_from(mut w, c, want, mut out) }
+        }
+        next = get(w, o).sibling
+    }
+}
+
+/// An object and everything below it, as far as it passes `include`. What passes `stop` is left out with everything
+/// below it.
+pub fn family_of(mut w: game.World, id: ObjectId, include: Test, stop: Option<Test>) -> Vec<ObjectId> {
+    let out: Vec<ObjectId> = []
+    add_family(mut w, id, include, stop, mut out)
+    out
+}
+priv fn add_family(mut w: game.World, id: ObjectId, include: Test, stop: Option<Test>, mut out: Vec<ObjectId>) {
+    if stop is .Some(s) && passes(mut w, id, s) { return }
+    if passes(mut w, id, include) { out.push(id) }
+    let next = get(w, id).child
+    while next is .Some(o) {
+        add_family(mut w, o, include, stop, mut out)
+        next = get(w, o).sibling
+    }
+}
+
+/// The first object below `id` of this class: each child, then what is below it, then the next child.
+pub fn first_child_of(w: game.World, id: ObjectId, class: Class) -> Option<ObjectId> {
+    let next = get(w, id).child
+    while next is .Some(o) {
+        if class_of(w, o) == class { return .Some(o) }
+        if first_child_of(w, o, class) is .Some(found) { return .Some(found) }
+        next = get(w, o).sibling
+    }
+    .None
+}
+
+/// The first object whose template has this name: the object itself, its siblings, then what is below it.
+pub fn with_template(w: game.World, id: ObjectId, name: str) -> Option<ObjectId> {
+    if w.objects.templates[get(w, id).template].name == name { return .Some(id) }
+    if get(w, id).sibling is .Some(s) && with_template(w, s, name) is .Some(found) { return .Some(found) }
+    if get(w, id).child is .Some(c) && with_template(w, c, name) is .Some(found) { return .Some(found) }
+    .None
+}
+
+/// The nearest object above, or the object itself, that the network knows.
+pub fn networked_above(w: game.World, id: ObjectId) -> Option<ObjectId> {
+    let next: Option<ObjectId> = .Some(id)
+    while next is .Some(o) {
+        if get(w, o).net.is_some() { return .Some(o) }
+        next = get(w, o).parent
+    }
+    .None
+}

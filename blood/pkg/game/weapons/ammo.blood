@@ -1,0 +1,516 @@
+/// A weapon's ammunition and reload clock, after AmmoComp.cpp, DefaultAmmoComp.cpp and ReplenishingAmmoComp.cpp.
+/// The first C++ class with virtual functions that was moved, so README.md points to it as the example.
+namespace game.weapons
+
+/// Names a weapon. Once the weapon is deleted the id finds nothing, also after its place in the list is used again.
+@derive(Copy, Eq) pub struct GunId { at: u64, generation: u32 }
+
+@derive(Copy, Eq) pub enum Reload { Idle, Cooldown, Requested, Magazine, FirstShell, Shell, LastShell }
+
+/// What an ammunition template of any kind sets, with its times already in ticks.
+pub struct AmmoTemplate {
+    mags: i32
+    size: i32
+    amount: i32
+    automatic: bool
+    instant: bool
+    toggle_when_empty: bool
+    reload_without_player: bool
+    reload_time: f32
+    reload_ticks: i32
+    first_ticks: i32
+    last_ticks: i32
+    least_time: f32
+    least_ticks: i32
+    change_at: f32
+    link: str
+}
+
+/// The subclasses, each with the fields only it has.
+pub enum Kind {
+    Default
+    Replenishing { cost: f32, only_while_firing: bool, stopped: bool, release_required: bool }
+}
+
+pub struct Ammo {
+    template: AmmoTemplate
+    kind: Kind
+    /// The first is the loaded magazine, the others are spares. A loaded count of -1 never runs out.
+    magazines: Vec<i32>
+    accept_fire: u32
+    change_mag: u32
+    reload_done: u32
+    last_fire: u32
+    auto_start: u32
+    last_refill: u32
+    carry: f32
+    left: i32
+    total: i32
+    state: Reload
+    swapped: bool
+    ran_dry: bool
+    signal_done: bool
+    signal: bool
+    auto_pending: bool
+    linked: Option<GunId>
+}
+
+pub struct Gun {
+    generation: u32
+    name: str
+    holder: Option<u64>
+    ammo: Ammo
+    deploy_done: u32
+    heat: f32
+    awake: bool
+}
+
+pub struct Holder { soldier: bool, guns: Vec<GunId> }
+
+/// The place of a weapon in `State.guns`. Stops the program if the weapon is deleted.
+pub fn at(w: game.World, id: GunId) -> u64 {
+    if id.at >= w.weapons.guns.len() || w.weapons.guns[id.at].generation != id.generation { game.stop("a weapon was used after it was deleted") }
+    id.at
+}
+
+@overflow(wrap) priv fn plus(a: u32, b: u32) -> u32 { a + b }
+@overflow(wrap) priv fn minus(a: u32, b: u32) -> u32 { a - b }
+
+/// Drops the fraction as an x86 processor does: a number that does not fit, or none, gives the lowest i32.
+pub fn cut(x: f64) -> i32 { if x > -2147483649.0 && x < 2147483648.0 { x.to_i32() } else { -2147483647 - 1 } }
+
+pub fn ticks_of(seconds: f32) -> i32 { (seconds * 30.0).to_i32() }
+
+pub fn Ammo.new(move template: AmmoTemplate, move kind: Kind) -> Ammo {
+    let magazines: Vec<i32> = []
+    if template.mags == -1 {
+        if template.size != -1 { magazines.push(template.size) }
+    } else {
+        for _ in 0..template.mags { magazines.push(template.size) }
+    }
+    if magazines.is_empty() { magazines.push(-1) }
+    Ammo {
+        template, kind, magazines, accept_fire: 0, change_mag: 0, reload_done: 0, last_fire: 0, auto_start: 0
+        last_refill: 0, carry: 0.0, left: 0, total: 0, state: .Idle, swapped: false, ran_dry: false
+        signal_done: false, signal: false, auto_pending: false, linked: .None
+    }
+}
+
+priv fn rank(s: Reload) -> i32 {
+    match s { .Idle => 0, .Cooldown => 1, .Requested => 2, .Magazine => 3, .FirstShell => 4, .Shell => 5, .LastShell => 6 }
+}
+pub fn state_number(s: Reload) -> i32 { rank(s) }
+
+pub fn needs_reload(a: Ammo) -> bool { a.magazines[0] == 0 }
+pub fn is_reloading(a: Ammo) -> bool { rank(a.state) > 1 }
+pub fn busy(a: Ammo) -> bool { rank(a.state) > 2 || a.signal }
+
+/// Virtual in C++. Without a player the replenishing kind has no ability to spend.
+pub fn can_reload(a: Ammo) -> bool {
+    match a.kind {
+        .Default => a.magazines[0] != a.template.size && (a.magazines.len() > 1 || a.template.mags == -1)
+        .Replenishing { cost, .. } => a.magazines[0] == 0 && cost <= ability()
+    }
+}
+priv fn ability() -> f32 { 0.0 }
+
+pub fn should_reload(a: Ammo) -> bool { a.state == .Idle && needs_reload(a) && can_reload(a) && !a.template.automatic }
+pub fn is_selectable(a: Ammo) -> bool { !a.template.toggle_when_empty || !needs_reload(a) || can_reload(a) }
+
+/// Virtual in C++.
+pub fn can_be_refilled(a: Ammo) -> bool { match a.kind { .Default => true, .Replenishing { .. } => false } }
+
+/// Virtual in C++.
+pub fn max_mags(a: Ammo) -> i32 {
+    match a.kind {
+        .Default => a.template.mags
+        .Replenishing { cost, .. } => {
+            if a.magazines[0] == -1 { return 1 }
+            let from_ability = cut((1.0f32 / cost).to_f64()) + 1
+            std.num.min(a.template.mags, from_ability)
+        }
+    }
+}
+
+/// Virtual in C++.
+pub fn mag_count(a: Ammo) -> i32 {
+    match a.kind {
+        .Default => a.magazines.len().to_i32()
+        .Replenishing { cost, .. } => replenishing_count(a, cost)
+    }
+}
+
+priv fn replenishing_count(a: Ammo, cost: f32) -> i32 {
+    if a.magazines[0] == -1 || a.template.mags == -1 { return 1 }
+    let want = a.template.mags
+    if cost != 0.0 {
+        let loaded = a.magazines[0].to_f32()
+        want = (ability() / cost + 1.0 - loaded).to_i32()
+    }
+    std.num.max(std.num.min(a.template.mags, want), 1)
+}
+
+/// Virtual in C++: asking the replenishing kind for its magazines first makes the list the length it reports.
+pub fn ammo_len(mut w: game.World, id: GunId) -> u64 {
+    settle(mut w, id)
+    w.weapons.guns[at(w, id)].ammo.magazines.len()
+}
+priv fn settle(mut w: game.World, id: GunId) {
+    if w.weapons.guns[at(w, id)].ammo.kind is .Default { return }
+    if w.weapons.guns[at(w, id)].ammo.magazines[0] == -1 { return }
+    let want = mag_count(w.weapons.guns[at(w, id)].ammo)
+    let size = w.weapons.guns[at(w, id)].ammo.template.size
+    while w.weapons.guns[at(w, id)].ammo.magazines.len().to_i32() > want { let _ = w.weapons.guns[at(w, id)].ammo.magazines.pop() ?? 0 }
+    while w.weapons.guns[at(w, id)].ammo.magazines.len().to_i32() < want { w.weapons.guns[at(w, id)].ammo.magazines.push(size) }
+}
+
+// The owner's side: GenericFireArm.
+
+/// Whether the weapon or another part of it is at work. `without_ammo` leaves out the part that asks.
+priv fn gun_busy(w: game.World, id: GunId, without_ammo: bool) -> bool {
+    let g = w.weapons.guns[at(w, id)]
+    if g.deploy_done > w.tick { return true }
+    if without_ammo { return false }
+    busy(g.ammo) || g.heat >= 1.0
+}
+
+pub fn set_loaded(mut w: game.World, id: GunId, rounds: i32) {
+    if ammo_len(mut w, id) > 0 { w.weapons.guns[at(w, id)].ammo.magazines[0] = rounds }
+}
+
+pub fn set_mag_count(mut w: game.World, id: GunId, count: i32) {
+    let most = max_mags(w.weapons.guns[at(w, id)].ammo)
+    if count > most { return }
+    if !(count < 0 && most < 0 || count > 0 && most > 0 || count == 0 || most == 0) { return }
+    let size = ammo_len(mut w, id).to_i32()
+    let fill = w.weapons.guns[at(w, id)].ammo.template.size
+    let want = if count <= 0 { 1 } else { count }
+    if want >= size {
+        for _ in size..want { w.weapons.guns[at(w, id)].ammo.magazines.push(fill) }
+    } else {
+        w.weapons.guns[at(w, id)].ammo.magazines.truncate(want.to_u64())
+    }
+}
+
+priv fn tell_linked(mut w: game.World, id: GunId, count_too: bool) {
+    if w.weapons.guns[at(w, id)].ammo.linked is .Some(other) {
+        if count_too { set_mag_count(mut w, other, w.weapons.guns[at(w, id)].ammo.magazines.len().to_i32()) }
+        set_loaded(mut w, other, w.weapons.guns[at(w, id)].ammo.magazines[0])
+    }
+}
+
+// The class's functions that reach other objects take the world and the weapon's id.
+
+pub fn init(mut w: game.World, id: GunId) {
+    if w.weapons.guns[at(w, id)].ammo.template.link.is_empty() { return }
+    let .Some(h) = w.weapons.guns[at(w, id)].holder else { return }
+    let found = w.weapons.guns[at(w, id)].ammo.linked
+    for other in w.weapons.holders[h].guns {
+        if same_letters(w.weapons.guns[at(w, other)].name, w.weapons.guns[at(w, id)].ammo.template.link) { found = .Some(other) }
+    }
+    w.weapons.guns[at(w, id)].ammo.linked = found
+}
+
+priv fn same_letters(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if lower(a.byte(i)) != lower(b.byte(i)) { return false } }
+    true
+}
+priv fn lower(c: u8) -> u8 { if c >= 65 && c <= 90 { c + 32 } else { c } }
+
+pub fn update(mut w: game.World, id: GunId) {
+    let now = w.tick
+    if rank(w.weapons.guns[at(w, id)].ammo.state) > 2 {
+        if !w.weapons.guns[at(w, id)].ammo.swapped && w.weapons.guns[at(w, id)].ammo.change_mag <= now { reload_mag(mut w, id) }
+        if w.weapons.guns[at(w, id)].ammo.reload_done <= now { reload_complete(mut w.weapons.guns[at(w, id)].ammo) }
+    }
+    if w.weapons.guns[at(w, id)].ammo.state == .Requested && !gun_busy(w, id, true) { w.weapons.guns[at(w, id)].ammo.signal = true }
+    let a = w.weapons.guns[at(w, id)].ammo
+    if a.template.automatic && a.accept_fire < now && rank(a.state) <= 1 && !gun_busy(w, id, false)
+        && needs_reload(a) && can_reload(a) {
+        w.weapons.guns[at(w, id)].ammo.auto_start = now
+        w.weapons.guns[at(w, id)].ammo.signal = true
+    }
+    if w.weapons.guns[at(w, id)].ammo.accept_fire < now && w.weapons.guns[at(w, id)].ammo.state == .Cooldown { w.weapons.guns[at(w, id)].ammo.state = .Idle }
+}
+
+/// Virtual in C++.
+pub fn request_fire(mut a: Ammo) -> bool {
+    match a.kind {
+        .Default => !needs_reload(a) && a.state != .Requested
+        // Without a player there is never an object to work on.
+        .Replenishing { only_while_firing, .. } => !only_while_firing && !needs_reload(a)
+    }
+}
+
+/// Virtual in C++.
+pub fn post_fire(mut w: game.World, id: GunId, rounds: i32) {
+    let now = w.tick
+    if w.weapons.guns[at(w, id)].ammo.kind is .Replenishing { cost, only_while_firing, .. } {
+        if rounds > 0 && w.weapons.guns[at(w, id)].ammo.magazines[0] != -1 { w.weapons.guns[at(w, id)].ammo.magazines[0] -= rounds }
+        if w.weapons.guns[at(w, id)].ammo.template.least_ticks != 0 { w.weapons.guns[at(w, id)].ammo.last_fire = now }
+        w.weapons.guns[at(w, id)].ammo.kind = .Replenishing { cost, only_while_firing, stopped: false, release_required: false }
+        w.weapons.guns[at(w, id)].ammo.auto_pending = w.weapons.guns[at(w, id)].ammo.template.automatic && w.weapons.guns[at(w, id)].ammo.magazines[0] == 0
+        return
+    }
+    if w.weapons.guns[at(w, id)].ammo.magazines[0] != -1 { w.weapons.guns[at(w, id)].ammo.magazines[0] -= rounds }
+    if !w.weapons.guns[at(w, id)].ammo.template.link.is_empty() && w.weapons.guns[at(w, id)].ammo.linked.is_none() { init(mut w, id) }
+    tell_linked(mut w, id, false)
+    if w.weapons.guns[at(w, id)].ammo.template.least_ticks != 0 { w.weapons.guns[at(w, id)].ammo.last_fire = now }
+    if w.weapons.guns[at(w, id)].ammo.magazines[0] == 0 { w.weapons.guns[at(w, id)].ammo.ran_dry = true }
+    w.weapons.guns[at(w, id)].ammo.auto_pending = w.weapons.guns[at(w, id)].ammo.template.automatic && w.weapons.guns[at(w, id)].ammo.magazines[0] == 0
+}
+
+/// Virtual in C++.
+pub fn fire_stop(mut a: Ammo) {
+    if a.kind is .Replenishing { cost, only_while_firing, release_required, .. } {
+        if only_while_firing { a.kind = .Replenishing { cost, only_while_firing, stopped: true, release_required } }
+    }
+}
+
+pub fn fire_complete(mut a: Ammo, tick: u32, now: u32) {
+    a.state = .Cooldown
+    a.accept_fire = plus(a.template.least_ticks.to_u32(), tick)
+    let again = needs_reload(a) && can_reload(a)
+    if a.ran_dry && again { a.auto_start = a.accept_fire }
+    if a.auto_pending && again {
+        if a.accept_fire < now {
+            a.state = .Requested
+            do_reload(mut a, a.accept_fire)
+        } else {
+            a.signal = true
+        }
+    }
+}
+
+/// Virtual in C++.
+pub fn request_reload(mut a: Ammo, automatic: bool) -> bool {
+    if automatic && a.template.automatic { return false }
+    if is_reloading(a) { return false }
+    if a.kind is .Default {
+        if a.template.amount != 0 {
+            if a.left == 0 {
+                a.left = a.template.size - a.magazines[0]
+                a.total = a.left
+            }
+        } else {
+            a.left = 1
+            a.total = 1
+        }
+    }
+    can_reload(a)
+}
+
+pub fn reload(mut w: game.World, id: GunId) {
+    let now = w.tick
+    if w.weapons.guns[at(w, id)].ammo.state == .Requested { do_reload(mut w.weapons.guns[at(w, id)].ammo, now) } else { w.weapons.guns[at(w, id)].ammo.state = .Requested }
+}
+
+/// Virtual in C++.
+pub fn queue_reload(mut a: Ammo) { if a.kind is .Default { a.left += 1 } }
+
+priv fn do_reload(mut a: Ammo, from: u32) {
+    let ticks = a.template.reload_ticks
+    let swap = (ticks.to_f32() * a.template.change_at).to_i32()
+    let start = from
+    if a.template.amount != 0 {
+        let done = 0
+        if a.left == a.total {
+            a.state = .FirstShell
+            a.swapped = false
+            a.change_mag = plus(plus(start, a.template.first_ticks.to_u32()), swap.to_u32())
+            start = plus(start, ticks.to_u32())
+            done = a.template.first_ticks
+        } else if a.left != 0 {
+            a.state = .Shell
+            a.swapped = false
+            a.change_mag = plus(swap.to_u32(), start)
+            done = ticks
+        } else {
+            a.state = .LastShell
+            a.swapped = true
+            done = a.template.last_ticks
+        }
+        a.reload_done = plus(done.to_u32(), start)
+    } else {
+        a.state = .Magazine
+        a.swapped = false
+        a.change_mag = plus(swap.to_u32(), start)
+        a.reload_done = plus(ticks.to_u32(), start)
+    }
+    a.left = std.num.max(a.left - 1, 0)
+    a.auto_pending = false
+}
+
+priv fn fill_loaded(mut a: Ammo) {
+    if a.template.amount != 0 { a.magazines[0] += 1 } else { a.magazines[0] = a.template.size }
+    a.swapped = true
+}
+
+priv fn reload_mag(mut w: game.World, id: GunId) {
+    if w.weapons.guns[at(w, id)].ammo.template.mags != -1 {
+        if ammo_len(mut w, id) <= 1 {
+            w.weapons.guns[at(w, id)].ammo.swapped = true
+            return
+        }
+        let _ = w.weapons.guns[at(w, id)].ammo.magazines.pop() ?? 0
+    }
+    fill_loaded(mut w.weapons.guns[at(w, id)].ammo)
+    tell_linked(mut w, id, true)
+    if w.weapons.guns[at(w, id)].ammo.magazines[0] == w.weapons.guns[at(w, id)].ammo.template.size { w.weapons.guns[at(w, id)].ammo.ran_dry = false }
+}
+
+priv fn reload_complete(mut a: Ammo) {
+    a.signal_done = true
+    if a.left > 0 || a.state == .FirstShell || a.state == .Shell { a.signal = true }
+    a.state = .Idle
+}
+
+pub fn take_signal(mut a: Ammo, now: u32) -> bool {
+    let was = a.signal
+    a.signal = false
+    if was && a.accept_fire != 0 {
+        if now < a.accept_fire {
+            a.signal = true
+            return false
+        }
+        a.accept_fire = 0
+    }
+    was
+}
+
+pub fn take_done(mut a: Ammo) -> bool {
+    let was = a.signal_done
+    a.signal_done = false
+    was
+}
+
+priv fn refills_bullets(t: AmmoTemplate) -> bool { t.mags == 1 || t.mags == -1 }
+
+priv fn held_mags(a: Ammo) -> i32 { a.magazines.len().to_i32() }
+
+priv fn needs_refill(a: Ammo) -> bool {
+    if a.template.size == -1 { return false }
+    if refills_bullets(a.template) { return a.magazines[0] < a.template.size }
+    let held = held_mags(a)
+    if held != 0 && a.magazines[0] == 0 { held -= 1 }
+    held < a.template.mags
+}
+
+/// Virtual in C++.
+pub fn refill_absolute(mut w: game.World, id: GunId, amount: u32, test_only: bool) -> u32 {
+    if w.weapons.guns[at(w, id)].ammo.kind is .Replenishing { .. } { return amount }
+    if needs_refill(w.weapons.guns[at(w, id)].ammo) { refill(mut w, id, amount, test_only) } else { amount }
+}
+
+priv fn refill(mut w: game.World, id: GunId, amount: u32, test_only: bool) -> u32 {
+    let rest = fill(mut w.weapons.guns[at(w, id)].ammo, amount, test_only)
+    if !test_only { tell_linked(mut w, id, true) }
+    rest
+}
+
+priv fn fill(mut a: Ammo, amount: u32, test_only: bool) -> u32 {
+    if refills_bullets(a.template) {
+        let room = (a.template.size - a.magazines[0]).to_u32()
+        if amount < room {
+            a.magazines[0] += amount.to_i32()    // also when only testing, as shipped
+            return 0
+        }
+        if !test_only {
+            a.magazines[0] = a.template.size
+            a.ran_dry = false
+        }
+        return amount - room
+    }
+    let held = held_mags(a)
+    if held != 0 && a.magazines[0] == 0 && a.template.size > 0 { held -= 1 }
+    let room = a.template.mags - held
+    let rest = amount
+    while room > 0 && rest > 0 {
+        if !test_only { a.magazines.push(a.template.size) }
+        room -= 1
+        rest -= 1
+    }
+    rest
+}
+
+/// Virtual in C++.
+pub fn refill_percent(mut w: game.World, id: GunId, percent: f32, test_only: bool) -> f32 {
+    if w.weapons.guns[at(w, id)].ammo.kind is .Replenishing { .. } { return percent }
+    let carry = w.weapons.guns[at(w, id)].ammo.carry
+    if !needs_refill(w.weapons.guns[at(w, id)].ammo) { return percent }
+    if plus(w.weapons.guns[at(w, id)].ammo.last_refill, 30) < w.tick { carry = 0.0 }
+    let most = if refills_bullets(w.weapons.guns[at(w, id)].ammo.template) { w.weapons.guns[at(w, id)].ammo.template.size } else { w.weapons.guns[at(w, id)].ammo.template.mags }
+    let amount: f32 = most.to_f32() * (percent * 0.01)
+    let total = amount + carry
+    let result = percent
+    let whole = 0
+    if total > 1.0 {
+        whole = total.to_i32()
+        total -= whole.to_f32()
+        if whole != 0 { result = refill(mut w, id, whole.to_u32(), test_only).to_f32() }
+    }
+    if total > w.weapons.guns[at(w, id)].ammo.carry || whole.to_f32() > result { result = 0.0 }
+    if test_only { return if amount > 0.0 { 0.0 } else { result } }
+    w.weapons.guns[at(w, id)].ammo.carry = total
+    if amount > 0.0 { w.weapons.guns[at(w, id)].ammo.last_refill = w.tick }
+    result
+}
+
+priv fn held_by_other_than_soldier(w: game.World, id: GunId) -> bool {
+    if w.weapons.guns[at(w, id)].holder is .Some(h) { return !w.weapons.holders[h].soldier }
+    false
+}
+
+priv fn wake(mut a: Ammo, keep: bool, now: u32) {
+    if keep {
+        if a.signal && a.accept_fire < now && a.state == .Cooldown {
+            a.state = .Requested
+            do_reload(mut a, a.accept_fire)
+        }
+        return
+    }
+    a.accept_fire = 0
+    a.auto_start = 0
+    a.state = .Idle
+    a.change_mag = 0
+    a.reload_done = 0
+    a.signal = false
+}
+
+/// Virtual in C++; the replenishing kind runs the base's body first and then its own lines.
+pub fn enable(mut w: game.World, id: GunId) {
+    let keep = w.weapons.guns[at(w, id)].ammo.template.reload_without_player && held_by_other_than_soldier(w, id)
+    wake(mut w.weapons.guns[at(w, id)].ammo, keep, w.tick)
+    w.weapons.guns[at(w, id)].awake = true
+    let a = w.weapons.guns[at(w, id)].ammo
+    if a.state == .Idle && a.template.automatic && needs_reload(a) && can_reload(a) && a.template.instant { reload_mag(mut w, id) }
+    if w.weapons.guns[at(w, id)].ammo.magazines[0] != 0 { w.weapons.guns[at(w, id)].ammo.ran_dry = false }
+    fire_stop(mut w.weapons.guns[at(w, id)].ammo)
+}
+
+pub fn disable(mut w: game.World, id: GunId) {
+    if w.weapons.guns[at(w, id)].ammo.template.reload_without_player && held_by_other_than_soldier(w, id) { return }
+    w.weapons.guns[at(w, id)].ammo.state = .Idle
+    w.weapons.guns[at(w, id)].ammo.left = 0
+}
+
+/// Virtual in C++.
+pub fn time_left(w: game.World, a: Ammo) -> f32 {
+    if a.kind is .Replenishing { .. } { return ability() }
+    if !is_reloading(a) { return 0.0 }
+    let rest = minus(a.reload_done, w.tick)
+    rest.to_i32().to_f32() / a.template.reload_ticks.to_f32()
+}
+
+pub fn total_time_left(w: game.World, a: Ammo) -> f32 {
+    if !a.template.automatic { return time_left(w, a) }
+    let ends = plus(a.auto_start, a.template.reload_ticks.to_u32())
+    let rest = minus(ends, w.tick)
+    let whole = a.template.reload_ticks.to_u32().to_f64() + a.template.least_ticks.to_u32().to_f64()
+    let part = (rest.to_f64() / whole.to_f32().to_f64()).to_f32()
+    if ends >= w.tick { part } else { 0.0 }
+}
+
+pub fn accept_delay(a: Ammo) -> f32 { a.template.least_time + a.template.reload_time }
+pub fn longest_reload(a: Ammo) -> f32 { std.num.max(a.template.least_time, a.template.reload_time) }
