@@ -1,0 +1,906 @@
+/// HUD variable registry, state and pure update rules following Code/BF2/Game/HudInformationLayer.cpp
+/// and Code/BF2/Menu/HudInformationAdapter.cpp.
+/// Every variable name, type and first value follows the C++ constructor in order.
+namespace menu
+
+@derive(Copy, Eq, Show)
+pub enum VarType {
+    Bool,
+    Int,
+    Float,
+    String,
+    Wide,
+}
+
+pub struct Var {
+    name: str
+    id: i32
+    typ: VarType
+    b: bool
+    i: i32
+    f: f32
+    s: str
+    /// True while the string still points at the shared empty literal (C++ emptyString / emptyWideString).
+    sentinel: bool
+}
+
+/// The HUD information layer: its registered variables and unregistered internal state.
+pub struct HudLayer {
+    vars: Vec<Var>
+    names: Map<str, i32>
+    next_id: i32
+    field88: bool
+    field90: bool
+    field98: bool
+    field2b0: bool
+    field2b4: i32
+    field588: i32
+    field19c: f32
+    field1a4: f32
+}
+
+priv fn register_raw(mut h: HudLayer, name: str, typ: VarType, b: bool, i: i32, f: f32) -> i32 {
+    let present = h.names.contains(name.clone())
+    let id = h.next_id
+    h.next_id = id + 1
+    h.vars.push(Var { name: name.clone(), id, typ, b, i, f, s: "", sentinel: true })
+    // std::map::insert leaves an existing name-to-id entry intact, while the new id still gets its value.
+    if !present { h.names.insert(name.clone(), id) }
+    id
+}
+
+priv fn register_bool(mut h: HudLayer, name: str, value: bool) -> i32 {
+    register_raw(mut h, name, VarType.Bool, value, 0, 0.0)
+}
+
+priv fn register_int(mut h: HudLayer, name: str, value: i32) -> i32 {
+    register_raw(mut h, name, VarType.Int, false, value, 0.0)
+}
+
+priv fn register_float(mut h: HudLayer, name: str, value: f32) -> i32 {
+    register_raw(mut h, name, VarType.Float, false, 0, value)
+}
+
+priv fn register_string(mut h: HudLayer, name: str) -> i32 {
+    register_raw(mut h, name, VarType.String, false, 0, 0.0)
+}
+
+priv fn register_wide(mut h: HudLayer, name: str) -> i32 {
+    register_raw(mut h, name, VarType.Wide, false, 0, 0.0)
+}
+
+pub fn HudLayer.new() -> HudLayer {
+    let h = HudLayer {
+        vars: [], names: Map.new(), next_id: 0,
+        field88: false, field90: false, field98: false,
+        field2b0: false, field2b4: 0, field588: -1,
+        field19c: 0.0, field1a4: 0.1,
+    }
+    let _ = register_bool(mut h, "Kit0AbilityIcon0Show", false)
+    let _ = register_bool(mut h, "Kit0AbilityIcon1Show", false)
+    let _ = register_bool(mut h, "Kit0AbilityIcon2Show", false)
+    let _ = register_bool(mut h, "Kit0AbilityIcon3Show", false)
+    let _ = register_bool(mut h, "Kit0AbilityIcon4Show", false)
+    let _ = register_string(mut h, "Kit0AbilityIcon0PathString")
+    let _ = register_string(mut h, "Kit0AbilityIcon1PathString")
+    let _ = register_string(mut h, "Kit0AbilityIcon2PathString")
+    let _ = register_string(mut h, "Kit0AbilityIcon3PathString")
+    let _ = register_string(mut h, "Kit0AbilityIcon4PathString")
+    let _ = register_bool(mut h, "Kit1AbilityIcon0Show", false)
+    let _ = register_bool(mut h, "Kit1AbilityIcon1Show", false)
+    let _ = register_bool(mut h, "Kit1AbilityIcon2Show", false)
+    let _ = register_bool(mut h, "Kit1AbilityIcon3Show", false)
+    let _ = register_bool(mut h, "Kit1AbilityIcon4Show", false)
+    let _ = register_string(mut h, "Kit1AbilityIcon0PathString")
+    let _ = register_string(mut h, "Kit1AbilityIcon1PathString")
+    let _ = register_string(mut h, "Kit1AbilityIcon2PathString")
+    let _ = register_string(mut h, "Kit1AbilityIcon3PathString")
+    let _ = register_string(mut h, "Kit1AbilityIcon4PathString")
+    let _ = register_bool(mut h, "Kit2AbilityIcon0Show", false)
+    let _ = register_bool(mut h, "Kit2AbilityIcon1Show", false)
+    let _ = register_bool(mut h, "Kit2AbilityIcon2Show", false)
+    let _ = register_bool(mut h, "Kit2AbilityIcon3Show", false)
+    let _ = register_bool(mut h, "Kit2AbilityIcon4Show", false)
+    let _ = register_string(mut h, "Kit2AbilityIcon0PathString")
+    let _ = register_string(mut h, "Kit2AbilityIcon1PathString")
+    let _ = register_string(mut h, "Kit2AbilityIcon2PathString")
+    let _ = register_string(mut h, "Kit2AbilityIcon3PathString")
+    let _ = register_string(mut h, "Kit2AbilityIcon4PathString")
+    let _ = register_bool(mut h, "Kit3AbilityIcon0Show", false)
+    let _ = register_bool(mut h, "Kit3AbilityIcon1Show", false)
+    let _ = register_bool(mut h, "Kit3AbilityIcon2Show", false)
+    let _ = register_bool(mut h, "Kit3AbilityIcon3Show", false)
+    let _ = register_bool(mut h, "Kit3AbilityIcon4Show", false)
+    let _ = register_string(mut h, "Kit3AbilityIcon0PathString")
+    let _ = register_string(mut h, "Kit3AbilityIcon1PathString")
+    let _ = register_string(mut h, "Kit3AbilityIcon2PathString")
+    let _ = register_string(mut h, "Kit3AbilityIcon3PathString")
+    let _ = register_string(mut h, "Kit3AbilityIcon4PathString")
+    let _ = register_bool(mut h, "Kit4AbilityIcon0Show", false)
+    let _ = register_bool(mut h, "Kit4AbilityIcon1Show", false)
+    let _ = register_bool(mut h, "Kit4AbilityIcon2Show", false)
+    let _ = register_bool(mut h, "Kit4AbilityIcon3Show", false)
+    let _ = register_bool(mut h, "Kit4AbilityIcon4Show", false)
+    let _ = register_string(mut h, "Kit4AbilityIcon0PathString")
+    let _ = register_string(mut h, "Kit4AbilityIcon1PathString")
+    let _ = register_string(mut h, "Kit4AbilityIcon2PathString")
+    let _ = register_string(mut h, "Kit4AbilityIcon3PathString")
+    let _ = register_string(mut h, "Kit4AbilityIcon4PathString")
+    let _ = register_bool(mut h, "Kit5AbilityIcon0Show", false)
+    let _ = register_bool(mut h, "Kit5AbilityIcon1Show", false)
+    let _ = register_bool(mut h, "Kit5AbilityIcon2Show", false)
+    let _ = register_bool(mut h, "Kit5AbilityIcon3Show", false)
+    let _ = register_bool(mut h, "Kit5AbilityIcon4Show", false)
+    let _ = register_string(mut h, "Kit5AbilityIcon0PathString")
+    let _ = register_string(mut h, "Kit5AbilityIcon1PathString")
+    let _ = register_string(mut h, "Kit5AbilityIcon2PathString")
+    let _ = register_string(mut h, "Kit5AbilityIcon3PathString")
+    let _ = register_string(mut h, "Kit5AbilityIcon4PathString")
+    let _ = register_bool(mut h, "Kit6AbilityIcon0Show", false)
+    let _ = register_bool(mut h, "Kit6AbilityIcon1Show", false)
+    let _ = register_bool(mut h, "Kit6AbilityIcon2Show", false)
+    let _ = register_bool(mut h, "Kit6AbilityIcon3Show", false)
+    let _ = register_bool(mut h, "Kit6AbilityIcon4Show", false)
+    let _ = register_string(mut h, "Kit6AbilityIcon0PathString")
+    let _ = register_string(mut h, "Kit6AbilityIcon1PathString")
+    let _ = register_string(mut h, "Kit6AbilityIcon2PathString")
+    let _ = register_string(mut h, "Kit6AbilityIcon3PathString")
+    let _ = register_string(mut h, "Kit6AbilityIcon4PathString")
+    let _ = register_wide(mut h, "Squad1String")
+    let _ = register_wide(mut h, "SquadLeader1String")
+    let _ = register_wide(mut h, "Radio1String")
+    let _ = register_wide(mut h, "RadioVehicle1String")
+    let _ = register_wide(mut h, "Commander1String")
+    let _ = register_string(mut h, "PlayerWeaponIcon1PathString")
+    let _ = register_bool(mut h, "PlayerWeaponIcon1SelectShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon1ActiveShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon1Show", false)
+    let _ = register_wide(mut h, "Squad2String")
+    let _ = register_wide(mut h, "SquadLeader2String")
+    let _ = register_wide(mut h, "Radio2String")
+    let _ = register_wide(mut h, "RadioVehicle2String")
+    let _ = register_wide(mut h, "Commander2String")
+    let _ = register_string(mut h, "PlayerWeaponIcon2PathString")
+    let _ = register_bool(mut h, "PlayerWeaponIcon2SelectShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon2ActiveShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon2Show", false)
+    let _ = register_wide(mut h, "Squad3String")
+    let _ = register_wide(mut h, "SquadLeader3String")
+    let _ = register_wide(mut h, "Radio3String")
+    let _ = register_wide(mut h, "RadioVehicle3String")
+    let _ = register_wide(mut h, "Commander3String")
+    let _ = register_string(mut h, "PlayerWeaponIcon3PathString")
+    let _ = register_bool(mut h, "PlayerWeaponIcon3SelectShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon3ActiveShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon3Show", false)
+    let _ = register_wide(mut h, "Squad4String")
+    let _ = register_wide(mut h, "SquadLeader4String")
+    let _ = register_wide(mut h, "Radio4String")
+    let _ = register_wide(mut h, "RadioVehicle4String")
+    let _ = register_wide(mut h, "Commander4String")
+    let _ = register_string(mut h, "PlayerWeaponIcon4PathString")
+    let _ = register_bool(mut h, "PlayerWeaponIcon4SelectShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon4ActiveShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon4Show", false)
+    let _ = register_wide(mut h, "Squad5String")
+    let _ = register_wide(mut h, "SquadLeader5String")
+    let _ = register_wide(mut h, "Radio5String")
+    let _ = register_wide(mut h, "RadioVehicle5String")
+    let _ = register_wide(mut h, "Commander5String")
+    let _ = register_string(mut h, "PlayerWeaponIcon5PathString")
+    let _ = register_bool(mut h, "PlayerWeaponIcon5SelectShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon5ActiveShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon5Show", false)
+    let _ = register_wide(mut h, "Squad6String")
+    let _ = register_wide(mut h, "SquadLeader6String")
+    let _ = register_wide(mut h, "Radio6String")
+    let _ = register_wide(mut h, "RadioVehicle6String")
+    let _ = register_wide(mut h, "Commander6String")
+    let _ = register_string(mut h, "PlayerWeaponIcon6PathString")
+    let _ = register_bool(mut h, "PlayerWeaponIcon6SelectShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon6ActiveShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon6Show", false)
+    let _ = register_wide(mut h, "Squad7String")
+    let _ = register_wide(mut h, "SquadLeader7String")
+    let _ = register_wide(mut h, "Radio7String")
+    let _ = register_wide(mut h, "RadioVehicle7String")
+    let _ = register_wide(mut h, "Commander7String")
+    let _ = register_string(mut h, "PlayerWeaponIcon7PathString")
+    let _ = register_bool(mut h, "PlayerWeaponIcon7SelectShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon7ActiveShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon7Show", false)
+    let _ = register_wide(mut h, "Squad8String")
+    let _ = register_wide(mut h, "SquadLeader8String")
+    let _ = register_wide(mut h, "Radio8String")
+    let _ = register_wide(mut h, "RadioVehicle8String")
+    let _ = register_wide(mut h, "Commander8String")
+    let _ = register_string(mut h, "PlayerWeaponIcon8PathString")
+    let _ = register_bool(mut h, "PlayerWeaponIcon8SelectShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon8ActiveShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon8Show", false)
+    let _ = register_wide(mut h, "Squad9String")
+    let _ = register_wide(mut h, "SquadLeader9String")
+    let _ = register_wide(mut h, "Radio9String")
+    let _ = register_wide(mut h, "RadioVehicle9String")
+    let _ = register_wide(mut h, "Commander9String")
+    let _ = register_string(mut h, "PlayerWeaponIcon9PathString")
+    let _ = register_bool(mut h, "PlayerWeaponIcon9SelectShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon9ActiveShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon9Show", false)
+    let _ = register_wide(mut h, "Squad10String")
+    let _ = register_wide(mut h, "SquadLeader10String")
+    let _ = register_wide(mut h, "Radio10String")
+    let _ = register_wide(mut h, "RadioVehicle10String")
+    let _ = register_wide(mut h, "Commander10String")
+    let _ = register_string(mut h, "PlayerWeaponIcon10PathString")
+    let _ = register_bool(mut h, "PlayerWeaponIcon10SelectShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon10ActiveShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon10Show", false)
+    let _ = register_wide(mut h, "Squad11String")
+    let _ = register_wide(mut h, "SquadLeader11String")
+    let _ = register_wide(mut h, "Radio11String")
+    let _ = register_wide(mut h, "RadioVehicle11String")
+    let _ = register_wide(mut h, "Commander11String")
+    let _ = register_string(mut h, "PlayerWeaponIcon11PathString")
+    let _ = register_bool(mut h, "PlayerWeaponIcon11SelectShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon11ActiveShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon11Show", false)
+    let _ = register_wide(mut h, "Squad12String")
+    let _ = register_wide(mut h, "SquadLeader12String")
+    let _ = register_wide(mut h, "Radio12String")
+    let _ = register_wide(mut h, "RadioVehicle12String")
+    let _ = register_wide(mut h, "Commander12String")
+    let _ = register_string(mut h, "PlayerWeaponIcon12PathString")
+    let _ = register_bool(mut h, "PlayerWeaponIcon12SelectShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon12ActiveShow", false)
+    let _ = register_bool(mut h, "PlayerWeaponIcon12Show", false)
+    let _ = register_bool(mut h, "ShowIngameHud", true)
+    let _ = register_int(mut h, "OrderMenuPosX", 50)
+    let _ = register_int(mut h, "OrderMenuPosY", 50)
+    let _ = register_string(mut h, "CreateSquadActiveIconPath")
+    let _ = register_string(mut h, "JoinSquadActiveIconPath")
+    let _ = register_string(mut h, "LeaveSquadActiveIconPath")
+    let _ = register_string(mut h, "KickMemberActiveIconPath")
+    let _ = register_string(mut h, "InvitePlayerActiveIconPath")
+    let _ = register_string(mut h, "MapVoteActiveIconPath")
+    let _ = register_string(mut h, "RematchVoteActiveIconPath")
+    let _ = register_string(mut h, "MutinyVoteActiveIconPath")
+    let _ = register_string(mut h, "KickVoteActiveIconPath")
+    let _ = register_bool(mut h, "TimeInfoShow", false)
+    let _ = register_bool(mut h, "SayAllShow", false)
+    let _ = register_bool(mut h, "SayTeamShow", false)
+    let _ = register_bool(mut h, "SaySquadShow", false)
+    let _ = register_bool(mut h, "ChatListShow", true)
+    let _ = register_bool(mut h, "EnemyTicketsShow", true)
+    let _ = register_bool(mut h, "FriendlyTicketsShow", true)
+    let _ = register_bool(mut h, "PlayerScoreShow", false)
+    let _ = register_int(mut h, "MapZoom", 1)
+    let _ = register_bool(mut h, "CloseToFlag", false)
+    let _ = register_bool(mut h, "CloseToNeutralCP", false)
+    let _ = register_bool(mut h, "CloseToAlliedCP", false)
+    let _ = register_bool(mut h, "CloseToAxisCP", false)
+    let _ = register_bool(mut h, "CPInterfaceEnabled", false)
+    let _ = register_float(mut h, "TimePreCPIsTaken", 0.0)
+    let _ = register_float(mut h, "TimePreCPIsNeutral", 0.0)
+    let _ = register_float(mut h, "FriendlyCPs", 0.0)
+    let _ = register_float(mut h, "EnemyCPs", 0.0)
+    let _ = register_float(mut h, "FriendlyNeutralCPs", 0.0)
+    let _ = register_float(mut h, "EnemyNeutralCPs", 0.0)
+    let _ = register_float(mut h, "EnemyFriendlyCPs", 0.0)
+    let _ = register_float(mut h, "FriendlyEnemyCPs", 0.0)
+    let _ = register_string(mut h, "FriendlyCPString")
+    let _ = register_string(mut h, "EnemyCPString")
+    let _ = register_string(mut h, "NeutralCPString")
+    let _ = register_bool(mut h, "MedicInRadius", false)
+    let _ = register_bool(mut h, "RepairInRadius", false)
+    let _ = register_bool(mut h, "AmmoInRadius", false)
+    let _ = register_bool(mut h, "CloseToMine", false)
+    let _ = register_bool(mut h, "ShowRankUpIcon", false)
+    let _ = register_string(mut h, "RankUpIconPathString")
+    let _ = register_bool(mut h, "ShowMedalIcon", false)
+    let _ = register_string(mut h, "MedalIconPathString")
+    let _ = register_bool(mut h, "IngameHelpShow", false)
+    let _ = register_wide(mut h, "IngameHelpString")
+    let _ = register_bool(mut h, "HitDirectionShow", false)
+    let _ = register_float(mut h, "HitDirectionAngle", 0.0)
+    let _ = register_bool(mut h, "SinglePlayerActive", false)
+    let _ = register_bool(mut h, "VictoryShow", false)
+    let _ = register_bool(mut h, "VictoryRankShow", false)
+    let _ = register_bool(mut h, "MapShow", false)
+    let _ = register_bool(mut h, "MapFullSize", false)
+    let _ = register_bool(mut h, "MapMinSize", false)
+    let _ = register_bool(mut h, "MapFullSizeAndSpawnShow", false)
+    let _ = register_bool(mut h, "MapFullSizeAndNotSpawnShow", false)
+    let _ = register_bool(mut h, "MapStatic", false)
+    let _ = register_bool(mut h, "MapBorderShow", false)
+    let _ = register_bool(mut h, "MapBorderAlternateShow", false)
+    let _ = register_bool(mut h, "MapMenuShow", false)
+    let _ = register_bool(mut h, "SuicideButtonShow", false)
+    let _ = register_bool(mut h, "SquadLeaderMenuShow", false)
+    let _ = register_bool(mut h, "CommanderMenuShow", false)
+    let _ = register_bool(mut h, "ChoiceMenuShow", false)
+    let _ = register_bool(mut h, "CommanderShow", false)
+    let _ = register_bool(mut h, "SpawnShow", false)
+    let _ = register_bool(mut h, "SpawnInfoShow", false)
+    let _ = register_bool(mut h, "SquadInterfaceShow", false)
+    let _ = register_bool(mut h, "RadioInterfaceShow", false)
+    let _ = register_bool(mut h, "RadioVehicleInterfaceShow", false)
+    let _ = register_bool(mut h, "SquadLeaderInterfaceShow", false)
+    let _ = register_bool(mut h, "CommanderInterfaceShow", false)
+    let _ = register_bool(mut h, "SpottedInterfaceShow", false)
+    let _ = register_bool(mut h, "ScoreboardShow", false)
+    let _ = register_bool(mut h, "VoipListShow", false)
+    let _ = register_bool(mut h, "LevelsListShow", false)
+    let _ = register_bool(mut h, "DemoShow", false)
+    let _ = register_bool(mut h, "DemoRecInterfaceShow", false)
+    let _ = register_bool(mut h, "DemoCameraInterfaceShow", false)
+    let _ = register_bool(mut h, "DemoPlayerNameShow", false)
+    let _ = register_string(mut h, "DemoPlayerNameString")
+    let _ = register_wide(mut h, "DemoPausePlayString")
+    let _ = register_wide(mut h, "DemoCameraString")
+    let _ = register_bool(mut h, "SquadOptionsShow", false)
+    let _ = register_bool(mut h, "JoinOptionShow", false)
+    let _ = register_bool(mut h, "LeaveOptionShow", false)
+    let _ = register_bool(mut h, "KickOptionShow", false)
+    let _ = register_bool(mut h, "InviteOptionShow", false)
+    let _ = register_bool(mut h, "MembersShow", false)
+    let _ = register_bool(mut h, "KitsShow", false)
+    let _ = register_bool(mut h, "PlayerKitIconShow", false)
+    let _ = register_bool(mut h, "PlayerRankIconShow", false)
+    let _ = register_bool(mut h, "BarTopLeftShow", false)
+    let _ = register_bool(mut h, "BarTopRightShow", false)
+    let _ = register_bool(mut h, "ObjectiveIconShow", false)
+    let _ = register_string(mut h, "EnemyTicketsString")
+    let _ = register_string(mut h, "FriendlyTicketsString")
+    let _ = register_string(mut h, "ScoreString")
+    let _ = register_wide(mut h, "TimeToSpawnString")
+    let _ = register_wide(mut h, "SpawnInfoString")
+    let _ = register_wide(mut h, "DeathMessage")
+    let _ = register_wide(mut h, "DisconnectMessage")
+    let _ = register_string(mut h, "LevelTime")
+    let _ = register_wide(mut h, "ActiveLevel")
+    let _ = register_bool(mut h, "Team1Selected", false)
+    let _ = register_bool(mut h, "Team2Selected", false)
+    let _ = register_int(mut h, "PlayerTeam", 0)
+    let _ = register_string(mut h, "FriendlyFlagIconPathString")
+    let _ = register_string(mut h, "EnemyFlagIconPathString")
+    let _ = register_string(mut h, "Team1FlagIconPathString")
+    let _ = register_string(mut h, "Team2FlagIconPathString")
+    let _ = register_string(mut h, "FriendlyTeamNameString")
+    let _ = register_string(mut h, "EnemyTeamNameString")
+    let _ = register_wide(mut h, "Team1NameString")
+    let _ = register_wide(mut h, "Team2NameString")
+    let _ = register_string(mut h, "RoundRestartString")
+    let _ = register_string(mut h, "FriendlyTeamWinsString")
+    let _ = register_string(mut h, "EnemyTeamWinsString")
+    let _ = register_wide(mut h, "WinHeadlineString")
+    let _ = register_float(mut h, "EnemyVictoryAlpha", 1.0)
+    let _ = register_float(mut h, "FriendlyVictoryAlpha", 1.0)
+    let _ = register_bool(mut h, "SetupShow", false)
+    let _ = register_float(mut h, "MenuBackgroundRed", 0.0)
+    let _ = register_float(mut h, "MenuBackgroundGreen", 0.0)
+    let _ = register_float(mut h, "MenuBackgroundBlue", 0.0)
+    let _ = register_float(mut h, "MenuBackgroundAlpha", 0.69999999)
+    let _ = register_float(mut h, "CrossHairColorRed", 1.0)
+    let _ = register_float(mut h, "CrossHairColorGreen", 1.0)
+    let _ = register_float(mut h, "CrossHairColorBlue", 0.0)
+    let _ = register_float(mut h, "CrossHairColorAlpha", 1.0)
+    let _ = register_float(mut h, "MenuMapAlpha", 0.80000001)
+    let _ = register_float(mut h, "MenuMapIconAlpha", 0.89999998)
+    let _ = register_float(mut h, "FriendlyTextRed", 0.0)
+    let _ = register_float(mut h, "FriendlyTextGreen", 0.0)
+    let _ = register_float(mut h, "FriendlyTextBlue", 0.0)
+    let _ = register_float(mut h, "FriendlyTextAlpha", 0.0)
+    let _ = register_float(mut h, "EnemyTextRed", 0.0)
+    let _ = register_float(mut h, "EnemyTextGreen", 0.0)
+    let _ = register_float(mut h, "EnemyTextBlue", 0.0)
+    let _ = register_float(mut h, "EnemyTextAlpha", 0.0)
+    let _ = register_float(mut h, "FriendlyBrightRed", 0.0)
+    let _ = register_float(mut h, "FriendlyBrightGreen", 0.0)
+    let _ = register_float(mut h, "FriendlyBrightBlue", 0.0)
+    let _ = register_float(mut h, "FriendlyBrightAlpha", 0.0)
+    let _ = register_float(mut h, "EnemyBrightRed", 0.0)
+    let _ = register_float(mut h, "EnemyBrightGreen", 0.0)
+    let _ = register_float(mut h, "EnemyBrightBlue", 0.0)
+    let _ = register_float(mut h, "EnemyBrightAlpha", 0.0)
+    let _ = register_float(mut h, "FriendlyTeamTopRed", 0.0)
+    let _ = register_float(mut h, "FriendlyTeamTopGreen", 0.0)
+    let _ = register_float(mut h, "FriendlyTeamTopBlue", 0.0)
+    let _ = register_float(mut h, "FriendlyTeamTopAlpha", 0.0)
+    let _ = register_float(mut h, "EnemyTeamTopRed", 0.0)
+    let _ = register_float(mut h, "EnemyTeamTopGreen", 0.0)
+    let _ = register_float(mut h, "EnemyTeamTopBlue", 0.0)
+    let _ = register_float(mut h, "EnemyTeamTopAlpha", 0.0)
+    let _ = register_float(mut h, "FriendlyTicketRed", 0.0)
+    let _ = register_float(mut h, "FriendlyTicketGreen", 0.0)
+    let _ = register_float(mut h, "FriendlyTicketBlue", 0.0)
+    let _ = register_float(mut h, "FriendlyTicketAlpha", 0.0)
+    let _ = register_float(mut h, "EnemyTicketRed", 0.0)
+    let _ = register_float(mut h, "EnemyTicketGreen", 0.0)
+    let _ = register_float(mut h, "EnemyTicketBlue", 0.0)
+    let _ = register_float(mut h, "EnemyTicketAlpha", 0.0)
+    let _ = register_string(mut h, "TotalNoOfPlayers")
+    let _ = register_string(mut h, "YesVotes")
+    let _ = register_string(mut h, "NoVotes")
+    let _ = register_string(mut h, "ServerNameString")
+    let _ = register_string(mut h, "ServerIPString")
+    let _ = register_string(mut h, "ServerPortString")
+    let _ = register_bool(mut h, "ServerIsFavourite", false)
+    let _ = register_string(mut h, "LocalScore")
+    let _ = register_bool(mut h, "ShowNightVisionGauge", false)
+    let _ = register_float(mut h, "FriendlyTicketBleed", 0.0)
+    let _ = register_float(mut h, "EnemyTicketBleed", 0.0)
+    let _ = register_bool(mut h, "ServerInfoSelected", false)
+    h
+}
+
+pub fn HudLayer.len(h: HudLayer) -> u64 { h.vars.len() }
+
+pub fn HudLayer.var_count(h: HudLayer) -> u64 { h.vars.len() }
+pub fn HudLayer.var_name(h: HudLayer, index: u64) -> str { h.vars[index].name.clone() }
+pub fn HudLayer.var_id(h: HudLayer, index: u64) -> i32 { h.vars[index].id }
+pub fn HudLayer.var_type(h: HudLayer, index: u64) -> VarType { h.vars[index].typ }
+pub fn HudLayer.var_bool(h: HudLayer, index: u64) -> bool { h.vars[index].b }
+pub fn HudLayer.var_int(h: HudLayer, index: u64) -> i32 { h.vars[index].i }
+pub fn HudLayer.var_float(h: HudLayer, index: u64) -> f32 { h.vars[index].f }
+pub fn HudLayer.var_string(h: HudLayer, index: u64) -> str { h.vars[index].s.clone() }
+pub fn HudLayer.var_sentinel(h: HudLayer, index: u64) -> bool { h.vars[index].sentinel }
+
+priv fn index_by_id(h: HudLayer, id: i32, typ: VarType) -> Option<u64> {
+    if id < 0 { return Option.None }
+    let idx = id.to_u64()
+    if idx >= h.vars.len() { return Option.None }
+    let v = h.vars[idx]
+    if v.id != id || v.typ != typ { return Option.None }
+    Option.Some(idx)
+}
+
+priv fn index_by_name(h: HudLayer, name: str, typ: VarType) -> Option<u64> {
+    match h.names.get_cloned(name) {
+        Option.Some(id) => index_by_id(h, id, typ),
+        Option.None => Option.None,
+    }
+}
+
+pub fn get_bool_by_id(h: HudLayer, id: i32) -> Option<bool> {
+    match index_by_id(h, id, VarType.Bool) {
+        Option.Some(idx) => Option.Some(h.vars[idx].b),
+        Option.None => Option.None,
+    }
+}
+
+pub fn get_bool(h: HudLayer, name: str) -> Option<bool> {
+    match index_by_name(h, name, VarType.Bool) {
+        Option.Some(idx) => Option.Some(h.vars[idx].b),
+        Option.None => Option.None,
+    }
+}
+
+pub fn get_int_by_id(h: HudLayer, id: i32) -> Option<i32> {
+    match index_by_id(h, id, VarType.Int) {
+        Option.Some(idx) => Option.Some(h.vars[idx].i),
+        Option.None => Option.None,
+    }
+}
+
+pub fn get_int(h: HudLayer, name: str) -> Option<i32> {
+    match index_by_name(h, name, VarType.Int) {
+        Option.Some(idx) => Option.Some(h.vars[idx].i),
+        Option.None => Option.None,
+    }
+}
+
+pub fn get_float_by_id(h: HudLayer, id: i32) -> Option<f32> {
+    match index_by_id(h, id, VarType.Float) {
+        Option.Some(idx) => Option.Some(h.vars[idx].f),
+        Option.None => Option.None,
+    }
+}
+
+pub fn get_float(h: HudLayer, name: str) -> Option<f32> {
+    match index_by_name(h, name, VarType.Float) {
+        Option.Some(idx) => Option.Some(h.vars[idx].f),
+        Option.None => Option.None,
+    }
+}
+
+pub fn get_string_by_id(h: HudLayer, id: i32) -> Option<str> {
+    match index_by_id(h, id, VarType.String) {
+        Option.Some(idx) => Option.Some(h.vars[idx].s.clone()),
+        Option.None => Option.None,
+    }
+}
+
+pub fn get_string(h: HudLayer, name: str) -> Option<str> {
+    match index_by_name(h, name, VarType.String) {
+        Option.Some(idx) => Option.Some(h.vars[idx].s.clone()),
+        Option.None => Option.None,
+    }
+}
+
+pub fn get_wide_by_id(h: HudLayer, id: i32) -> Option<str> {
+    match index_by_id(h, id, VarType.Wide) {
+        Option.Some(idx) => Option.Some(h.vars[idx].s.clone()),
+        Option.None => Option.None,
+    }
+}
+
+pub fn get_wide(h: HudLayer, name: str) -> Option<str> {
+    match index_by_name(h, name, VarType.Wide) {
+        Option.Some(idx) => Option.Some(h.vars[idx].s.clone()),
+        Option.None => Option.None,
+    }
+}
+
+pub fn set_bool(mut h: HudLayer, name: str, value: bool) -> bool {
+    match index_by_name(h, name, VarType.Bool) {
+        Option.Some(idx) => { h.vars[idx].b = value; true },
+        Option.None => false,
+    }
+}
+
+pub fn set_int(mut h: HudLayer, name: str, value: i32) -> bool {
+    match index_by_name(h, name, VarType.Int) {
+        Option.Some(idx) => { h.vars[idx].i = value; true },
+        Option.None => false,
+    }
+}
+
+pub fn set_float(mut h: HudLayer, name: str, value: f32) -> bool {
+    match index_by_name(h, name, VarType.Float) {
+        Option.Some(idx) => { h.vars[idx].f = value; true },
+        Option.None => false,
+    }
+}
+
+/// HudInformationLayer::updateString: equal contents keep the existing allocation (sentinel included).
+pub fn update_string(mut h: HudLayer, name: str, value: str) -> bool {
+    match index_by_name(h, name, VarType.String) {
+        Option.Some(idx) => {
+            if h.vars[idx].s != value {
+                h.vars[idx].s = value.clone()
+                h.vars[idx].sentinel = false
+            }
+            true
+        },
+        Option.None => false,
+    }
+}
+
+pub fn update_wide_string(mut h: HudLayer, name: str, value: str) -> bool {
+    match index_by_name(h, name, VarType.Wide) {
+        Option.Some(idx) => {
+            if h.vars[idx].s != value {
+                h.vars[idx].s = value.clone()
+                h.vars[idx].sentinel = false
+            }
+            true
+        },
+        Option.None => false,
+    }
+}
+
+/// True while the C++ string pointer still equals the shared empty literal.
+pub fn is_empty_sentinel(h: HudLayer, name: str) -> bool {
+    match index_by_name(h, name, VarType.String) {
+        Option.Some(idx) => h.vars[idx].sentinel,
+        Option.None => false,
+    }
+}
+
+/// C++ signedModulo from Core/StringUtil: non-negative remainder for positive divisor.
+pub fn signed_mod(value: i32, base: i32) -> i32 {
+    let r = value % base
+    if r < 0 { r + base } else { r }
+}
+
+/// HudInformationLayer::isWithinRadius.
+pub fn is_within_radius(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32, radius: f32) -> bool {
+    let x = bx.to_f64() - ax.to_f64()
+    let y = by.to_f64() - ay.to_f64()
+    let z = bz.to_f64() - az.to_f64()
+    std.f64.sqrt(z * z + x * x + y * y) <= radius.to_f64()
+}
+
+/// Double precision distance between two points, x rounded through float like the C++ helper.
+pub fn control_point_distance(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) -> f64 {
+    let x = (bx.to_f64() - ax.to_f64()).to_f32().to_f64()
+    let y = by.to_f64() - ay.to_f64()
+    let z = bz.to_f64() - az.to_f64()
+    std.f64.sqrt(z * z + x * x + y * y)
+}
+
+pub struct Direction {
+    code: i32
+    x: f32
+    y: f32
+    z: f32
+}
+
+/// normalizeHudDirection: returns -20001 on a zero vector, otherwise the unit vector.
+pub fn normalize_hud_direction(x: f32, y: f32, z: f32) -> Direction {
+    let length_squared = (x.to_f64() * x.to_f64() + y.to_f64() * y.to_f64() + z.to_f64() * z.to_f64()).to_f32()
+    let epsilon = 1.1920928955078125e-7
+    let dev = std.f64.abs(length_squared.to_f64() - 1.0)
+    if !(dev < epsilon) {
+        let mag = std.f64.abs(length_squared.to_f64())
+        if mag < epsilon {
+            return Direction { code: -20001, x: 0.0, y: 0.0, z: 0.0 }
+        }
+        let inverse = 1.0 / std.f64.sqrt(length_squared.to_f64())
+        return Direction {
+            code: 0,
+            x: (inverse * x.to_f64()).to_f32(),
+            y: (inverse * y.to_f64()).to_f32(),
+            z: (inverse * z.to_f64()).to_f32(),
+        }
+    }
+    Direction { code: 0, x, y, z }
+}
+
+/// HudInformationLayer::setCloseToControlPointTeam flag writes.
+pub fn set_close_to_flags(mut h: HudLayer, team: i32) {
+    let _ = set_bool(mut h, "CloseToAlliedCP", team == 2)
+    let _ = set_bool(mut h, "CloseToNeutralCP", team == 0)
+    let _ = set_bool(mut h, "CloseToAxisCP", team == 1)
+}
+
+/// HudInformationLayer::updateControlPointCounts after the point counts are known.
+pub fn update_control_point_counts(mut h: HudLayer, friendly: i32, enemy: i32, total: i32,
+                                   max_cps: i32, has_hud_manager: bool) {
+    if !has_hud_manager || max_cps <= 0 {
+        let _ = set_float(mut h, "FriendlyCPs", 0.0)
+        let _ = set_float(mut h, "EnemyCPs", 0.0)
+        let _ = set_float(mut h, "FriendlyNeutralCPs", 0.0)
+        let _ = set_float(mut h, "EnemyNeutralCPs", 0.0)
+        let _ = set_float(mut h, "FriendlyEnemyCPs", 0.0)
+        let _ = set_float(mut h, "EnemyFriendlyCPs", 0.0)
+        return
+    }
+    let neutral = total - enemy - friendly
+    let _ = update_string(mut h, "FriendlyCPString", "$friendly")
+    let _ = update_string(mut h, "EnemyCPString", "$enemy")
+    let _ = update_string(mut h, "NeutralCPString", "$neutral")
+    let neutral_half = (neutral.to_f64() * 0.5).to_f32()
+    let friendly_neutral = std.f64.floor(neutral.to_f64() * 0.5).to_i32()
+    let enemy_neutral = std.f64.ceil(neutral_half.to_f64()).to_i32()
+    let friendly_capacity = std.f64.floor(max_cps.to_f64() * 0.5).to_i32()
+    let enemy_capacity = std.f64.ceil(max_cps.to_f64() * 0.5).to_i32()
+    let total_half = (total.to_f64() * 0.5).to_f32()
+    let friendly_extra = friendly - std.f64.floor(total.to_f64() * 0.5).to_i32()
+    let enemy_extra = enemy - std.f64.ceil(total_half.to_f64()).to_i32()
+    if friendly_extra >= 0 && friendly_neutral > 0 {
+        enemy_neutral += friendly_neutral
+        friendly_neutral = 0
+    }
+    if enemy_extra >= 0 && enemy_neutral > 0 {
+        friendly_neutral += enemy_neutral
+        enemy_neutral = 0
+    }
+    let friendly_enemy = if friendly_extra > 0 {
+        (friendly_extra.to_f64() / enemy_capacity.to_f64()).to_f32()
+    } else { 0.0 }
+    let enemy_friendly = if enemy_extra > 0 {
+        (enemy_extra.to_f64() / friendly_capacity.to_f64()).to_f32()
+    } else { 0.0 }
+    let _ = set_float(mut h, "FriendlyEnemyCPs", friendly_enemy)
+    let _ = set_float(mut h, "EnemyFriendlyCPs", enemy_friendly)
+    let friendly_share = friendly_neutral.to_f64() / friendly_capacity.to_f64() + enemy_friendly.to_f64()
+    let _ = set_float(mut h, "FriendlyNeutralCPs", friendly_share.to_f32())
+    let enemy_denominator = enemy_capacity.to_f32()
+    let enemy_share = (enemy_neutral.to_f64() / enemy_denominator.to_f64() + friendly_enemy.to_f64()).to_f32()
+    let _ = set_float(mut h, "EnemyNeutralCPs", enemy_share)
+    let _ = set_float(mut h, "FriendlyCPs",
+        (friendly.to_f64() / friendly_capacity.to_f64() + friendly_share - friendly_enemy.to_f64()).to_f32())
+    let _ = set_float(mut h, "EnemyCPs",
+        (enemy.to_f64() / enemy_denominator.to_f64() + enemy_share.to_f64() - enemy_friendly.to_f64()).to_f32())
+}
+
+priv fn two_digits(value: i32) -> str {
+    let t = if value < 0 { -value } else { value }
+    let d = t % 10
+    let tens = (t / 10) % 10
+    let sign = if value < 0 { "-" } else { "" }
+    let sd = "$d"
+    let st = "$tens"
+    let ss = "$sign"
+    "${ss}${st}${sd}"
+}
+
+/// HudInformationLayer::updateLevelTime text formatting.
+pub fn update_level_time(mut h: HudLayer, time_to_next: f32, has_game_logic: bool) {
+    if !has_game_logic { return }
+    let show = time_to_next > 0.0
+    let _ = set_bool(mut h, "TimeInfoShow", show)
+    if !show { return }
+    let seconds = time_to_next.to_i32()
+    let remainder = seconds % 3600
+    if seconds < 0 { remainder += 3600 }
+    let hours = (seconds - remainder) / 3600
+    let after_hours = seconds - hours * 3600
+    remainder = after_hours % 60
+    if after_hours < 0 { remainder += 60 }
+    let minutes = (after_hours - remainder) / 60
+    let after_minutes = seconds - 60 * (minutes + 60 * hours)
+    let hours_string = ""
+    let minutes_string = ""
+    if hours > 0 { hours_string = "$hours:" }
+    if hours > 0 || minutes > 0 { minutes_string = "${two_digits(minutes)}:" }
+    let seconds_string = two_digits(after_minutes)
+    let a = "$hours_string"
+    let b = "$minutes_string"
+    let c = "$seconds_string"
+    let _ = update_string(mut h, "LevelTime", "${a}${b}${c}")
+}
+
+pub struct TicketUpdate {
+    play_low: bool
+    stop_low: bool
+    level: i32
+}
+
+/// HudInformationLayer::updateTickets values and low-ticket sound transitions.
+pub fn update_tickets(mut h: HudLayer, player_team: i32, friendly_tickets: i32, enemy_tickets: i32,
+                      friendly_bleed: bool, enemy_bleed: bool, friendly_state: i32) -> TicketUpdate {
+    let _ = update_string(mut h, "FriendlyTicketsString", "$friendly_tickets")
+    let _ = update_string(mut h, "EnemyTicketsString", "$enemy_tickets")
+    h.field88 = friendly_bleed
+    h.field90 = enemy_bleed
+    let remainder = friendly_state % 10
+    if friendly_state < 0 { remainder += 10 }
+    let level = (friendly_state - remainder) / 10
+    let out = TicketUpdate { play_low: false, stop_low: false, level }
+    if level == 1 && !h.field98 {
+        out.play_low = true
+        h.field98 = true
+    } else if level == 0 && h.field98 {
+        out.stop_low = true
+        h.field98 = false
+    }
+    let _ = player_team
+    out
+}
+
+/// HudInformationLayer::updateKitUnlockBlink.
+pub fn update_kit_unlock_blink(mut h: HudLayer, dt: f32) {
+    if h.field2b0 { return }
+    let i = 0i32
+    while i < 7 {
+        let arrow = false
+        let alpha = 0.0f32
+        let arrow_name = "Kit${i}UnlockArrowShow"
+        match get_bool(h, arrow_name) {
+            Option.Some(v) => { arrow = v },
+            Option.None => {},
+        }
+        let alpha_name = "Kit${i}UnlockBlinkAlpha"
+        match get_float(h, alpha_name) {
+            Option.Some(v) => { alpha = v },
+            Option.None => {},
+        }
+        if arrow {
+            if (alpha >= 1.0 && h.field2b4 % 2 != 1) || (alpha <= 0.0 && h.field2b4 % 2 == 1) {
+                h.field2b4 += 1
+            }
+            if h.field2b4 % 2 == 1 {
+                alpha = (alpha.to_f64() - dt.to_f64()).to_f32()
+            } else {
+                alpha = (dt.to_f64() + alpha.to_f64()).to_f32()
+            }
+            let _ = set_float(mut h, alpha_name, alpha)
+            if h.field2b4 >= 8 {
+                let _ = set_float(mut h, alpha_name, 0.0)
+                h.field2b0 = true
+            }
+        }
+        i += 1
+    }
+}
+
+/// HudInformationLayer::setServerInfo; the passed port is ignored and the settings server port is cached.
+pub fn set_server_info(mut h: HudLayer, name: str, address: str, server_port: i32) {
+    let _ = update_string(mut h, "ServerNameString", name)
+    let _ = update_string(mut h, "ServerIPString", address)
+    let _ = update_string(mut h, "ServerPortString", "$server_port")
+    h.field588 = server_port
+}
+
+/// HudInformationLayer::updateHitDirection part without a vehicle or camera: decays field19c, then
+/// arms a new flash from field1a4 and recomputes the stored angle when given a forward vector.
+pub fn update_hit_direction_timer(mut h: HudLayer, show: bool, delta: f32) -> bool {
+    let _ = set_bool(mut h, "HitDirectionShow", show)
+    let showing = match get_bool(h, "HitDirectionShow") { Option.Some(v) => v, Option.None => false }
+    if !(h.field19c <= 0.0) {
+        if showing {
+            h.field19c = (h.field19c.to_f64() - delta.to_f64()).to_f32()
+        }
+    } else {
+        h.field19c = h.field1a4
+        let _ = set_bool(mut h, "HitDirectionShow", false)
+        return false
+    }
+    true
+}
+
+/// Stores HitDirectionAngle from a forward vector and the player's hit-from angle: atan2(fx, fz)
+/// reduced modulo 2*pi, then minus hit_from.
+pub fn hit_direction_angle(fx: f32, fz: f32, hit_from: f32) -> f32 {
+    let angle = std.f64.atan2(fx.to_f64(), fz.to_f64())
+    let two_pi = 6.283185482025146484375
+    let quotient = angle / two_pi
+    let truncated = if quotient < 0.0 { std.f64.ceil(quotient) } else { std.f64.floor(quotient) }
+    let raw = angle - truncated * two_pi
+    let reduced = if raw < 0.0 { raw + two_pi } else { raw }
+    (reduced - hit_from.to_f64()).to_f32()
+}
+
+/// HudInformationAdapter::setBool / getBool and the other typed accessors by name.
+pub fn adapter_set_bool(mut h: HudLayer, name: str, value: bool) -> bool { set_bool(mut h, name, value) }
+
+pub fn adapter_get_bool(h: HudLayer, name: str) -> bool {
+    match get_bool(h, name) { Option.Some(v) => v, Option.None => false }
+}
+
+pub fn adapter_set_int(mut h: HudLayer, name: str, value: i32) -> bool { set_int(mut h, name, value) }
+
+pub fn adapter_get_int(h: HudLayer, name: str) -> i32 {
+    match get_int(h, name) { Option.Some(v) => v, Option.None => 0 }
+}
+
+pub fn adapter_set_float(mut h: HudLayer, name: str, value: f32) -> bool { set_float(mut h, name, value) }
+
+pub fn adapter_get_float(h: HudLayer, name: str) -> f32 {
+    match get_float(h, name) { Option.Some(v) => v, Option.None => 0.0 }
+}
+
+pub fn adapter_set_string(mut h: HudLayer, name: str, value: str) -> bool {
+    update_string(mut h, name, value)
+}
+
+pub fn adapter_set_wide_string(mut h: HudLayer, name: str, value: str) -> bool {
+    update_wide_string(mut h, name, value)
+}
+
+/// HudInformationAdapter::setSelectedTeam.
+pub fn adapter_set_selected_team(mut h: HudLayer, team: i32) {
+    let _ = set_bool(mut h, "Team1Selected", team == 1)
+    let _ = set_bool(mut h, "Team2Selected", team == 2)
+}
+
+/// HudInformationAdapter::setSelectedKit; indices 0..7 inclusive, stops at the first failed update.
+pub fn adapter_set_selected_kit(mut h: HudLayer, kit: i32) -> bool {
+    let result = false
+    let i = 0i32
+    while i <= 7 {
+        let name = "PlayerKitIcon${i}SelectShow"
+        result = set_bool(mut h, name, i == kit)
+        if !result { break }
+        i += 1
+    }
+    result
+}
+
+/// HudInformationAdapter::setKitIconCount.
+pub fn adapter_set_kit_icon_count(mut h: HudLayer, count: i32) -> bool {
+    let visible = true
+    let result = false
+    let i = 1i32
+    while i <= 7 {
+        if i > count { visible = false }
+        let name = "PlayerKitIcon${i - 1}Show"
+        result = set_bool(mut h, name, visible)
+        if !result { break }
+        i += 1
+    }
+    result
+}
+
+/// HudInformationAdapter::setDisplayTickets and setMapStatic / setCloseToMine.
+pub fn adapter_set_display_tickets(mut h: HudLayer, visible: bool) {
+    let _ = set_bool(mut h, "EnemyTicketsShow", visible)
+    let _ = set_bool(mut h, "FriendlyTicketsShow", visible)
+}
+
+pub fn adapter_set_close_to_mine(mut h: HudLayer, value: bool) {
+    let _ = set_bool(mut h, "CloseToMine", value)
+}
