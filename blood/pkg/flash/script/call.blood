@@ -1,0 +1,84 @@
+/// Short forms for natives: arguments in, answers and lists out.
+namespace flash.script
+
+/// `fn.arg(n)`; `Undefined` past the end.
+pub fn arg(call: Call, n: u64) -> Value { if n < call.args.len() { call.args[n].clone() } else { .Undefined } }
+
+/// `fn.arg(n).to_number()`
+pub fn arg_number<H: Storable>(m: Machine<H>, call: Call, n: u64) -> f64 { number_of(m, arg(call, n)) }
+/// `bf2x87::toIntTruncate(fn.arg(n).to_number())`
+pub fn arg_whole<H: Storable>(m: Machine<H>, call: Call, n: u64) -> i32 { whole(arg_number(m, call, n)) }
+/// `fn.arg(n).to_string()`
+pub fn arg_text<H: Storable>(m: Machine<H>, call: Call, n: u64) -> str { text_of(m, arg(call, n)) }
+/// `fn.arg(n).to_bool()`
+pub fn arg_flag<H: Storable>(m: Machine<H>, call: Call, n: u64) -> bool { flag_of(m, arg(call, n)) }
+
+/// `ListResult` in SwiffPlayer.cpp: a list whose first item is a header object and whose other
+/// items are rows; a row's first item is its object with "id" and named fields, then its columns.
+pub struct Rows { pub list: ObjectId, header: ObjectId, row: ObjectId, fields: ObjectId, pub rows: i32 }
+
+pub fn begin_rows<H: Storable>(mut m: Machine<H>) -> Rows {
+    let list = new_list(mut m)
+    let header = new_object(mut m)
+    push(mut m, list, .Object(header))
+    Rows { list, header, row: no_object(), fields: no_object(), rows: 0 }
+}
+
+priv fn begin_row_with<H: Storable>(mut m: Machine<H>, mut r: Rows, id: Value) {
+    r.fields = new_object(mut m)
+    set_member(mut m, r.fields, "id", id)
+    r.row = new_list(mut m)
+    push(mut m, r.row, .Object(r.fields))
+    push(mut m, r.list, .Object(r.row))
+    r.rows += 1
+}
+
+/// `beginRow`: the id is a number.
+pub fn begin_row<H: Storable>(mut m: Machine<H>, mut r: Rows, index: i32) {
+    begin_row_with(mut m, mut r, .Number(index.to_f64()))
+}
+/// `beginRowStr` and `beginRowFormatted`: the id is text.
+pub fn begin_row_text<H: Storable>(mut m: Machine<H>, mut r: Rows, id: str) {
+    begin_row_with(mut m, mut r, .Text(id.clone()))
+}
+/// `setInt`: a named field, the number as text.
+pub fn set_whole<H: Storable>(mut m: Machine<H>, r: Rows, key: str, v: i32) {
+    set_member(mut m, r.fields, key, .Text("$v"))
+}
+/// `setString`
+pub fn set_text<H: Storable>(mut m: Machine<H>, r: Rows, key: str, v: str) {
+    set_member(mut m, r.fields, key, .Text(v.clone()))
+}
+/// `setWide`: a named field holding a String object.
+pub fn set_wide<H: Storable>(mut m: Machine<H>, r: Rows, key: str, v: str) {
+    let words = new_words(mut m, v)
+    set_member(mut m, r.fields, key, .Object(words))
+}
+/// `pushWide`: a column holding a String object.
+pub fn push_wide<H: Storable>(mut m: Machine<H>, r: Rows, v: str) {
+    let words = new_words(mut m, v)
+    push(mut m, r.row, .Object(words))
+}
+/// `pushNarrow`: a column holding text.
+pub fn push_text<H: Storable>(mut m: Machine<H>, r: Rows, v: str) { push(mut m, r.row, .Text(v.clone())) }
+/// `pushInt`: a column holding the number as text.
+pub fn push_whole<H: Storable>(mut m: Machine<H>, r: Rows, v: i32) { push(mut m, r.row, .Text("$v")) }
+/// `setTotalCount`: the header's "totalCount", as text.
+pub fn set_total<H: Storable>(mut m: Machine<H>, r: Rows, n: i32) {
+    set_member(mut m, r.header, "totalCount", .Text("$n"))
+}
+
+/// `disableAuthoredControl`: calls `owner.<member>.disable()` where both exist.
+pub fn disable_control<H: Storable>(mut m: Machine<H>, owner: ObjectId, member: str) -> bool {
+    if is_no_object(owner) { return false }
+    if get_member(mut m, owner, member) is .Some(.Object(control)) {
+        if is_no_object(control) { return false }
+        if get_member(mut m, control, "disable") is .Some(method) {
+            if method is .Native(_) || method is .Function(_) {
+                let _ = call_function(mut m, method, control, [])
+                return true
+            }
+        }
+    }
+    false
+}

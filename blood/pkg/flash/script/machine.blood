@@ -1,0 +1,184 @@
+/// The script machine: every object, every function the game offers, and the way to the game.
+/// `H` is the game's own state behind the host interface: the client's, or a test's recorder.
+/// Follows Code/BF2/External/gameswf/gameswf_action.cpp.
+namespace flash.script
+
+/// A function the game offers to script, as `void name(const fn_call& fn)` in the C++.
+/// `result` starts as `Undefined`; a native that writes no answer leaves it, as the C++ does.
+pub struct Native<H> {
+    pub name: str,
+    pub run: fn(mut Machine<H>, Call, mut Value) -> (),
+}
+
+/// One call of a native: `fn.this_ptr`, and `fn.arg(0)` to `fn.arg(nargs - 1)`.
+pub struct Call { pub this: ObjectId, pub args: Vec<Value> }
+
+pub enum Kind {
+    Plain,
+    /// The items are in `Object.items`.
+    List,
+    /// The menus' own String object: a narrow and a wide text side by side.
+    Words { narrow: str, wide: str },
+    Truth { value: bool },
+    Count { value: f64 },
+}
+
+struct Accessor { getter: FunctionId, setter: FunctionId }
+
+pub struct Object {
+    pub kind: Kind,
+    pub items: Vec<Value>,
+    pub members: Members<Value>,
+    /// What script reads as "prototype"; looked through before `prototype`.
+    pub instance_prototype: ObjectId,
+    /// What script reads as "__proto__".
+    pub prototype: ObjectId,
+    pub constructor: FunctionId,
+    accessors: Vec<(str, Accessor)>,
+    made: u32,
+}
+
+pub struct Machine<H> {
+    /// The game's own state. Natives reach it only through `ask`.
+    pub host: H,
+    answer: fn(mut Machine<H>, str, Vec<Data>, mut Data) -> (),
+    objects: Vec<Object>,
+    pub natives: Vec<Native<H>>,
+    modules: Members<Value>,
+    constructors: Members<Value>,
+    /// What the C++ writes through its log handler, oldest first, until `take_log`.
+    log: Vec<str>,
+    target: ObjectId,
+    pub player: flash.natives.player.State,
+    pub game: flash.natives.game.State,
+    pub match_menu: flash.natives.match.State,
+}
+
+pub fn no_answer<H: Storable>(mut m: Machine<H>, what: str, args: Vec<Data>, mut answer: Data) {
+    answer = .Nothing
+}
+
+/// `answer` serves every call a native makes to the game; see `ask`.
+pub fn new_machine<H: Storable>(
+    move host: H,
+    answer: fn(mut Machine<H>, str, Vec<Data>, mut Data) -> (),
+) -> Machine<H> {
+    let m = Machine {
+        host: move host, answer, objects: [], natives: [],
+        modules: no_members(), constructors: no_members(), log: [], target: no_object(),
+        player: flash.natives.player.new_state(),
+        game: flash.natives.game.new_state(),
+        match_menu: flash.natives.match.new_state(),
+    }
+    let global = new_object(mut m)
+    m.objects[global.at.to_u64()].members = no_members()
+    put(mut m.modules, "_global", .Object(global))
+    flash.natives.player.offer_all(mut m)
+    flash.natives.game.offer_all(mut m)
+    flash.natives.match.offer_all(mut m)
+    move m
+}
+
+/// Calls the game. `what` is "<C++ interface>.<method>", such as "ISwiffHost.getPlayerName";
+/// `args` are the C++ arguments in order without out parameters. The answer is the return value,
+/// or, where the C++ has out parameters, a list: the return value, then each out parameter in
+/// order. A pointer the C++ finds null answers `Nothing`. Both sides of a comparison log exactly
+/// these calls.
+pub fn ask<H: Storable>(mut m: Machine<H>, what: str, args: Vec<Data>) -> Data {
+    let answer = m.answer
+    let out: Data = .Nothing
+    answer(mut m, what, args, mut out)
+    out.clone()
+}
+
+/// Offers `run` to script as `_global.dice.<path>.<name>`, such as
+/// `offer(mut m, "bf2.Logic", "getFrameLabel", get_frame_label)`.
+pub fn offer<H: Storable>(
+    mut m: Machine<H>, path: str, name: str, run: fn(mut Machine<H>, Call, mut Value) -> (),
+) {
+    let at = global_object(m)
+    let steps = "dice.$path"
+    for step in steps.split(".") {
+        let next = find(m.objects[at.at.to_u64()].members, step)
+        if next is .Some(.Object(id)) {
+            at = id
+        } else {
+            let made = new_object(mut m)
+            put(mut m.objects[at.at.to_u64()].members, step, .Object(made))
+            at = made
+        }
+    }
+    let value = native_value(mut m, "$path.$name", run)
+    put(mut m.objects[at.at.to_u64()].members, name, value)
+}
+
+/// A native as a value, for one that is not reached by a fixed path.
+pub fn native_value<H: Storable>(
+    mut m: Machine<H>, name: str, run: fn(mut Machine<H>, Call, mut Value) -> (),
+) -> Value {
+    m.natives.push(Native { name: name.clone(), run })
+    .Native((m.natives.len() - 1).to_u32())
+}
+
+pub fn global_object<H: Storable>(m: Machine<H>) -> ObjectId {
+    if find(m.modules, "_global") is .Some(.Object(id)) { id } else { no_object() }
+}
+
+/// `fn.env->get_target()`: the clip whose script runs.
+pub fn target<H>(m: Machine<H>) -> ObjectId { m.target }
+
+pub fn log_line<H>(mut m: Machine<H>, line: str) { m.log.push(line.clone()) }
+pub fn take_log<H: Storable>(mut m: Machine<H>) -> Vec<str> { std.mem.replace(mut m.log, []) }
+
+fn make<H: Storable>(mut m: Machine<H>, kind: Kind) -> ObjectId {
+    let made: u32 = 1
+    m.objects.push(Object {
+        kind: kind.clone(), items: [], members: no_members(), instance_prototype: no_object(),
+        prototype: no_object(), constructor: no_function(), accessors: [], made,
+    })
+    ObjectId { at: (m.objects.len() - 1).to_u32(), made }
+}
+
+/// `new as_object`.
+pub fn new_object<H: Storable>(mut m: Machine<H>) -> ObjectId { make(mut m, .Plain) }
+
+/// `create_array_object()`.
+pub fn new_list<H: Storable>(mut m: Machine<H>) -> ObjectId { make(mut m, .List) }
+
+/// `create_dice_string_object(text, length)`: the wide text set and the narrow side empty.
+pub fn new_words<H: Storable>(mut m: Machine<H>, wide: str) -> ObjectId {
+    make(mut m, .Words { narrow: "", wide: wide.clone() })
+}
+
+/// `array_object_push`.
+pub fn push<H: Storable>(mut m: Machine<H>, list: ObjectId, value: Value) {
+    if is_no_object(list) { return }
+    m.objects[list.at.to_u64()].items.push(value.clone())
+}
+
+/// `object->set_member(name, value)`; may run a script setter.
+pub fn set_member<H: Storable>(mut m: Machine<H>, object: ObjectId, name: str, value: Value) {
+    put(mut m.objects[object.at.to_u64()].members, name, value)
+}
+
+/// `object->get_member(name, &value)`, `None` where the C++ answers false; may run a script getter.
+pub fn get_member<H: Storable>(mut m: Machine<H>, object: ObjectId, name: str) -> Option<Value> {
+    find(m.objects[object.at.to_u64()].members, name)
+}
+
+/// `call_method`: runs a native or a script function and gives its answer.
+pub fn call_function<H: Storable>(
+    mut m: Machine<H>, function: Value, this: ObjectId, args: Vec<Value>,
+) -> Value {
+    let result: Value = .Undefined
+    if function is .Native(at) {
+        let run = m.natives[at.to_u64()].run
+        run(mut m, Call { this, args: args.clone() }, mut result)
+    }
+    if function is .Function(_) {
+        // [FRONTIER] Stops, and names itself in the trap: script functions are not run yet.
+        let frontier_call_function_runs_script = false
+        assert frontier_call_function_runs_script
+    }
+    result.clone()
+}
