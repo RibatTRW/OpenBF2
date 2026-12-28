@@ -10,10 +10,10 @@ others in the order the C++ client does. It follows the client build only; what 
 | `events.blood` | what happened, who hears it and when |
 | `objects/` | templates, objects, parents and children, ticks, deleting, the pool |
 | `network/` | the look-up from the server's id to the object |
-| `rules/`, `rules/players/` | the round; players and the lists of them |
+| `rules/`, `rules/players/`, `rules/rounds/` | the round; players and the lists of them; team flags, control points, spawn points, combat areas and ticket history |
 | `weapons/` | ammunition: the example of a class with virtual functions |
 | `movement/`, `damage/`, `vehicles/`, `camera/`, `recordings/` | to be filled |
-| `rules/{voices,rounds,commander}/`, `network/*/`, `weapons/*/`, `objects/templates/` | to be filled; the first lines of each `state.blood` say with what |
+| `rules/{voices,commander}/`, `network/*/`, `weapons/*/`, `objects/templates/` | to be filled; the first lines of each `state.blood` say with what |
 | `check.blood` | what the comparison with the C++ looks at; off in play |
 
 ## Shapes
