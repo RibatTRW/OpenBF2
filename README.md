@@ -6,15 +6,15 @@ still in C++.
 
 | Part of a running match | Language | Lines of source | Share |
 |---|---|---|---|
-| Client | Blood | 15,175 | 2% |
-| Server and bots | C++ | 689,834 | 98% |
+| Client | Blood | 15,902 | 2% |
+| Server and bots | C++ | 690,095 | 98% |
 
 **You bring your own game files.** This repository holds none. This project is not connected with EA,
 B2BF, kr4uzi or Project Reality. **AI agents write much of the code.**
 
 It is early. The Blood client plays one Project Reality map, Gaza, on foot against bots, on Linux
-x86-64. It does not yet match OpenBF2's own C++ client: shots and explosions are not drawn, for
-example. [Its guide](blood/apps/play/README.md) says how to build, start and play it.
+x86-64. It does not yet match OpenBF2's own C++ client: tracers and the marks that hits leave are not
+drawn, for example. [Its guide](blood/apps/play/README.md) says how to build, start and play it.
 
 <details>
 <summary>How the shares were measured</summary>
