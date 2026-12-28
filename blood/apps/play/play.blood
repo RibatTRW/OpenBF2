@@ -149,13 +149,28 @@ fn banner(mut d: window.Draw2d, size: window.Size, at: f32, lines: Vec<str>, col
     }
 }
 
+/// The weapons with a red-dot sight, by `Weapon.sight`: those for which the game's
+/// hudelementsaimpoint.con shows the dot. The dot is not part of the weapon's mesh.
+const DOT_SIGHTS: [u32; 7] = [809, 863, 874, 905, 906, 3600, 33502]
+const DOT_PICTURE: str = "menu/hud/texture/ingame/crosshair/aimpoint.tga"
+
+/// Draws a sight's dot at the middle of the window, 7 of the 600 lines the game's display counts.
+fn draw_dot(mut d: window.Draw2d, size: window.Size, pictures: Pictures) {
+    let .Some(dot) = pictures.textures.get_cloned(DOT_PICTURE) else { return }
+    let side = size.height.to_f32() * 7.0 / 600.0
+    let at = window.Rect { x: (size.width.to_f32() - side) * 0.5, y: (size.height.to_f32() - side) * 0.5, w: side, h: side }
+    d.quad(dot, at, window.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, 0xFFFFFFFF)
+}
+
 /// The pictures the display asks for, each on the graphics card.
 struct Pictures { have: hud.Pictures, textures: Map<str, window.Texture> }
 
 fn load_pictures(game: str, files: archives.Archives, level: hud.Level) -> Pictures needs { std.sys.Fs, window.Gl } fails { window.Error } {
     let out = Pictures { have: hud.Pictures { names: [] }, textures: Map.new() }
     let menu = try archives.zip_open("$game/mods/pr/${hud.OWN_MENU_ARCHIVE}")
-    for name in hud.wanted_pictures(level) {
+    let names = hud.wanted_pictures(level)
+    names.push(DOT_PICTURE.clone())
+    for name in names {
         let image: Option<archives.Image> = .None
         if hud.own_menu_entry(name) is .Some(entry) {
             if menu is .Ok(zip) {
@@ -349,6 +364,7 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
             let red = (hurt / HURT_TIME * 90.0).to_u32()
             letters.rect(window.Rect { x: 0.0, y: 0.0, w: size.width.to_f32(), h: size.height.to_f32() }, 0xA0100000 | red)
         }
+        if g.aimed(actors, now) && DOT_SIGHTS.any({ n => n == actors.weapons[actors.arms[0].weapon].sight }) { draw_dot(mut letters, size, pictures) }
         draw_frame(mut letters, g.display.draw(level, g.shown_tables, g.shown_state, true, pictures.have, hud.Size { width: size.width, height: size.height }), pictures, g.zoomed)
         g.banners(mut letters, size, level, now, alive)
         letters.flush(size)?
