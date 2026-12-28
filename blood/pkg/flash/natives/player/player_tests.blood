@@ -243,7 +243,7 @@ fn mk_map() -> flash.script.Data {
     .List([.Text("maps/gaza"), .Text("Gaza"), .Text("brief"), .Text("briefLoc"), .Text("music"), .List(modes), .Whole(1), .Flag(false), .Flag(false)])
 }
 
-fn mk_mods() -> flash.script.Data {
+fn mk_mod_full() -> flash.script.Data {
     let mod: Vec<flash.script.Data> = []
     mod.push(.Text("mods/bf2"))
     mod.push(.Text("bf2"))
@@ -262,7 +262,11 @@ fn mk_mods() -> flash.script.Data {
     mod.push(.List(modes))
     mod.push(.Text("import"))
     mod.push(.Text("gulf"))
-    .List([.List(mod)])
+    .List(mod)
+}
+
+fn mk_mods() -> flash.script.Data {
+    .List([mk_mod_full()])
 }
 
 fn mk_profile() -> flash.script.Data {
@@ -446,16 +450,36 @@ fn probe_answer(mut m: flash.script.Machine<Probe>, what: str, args: Vec<flash.s
     else if what == "ISwiffHost.getGameMode" { answer = .Text("gpm_cq") }
     else if what == "IGeneralSettings.getUseBots" { answer = .Flag(true) }
     else if what == "ISwiffHost.getModDirectorySetting" { answer = .Text("mods/bf2") }
-    else if what == "IModInfo.getCurrentMod" {
-        let mod: Vec<flash.script.Data> = []
-        mod.push(.Text("mods/bf2"))
-        mod.push(.Text("bf2"))
-        mod = pad(mod, 10)
-        let modes: Vec<flash.script.Data> = []
-        modes.push(.Text("gpm_cq"))
-        mod.push(.List(modes))
-        mod.push(.Text("gulf"))
-        answer = flash.script.Data.List(mod)
+    else if what == "IModInfo.getCurrentMod" { answer = mk_mod_full() }
+    else if what == "IModInfo.getMapNameFromMap" {
+        let key = if args.len() > 0 { flash.script.data_text(args[0]) } else { "" }
+        if key == "Unknown" { answer = .Text("Unknown") } else { answer = .Text("Gaza") }
+    }
+    else if what == "ILocalProfileManager.getNumDemoBookmarks" { answer = .Whole(3) }
+    else if what == "ILocalProfileManager.getDemoBookmark" {
+        let index = if args.len() > 0 { flash.script.data_whole(args[0]) } else { -1 }
+        if index == 0 {
+            answer = flash.script.Data.List([.Text("bm0"), .Text("Gaza"), .Text(""), .Text("slot0")])
+        } else if index == 1 {
+            answer = flash.script.Data.List([.Text("bm1"), .Text("Unknown"), .Text(""), .Text("slot1")])
+        } else if index == 2 {
+            answer = flash.script.Data.List([.Text("bm2"), .Text("maps/gaza"), .Text(""), .Text("slot2")])
+        } else {
+            answer = .Nothing
+        }
+    }
+    else if what == "IDemoLibrary.getNumEntries" { answer = .Whole(3) }
+    else if what == "IDemoLibrary.getEntry" {
+        let index = if args.len() > 0 { flash.script.data_whole(args[0]) } else { -1 }
+        if index == 0 {
+            answer = flash.script.Data.List([.Whole(3153), .Text("srv"), .Text("path0"), .Text("demo0"), .Text("2026-01-01 10:00"), .Text("Gaza")])
+        } else if index == 1 {
+            answer = flash.script.Data.List([.Whole(3152), .Text("srv"), .Text("path1"), .Text("demo1"), .Text("2026-01-02 11:00"), .Text("Gaza")])
+        } else if index == 2 {
+            answer = flash.script.Data.List([.Whole(3153), .Text("srv"), .Text("path2"), .Text("demo2"), .Text("2026-01-03 12:00"), .Text("Unknown")])
+        } else {
+            answer = .Nothing
+        }
     }
     else if what == "IModInfo.getNameFromGameMode" { answer = .Text("Conquest") }
     else if what == "IProfileManager.isLoggedIn" { answer = .Flag(false) }
@@ -634,6 +658,13 @@ fn hash_call(mut m: flash.script.Machine<Probe>, path: str, name: str) -> u32 {
         fixed.push([.Text("favouriteServers"), .Number(1.0), .Number(1.0)])
         fixed.push([.Text("favouriteServers"), .Number(-1.0), .Number(10.0)])
         fixed.push([.Text("favouriteServers"), .Number(0.0), .Number(-1.0)])
+        fixed.push([.Text("demobm"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("demobm"), .Number(1.0), .Number(1.0)])
+        fixed.push([.Text("demobm"), .Number(-1.0), .Number(10.0)])
+        fixed.push([.Text("demos"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("demos"), .Number(1.0), .Number(1.0)])
+        fixed.push([.Text("demos"), .Number(-1.0), .Number(10.0)])
+        fixed.push([.Text("demos"), .Number(0.0), .Number(-1.0)])
     }
     for args in fixed {
         if name == "voipStopTest" { m.player.voip_test_running = true }
@@ -808,7 +839,7 @@ test "General.getListRevision" {
 test "General.getListEntries" {
     let m = flash.script.new_machine(Probe { asked: [], mode: 0 }, probe_answer)
     let h = hash_call(mut m, "General", "getListEntries")
-    assert h == 1818935104u32
+    assert h == 117011744u32
 }
 
 test "bf2.Logic.isGameRunning" {

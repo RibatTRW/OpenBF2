@@ -427,6 +427,32 @@ fn fetch_selected_record<H: Storable>(mut m: flash.script.Machine<H>, port: i64,
     found
 }
 
+fn underscores_to_spaces(text: str) -> str {
+    let has_underscore = false
+    for i in 0..text.len() {
+        if text.byte(i) == '_' { has_underscore = true; break }
+    }
+    if !has_underscore { return text.clone() }
+    let bytes: Vec<u8> = []
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '_' { bytes.push(' ') } else { bytes.push(c) }
+    }
+    bytes.to_str_ascii() ?? ""
+}
+
+fn mod_has_map(mod: flash.script.Data, map_name: str) -> bool {
+    let target = underscores_to_spaces(map_name)
+    let maps = flash.script.data_at(mod, 9)
+    for i in 0..flash.script.data_len(maps) {
+        let m = flash.script.data_at(maps, i)
+        let name = underscores_to_spaces(flash.script.data_text(flash.script.data_at(m, 1)))
+        let path = underscores_to_spaces(flash.script.data_text(flash.script.data_at(m, 0)))
+        if streq_ci(name, target.clone()) || streq_ci(path, target.clone()) { return true }
+    }
+    false
+}
+
 fn server_fetch_records<H: Storable>(mut m: flash.script.Machine<H>, kind: str) -> flash.script.Data {
     let _ = host(mut m, "ISwiffHost.getServerList", [.Text(kind.clone())])
     host(mut m, "IServerBrowser.getRecords", [])
@@ -932,6 +958,66 @@ fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: f
             }
         }
         flash.script.set_total(mut m, rows, count)
+        result = .Object(rows.list)
+        return
+    }
+    if tok0 == "demobm" {
+        let n = flash.script.data_whole(host(mut m, "ILocalProfileManager.getNumDemoBookmarks", [])).to_u32()
+        let total: u32 = 0
+        let start_u = start.to_u32()
+        let end_u = end.to_u32()
+        for i in 0..n {
+            if i < start_u || i >= end_u {
+                total += 1
+                continue
+            }
+            let bm = host(mut m, "ILocalProfileManager.getDemoBookmark", [.Whole(i.to_i64())])
+            let _ = host(mut m, "ISwiffHost.getModInfo", [])
+            let mod = host(mut m, "IModInfo.getCurrentMod", [])
+            let field1c = flash.script.data_text(flash.script.data_at(bm, 1))
+            let _ = host(mut m, "ISwiffHost.getModInfo", [])
+            let map_name = flash.script.data_text(host(mut m, "IModInfo.getMapNameFromMap", [.Text(field1c.clone())]))
+            if !mod_has_map(mod, map_name) { continue }
+            flash.script.begin_row(mut m, mut rows, i.to_i32())
+            flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(bm, 3)))
+            flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(bm, 0)))
+            let _ = host(mut m, "ISwiffHost.getModInfo", [])
+            let shown = flash.script.data_text(host(mut m, "IModInfo.getMapNameFromMap", [.Text(field1c.clone())]))
+            flash.script.push_text(mut m, rows, shown)
+            total += 1
+        }
+        flash.script.set_total(mut m, rows, total.to_i32())
+        result = .Object(rows.list)
+        return
+    }
+    if tok0 == "demos" {
+        let _ = host(mut m, "ISwiffHost.getDemoLibrary", [])
+        let n = flash.script.data_whole(host(mut m, "IDemoLibrary.getNumEntries", [])).to_u32()
+        let total: u32 = 0
+        let start_u = start.to_u32()
+        let end_u = end.to_u32()
+        for i in 0..n {
+            if i < start_u || i >= end_u {
+                total += 1
+                continue
+            }
+            let _ = host(mut m, "ISwiffHost.getDemoLibrary", [])
+            let e = host(mut m, "IDemoLibrary.getEntry", [.Whole(i.to_i64())])
+            let _ = host(mut m, "ISwiffHost.getModInfo", [])
+            let mod = host(mut m, "IModInfo.getCurrentMod", [])
+            let raw_map = flash.script.data_text(flash.script.data_at(e, 5))
+            if !mod_has_map(mod, raw_map.clone()) { continue }
+            flash.script.begin_row(mut m, mut rows, i.to_i32())
+            flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(e, 4)))
+            flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(e, 3)))
+            let _ = host(mut m, "ISwiffHost.getModInfo", [])
+            let shown = flash.script.data_text(host(mut m, "IModInfo.getMapNameFromMap", [.Text(raw_map.clone())]))
+            flash.script.push_text(mut m, rows, shown)
+            let version = flash.script.data_whole(flash.script.data_at(e, 0))
+            if version != 3153 { flash.script.set_whole(mut m, rows, "disabled", 1) }
+            total += 1
+        }
+        flash.script.set_total(mut m, rows, total.to_i32())
         result = .Object(rows.list)
         return
     }
