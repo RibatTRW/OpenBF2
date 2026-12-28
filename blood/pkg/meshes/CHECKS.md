@@ -1,9 +1,11 @@
 # meshes checks
 
-`blood test` from `blood/` runs seven synthetic tests on small files built inside
+`blood test` from `blood/` runs fifteen synthetic tests on small files built inside
 `meshes_tests.blood`: static v11, static legacy v4/v9, static version 2 rejected, bundled v10
-(and legacy v8), bundled v4, and truncated prefixes of a static v11 and a bundled v10 file. Every prefix
-shorter than the whole file must fail.
+(and legacy v8), bundled v4, truncated prefixes of a static v11 and a bundled v10 file, and
+malformed draw ranges (out-of-range first index, index count and vertex start), a bundled
+vertex-count total that overflows u32, and one-float POSITION attributes in static and
+bundled files. Every damaged file must fail the parse.
 
 `tools/check_meshes.py` builds `check.blood` and a C++ oracle, runs both over the gaza_2 corpus,
 and compares the output. The oracle compiles the repository's own loader sources

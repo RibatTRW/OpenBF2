@@ -33,12 +33,13 @@ priv fn Frame.new() -> Frame {
 pub struct Console {
     frames: Vec<Frame>
     directory: str
+    call_depth: u64
 }
 
 pub fn Console.new() -> Console {
     let frames: Vec<Frame> = []
     frames.push(Frame.new())
-    Console { frames, directory: "" }
+    Console { frames, directory: "", call_depth: 0 }
 }
 
 pub fn Console.depth(c: Console) -> u64 { c.frames.len() - 1 }
@@ -253,13 +254,17 @@ priv fn script_arguments(args: Vec<str>) -> u64 {
 
 /// `run`: a new scope that is torn down with whatever the script left open. `false` if unreadable.
 pub fn Console.run(mut c: Console, mut w: World, read: str -> Option<Vec<u8>>, name: str, args: Vec<str>) -> bool {
+    // A cyclic script must end with an error instead of exhausting the native call stack.
+    if c.call_depth >= 64 { return false }
     let path = c.resolve(name, ".con")
     let .Some(text) = read(path) else { return false }
     w.scripts_run += 1
     if text.is_empty() { return true }
     let depth = c.depth()
     c.push_scope()
+    c.call_depth += 1
     c.enter(mut w, read, path, args, text)
+    c.call_depth -= 1
     while c.depth() > depth { c.pop_scope() }
     true
 }
@@ -267,10 +272,16 @@ pub fn Console.run(mut c: Console, mut w: World, read: str -> Option<Vec<u8>>, n
 /// `include`: the caller's scope, so an unclosed block stays with the including script.
 /// A missing `.tweak` file is not an error.
 priv fn Console.include(mut c: Console, mut w: World, read: str -> Option<Vec<u8>>, name: str, args: Vec<str>) -> bool {
+    // Same recursion cap as run, so a cyclic include cannot exhaust the stack either.
+    if c.call_depth >= 64 { return false }
     let path = c.resolve(name, ".inc")
     let .Some(text) = read(path) else { return lower(name).ends_with(".tweak") }
     w.scripts_run += 1
-    if !text.is_empty() { c.enter(mut w, read, path, args, text) }
+    if !text.is_empty() {
+        c.call_depth += 1
+        c.enter(mut w, read, path, args, text)
+        c.call_depth -= 1
+    }
     true
 }
 

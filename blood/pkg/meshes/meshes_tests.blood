@@ -249,3 +249,124 @@ test "bundled cut-off files give an error" {
         assert r.is_err()
     }
 }
+
+priv fn static_draw_bytes(version: u32, shader: str, vertex_start: u32, index_start: u32, index_count: u32, vertex_count: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    header(mut b, 0, version)
+    geometry(mut b)
+    if version >= 10 {
+        minmax(mut b, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0)
+    } else {
+        legacy(mut b, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0)
+    }
+    u32b(mut b, 0)
+    u32b(mut b, 1)
+    u32b(mut b, 0)
+    u32b(mut b, 0)
+    u32b(mut b, shader.len().to_u32())
+    b.push_str(shader)
+    u32b(mut b, 1)
+    u32b(mut b, 3)
+    b.push_str("a.d")
+    u32b(mut b, vertex_start)
+    u32b(mut b, index_start)
+    u32b(mut b, index_count)
+    u32b(mut b, vertex_count)
+    u32b(mut b, 7)
+    u32b(mut b, 9)
+    if version >= 11 {
+        minmax(mut b, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0)
+    }
+    b.into_vec()
+}
+
+priv fn bundled_draw_bytes(index_start: u32, index_count: u32, vertex_start: u32, vertex_count: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    header(mut b, 0, 10)
+    geometry(mut b)
+    minmax(mut b, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0)
+    u32b(mut b, 2)
+    u32b(mut b, 1)
+    u32b(mut b, 0)
+    u32b(mut b, 0)
+    u32b(mut b, 0)
+    u32b(mut b, 1)
+    u32b(mut b, 1)
+    b.push_str("x")
+    u32b(mut b, vertex_start)
+    u32b(mut b, index_start)
+    u32b(mut b, index_count)
+    u32b(mut b, vertex_count)
+    u32b(mut b, 0)
+    u32b(mut b, 0)
+    b.into_vec()
+}
+
+test "static v11 draw with out-of-range first_index is rejected" {
+    let d = static_draw_bytes(11, "BaseDetail", 0, 999, 3, 3)
+    let r = try { parse_static(d)? }
+    assert r.is_err()
+}
+
+test "static v11 draw with out-of-range index_count is rejected" {
+    let d = static_draw_bytes(11, "BaseDetail", 0, 0, 4, 3)
+    let r = try { parse_static(d)? }
+    assert r.is_err()
+}
+
+test "static v11 draw with out-of-range vertex_start is rejected" {
+    let d = static_draw_bytes(11, "BaseDetail", 99, 0, 3, 3)
+    let r = try { parse_static(d)? }
+    assert r.is_err()
+}
+
+test "static draw with a one-float POSITION attribute is rejected" {
+    let d = static_bytes(11, "BaseDetail")
+    d[37] = 0u8 // attribute kind FLOAT1 instead of FLOAT3
+    let r = try { parse_static(d)? }
+    assert r.is_err()
+}
+
+test "bundled draw with out-of-range first_index is rejected" {
+    let d = bundled_draw_bytes(999, 3, 0, 3)
+    let r = try { parse_bundled(d)? }
+    assert r.is_err()
+}
+
+test "bundled draw with out-of-range vertex_start is rejected" {
+    let d = bundled_draw_bytes(0, 3, 99, 3)
+    let r = try { parse_bundled(d)? }
+    assert r.is_err()
+}
+
+test "bundled draw whose vertex counts overflow the lod total is rejected" {
+    let b = std.bytes.Bytes.new()
+    header(mut b, 0, 10)
+    geometry(mut b)
+    minmax(mut b, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0)
+    u32b(mut b, 2)
+    u32b(mut b, 2)
+    for vc in [0xFFFFFFFFu32, 1u32] {
+        u32b(mut b, 0)
+        u32b(mut b, 0)
+        u32b(mut b, 0)
+        u32b(mut b, 1)
+        u32b(mut b, 1)
+        b.push_str("x")
+        u32b(mut b, 0)
+        u32b(mut b, 0)
+        u32b(mut b, 3)
+        u32b(mut b, vc)
+        u32b(mut b, 0)
+        u32b(mut b, 0)
+    }
+    let r = try { parse_bundled(b.into_vec())? }
+    assert r.is_err()
+}
+
+test "bundled draw with a one-float POSITION attribute is rejected" {
+    let d = bundled_bytes(10)
+    d[37] = 0u8 // attribute kind FLOAT1 instead of FLOAT3
+    let r = try { parse_bundled(d)? }
+    assert r.is_err()
+}

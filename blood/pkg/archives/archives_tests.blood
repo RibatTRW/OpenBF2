@@ -294,3 +294,41 @@ test "TGA reads bottom-up and top-down RLE, rejects cut-off data" {
     let rejected = try { let _ = parse_tga(cut, "c.tga")?; false } catch { _ => true }
     assert rejected
 }
+
+test "DDS declares huge dimensions with no payload and is rejected" {
+    let d = dds_bytes(65536, 65536, 0x1007, 0, 0x40, "", 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000)
+    let rejected = try { let _ = parse_dds(d, "huge.dds")?; false } catch { _ => true }
+    assert rejected
+}
+
+test "TGA declares huge dimensions with no pixel data and is rejected" {
+    let d = tga_header(65535, 65535, 32, 0, 2, 0)
+    let rejected = try { let _ = parse_tga(d, "huge.tga")?; false } catch { _ => true }
+    assert rejected
+}
+
+test "TGA 15-bit colour map decodes its red channel" {
+    let h = tga_header(1, 1, 8, 0, 1, 0)
+    h[1] = 1 // colour map present
+    h[3] = 0
+    h[4] = 0
+    h[5] = 1
+    h[6] = 0
+    h[7] = 15
+    let cmap = b"\x00\x7c"
+    h.append_move(cmap.to_vec())
+    h.push(0)
+    let img = parse_tga(h, "mapped.tga")?
+    assert img.width == 1 && img.height == 1 && img.format is .Rgba8
+    assert img.bytes.len() == 4
+    assert img.bytes[0] == 255 && img.bytes[1] == 0 && img.bytes[2] == 0 && img.bytes[3] == 255
+}
+
+test "DDS luminance pixel format is accepted" {
+    let h = dds_bytes(1, 1, 0x1007, 0, 0x20000, "", 8, 0, 0, 0, 0)
+    h.push(0x80)
+    let img = parse_dds(h, "lum.dds")?
+    assert img.format is .Rgba8
+    assert img.bytes.len() == 4
+    assert img.bytes[0] == 128 && img.bytes[1] == 128 && img.bytes[2] == 128 && img.bytes[3] == 255
+}

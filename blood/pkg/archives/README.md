@@ -34,9 +34,11 @@ level's archives in `GameLogic::load` order, and reads files by game path the wa
   cut-off input is an `Error`, never a trap).
 - `a.has(path) -> bool` and `a.list_files() -> Vec<str>` (sorted, lowercased game paths).
 - `a.texture(path) -> Image` reads `.dds` or `.tga`. `parse_dds(data, path)` handles BC1
-  (DXT1), BC2 (DXT3), BC3 (DXT5) and uncompressed 8/16/24/32-bit DDS (decoded to RGBA8),
-  returning all declared mip levels. `parse_tga(data, path)` handles truecolour, greyscale and
-  colour-mapped TGA, raw or RLE, any origin flag, returning top-down RGBA8. `Image` carries
+  (DXT1), BC2 (DXT3), BC3 (DXT5) and uncompressed 8/16/24/32-bit DDS (RGB or luminance,
+  decoded to RGBA8), returning all declared mip levels. `parse_tga(data, path)` handles
+  truecolour, greyscale and colour-mapped TGA (including 15-bit colour maps), raw or RLE, any
+  origin flag, returning top-down RGBA8. Cut-off payloads and implausible declared dimensions
+  fail with an `Error` before allocating decoded pixels. `Image` carries
   `width`, `height`, `format` (`Bc1`, `Bc2`, `Bc3`, `Rgba8`), `mip_offsets` (byte offsets into
   `bytes`) and `bytes`.
 
@@ -89,6 +91,8 @@ with `mods/pr` mounted, `Levels/gaza_2`):
   - bc3 (DXT5): 16
   - uncompressed RGBA8: 22
   - bc2 (DXT3): 0 in this set
-- unit tests: 6 passed (`archives_tests.blood`)
+- unit tests: 10 passed (`archives_tests.blood`, including cut-off 65536x65536 DDS and
+  65535x65535 TGA headers that must fail without allocating, 15-bit colour-mapped TGA and
+  luminance DDS)
 - damaged archives (`levels/gaza_2/objects_client.zip`): truncated and corrupted copies both
   return `Error.BadZip`; the intact archive reads cleanly.

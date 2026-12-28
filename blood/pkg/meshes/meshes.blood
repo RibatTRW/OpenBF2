@@ -334,6 +334,32 @@ priv fn read_common(mut r: std.bytes.Reader) -> Common fails { MeshError } {
     let vertex_stride = ru32(mut r)?
     let vertex_count = ru32(mut r)?
 
+    if vertex_count > 0 {
+        if attributes.is_empty() {
+            fail .BadDeclaration { at: r.pos(), offset: 0 }
+        }
+        // Each declared attribute must sit wholly inside one vertex row, and carry at least the
+        // components the scene readers use for POSITION, part index, NORMAL and TEXCOORD.
+        let attrs_len0 = attributes.len()
+        for ai in 0..attrs_len0 {
+            let at = attributes[ai]
+            let bytes = attr_bytes(at.kind).to_u64()
+            if at.offset.to_u64() + bytes > vertex_stride.to_u64() {
+                fail .BadDeclaration { at: r.pos(), offset: at.offset.to_u64() }
+            }
+            let needed: u32 = if at.usage == 0 || at.usage == 2 || at.usage == 3 {
+                3
+            } else if at.usage == 5 {
+                2
+            } else {
+                0
+            }
+            if at.float_count < needed {
+                fail .BadDeclaration { at: r.pos(), offset: at.offset.to_u64() }
+            }
+        }
+    }
+
     let vertex_bytes = vertex_stride.to_u64() * vertex_count.to_u64()
     if vertex_bytes > r.remaining() {
         fail .Truncated { at: r.pos() }
@@ -355,7 +381,7 @@ priv fn read_common(mut r: std.bytes.Reader) -> Common fails { MeshError } {
         positions.push(f32_at(vbytes, row + 8))
         for ai in 0..attrs_len {
             let at = attributes[ai]
-            decode_attr(mut vertices, vbytes, row + at.offset.to_u64(), at.kind, vertex_bytes)?
+            decode_attr(mut vertices, vbytes, row + at.offset.to_u64(), at.kind, row + vertex_stride.to_u64())?
         }
     }
     let _ = vdata_pos
@@ -457,6 +483,30 @@ priv fn primitive_count_of(primitive_type: u32, index_count: u32) -> u32 {
     }
 }
 
+priv fn check_draw_range(indices: [u32], index_start: u32, index_count: u32, vertex_start: u32, vertex_count: u32, at: u64) fails { MeshError } {
+    let start = index_start.to_u64()
+    let count = index_count.to_u64()
+    if start > indices.len() || count > indices.len() - start {
+        fail .BadDeclaration { at: at, offset: index_start.to_u64() }
+    }
+    if vertex_start.to_u64() > vertex_count.to_u64() {
+        fail .BadDeclaration { at: at, offset: vertex_start.to_u64() }
+    }
+    for i in 0..count {
+        let vertex = indices[start + i].to_u64() + vertex_start.to_u64()
+        if vertex >= vertex_count.to_u64() {
+            fail .BadDeclaration { at: at, offset: vertex }
+        }
+    }
+}
+
+priv fn add_u32(total: u32, add: u32, at: u64) -> u32 fails { MeshError } {
+    if add > std.u32.MAX - total {
+        fail .BadDeclaration { at: at, offset: add.to_u64() }
+    }
+    total + add
+}
+
 /// Parses a .staticMesh with an empty template path for texture names.
 pub fn parse_static(data: [u8]) -> Mesh fails { MeshError } {
     parse_static_at(data, "")?
@@ -541,6 +591,7 @@ pub fn parse_static_at(data: [u8], path: str) -> Mesh fails { MeshError } {
                 let u4 = ru32(mut r)?
                 let u5u6 = ru32(mut r)?
                 let primitive_count = primitive_count_of(c.primitive_type, index_count)
+                check_draw_range(c.indices, index_start, index_count, vertex_start, c.vertex_count, r.pos())?
 
                 let db = zero_bounds()
                 if c.version < 11 {
@@ -681,10 +732,11 @@ pub fn parse_bundled_at(data: [u8], path: str) -> Mesh fails { MeshError } {
                 skip(mut r, 4)?
                 skip(mut r, 4)?
                 let primitive_count = primitive_count_of(c.primitive_type, index_count)
+                check_draw_range(c.indices, index_start, index_count, vertex_start, c.vertex_count, r.pos())?
 
-                total_vc += vertex_count
-                total_ic += index_count
-                total_pc += primitive_count
+                total_vc = add_u32(total_vc, vertex_count, r.pos())?
+                total_ic = add_u32(total_ic, index_count, r.pos())?
+                total_pc = add_u32(total_pc, primitive_count, r.pos())?
                 geoms[g].lods[l].draws.push(Draw {
                     first_index: index_start, index_count: index_count,
                     primitive_count: primitive_count, vertex_start: vertex_start,

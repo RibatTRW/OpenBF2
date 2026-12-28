@@ -108,3 +108,59 @@ test "a level gives its placed objects, control points and spawn points for the 
     assert found.spawn_points[0].control_point_id == 301 && found.spawn_points[0].position.z == 6.0
     assert (chosen_size(small_level, "vec", "gpm_coop", 128) ?? 0) == 64
 }
+
+priv fn stale_active_files(path: str) -> Option<Vec<u8>> {
+    if path == "levels/stale/init.con" { return .Some(bytes_of("")) }
+    if path == "levels/stale/staticobjects.con" {
+        return .Some(bytes_of("Object.create crate\r\nObject.absolutePosition 1/2/3\r\n"))
+    }
+    if path == "levels/stale/gamemodes/gpm_coop/32/gameplayobjects.con" {
+        return .Some(bytes_of("Object.absolutePosition 9/9/9\r\nObject.create door\r\nObject.absolutePosition 4/5/6\r\n"))
+    }
+    if path == "levels/stale/triggerables.con" {
+        return .Some(bytes_of("Object.absolutePosition 8/8/8\r\nObject.layer 9\r\n"))
+    }
+    .None
+}
+
+priv fn stale_active_list(dir: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if dir == "objects" { out.push("objects/things/crate/crate.con") }
+    out
+}
+
+test "an object property at the start of a new phase does not index the previous phase" {
+    let world = World.new(false)
+    let .Some(found) = level(mut world, stale_active_files, stale_active_list, "stale", "gpm_coop", 16) else {
+        assert false
+        return
+    }
+    assert found.size == 32
+    assert found.objects.len() == 1
+    assert found.objects[0].position.y == 2.0
+    assert found.objects[0].layer == 0
+}
+
+priv fn cyclic_run(path: str) -> Option<Vec<u8>> {
+    if path == "a.con" { return .Some(bytes_of("run a.con\r\n")) }
+    .None
+}
+
+priv fn cyclic_include(path: str) -> Option<Vec<u8>> {
+    if path == "a.inc" { return .Some(bytes_of("include a.inc\r\n")) }
+    .None
+}
+
+test "cyclic run and include stop with an error instead of recursing forever" {
+    let world = World.new(false)
+    let console = Console.new()
+    let nothing: Vec<str> = []
+    let _ = console.run(mut world, cyclic_run, "a.con", nothing)
+    assert world.errors > 0u64
+    assert world.scripts_run < 100u64
+    let world2 = World.new(false)
+    let console2 = Console.new()
+    let _ = console2.run(mut world2, cyclic_include, "a.inc", nothing)
+    assert world2.errors > 0u64
+    assert world2.scripts_run < 100u64
+}

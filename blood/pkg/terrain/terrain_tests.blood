@@ -77,7 +77,10 @@ test "gaza_2 height matches the C++ client function bit for bit at 100000 points
     provide { std.sys.Host } {
         let data = env_path("BF2_TERRAIN_DATA")
         let expected_path = env_path("BF2_TERRAIN_EXPECTED")
-        if data.is_empty() || expected_path.is_empty() { return }
+        if data.is_empty() || expected_path.is_empty() {
+            std.test.skip("BF2_TERRAIN_DATA and BF2_TERRAIN_EXPECTED are not set")
+            return
+        }
         let c = make_gaza_cluster()?
         let raw = std.sys.Fs.read(expected_path)?
         assert raw.len() == 1600000u64
@@ -110,7 +113,10 @@ test "gaza_2 height matches the C++ client function bit for bit at 100000 points
 test "gaza_2 tiles cover the cluster with no gaps and carry level picture names" {
     provide { std.sys.Host } {
         let data = env_path("BF2_TERRAIN_DATA")
-        if data.is_empty() { return }
+        if data.is_empty() {
+            std.test.skip("BF2_TERRAIN_DATA is not set")
+            return
+        }
         let c = make_gaza_cluster()?
         let ts = tiles(c, "gaza_2")
         assert ts.len() == 24u64
@@ -245,7 +251,10 @@ test "gaza_2 tiles cover the cluster with no gaps and carry level picture names"
 test "compiled road parses and a cut-off road is rejected" {
     provide { std.sys.Host } {
         let data = env_path("BF2_TERRAIN_DATA")
-        if data.is_empty() { return }
+        if data.is_empty() {
+            std.test.skip("BF2_TERRAIN_DATA is not set")
+            return
+        }
         let raw = std.sys.Fs.read("$data/roads/m1_compiled.mesh")?
         let r = load_road(raw)?
         assert r.version_minor == 4u16
@@ -266,4 +275,64 @@ test "compiled road parses and a cut-off road is rejected" {
         let tiny = raw.slice(0, 8)
         assert road_rejects(tiny)
     }
+}
+
+priv fn push_u16(mut b: Vec<u8>, x: u16) {
+    b.push((x & 0xFF).to_u8())
+    b.push((x >> 8).to_u8())
+}
+
+priv fn push_u32(mut b: Vec<u8>, x: u32) {
+    b.push((x & 0xFF).to_u8())
+    b.push(((x >> 8) & 0xFF).to_u8())
+    b.push(((x >> 16) & 0xFF).to_u8())
+    b.push(((x >> 24) & 0xFF).to_u8())
+}
+
+priv fn push_f32(mut b: Vec<u8>, x: f32) {
+    push_u32(mut b, std.f32.to_bits(x))
+}
+
+priv fn road_header(mut b: Vec<u8>, minor: u16, major: u16, vertex_count: u32) {
+    push_u16(mut b, minor)
+    push_u16(mut b, major)
+    for _ in 0..10 { push_f32(mut b, 0.0f32) } // origin, radius, bounds min/max
+    push_u32(mut b, 0) // order
+    push_u32(mut b, vertex_count)
+}
+
+test "compiled road with an out-of-range index is rejected" {
+    let b = Vec.new()
+    road_header(mut b, 4, 1, 1)
+    push_f32(mut b, 0.0); push_f32(mut b, 0.0); push_f32(mut b, 0.0)
+    push_f32(mut b, 0.0); push_f32(mut b, 0.0) // uv0
+    push_f32(mut b, 0.0); push_f32(mut b, 0.0) // uv1
+    push_f32(mut b, 1.0) // alpha
+    push_u32(mut b, 3) // index count
+    push_u16(mut b, 0); push_u16(mut b, 1); push_u16(mut b, 0)
+    push_u32(mut b, 0) // chunk count
+    assert road_rejects(b)
+}
+
+test "compiled road claiming a huge vertex count with short input is rejected" {
+    let b = Vec.new()
+    road_header(mut b, 4, 1, 0x20000000)
+    assert road_rejects(b)
+}
+
+test "terrain height of a NaN coordinate is zero" {
+    let meta = TileMeta {
+        sector_x: 0, sector_z: 0, pos_x: 0, pos_z: 0,
+        size_x: 2, size_z: 2, bits: 8,
+        scale_x: 1.0f32, scale_y: 1.0f32, scale_z: 1.0f32,
+        material_scale: 1,
+    }
+    let heights = Vec.filled<u8>(4, 7u8)
+    let material = Vec.filled<u8>(4, 0u8)
+    let t = load_tile(move meta, heights, material)?
+    let nan = std.f32.from_bits(0x7FC00000u32)
+    assert height_local(t, nan, 0.0f32) == 0.0f32
+    let c = cluster([t].to_vec(), 1, 2.0f32)?
+    assert height(c, nan, 0.0f32) == 0.0f32
+    assert height(c, 0.0f32, nan) == 0.0f32
 }

@@ -147,21 +147,28 @@ pub fn parse_dds(data: [u8], path: str) -> Image fails { Error } {
             bytes.push(data[i])
         }
         Image { width: width, height: height, format: fmt, mip_offsets: offs, bytes }
-    } else if (pf_flags & 0x40) != 0 || (pf_flags & 0x20) != 0 {
+    } else if (pf_flags & 0x40) != 0 || (pf_flags & 0x20000) != 0 {
         let rgb_bits = if bits == 0 { 32u32 } else { bits }
         if rgb_bits != 8 && rgb_bits != 16 && rgb_bits != 24 && rgb_bits != 32 {
             fail Error.Unsupported { path: path.clone(), reason: "unsupported DDS uncompressed pixel size" }
         }
         let w0 = width.to_u64()
         let h0 = height.to_u64()
+        let raw_bpp = (rgb_bits / 8).to_u64()
+        // Check every mip level's payload against the real file size before reserving decoded RGBA8,
+        // so a 128-byte header claiming 65536x65536 cannot ask for 16 GiB first.
+        let need = loop (m: u64 = 0, w: u64 = w0, h: u64 = h0, sum: u64 = 0) {
+            if m >= mip_n { break sum }
+            continue(m + 1, std.num.max(w / 2, 1), std.num.max(h / 2, 1), sum + w * h * raw_bpp)
+        }
+        if need > data.len() - payload_start {
+            fail tex_err(path, "DDS payload is cut off")
+        }
         let bytes = Vec.with_capacity(w0 * h0 * 4)
         loop (m: u64 = 0, w: u64 = w0, h: u64 = h0, at: u64 = payload_start, sum: u64 = 0) {
             if m >= mip_n { break }
             offs.push(sum)
-            let raw_len = w * h * (rgb_bits / 8).to_u64()
-            if at > data.len() || raw_len > data.len() - at {
-                fail tex_err(path, "DDS payload is cut off")
-            }
+            let raw_len = w * h * raw_bpp
             let decoded = decode_pixels(data, at, rgb_bits, rm, gm, bm, am, w * h, path)?
             bytes.append_move(decoded)
             continue(m + 1, std.num.max(w / 2, 1), std.num.max(h / 2, 1), at + raw_len, sum + w * h * 4)
@@ -203,7 +210,7 @@ fn read_px(data: [u8], at: u64, bpp: u64, path: str) -> [u8; 4] fails { Error } 
 }
 
 fn decode_color_map(data: [u8], cmap_off: u64, cmap_len: u64, cmap_bits: u64, index: u64, first: u64, path: str) -> [u8; 4] fails { Error } {
-    let step = cmap_bits / 8
+    let step = (cmap_bits + 7) / 8
     let rel = if index >= first { index - first } else { index }
     if rel >= cmap_len { fail tex_err(path, "TGA color map index out of range") }
     let at = cmap_off + rel * step
@@ -260,12 +267,21 @@ pub fn parse_tga(data: [u8], path: str) -> Image fails { Error } {
         fail tex_err(path, "TGA header or color map is cut off")
     }
     let total = width * height
-    let out = Vec.with_capacity(total * 4)
     let is_rle = img_type == 10 || img_type == 11 || img_type == 9
     let is_mapped = img_type == 1 || img_type == 9
     if !(is_rle || img_type == 2 || img_type == 3 || img_type == 1) {
         fail Error.Unsupported { path: path.clone(), reason: "unsupported TGA image type" }
     }
+    // Refuse a tiny file that claims a huge image before allocating decoded RGBA8 for it.
+    let available = data.len() - data_off
+    if !is_rle {
+        if total * bpp > available {
+            fail tex_err(path, "TGA pixel data is cut off")
+        }
+    } else if ((total + 127) / 128) * 2 > available {
+        fail tex_err(path, "TGA RLE stream is cut off")
+    }
+    let out = Vec.with_capacity(total * 4)
     let pos = data_off
     let done = 0u64
     while done < total {

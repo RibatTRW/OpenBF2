@@ -22,6 +22,9 @@ Recorded on 2026-12-28 with the hand-over data:
   tiles (`tx_s0`..`tx_s7`, 257x257 vertices each). Primary patches share exact edge positions;
   surrounding neighbours share exact boundary x/z coordinates; the areas sum to 3072x3072 m.
 - Cut-off input: a truncated height map, truncated material map, truncated 8-bit map, and a
-  truncated compiled road mesh all fail `std.Malformed`. The full `roads/m1_compiled.mesh`
-  parses to 665 vertices, 2,958 indices and 4 chunks.
-- `blood check` passes; `blood test` picks 4 tests and passes 4.
+  truncated compiled road mesh all fail `std.Malformed`. A road index at or past the vertex
+  count, a road header claiming a huge vertex count with short input, and a NaN coordinate to
+  `height`/`height_local` are also refused without trapping (the NaN query returns 0). The
+  full `roads/m1_compiled.mesh` parses to 665 vertices, 2,958 indices and 4 chunks.
+- `blood check` passes; `blood test` picks 7 tests: 4 pass and the 3 needing
+  `BF2_TERRAIN_DATA`/`BF2_TERRAIN_EXPECTED` report as skipped when those variables are unset.

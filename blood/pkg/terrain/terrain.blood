@@ -165,6 +165,7 @@ pub fn material_in_grid(t: Tile, x: i64, z: i64) -> u8 {
 
 /// local height, matching the client (DEDICATED=0) arm of Heightmap::getHeightInLocalCoords.
 pub fn height_local(t: Tile, x: f32, z: f32) -> f32 {
+    if !std.f32.is_finite(x) || !std.f32.is_finite(z) { return 0.0f32 }
     let gx = x * t.inv_scale_x
     let gz = z * t.inv_scale_z
     let ix = std.f32.floor(gx).to_i64()
@@ -436,6 +437,11 @@ pub fn load_road(d: [u8]) -> Road fails { std.Malformed } {
     let order = read_u32_le(d, off + 40)?.to_i64()
     let vertex_count = read_u32_le(d, off + 44)?.to_u64()
     let at: u64 = off + 48
+    let per_vertex: u64 = 28 + (if major == 1 && minor == 2 { 28 } else { 0 }) + (if major >= 1 && minor >= 3 { 4 } else { 0 })
+    // Bound the vertex count by the bytes the file actually has before reserving arrays for it.
+    if vertex_count > (d.len() - at) / per_vertex {
+        fail std.Malformed { at }
+    }
     let positions = Vec.with_capacity<f32>(vertex_count * 3)
     let uv0 = Vec.with_capacity<f32>(vertex_count * 2)
     let uv1 = Vec.with_capacity<f32>(vertex_count * 2)
@@ -465,7 +471,9 @@ pub fn load_road(d: [u8]) -> Road fails { std.Malformed } {
     if at + index_count * 2 > d.len() { fail std.Malformed { at } }
     let indices = Vec.with_capacity<u32>(index_count)
     for i in 0..index_count {
-        indices.push(read_u16_le(d, at + i * 2)?.to_u32())
+        let index = read_u16_le(d, at + i * 2)?.to_u64()
+        if index >= vertex_count { fail std.Malformed { at: at + i * 2 } }
+        indices.push(index.to_u32())
     }
     at += index_count * 2
     let chunk_starts = Vec.new<u32>()
@@ -475,6 +483,9 @@ pub fn load_road(d: [u8]) -> Road fails { std.Malformed } {
     if major >= 1 && minor >= 4 {
         let chunk_count = read_u32_le(d, at)?.to_u64()
         at += 4
+        if chunk_count > (d.len() - at) / 24 {
+            fail std.Malformed { at }
+        }
         for _ in 0..chunk_count {
             chunk_starts.push(read_u32_le(d, at)?)
             chunk_index_counts.push(read_u32_le(d, at + 4)?)
