@@ -23,7 +23,7 @@ def client_reads_soldiers(ctx, damaged):
     out.mkdir(parents=True, exist_ok=True)
     ctx.cxx_compile([common.REPO / "Code/BloodBridge/tests/soldiers_test.cpp"], ["-std=gnu++14", "-O2"], out / "writes")
     ws = ctx.workspace(out.name, mutations=[SOLDIER_DAMAGE] if damaged else [])
-    bridge = ctx.blood_build(ws, "bridge.main", out / "bridge")
+    bridge = ctx.blood_build(ws, "bridge_check.main", out / "bridge")
     ctx.run([out / "writes", out / "made-up.bin", out / "server.txt"])
     ctx.run([bridge, "soldiers", out / "made-up.bin", out / "client.txt"])
     r = ctx.run([bridge, "compare", out / "server.txt", out / "client.txt"], ok=(0, 1))

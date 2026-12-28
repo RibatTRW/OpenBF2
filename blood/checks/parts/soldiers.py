@@ -50,7 +50,7 @@ def check(ctx, damaged):
         (work / "cpp").mkdir(parents=True, exist_ok=True)
         (work / "cpp/oracle").unlink(missing_ok=True)
         (work / "cpp/oracle").symlink_to(oracle)
-        ctx.blood_build(ws, "soldiers.main", work / "check")
+        ctx.blood_build(ws, "soldiers_check.main", work / "check")
 
     def compare(data, work, name, calls):
         script, recorded = work / f"{name}.txt", work / f"{name}.bin"
@@ -77,7 +77,7 @@ def check(ctx, damaged):
     followed = []
     if recording.exists():
         followed = [str(ctx.work / "soldiers.txt")]
-        bridge = ctx.blood_build(ctx.workspace("soldiers-bridge"), "bridge.main", ctx.work / "soldiers-bridge")
+        bridge = ctx.blood_build(ctx.workspace("soldiers-bridge"), "bridge_check.main", ctx.work / "soldiers-bridge")
         ctx.run([bridge, "soldiers", recording, followed[0]])
     argv, sys.argv = sys.argv, ["check.py", str(data), str(out), *followed]
     try:

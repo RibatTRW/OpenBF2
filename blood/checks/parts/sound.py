@@ -12,7 +12,7 @@ DAMAGE = ("pkg/sound/sound.blood", "Al.source_f(src, AL_ROLLOFF_FACTOR, 1.0)",
 def check(ctx, damaged):
     ws = ctx.workspace("sound-damaged" if damaged else "sound", mutations=[DAMAGE] if damaged else [])
     program = ws / "sound"
-    ctx.blood_build(ws, "sound.main", program)
+    ctx.blood_build(ws, "sound_check.main", program)
     # The check writes damaged test files under the data root, so it gets a root of its own.
     root = ctx.work / "sound-root"
     wanted = sorted(set(re.findall(r'"((?:objects|common)/[^"$]+\.(?:wav|ogg))"',

@@ -5,7 +5,7 @@
 
 <data> holds the game's archives unpacked in lower case (objects/, factions/, shaders/).
 <work> is an empty or earlier work folder outside the repository. Prints one line per check and
-leaves with 1 when any of them fails. [soldiers] is what `bridge.main soldiers` writes for a recorded
+leaves with 1 when any of them fails. [soldiers] is what `bridge_check.main soldiers` writes for a recorded
 match; with it, ten of its soldiers are followed too. BLOOD names the Blood tool, CXX the C++ compiler.
 """
 import ctypes
@@ -62,7 +62,7 @@ def build(work):
     link = [os.environ.get("CXX", "g++"), "-Wl,--gc-sections", "-Wl,--unresolved-symbols=ignore-all", "-no-pie",
             *objects, "-o", str(work / "cpp/oracle")]
     subprocess.run(link, check=True, capture_output=True)
-    subprocess.run([os.environ.get("BLOOD", "blood"), "build", "soldiers.main", "-o", str(work / "check")],
+    subprocess.run([os.environ.get("BLOOD", "blood"), "build", "soldiers_check.main", "-o", str(work / "check")],
                    cwd=REPO / "blood", check=True, capture_output=True)
 
 

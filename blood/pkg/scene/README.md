@@ -1,7 +1,7 @@
 # scene
 
 Loads one Battlefield 2 level from a game folder and draws it: the only package that joins `window`,
-`archives`, `scripts`, `terrain` and `meshes`. Written for Blood 0.0.25; run on Linux x86-64 only, with
+`archives`, `scripts`, `terrain` and `meshes`. Written for Blood 0.0.26; run on Linux x86-64 only, with
 Project Reality's `gaza_2`.
 
 ```

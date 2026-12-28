@@ -151,78 +151,76 @@ priv fn push_values(mut out: std.bytes.Bytes, m: Mesh) {
     for i in m.indices { out.push_u32_le(i) }
 }
 
-pub fn main() fails { std.sys.IoError, MeshError, std.Malformed } {
-    provide { std.sys.Host } {
-        let args = std.os.args()
-        if args.len() < 2 {
-            std.sys.Stdio.eprintln("usage: meshes-check <static|bundled> <values.out> <file>...")
-            return
+pub fn check_main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, MeshError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: meshes-check <static|bundled> <values.out> <file>...")
+        return
+    }
+    let mode = args[0]
+    let bundled = mode == "bundled"
+    let files: u64 = 0
+    let errs: u64 = 0
+    let checked: u64 = 0
+    let bad_indices: u64 = 0
+    let bad_ranges: u64 = 0
+    let parse_ns: u64 = 0
+    let values = std.bytes.Bytes.new()
+    for i in 2..args.len() {
+        let path = args[i]
+        files += 1
+        let data = std.sys.Fs.read(path)?
+        let timer = std.time.Timer.start()
+        let parsed = if bundled {
+            try { parse_bundled(data)? }
+        } else {
+            try { parse_static(data)? }
         }
-        let mode = args[0]
-        let bundled = mode == "bundled"
-        let files: u64 = 0
-        let errs: u64 = 0
-        let checked: u64 = 0
-        let bad_indices: u64 = 0
-        let bad_ranges: u64 = 0
-        let parse_ns: u64 = 0
-        let values = std.bytes.Bytes.new()
-        for i in 2..args.len() {
-            let path = args[i]
-            files += 1
-            let data = std.sys.Fs.read(path)?
-            let timer = std.time.Timer.start()
-            let parsed = if bundled {
-                try { parse_bundled(data)? }
-            } else {
-                try { parse_static(data)? }
-            }
-            parse_ns += timer.elapsed_ns()
-            match parsed {
-                .Err(_) => {
-                    errs += 1
-                    let line = "ERR "
-                    line.push(path)
-                    std.sys.Stdio.eprintln(line)
-                },
-                .Ok(m) => {
-                    emit(path, m)
-                    push_values(mut values, m)
-                    let ic = m.indices.len()
-                    for g in 0..m.geoms.len() {
-                        for l in 0..m.geoms[g].lods.len() {
-                            for d in m.geoms[g].lods[l].draws {
-                                let start = d.first_index.to_u64()
-                                let count = d.index_count.to_u64()
-                                if start + count > ic {
-                                    bad_ranges += 1
-                                } else {
-                                    for k in 0..count {
-                                        checked += 1
-                                        if m.indices[start + k] >= d.vertex_count {
-                                            bad_indices += 1
-                                        }
+        parse_ns += timer.elapsed_ns()
+        match parsed {
+            .Err(_) => {
+                errs += 1
+                let line = "ERR "
+                line.push(path)
+                std.sys.Stdio.eprintln(line)
+            },
+            .Ok(m) => {
+                emit(path, m)
+                push_values(mut values, m)
+                let ic = m.indices.len()
+                for g in 0..m.geoms.len() {
+                    for l in 0..m.geoms[g].lods.len() {
+                        for d in m.geoms[g].lods[l].draws {
+                            let start = d.first_index.to_u64()
+                            let count = d.index_count.to_u64()
+                            if start + count > ic {
+                                bad_ranges += 1
+                            } else {
+                                for k in 0..count {
+                                    checked += 1
+                                    if m.indices[start + k] >= d.vertex_count {
+                                        bad_indices += 1
                                     }
                                 }
                             }
                         }
                     }
-                },
-            }
+                }
+            },
         }
-        std.sys.Fs.write(args[1], values.into_vec())?
-        let sum = "SUMMARY files="
-        sum.push(std.text.show(files))
-        sum.push(" errors=")
-        sum.push(std.text.show(errs))
-        sum.push(" indices_checked=")
-        sum.push(std.text.show(checked))
-        sum.push(" bad_indices=")
-        sum.push(std.text.show(bad_indices))
-        sum.push(" bad_ranges=")
-        sum.push(std.text.show(bad_ranges))
-        sum.push(" parse_ns=")
-        sum.push(std.text.show(parse_ns))
-        std.sys.Stdio.eprintln(sum)
     }
+    std.sys.Fs.write(args[1], values.into_vec())?
+    let sum = "SUMMARY files="
+    sum.push(std.text.show(files))
+    sum.push(" errors=")
+    sum.push(std.text.show(errs))
+    sum.push(" indices_checked=")
+    sum.push(std.text.show(checked))
+    sum.push(" bad_indices=")
+    sum.push(std.text.show(bad_indices))
+    sum.push(" bad_ranges=")
+    sum.push(std.text.show(bad_ranges))
+    sum.push(" parse_ns=")
+    sum.push(std.text.show(parse_ns))
+    std.sys.Stdio.eprintln(sum)
 }

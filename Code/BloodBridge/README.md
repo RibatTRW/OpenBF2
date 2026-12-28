@@ -23,7 +23,7 @@ client's input before the step and sends the result after it.
 ```sh
 export BF2_BLOOD_BRIDGE=/tmp/openbf2-bridge.sock   # the same path for both
 ./bf2 +modPath mods/pr +ai 1 +config <settings> +mapList <map list>
-bridge play 90 --record gaza.bin                   # blood build bridge.main -o bridge
+bridge play 90 --record gaza.bin                   # blood build bridge_check.main -o bridge
 ```
 
 | Variable of the server | Meaning |

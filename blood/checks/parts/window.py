@@ -12,7 +12,7 @@ def check(ctx, damaged):
         return [common.Row(NAME, "own check", note="opens a window; run with --live")]
     ws = ctx.workspace("window")
     program = ws / "window-check"
-    ctx.blood_build(ws, "window.check.main", program)
+    ctx.blood_build(ws, "window_check.main", program)
     out = ctx.work / "window-out"
     out.mkdir(parents=True, exist_ok=True)
     # The check program damages what it draws when asked, so no source copy is needed.
