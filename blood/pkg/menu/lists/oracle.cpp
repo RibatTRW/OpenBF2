@@ -30,7 +30,7 @@
 #include "External/BFMeme/Data.h"
 #include "External/BFMeme/FloatData.h"
 #include "External/BFMeme/TypeDescriptor.h"
-#include "External/BFMeme/Font.h"
+#include "Menu/Font.h"
 #include "Menu/BfButtonNode.h"
 #include "Menu/Bf2ButtonNode.h"
 #include "Menu/BfSliderNode.h"
@@ -45,6 +45,7 @@
 #include "Menu/BfNewListBoxNode.h"
 #include "Menu/Bf2NewListBoxNode.h"
 #include "Menu/BfGameMenu/BfListBoxNode.h"
+#include "IO/Input/Input.h"
 #undef protected
 #undef private
 
@@ -65,6 +66,8 @@ TypeDescriptor* Pointer::getClassType() { return nullptr; }
 bool positionPointer(System*, Pointer*, float, float) { return false; }
 bool updatePointer(System*, Pointer*, float) { return true; }
 bool paintPointer(System*, Pointer*) { return true; }
+bool pointerEvent1(System*, Pointer*, int, int, int) { return false; }
+bool pointerEvent2(System*, Pointer*, int, int) { return false; }
 Style::Style(const char*, FontHandle font) : m_font(font), m_shadowFont(0), m_name(nullptr), m_scale(1.0f), m_reciprocalScale(1.0f) {}
 Style::~Style() {}
 TypeDescriptor* Style::getType() { return nullptr; }
@@ -83,11 +86,62 @@ TypeDescriptor* Style::getClassType() { return nullptr; }
 // Menu font methods referenced by BfEditNode/BfListBoxData; never painted here.
 hfe::menu::Font::Font(const char*) : m_references(0) {}
 hfe::menu::Font::~Font() {}
-bool hfe::menu::Font::drawCharacter(int, Quad*) { return false; }
+bool hfe::menu::Font::drawCharacter(int, dice::meme::Quad*) { return false; }
 float hfe::menu::Font::getHeight() { return 12.0f; }
-bool hfe::menu::Font::getGlyphMetrics(int, GlyphMetrics*) { return false; }
+bool hfe::menu::Font::getGlyphMetrics(int, dice::meme::GlyphMetrics*) { return false; }
 float hfe::menu::Font::getKerning(int, int) { return 0.0f; }
 } }
+
+
+namespace dice { namespace hfe { namespace io {
+class StubInputDevice : public IAdvancedInputDevice {
+public:
+    bool down = false;
+    void addRef() override {}
+    int getRef() override { return 1; }
+    int release() override { return 0; }
+    void* queryInterface(unsigned int) const override { return nullptr; }
+    InputDeviceTypes getType() const override { return static_cast<InputDeviceTypes>(0); }
+    bool setCooperativeMode(InputDeviceMode) override { return true; }
+    InputDeviceMode getCooperativeMode() const override { return static_cast<InputDeviceMode>(0); }
+    bool activate() override { return true; }
+    bool deActivate() override { return true; }
+    void update(float) override {}
+    bool isActive() const override { return true; }
+    bool getNextInput(InputDeviceAxes&, InputDeviceButtons&, InputDeviceKeys&, bool&) override { return false; }
+    int getNumAxes() const override { return 0; }
+    float readAxis(InputDeviceAxes, bool) const override { return 0.0f; }
+    void setInvertAxis(InputDeviceAxes, bool) override {}
+    bool getInvertAxis(InputDeviceAxes) const override { return false; }
+    void setAxisScale(InputDeviceAxes, float) override {}
+    float getAxisScale(InputDeviceAxes) const override { return 1.0f; }
+    void setAxisAdd(InputDeviceAxes, float) override {}
+    float getAxisAdd(InputDeviceAxes) const override { return 0.0f; }
+    int getNumButtons() const override { return 8; }
+    bool buttonDown(InputDeviceButtons) const override { return down; }
+    bool buttonPressed(InputDeviceButtons) const override { return down; }
+    bool buttonReleased(InputDeviceButtons) const override { return !down; }
+    float buttonPressedSampleLatency(InputDeviceButtons) const override { return 0.0f; }
+};
+class StubInputManager : public IInputDeviceManager {
+public:
+    StubInputDevice dev;
+    void addRef() override {}
+    int getRef() override { return 1; }
+    int release() override { return 0; }
+    void* queryInterface(unsigned int) const override { return nullptr; }
+    bool initDevices(unsigned int*) override { return true; }
+    IInputDevice* getInputDevice(InputDeviceFlags) const override { return const_cast<StubInputDevice*>(&dev); }
+    unsigned int getInputDevices() const override { return 0; }
+    bool activateDevices(unsigned int) override { return true; }
+    bool deActivateDevices(unsigned int) override { return true; }
+    void update(float) override {}
+    unsigned int getActiveInputDevices() const override { return 0; }
+    void* getAllDevices() override { return &dev; }
+};
+StubInputManager g_inputManager;
+IBase* inputDeviceManager = &g_inputManager;
+} } }
 
 using namespace dice::meme;
 
@@ -147,18 +201,20 @@ public:
     float getFontHeight(FontHandle) override { return 12.0f; }
     std::vector<std::string> draws;
     std::vector<int> sounds;
+    int acted = 0;
 };
 
 struct RecordingAction : public Action {
     int id = 0;
-    OracleSystem* sys = nullptr;
-    bool execute(System*, const Rect*, const NodeState*, const NodeInputEvent*) override {
-        if (id != 0 && sys) sys->acted = id;
-        return true;
-    }
+    bool execute(System*, const Rect*, const NodeState*, const NodeInputEvent*) override;
 };
 
 std::map<int, RecordingAction*> g_actions;
+OracleSystem* g_curSys = nullptr;
+bool RecordingAction::execute(System*, const Rect*, const NodeState*, const NodeInputEvent*) {
+    if (id != 0 && g_curSys) g_curSys->acted = id;
+    return true;
+}
 
 RecordingAction* actionFor(int id) {
     if (id == 0) return nullptr;
@@ -472,6 +528,7 @@ std::string dumpEditCtl(const Slot& s) {
     return out;
 }
 
+OracleSystem* sys_global = nullptr;
 std::string dumpListData(const Slot& s) {
     BfListBoxData* d = s.ld;
     int active = d->m_activeColumn ? d->m_activeColumn->index : -1;
@@ -479,7 +536,8 @@ std::string dumpListData(const Slot& s) {
     std::string out;
     out += itos(d->m_row) + "\t" + itos(d->m_column) + "\t" + itos(d->m_columnCount) + "\t" + itos(active) + "\t" +
            itos(field028) + "\t" + b2i(d->m_field021) + "\t" + b2i(d->m_field022) + "\t" + b2i(d->m_field023) + "\t" +
-           b2i(d->m_outline) + "\t" + ntos(d->m_field024);
+           b2i(d->m_outline) + "\t" + ntos(d->m_field024) + "\tRC:" +
+           itos(d->getRowCount()) + "," + itos(d->getElementCount(sys_global)) ;
     for (ListBoxColumn* col : d->m_columns) {
         out += "\tC:" + itos(col->width) + "," + b2i(col->enabled) + "," + b2i(col->field019) + "," +
                b2i(col->field01a) + "," + itos(col->field01c) + "," + itos(col->field020) + "," +
@@ -496,18 +554,28 @@ std::string dumpListData(const Slot& s) {
                    itos(c->resourceIndex) + "|" + itos(c->field090);
         }
     }
+    for (int gi = 0; gi < d->m_columnCount; ++gi) {
+        out += "\tS:" + d->getSelectedString(gi);
+        for (int gr = 0; gr < 3; ++gr) {
+            float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+            d->getCellColor(static_cast<unsigned>(gi), static_cast<unsigned>(gr), &r, &g, &b, &a);
+            out += "\tG:" + ntos(r) + "," + ntos(g) + "," + ntos(b) + "," + ntos(a) + "|" +
+                   b2i(d->isImageCell(static_cast<unsigned>(gi), static_cast<unsigned>(gr))) + "|" +
+                   ntos(d->getCellImageX(static_cast<unsigned>(gi), static_cast<unsigned>(gr))) + "|" +
+                   itos(d->getCellField064(static_cast<unsigned>(gi), static_cast<unsigned>(gr))) + "|" +
+                   itos(d->getCellField068(static_cast<unsigned>(gi), static_cast<unsigned>(gr))) + "|" +
+                   narrowW(d->getWideCell(gi, gr)) + "|" +
+                   itos(d->getCharacterElement(sys_global, gr, 0)) + "," +
+                   itos(d->getCharacterElement(sys_global, gr, 1)) + "," +
+                   itos(d->getCharacterElement(sys_global, gr, 2));
+        }
+    }
     return out;
 }
 
 std::string dumpListNode(const Slot& s) {
     BfNewListBoxNode* n = s.ln;
-    std::string p050 = n->m_font048 ? idOfAction(n->m_selectAction) : 0;
-    // m_selectAction is a union with m_font048: only report an action pointer id.
-    (void)p050;
-    int selectAction = 0;
-    if (n->m_selectAction && n->m_selectAction != reinterpret_cast<Action*>(n->m_font048)) selectAction = idOfAction(n->m_selectAction);
-    // Simpler: idOfAction returns 0 for unknown, -999 for unregistered; m_selectAction may hold a font handle.
-    selectAction = idOfAction(n->m_selectAction);
+    int selectAction = idOfAction(n->m_selectAction);
     if (selectAction == -999) selectAction = 0;
     int focusAction = idOfAction(n->m_focusAction); if (focusAction == -999) focusAction = 0;
     int f4c = idOfAction(n->m_field04c); if (f4c == -999) f4c = 0;
@@ -608,6 +676,13 @@ bool runOp(Lab& lab, Slot& slot, Slot& other, Rect& rect, NodeState& st, std::ve
     if (op == "new" && has(3)) {
         std::string kind = asciiLower(toks[2]);
         slot.kind = 0;
+        slot.button = nullptr; slot.nav = nullptr; slot.sel = nullptr; slot.bf2 = nullptr;
+        slot.sld = nullptr; slot.fsld = nullptr; slot.bf2sld = nullptr; slot.bf2fsld = nullptr;
+        slot.ed = nullptr; slot.edint = nullptr; slot.bf2ed = nullptr;
+        slot.ld = nullptr; slot.ln = nullptr;
+        slot.stringDataName.clear(); slot.intStringName.clear(); slot.intValueName.clear(); slot.editDataName.clear();
+        slot.miCursor = 0; slot.miFirstVisible = 0; slot.miPendingInput = 0; slot.miBlink = -0.4f;
+        slot.miFocused = false; slot.miIgnoreClick = false; slot.miSlowBlink = false; slot.miSkipChar = false;
         if (kind == "button") { slot.kind = 1; slot.button = new BfButtonNode(); slot.self_id = slot.self_id; return true; }
         if (kind == "navbutton") { slot.kind = 1; slot.nav = new BfNavigationButtonNode(); return true; }
         if (kind == "selectbutton") { slot.kind = 1; slot.sel = new BfSelectButtonNode(); return true; }
@@ -721,7 +796,7 @@ bool runOp(Lab& lab, Slot& slot, Slot& other, Rect& rect, NodeState& st, std::ve
             return true;
         }
         if (op == "child" && has(3)) {
-            Node* ch = parseBool(toks[2]) ? reinterpret_cast<Node*>(0x2000) : nullptr;
+            Node* ch = parseBool(toks[2]) ? static_cast<Node*>(new Bf2PictureNode(nullptr)) : nullptr;
             if (slot.sld) slot.sld->m_child1 = ch; else if (slot.fsld) slot.fsld->m_child1 = ch;
             else if (slot.bf2sld) slot.bf2sld->m_child1 = ch; else slot.bf2fsld->m_child1 = ch;
             return true;
@@ -846,16 +921,14 @@ bool runOp(Lab& lab, Slot& slot, Slot& other, Rect& rect, NodeState& st, std::ve
         if (op == "dqueuekey" && has(3)) { if (edd) edd->queueKey(parseI32(toks[2])); return true; }
         if (op == "dqueuechar" && has(3)) { if (edd) edd->queueCharacter(parseI32(toks[2])); return true; }
         if (op == "dsetcursor" && has(3)) {
-            if (edd) {
-                if (slot.edint) slot.edint->m_integerCursor = parseI32(toks[2]);
-                else if (edd->m_activeNode) edd->m_activeNode->m_cursor = parseI32(toks[2]);
-            }
+            if (edd && edd->m_activeNode) edd->m_activeNode->m_cursor = parseI32(toks[2]);
             return true;
         }
         return true;
     }
     if (slot.kind == 5) {
         BfListBoxData* d = slot.ld;
+        if (op == "create" && has(3)) { d->m_createAction = actionFor(parseI32(toks[2])); return true; }
         if (op == "addcol" && has(5)) return d->addColumn(parseI32(toks[2]), parseBool(toks[3]), parseBool(toks[4]));
         if (op == "addhidden") return d->addHiddenColumn();
         if (op == "addicon" && has(5)) return d->addIconColumn(parseI32(toks[2]), parseI32(toks[3]), parseBool(toks[4]));
@@ -974,6 +1047,8 @@ int main(int argc, char** argv) {
     std::ofstream out(argv[2]);
     if (!in || !out) return 2;
     Lab lab;
+    sys_global = &lab.sys;
+    g_curSys = &lab.sys;
     Slot a, b;
     a.self_id = 1;
     b.self_id = 2;
@@ -1001,10 +1076,10 @@ int main(int argc, char** argv) {
             } else if (op == "lock" && toks.size() >= 3) {
                 lab.sys.m_lockCount = parseI32(toks[2]);
             } else if (op == "mouse" && toks.size() >= 3) {
-                lab.mouseDown = parseBool(toks[2]);
-            } else if (op == "data" && toks.size() >= 4) {
-                if (asciiLower(toks[2]) == "f") lab.setFloatData(toks[1], parseF32(toks[3]));
-                else lab.setStringData(toks[1], toks[3]);
+                lab.mouseDown = parseBool(toks[2]); dice::hfe::io::g_inputManager.dev.down = lab.mouseDown;
+            } else if (op == "data" && toks.size() >= 5) {
+                if (asciiLower(toks[3]) == "f") lab.setFloatData(toks[2], parseF32(toks[4]));
+                else lab.setStringData(toks[2], toks[4]);
             } else if (op == "editdata" && toks.size() >= 3) {
                 lab.ensureEditData(toks[2]);
             }
