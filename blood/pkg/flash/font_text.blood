@@ -1,0 +1,442 @@
+/// SWF font (DefineFont2), static text (DefineText), and dynamic/input text (DefineEditText).
+/// Follows Code/BF2/External/gameswf/gameswf_font.cpp and gameswf_text.cpp.
+namespace flash
+
+pub struct FontDef {
+    pub id: i32,
+    pub name: str,
+    pub is_bold: bool,
+    pub is_italic: bool,
+    pub wide_codes: bool,
+    pub ascent: f32,
+    pub descent: f32,
+    pub leading: f32,
+    pub glyphs: Vec<ShapeDef>,
+    pub code_table: Map<u16, i32>,
+    pub advances: Vec<f32>,
+    pub kerning: Map<u32, f32>,
+}
+
+pub fn read_font2_def(mut s: SwfStream, char_id: i32) -> FontDef fails { FlashError } {
+    let flags = read_u8(mut s)?
+    let has_layout = (flags & 0x80) != 0
+    let wide_offsets = (flags & 0x08) != 0
+    let wide_codes = (flags & 0x04) != 0
+    let is_italic = (flags & 0x02) != 0
+    let is_bold = (flags & 0x01) != 0
+    let _reserved = read_u8(mut s)?
+    let name = read_string_with_length(mut s)?
+    let glyph_count = read_u16(mut s)?.to_u64()
+    let table_base = get_pos(s)
+
+    let offsets: Vec<u64> = Vec.with_capacity(glyph_count)
+    let font_code_offset: u64 = 0
+    if wide_offsets {
+        for _ in 0..glyph_count {
+            offsets.push(read_u32(mut s)?.to_u64())
+        }
+        font_code_offset = read_u32(mut s)?.to_u64()
+    } else {
+        for _ in 0..glyph_count {
+            offsets.push(read_u16(mut s)?.to_u64())
+        }
+        font_code_offset = read_u16(mut s)?.to_u64()
+    }
+
+    let glyphs: Vec<ShapeDef> = Vec.with_capacity(glyph_count)
+    for i in 0..glyph_count {
+        set_pos(mut s, table_base + offsets[i])?
+        let (sh, _) = read_shape_def(mut s, 22, false, 0)?
+        glyphs.push(sh)
+    }
+
+    let code_table: Map<u16, i32> = Map.new()
+    let advances: Vec<f32> = Vec.new()
+    let kerning: Map<u32, f32> = Map.new()
+    let ascent: f32 = 0.0
+    let descent: f32 = 0.0
+    let leading: f32 = 0.0
+
+    let cur_pos = get_pos(s)
+    if table_base + font_code_offset == cur_pos && cur_pos < tag_end(s) {
+        for i in 0..glyph_count {
+            let code: u16 = if wide_codes {
+                read_u16(mut s)?
+            } else {
+                read_u8(mut s)?.to_u16()
+            }
+            code_table.insert(code, i.to_i32())
+        }
+        if has_layout && get_pos(s) + 6 <= tag_end(s) {
+            ascent = read_s16(mut s)?.to_f32()
+            descent = read_s16(mut s)?.to_f32()
+            leading = read_s16(mut s)?.to_f32()
+            for _ in 0..glyph_count {
+                advances.push(read_s16(mut s)?.to_f32())
+            }
+            for _ in 0..glyph_count {
+                let _ = read_rect(mut s)?
+            }
+            if get_pos(s) + 2 <= tag_end(s) {
+                let kern_count = read_u16(mut s)?.to_u64()
+                for _ in 0..kern_count {
+                    let c0: u32 = if wide_codes { read_u16(mut s)?.to_u32() } else { read_u8(mut s)?.to_u32() }
+                    let c1: u32 = if wide_codes { read_u16(mut s)?.to_u32() } else { read_u8(mut s)?.to_u32() }
+                    let adj = read_s16(mut s)?.to_f32()
+                    kerning.insert((c0 << 16) | c1, adj)
+                }
+            }
+        }
+    }
+
+    FontDef {
+        id: char_id,
+        name,
+        is_bold,
+        is_italic,
+        wide_codes,
+        ascent,
+        descent,
+        leading,
+        glyphs,
+        code_table,
+        advances,
+        kerning,
+    }
+}
+
+@derive(Copy)
+pub struct TextStyle {
+    pub font_id: i32,
+    pub color: Rgba,
+    pub x_offset: f32,
+    pub y_offset: f32,
+    pub text_height: f32,
+    pub has_x_offset: bool,
+    pub has_y_offset: bool,
+}
+
+@derive(Copy)
+pub struct GlyphEntry {
+    pub glyph_index: i32,
+    pub glyph_advance: f32,
+}
+
+pub struct TextGlyphRecord {
+    pub style: TextStyle,
+    pub glyphs: Vec<GlyphEntry>,
+}
+
+pub struct TextDef {
+    pub rect: Rect,
+    pub matrix: Matrix,
+    pub records: Vec<TextGlyphRecord>,
+}
+
+pub fn read_text_def(mut s: SwfStream, tag_type: u16) -> TextDef fails { FlashError } {
+    let rect = read_rect(mut s)?
+    let matrix = read_matrix(mut s)?
+    let glyph_bits = read_u8(mut s)?.to_u32()
+    let advance_bits = read_u8(mut s)?.to_u32()
+    let records: Vec<TextGlyphRecord> = Vec.new()
+    let style = TextStyle {
+        font_id: -1,
+        color: rgba(255, 255, 255, 255),
+        x_offset: 0.0,
+        y_offset: 0.0,
+        text_height: 1.0,
+        has_x_offset: false,
+        has_y_offset: false,
+    }
+
+    loop {
+        let first = read_u8(mut s)?
+        if first == 0 {
+            break
+        }
+        if (first & 0x80) != 0 {
+            let has_font = (first & 0x08) != 0
+            let has_color = (first & 0x04) != 0
+            let has_y = (first & 0x02) != 0
+            let has_x = (first & 0x01) != 0
+            if has_font {
+                style.font_id = read_u16(mut s)?.to_i32()
+            }
+            if has_color {
+                style.color = if tag_type == 11 { read_rgb(mut s)? } else { read_rgba(mut s)? }
+            }
+            if has_x {
+                style.has_x_offset = true
+                style.x_offset = read_s16(mut s)?.to_f32()
+            } else {
+                style.has_x_offset = false
+                style.x_offset = 0.0
+            }
+            if has_y {
+                style.has_y_offset = true
+                style.y_offset = read_s16(mut s)?.to_f32()
+            } else {
+                style.has_y_offset = false
+                style.y_offset = 0.0
+            }
+            if has_font {
+                style.text_height = read_u16(mut s)?.to_f32()
+            }
+        } else {
+            let count = (first & 0x7F).to_u64()
+            let glyphs: Vec<GlyphEntry> = Vec.with_capacity(count)
+            for _ in 0..count {
+                let gi = read_uint(mut s, glyph_bits)?.to_i32()
+                let ga = read_sint(mut s, advance_bits)?.to_f32()
+                glyphs.push(GlyphEntry { glyph_index: gi, glyph_advance: ga })
+            }
+            align(mut s)
+            records.push(TextGlyphRecord { style, glyphs })
+        }
+    }
+    TextDef { rect, matrix, records }
+}
+
+pub struct EditTextDef {
+    pub rect: Rect,
+    pub word_wrap: bool,
+    pub multiline: bool,
+    pub password: bool,
+    pub readonly: bool,
+    pub auto_size: bool,
+    pub no_select: bool,
+    pub border: bool,
+    pub html: bool,
+    pub use_outlines: bool,
+    pub font_id: i32,
+    pub text_height: f32,
+    pub color: Rgba,
+    pub max_length: i32,
+    pub alignment: u8,
+    pub left_margin: f32,
+    pub right_margin: f32,
+    pub indent: f32,
+    pub leading: f32,
+    pub variable_name: str,
+    pub default_text: str,
+}
+
+pub fn read_edit_text_def(mut s: SwfStream) -> EditTextDef fails { FlashError } {
+    let rect = read_rect(mut s)?
+    align(mut s)
+    let has_text = read_uint(mut s, 1)? != 0
+    let word_wrap = read_uint(mut s, 1)? != 0
+    let multiline = read_uint(mut s, 1)? != 0
+    let password = read_uint(mut s, 1)? != 0
+    let readonly = read_uint(mut s, 1)? != 0
+    let has_color = read_uint(mut s, 1)? != 0
+    let has_max_length = read_uint(mut s, 1)? != 0
+    let has_font = read_uint(mut s, 1)? != 0
+    let _res1 = read_uint(mut s, 1)?
+    let auto_size = read_uint(mut s, 1)? != 0
+    let has_layout = read_uint(mut s, 1)? != 0
+    let no_select = read_uint(mut s, 1)? != 0
+    let border = read_uint(mut s, 1)? != 0
+    let _res2 = read_uint(mut s, 1)?
+    let html = read_uint(mut s, 1)? != 0
+    let use_outlines = read_uint(mut s, 1)? != 0
+
+    let font_id: i32 = -1
+    let text_height: f32 = 1.0
+    if has_font {
+        font_id = read_u16(mut s)?.to_i32()
+        text_height = read_u16(mut s)?.to_f32()
+    }
+    let color = if has_color { read_rgba(mut s)? } else { rgba(0, 0, 0, 255) }
+    let max_length = if has_max_length { read_u16(mut s)?.to_i32() } else { 1024 }
+    let alignment: u8 = 0
+    let left_margin: f32 = 0.0
+    let right_margin: f32 = 0.0
+    let indent: f32 = 0.0
+    let leading: f32 = 0.0
+    if has_layout {
+        alignment = read_u8(mut s)?
+        left_margin = read_u16(mut s)?.to_f32()
+        right_margin = read_u16(mut s)?.to_f32()
+        indent = read_s16(mut s)?.to_f32()
+        leading = read_s16(mut s)?.to_f32()
+    }
+    let variable_name = read_string(mut s)?
+    let default_text = if has_text { read_string(mut s)? } else { "" }
+
+    EditTextDef {
+        rect,
+        word_wrap,
+        multiline,
+        password,
+        readonly,
+        auto_size,
+        no_select,
+        border,
+        html,
+        use_outlines,
+        font_id,
+        text_height,
+        color,
+        max_length,
+        alignment,
+        left_margin,
+        right_margin,
+        indent,
+        leading,
+        variable_name,
+        default_text,
+    }
+}
+
+/// Formats lines for an EditText instance following gameswf_text.cpp format_text_lines().
+pub fn format_edit_text_lines(
+    def: EditTextDef,
+    text: str,
+    world: Matrix,
+) -> (Vec<str>, f32) {
+    let width_px = (rect_width(def.rect) / 20.0) * world.m00
+    let height_limit = (rect_height(def.rect) / 20.0) * 20.0 * world.m11
+    let lines: Vec<str> = Vec.new()
+    let raw = std.bytes.of_str(text)
+    let cur: Vec<u8> = Vec.new()
+    let y: f32 = 0.0
+    let last_space: i64 = -1
+    let overflowed = false
+    let i: u64 = 0
+    let font_px = (def.text_height * 0.05).to_i32()
+    let char_w = font_px.to_f32() * 0.5
+
+    loop {
+        let c: u8 = if i < raw.len() { raw[i] } else { 0u8 }
+        i = i + 1
+        if y > height_limit {
+            overflowed = true
+            break
+        }
+        if c == 13 || c == 10 {
+            lines.push(std.text.from_utf8_lossy(cur))
+            cur = Vec.new()
+            last_space = -1
+            y = def.leading + def.text_height + y
+        } else {
+            if c == 32 {
+                last_space = cur.len().to_i64()
+            }
+            if c != 0 {
+                cur.push(c)
+            }
+            if def.word_wrap && cur.len() > 0 {
+                let w = cur.len().to_f32() * char_w
+                let wrap_limit = width_px - def.right_margin * 0.05
+                if !(wrap_limit <= w) {
+                    // fits
+                } else if last_space == -1 {
+                    let moved = cur[cur.len() - 1]
+                    let _ = cur.pop() ?? 0u8
+                    lines.push(std.text.from_utf8_lossy(cur))
+                    cur = Vec.new()
+                    cur.push(moved)
+                    y = def.leading + def.text_height + y
+                } else {
+                    let ls = last_space.to_u64()
+                    let tail: Vec<u8> = Vec.new()
+                    for k in (ls + 1)..cur.len() {
+                        tail.push(cur[k])
+                    }
+                    let head: Vec<u8> = Vec.with_capacity(ls)
+                    for k in 0..ls {
+                        head.push(cur[k])
+                    }
+                    lines.push(std.text.from_utf8_lossy(head))
+                    cur = tail
+                    last_space = -1
+                    y = def.leading + def.text_height + y
+                }
+            }
+        }
+        if c == 0 {
+            break
+        }
+    }
+
+    if !overflowed && cur.len() > 0 {
+        lines.push(std.text.from_utf8_lossy(cur))
+    }
+    if lines.len() == 0 && !overflowed {
+        lines.push("")
+    }
+    (lines, width_px)
+}
+
+/// Emits draw commands for an EditText instance following gameswf_text.cpp edit_text_character::display().
+pub fn display_edit_text(
+    def: EditTextDef,
+    font_name: str,
+    text: str,
+    world_mat: Matrix,
+    world_cx: Cxform,
+    depth: i32,
+    mut out: Vec<DrawCmd>,
+) {
+    let mat = world_mat
+    mat.m00 = 1.0
+    mat.m11 = 1.0
+
+    let c0 = rect_corner(def.rect, 0)
+    let c1 = rect_corner(def.rect, 1)
+    let c2 = rect_corner(def.rect, 3)
+    let c3 = rect_corner(def.rect, 2)
+
+    if def.border {
+        let fill_coords: Vec<i16> = Vec.with_capacity(8)
+        fill_coords.push(shape_coord(c0.x)); fill_coords.push(shape_coord(c0.y))
+        fill_coords.push(shape_coord(c1.x)); fill_coords.push(shape_coord(c1.y))
+        fill_coords.push(shape_coord(c2.x)); fill_coords.push(shape_coord(c2.y))
+        fill_coords.push(shape_coord(c3.x)); fill_coords.push(shape_coord(c3.y))
+        out.push(DrawCmd.Mesh {
+            depth,
+            fill: DrawFill.Color { color: rgba(255, 255, 255, 255) },
+            matrix: mat,
+            cxform: world_cx,
+            coords: fill_coords,
+        })
+
+        let line_coords: Vec<i16> = Vec.with_capacity(10)
+        line_coords.push(shape_coord(c0.x)); line_coords.push(shape_coord(c0.y))
+        line_coords.push(shape_coord(c1.x)); line_coords.push(shape_coord(c1.y))
+        line_coords.push(shape_coord(c3.x)); line_coords.push(shape_coord(c3.y))
+        line_coords.push(shape_coord(c2.x)); line_coords.push(shape_coord(c2.y))
+        line_coords.push(shape_coord(c0.x)); line_coords.push(shape_coord(c0.y))
+        out.push(DrawCmd.Line {
+            depth,
+            color: rgba(0, 0, 0, 255),
+            width: 1.0,
+            matrix: mat,
+            cxform: world_cx,
+            coords: line_coords,
+        })
+    }
+
+    if font_name.len() > 0 {
+        let (lines, width_px) = format_edit_text_lines(def, text, world_mat)
+        let left = def.indent + def.left_margin
+        if !(left > 0.0) { left = 0.0 }
+        mat.m02 = mat.m02 + left + 40.0
+        mat.m12 = mat.m12 + 30.0
+        let height_px = (def.text_height * 0.05).to_i32()
+        let packed = pack_color(def.color)
+        for line in lines {
+            out.push(DrawCmd.Text {
+                font: font_name.clone(),
+                height_px,
+                size: width_px,
+                color: packed,
+                depth,
+                matrix: mat,
+                text: line.clone(),
+            })
+            mat.m12 = mat.m12 + def.leading + def.text_height
+        }
+    }
+}

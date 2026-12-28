@@ -1,0 +1,261 @@
+/// CLI entry point for comparing blood/pkg/flash against the C++ gameswf oracle.
+namespace flash
+
+priv fn fmt_f32(v: f32, decimals: i32) -> str {
+    let neg = v < 0.0
+    let a = if neg { -v } else { v }
+    let scale: f64 = if decimals == 1 { 10.0 } else if decimals == 2 { 100.0 } else { 10000.0 }
+    let scaled = (a.to_f64() * scale + 0.5).to_i64()
+    let sc_i = scale.to_i64()
+    let whole = scaled / sc_i
+    let frac = scaled % sc_i
+    let out = ""
+    if neg && (whole > 0 || frac > 0) {
+        out.push("-")
+    }
+    out.push(std.text.show(whole))
+    out.push(".")
+    let fstr = std.text.show(frac)
+    let pad = decimals - fstr.len().to_i32()
+    for _ in 0..pad {
+        out.push("0")
+    }
+    out.push(fstr)
+    out
+}
+
+priv fn fmt_hex8(v: u32) -> str {
+    let out = ""
+    let digits = "0123456789abcdef"
+    let i: i32 = 7
+    loop {
+        if i < 0 { break }
+        let nib = ((v >> (i * 4).to_u32()) & 15).to_u64()
+        out.push_byte(digits.byte(nib))
+        i = i - 1
+    }
+    out
+}
+
+priv fn fmt_matrix(m: Matrix) -> str {
+    let s = "m=["
+    s.push(fmt_f32(m.m00, 4)); s.push(" ")
+    s.push(fmt_f32(m.m01, 4)); s.push(" ")
+    s.push(fmt_f32(m.m02, 4)); s.push(" ")
+    s.push(fmt_f32(m.m10, 4)); s.push(" ")
+    s.push(fmt_f32(m.m11, 4)); s.push(" ")
+    s.push(fmt_f32(m.m12, 4)); s.push("]")
+    s
+}
+
+priv fn fmt_cxform(cx: Cxform) -> str {
+    let s = "cx=["
+    s.push(fmt_f32(cx.r_mul, 4)); s.push(" ")
+    s.push(fmt_f32(cx.g_mul, 4)); s.push(" ")
+    s.push(fmt_f32(cx.b_mul, 4)); s.push(" ")
+    s.push(fmt_f32(cx.a_mul, 4)); s.push(" | ")
+    s.push(fmt_f32(cx.r_add, 4)); s.push(" ")
+    s.push(fmt_f32(cx.g_add, 4)); s.push(" ")
+    s.push(fmt_f32(cx.b_add, 4)); s.push(" ")
+    s.push(fmt_f32(cx.a_add, 4)); s.push("]")
+    s
+}
+
+@overflow(wrap)
+priv fn hash_coords(coords: Vec<i16>) -> u32 {
+    let h: u32 = 2166136261u32
+    for c in coords {
+        h = h ^ c.to_u16().to_u32()
+        h = h * 16777619u32
+    }
+    h
+}
+
+pub fn format_draw_cmd(cmd: DrawCmd) -> str {
+    match cmd {
+        .BeginDisplay { bg, vx0, vy0, vw, vh, rect } => {
+            let s = "BEGIN bg=("
+            s.push(std.text.show(bg.r)); s.push(",")
+            s.push(std.text.show(bg.g)); s.push(",")
+            s.push(std.text.show(bg.b)); s.push(",")
+            s.push(std.text.show(bg.a)); s.push(") vp=(")
+            s.push(std.text.show(vx0)); s.push(",")
+            s.push(std.text.show(vy0)); s.push(",")
+            s.push(std.text.show(vw)); s.push(",")
+            s.push(std.text.show(vh)); s.push(") rect=(")
+            s.push(fmt_f32(rect.x_min, 1)); s.push(",")
+            s.push(fmt_f32(rect.x_max, 1)); s.push(",")
+            s.push(fmt_f32(rect.y_min, 1)); s.push(",")
+            s.push(fmt_f32(rect.y_max, 1)); s.push(")")
+            s
+        }
+        .EndDisplay => "END",
+        .Mesh { depth, fill, matrix, cxform, coords } => {
+            let vc = coords.len() / 2
+            let s = "MESH depth="
+            s.push(std.text.show(depth))
+            s.push(" v=")
+            s.push(std.text.show(vc))
+            s.push(" fill=")
+            match fill {
+                .Color { color } => {
+                    s.push("color(")
+                    s.push(std.text.show(color.r)); s.push(",")
+                    s.push(std.text.show(color.g)); s.push(",")
+                    s.push(std.text.show(color.b)); s.push(",")
+                    s.push(std.text.show(color.a)); s.push(") ")
+                }
+                .Bitmap { bitmap_id, wrap_clamp, matrix: bm } => {
+                    s.push("bmp(id=")
+                    s.push(std.text.show(bitmap_id))
+                    s.push(",wm=")
+                    s.push(if wrap_clamp { "1" } else { "0" })
+                    s.push(",")
+                    s.push(fmt_matrix(bm))
+                    s.push(") ")
+                }
+                .None => { s.push("none ") }
+            }
+            s.push(fmt_matrix(matrix))
+            s.push(" ")
+            s.push(fmt_cxform(cxform))
+            s.push(" pts_hash=")
+            s.push(fmt_hex8(hash_coords(coords)))
+            if vc > 0 {
+                let last = (vc - 1) * 2
+                s.push(" p0=(")
+                s.push(std.text.show(coords[0])); s.push(",")
+                s.push(std.text.show(coords[1])); s.push(") pn=(")
+                s.push(std.text.show(coords[last])); s.push(",")
+                s.push(std.text.show(coords[last + 1])); s.push(")")
+            }
+            s
+        }
+        .Line { depth, color, width, matrix, cxform, coords } => {
+            let vc = coords.len() / 2
+            let s = "LINE depth="
+            s.push(std.text.show(depth))
+            s.push(" v=")
+            s.push(std.text.show(vc))
+            s.push(" color=(")
+            s.push(std.text.show(color.r)); s.push(",")
+            s.push(std.text.show(color.g)); s.push(",")
+            s.push(std.text.show(color.b)); s.push(",")
+            s.push(std.text.show(color.a)); s.push(") w=")
+            s.push(fmt_f32(width, 2)); s.push(" ")
+            s.push(fmt_matrix(matrix))
+            s.push(" ")
+            s.push(fmt_cxform(cxform))
+            s.push(" pts_hash=")
+            s.push(fmt_hex8(hash_coords(coords)))
+            if vc > 0 {
+                let last = (vc - 1) * 2
+                s.push(" p0=(")
+                s.push(std.text.show(coords[0])); s.push(",")
+                s.push(std.text.show(coords[1])); s.push(") pn=(")
+                s.push(std.text.show(coords[last])); s.push(",")
+                s.push(std.text.show(coords[last + 1])); s.push(")")
+            }
+            s
+        }
+        .Bitmap { bitmap_id, matrix, coords, uv, color } => {
+            let s = "BITMAP id="
+            s.push(std.text.show(bitmap_id)); s.push(" ")
+            s.push(fmt_matrix(matrix))
+            s.push(" coords=(")
+            s.push(fmt_f32(coords.x_min, 2)); s.push(",")
+            s.push(fmt_f32(coords.x_max, 2)); s.push(",")
+            s.push(fmt_f32(coords.y_min, 2)); s.push(",")
+            s.push(fmt_f32(coords.y_max, 2)); s.push(") uv=(")
+            s.push(fmt_f32(uv.x_min, 4)); s.push(",")
+            s.push(fmt_f32(uv.x_max, 4)); s.push(",")
+            s.push(fmt_f32(uv.y_min, 4)); s.push(",")
+            s.push(fmt_f32(uv.y_max, 4)); s.push(") color=(")
+            s.push(std.text.show(color.r)); s.push(",")
+            s.push(std.text.show(color.g)); s.push(",")
+            s.push(std.text.show(color.b)); s.push(",")
+            s.push(std.text.show(color.a)); s.push(")")
+            s
+        }
+        .Text { font, height_px, size, color, depth, matrix, text } => {
+            let s = "TEXT font=\""
+            s.push(font); s.push("\" px=")
+            s.push(std.text.show(height_px))
+            s.push(" size=")
+            s.push(fmt_f32(size, 2))
+            s.push(" color=")
+            s.push(fmt_hex8(color))
+            s.push(" flags=")
+            s.push(std.text.show(depth)); s.push(" ")
+            s.push(fmt_matrix(matrix))
+            s.push(" text=\"")
+            s.push(text); s.push("\"")
+            s
+        }
+        .MaskBegin => "MASK_BEGIN",
+        .MaskEnd => "MASK_END",
+        .MaskDisable => "MASK_DISABLE",
+    }
+}
+
+priv fn out_line(s: str) needs { std.sys.Stdio } {
+    let line = s.clone()
+    line.push("\n")
+    std.sys.Stdio.write_out(line) catch { _ => {} }
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 1 {
+            std.sys.Stdio.eprintln("usage: flash <movie.swf> [frames=20]")
+            return
+        }
+        let path = args[0].clone()
+        let num_frames: i32 = if args.len() >= 2 {
+            (std.num.parse_u64(args[1].trim()) ?? 20).to_i32()
+        } else {
+            20
+        }
+        let raw = std.sys.Fs.read(path) catch {
+            _ => {
+                std.sys.Stdio.eprintln("failed to read movie")
+                return
+            }
+        }
+        let def = load_movie_def(raw) catch {
+            e => {
+                std.sys.Stdio.eprintln(std.text.show(e))
+                return
+            }
+        }
+        let w = (rect_width(def.frame_size) / 20.0).to_i32()
+        let h = (rect_height(def.frame_size) / 20.0).to_i32()
+        let fps = if def.frame_rate > 0.0 { def.frame_rate } else { 30.0 }
+        let hdr = "HEADER ver="
+        hdr.push(std.text.show(def.version))
+        hdr.push(" w=")
+        hdr.push(std.text.show(w))
+        hdr.push(" h=")
+        hdr.push(std.text.show(h))
+        hdr.push(" fps=")
+        hdr.push(fmt_f32(fps, 2))
+        hdr.push(" frames=")
+        hdr.push(std.text.show(def.frame_count))
+        out_line(hdr)
+
+        let player = player_new(move def)
+        set_viewport(mut player, 0, 0, w, h)
+        let dt = 1.0 / fps
+        for f in 0..num_frames {
+            let fline = "FRAME "
+            fline.push(std.text.show(f))
+            out_line(fline)
+            player_advance(mut player, dt)
+            let cmds = player_display(mut player)
+            for c in cmds {
+                out_line(format_draw_cmd(c))
+            }
+        }
+    }
+}
