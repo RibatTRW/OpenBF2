@@ -8,7 +8,7 @@ namespace game.network.ghosts
 @derive(Copy, Eq)
 pub enum Kind {
     Soldier
-    Simple(Special)
+    Simple
     Kit
     // Not read yet: a message about one of these ends in `State.fault`.
     ControlObject
@@ -24,10 +24,6 @@ pub enum Kind {
     TriggerableTarget
     Destroyable
 }
-
-/// Simple objects of two classes get something of their own.
-@derive(Copy, Eq)
-pub enum Special { No, Parachute, Supply }
 
 /// How an object is moved between two messages.
 @derive(Copy, Eq)
@@ -95,8 +91,8 @@ pub struct Ghost {
     /// The server sends word of it now.
     active: bool = true
     priority: f32 = 1.0
-    /// This computer decides about it. Never so for a client.
-    ours: bool = true
+    /// This computer decides about it. A client never does: C++ clears it for every object there.
+    ours: bool = false
     /// The number of the player it belongs to, or -1.
     owner: i32 = -1
     held: bool = false
@@ -165,7 +161,7 @@ pub fn attach(mut w: game.World, id: game.objects.ObjectId, kind: Kind, info: In
     w.network.ghosts.list[i] = Ghost { there: true, id, kind, info, priority: info.priority }
     match kind {
         .Soldier => game.network.soldier.attach(mut w, id)
-        .Simple(_) => game.network.simple.attach(mut w, id)
+        .Simple => game.network.simple.attach(mut w, id)
         .Kit | .ControlObject | .Turret | .Engine | .Spring | .Projectile | .Item | .ControlPoint | .FreeCamera
         | .OverheadCamera | .Target | .TriggerableTarget | .Destroyable => ()
     }
@@ -205,11 +201,12 @@ pub fn find(w: game.World, net: u32) -> Option<u64> {
     if is_ghost(w, w.network.ghosts.descriptors[i].id) { .Some(i) } else { .None }
 }
 
-/// Whether a player can take it over. C++ asks each object for that interface.
+/// Whether a player can take it over: the classes that answer when C++ asks for that interface.
 pub fn has_seat(w: game.World, id: game.objects.ObjectId) -> bool {
     match game.objects.class_of(w, id) {
-        .PlayerControlObject | .Soldier => true
-        _ => is_ghost(w, id) && w.network.ghosts.list[id.at].kind == .Simple(.Parachute)
+        .PlayerControlObject | .Soldier | .Parachute | .FreeCamera => true
+        .LadderContainer | .ZiplineContainer | .GrapplingHookRopeContainer => true
+        _ => false
     }
 }
 
