@@ -177,7 +177,7 @@ fn general_cache_extended_server_info<H: Storable>(mut m: flash.script.Machine<H
         }
         record = found
         m.player.selected_valid = true
-        m.player.selected_address = address
+        m.player.selected_address = address.clone()
         m.player.selected_port = query_port
         m.player.selected_record = record.clone()
     }
@@ -196,10 +196,10 @@ fn word_at(text: str, which: u32) -> str {
     let i: u64 = 0
     let len = text.len()
     while i < len {
-        while i < len && is_space_byte(text.byte(i)) { i += 1 }
+        while i < len && text.byte(i) == ' ' { i += 1 }
         if i >= len { break }
         let start = i
-        while i < len && !is_space_byte(text.byte(i)) { i += 1 }
+        while i < len && text.byte(i) != ' ' { i += 1 }
         if n == which { return text[start..i] }
         n += 1
     }
@@ -384,6 +384,25 @@ fn list_audio_settings<H: Storable>(mut m: flash.script.Machine<H>, mut rows: fl
     rows
 }
 
+fn flag_str(b: bool) -> str { if b { "1" } else { "0" } }
+
+fn fetch_selected_record<H: Storable>(mut m: flash.script.Machine<H>, port: i64, address: str) -> flash.script.Data {
+    let kind = host(mut m, "ISwiffHost.getServerListKind", [])
+    let _ = host(mut m, "ISwiffHost.getServerList", [.Text(flash.script.data_text(kind))])
+    if port == 0 { return .Nothing }
+    if address == "0.0.0.0" { return .Nothing }
+    if m.player.selected_valid && m.player.selected_address == address && m.player.selected_port == port {
+        return m.player.selected_record.clone()
+    }
+    let found = host(mut m, "IServerBrowser.getRecord", [.Text(address.clone()), .Whole(port), .Flag(true), .Flag(false)])
+    if is_nothing(found) { return .Nothing }
+    m.player.selected_valid = true
+    m.player.selected_address = address.clone()
+    m.player.selected_port = port
+    m.player.selected_record = found.clone()
+    found
+}
+
 fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let _ = host(mut m, "ISwiffHost.getStorageString", [.Text("SelectedModFilter"), .Text("bf2")])
     let id = flash.script.arg_text(m, call, 0)
@@ -392,6 +411,7 @@ fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: f
     let start = flash.script.arg_whole(m, call, 1)
     let count = flash.script.arg_whole(m, call, 2)
     let end = if count == -1 { start + 99999 } else { start + count }
+    if tok0 == "serverHistory" { return }
     let rows = flash.script.begin_rows(mut m)
     if tok0 == "localProfiles" {
         let answer = host(mut m, "ILocalProfileManager.getLocalProfiles", [.Flag(true)])
@@ -431,6 +451,230 @@ fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: f
         }
         flash.script.set_total(mut m, rows, total)
         result = .Object(rows.list)
+        return
+    }
+    if tok0 == "country" {
+        let codes = country_codes()
+        let total = codes.len().to_i32()
+        let start_u = start.to_u32()
+        let end_u = end.to_u32()
+        let i = start_u
+        while i < end_u {
+            if i < codes.len().to_u32() {
+                let code = codes[i.to_u64()]
+                flash.script.begin_row_text(mut m, mut rows, code.clone())
+                flash.script.push_text(mut m, rows, "images/flags/$code.png")
+                let key = if code.len() == 0 { " " } else { "COUNTRY_$code" }
+                let word = host_localise_always(mut m, key)
+                flash.script.push_wide(mut m, rows, word)
+                if i == 0 { flash.script.set_whole(mut m, rows, "selected", 1) }
+                else if i == 4 { flash.script.set_whole(mut m, rows, "disabled", 2) }
+            }
+            i += 1
+        }
+        flash.script.set_total(mut m, rows, total)
+        result = .Object(rows.list)
+        return
+    }
+    if tok0 == "teamScore" {
+        let team = atoi_text(tok1)
+        let mode = atoi_text(word_at(id, 2))
+        let rec = eor_info(mut m)
+        let teams = flash.script.data_at(rec, 4)
+        let team_row = flash.script.data_at(teams, team.to_u64())
+        let players = flash.script.data_at(team_row, 1)
+        let count = flash.script.data_len(players)
+        let start_u = start.to_u32()
+        let end_u = end.to_u32()
+        if mode == 0 {
+            let total: i32 = 0
+            for i in 0..count {
+                let p = flash.script.data_at(players, i)
+                let commander = flash.script.data_flag(flash.script.data_at(p, 8))
+                if !commander {
+                    if total.to_u32() >= start_u && total.to_u32() < end_u {
+                        flash.script.begin_row(mut m, mut rows, i.to_i32())
+                        flash.script.set_whole(mut m, rows, "commander", 0)
+                        let isme = if flash.script.data_flag(flash.script.data_at(p, 9)) { 1 } else { 0 }
+                        let mysquad = if flash.script.data_flag(flash.script.data_at(p, 7)) { 1 } else { 0 }
+                        flash.script.set_whole(mut m, rows, "isme", isme)
+                        flash.script.set_whole(mut m, rows, "ismysquad", mysquad)
+                        flash.script.push_whole(mut m, rows, i.to_i32() + 1)
+                        flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(p, 0)))
+                        flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(p, 3)).to_i32())
+                        flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(p, 4)).to_i32())
+                        flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(p, 1)).to_i32())
+                        flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(p, 2)).to_i32())
+                    }
+                    total += 1
+                }
+            }
+            flash.script.set_total(mut m, rows, total)
+            result = .Object(rows.list)
+            return
+        }
+        if (mode == 1 || mode == 2) && start_u == 0 && end_u > 0 {
+            for i in 0..count {
+                let p = flash.script.data_at(players, i)
+                let chosen = if mode == 1 {
+                    flash.script.data_flag(flash.script.data_at(p, 8))
+                } else {
+                    flash.script.data_flag(flash.script.data_at(p, 9))
+                }
+                if chosen {
+                    flash.script.begin_row(mut m, mut rows, i.to_i32())
+                    let commander = if flash.script.data_flag(flash.script.data_at(p, 8)) { 1 } else { 0 }
+                    flash.script.set_whole(mut m, rows, "commander", commander)
+                    let isme = if flash.script.data_flag(flash.script.data_at(p, 9)) { 1 } else { 0 }
+                    let mysquad = if flash.script.data_flag(flash.script.data_at(p, 7)) { 1 } else { 0 }
+                    flash.script.set_whole(mut m, rows, "isme", isme)
+                    flash.script.set_whole(mut m, rows, "ismysquad", mysquad)
+                    flash.script.push_whole(mut m, rows, i.to_i32() + 1)
+                    flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(p, 0)))
+                    flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(p, 3)).to_i32())
+                    flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(p, 4)).to_i32())
+                    flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(p, 1)).to_i32())
+                    flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(p, 2)).to_i32())
+                    flash.script.set_total(mut m, rows, 1)
+                    result = .Object(rows.list)
+                    return
+                }
+            }
+        }
+        flash.script.set_total(mut m, rows, 0)
+        result = .Object(rows.list)
+        return
+    }
+    if tok0 == "ticketHistory" {
+        let answer = host(mut m, "ISwiffHost.getEndOfRoundSummary", [])
+        let total: i32 = 0
+        if bool_out(answer, 0) {
+            let summary = out_of(answer, 1)
+            let history = flash.script.data_at(summary, 2)
+            let tickets = flash.script.data_at(history, 0)
+            let n = flash.script.data_len(tickets)
+            let start_u = start.to_u32()
+            let end_u = end.to_u32()
+            for i in 0..n {
+                total += 1
+                if i.to_u32() < start_u || i.to_u32() >= end_u { continue }
+                let ticket = flash.script.data_at(tickets, i)
+                flash.script.begin_row_text(mut m, mut rows, "$i")
+                if i == 0 { flash.script.set_whole(mut m, rows, "isLastOne", 0) }
+                let path = flash.script.data_text(flash.script.data_at(ticket, 0))
+                let map = eor_map(mut m, path.clone())
+                let map_name = if is_nothing(map) {
+                    path
+                } else {
+                    flash.script.data_text(flash.script.data_at(map, 1))
+                }
+                flash.script.push_text(mut m, rows, map_name)
+                let pair = flash.script.data_at(ticket, 5)
+                let p0 = flash.script.data_at(pair, 0)
+                let p1 = flash.script.data_at(pair, 1)
+                flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(p0, 1)).to_i32())
+                flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(p1, 1)).to_i32())
+            }
+        }
+        flash.script.set_total(mut m, rows, total)
+        result = .Object(rows.list)
+        return
+    }
+    if tok0 == "players" {
+        let sel = host(mut m, "ISwiffHost.getSelectedServer", [])
+        let address = text_out(sel, 1)
+        let port = flash.script.data_whole(out_of(sel, 2))
+        let team = atoi_text(tok1)
+        let total: i32 = 0
+        if port != 0 {
+            let record = fetch_selected_record(mut m, port, address.clone())
+            if !is_nothing(record) {
+                let details = flash.script.data_at(record, 2)
+                let players = flash.script.data_at(details, 18)
+                let entry = flash.script.data_at(record, 1)
+                let game_mode = flash.script.data_text(flash.script.data_at(entry, 9))
+                let count = flash.script.data_len(players)
+                let start_u = start.to_u32()
+                let end_u = end.to_u32()
+                let row_number = start + 1
+                let candidate: i32 = 0
+                for i in 0..count {
+                    let pl = flash.script.data_at(players, i)
+                    let player_team = atoi_text(flash.script.data_text(flash.script.data_at(pl, 2)))
+                    let wanted = (team == 0 && player_team == 1) || (team == 1 && player_team == 2)
+                    if candidate.to_u32() < start_u || candidate.to_u32() >= end_u {
+                        if wanted { total += 1; candidate += 1 }
+                        continue
+                    }
+                    if !wanted { continue }
+                    let name = flash.script.data_text(flash.script.data_at(pl, 1))
+                    let ai_bot = flash.script.data_whole(flash.script.data_at(pl, 6))
+                    if game_mode == "gpm_coop" && ai_bot == 1 { continue }
+                    flash.script.begin_row(mut m, mut rows, i.to_i32())
+                    flash.script.push_whole(mut m, rows, row_number)
+                    flash.script.push_text(mut m, rows, name)
+                    flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(pl, 5)).to_i32())
+                    flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(pl, 3)).to_i32())
+                    flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(pl, 4)).to_i32())
+                    row_number += 1
+                    total += 1
+                    candidate += 1
+                }
+            }
+        }
+        flash.script.set_total(mut m, rows, total)
+        result = .Object(rows.list)
+        return
+    }
+    if tok0 == "serverExtendedInfo" || tok0 == "staticExtendedServerInfo" {
+        busy_open(mut m)
+        let sel = host(mut m, "ISwiffHost.getSelectedServer", [])
+        let address = text_out(sel, 1)
+        let port = flash.script.data_whole(out_of(sel, 2))
+        let record = fetch_selected_record(mut m, port, address.clone())
+        if is_nothing(record) {
+            flash.script.set_total(mut m, rows, 0)
+        } else {
+            let entry = flash.script.data_at(record, 1)
+            let d = flash.script.data_at(record, 2)
+            flash.script.begin_row(mut m, mut rows, 0)
+            flash.script.push_wide(mut m, rows, host_localise_always(mut m, "SERVERINFO_friendlyfire"))
+            flash.script.push_text(mut m, rows, flag_str(flash.script.data_flag(flash.script.data_at(d, 4))))
+            flash.script.begin_row(mut m, mut rows, 0)
+            flash.script.push_wide(mut m, rows, host_localise_always(mut m, "SERVERINFO_roundspermap"))
+            flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(d, 9)).to_i32())
+            flash.script.begin_row(mut m, mut rows, 0)
+            flash.script.push_wide(mut m, rows, host_localise_always(mut m, "SERVERINFO_spawntime"))
+            flash.script.push_whole(mut m, rows, flash.script.whole(flash.script.data_number(flash.script.data_at(d, 7))))
+            flash.script.begin_row(mut m, mut rows, 0)
+            flash.script.push_wide(mut m, rows, host_localise_always(mut m, "SERVERINFO_timelimit"))
+            flash.script.push_whole(mut m, rows, (flash.script.data_whole(flash.script.data_at(d, 8)) / 60).to_i32())
+            flash.script.begin_row(mut m, mut rows, 0)
+            flash.script.push_wide(mut m, rows, host_localise_always(mut m, "SERVERINFO_ticketratio"))
+            flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(d, 15)).to_i32())
+            flash.script.begin_row(mut m, mut rows, 0)
+            flash.script.push_wide(mut m, rows, host_localise_always(mut m, "SERVERINFO_teamratio"))
+            flash.script.push_whole(mut m, rows, flash.script.whole(flash.script.data_number(flash.script.data_at(d, 14))))
+            flash.script.begin_row(mut m, mut rows, 0)
+            flash.script.push_wide(mut m, rows, host_localise_always(mut m, "SERVERINFO_autobalance"))
+            flash.script.push_text(mut m, rows, flag_str(flash.script.data_flag(flash.script.data_at(d, 13))))
+            flash.script.begin_row(mut m, mut rows, 0)
+            flash.script.push_wide(mut m, rows, host_localise_always(mut m, "SERVERINFO_allowglobalunlocks"))
+            flash.script.push_text(mut m, rows, flag_str(flash.script.data_flag(flash.script.data_at(d, 17))))
+            flash.script.begin_row(mut m, mut rows, 0)
+            flash.script.push_wide(mut m, rows, host_localise_always(mut m, "SERVERINFO_novehicles"))
+            flash.script.push_text(mut m, rows, flag_str(flash.script.data_flag(flash.script.data_at(d, 22))))
+            flash.script.begin_row(mut m, mut rows, 0)
+            flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(entry, 0)))
+            let port_value = flash.script.data_whole(flash.script.data_at(entry, 25))
+            let port_text = "$port_value"
+            flash.script.push_text(mut m, rows, port_text)
+            flash.script.set_text(mut m, rows, "team1", flash.script.data_text(flash.script.data_at(d, 0)))
+            flash.script.set_text(mut m, rows, "team2", flash.script.data_text(flash.script.data_at(d, 1)))
+            flash.script.set_total(mut m, rows, 10)
+        }
+        result = .Object(rows.list)
+        busy_close(mut m)
         return
     }
     if tok0 == "videoSettings" {
