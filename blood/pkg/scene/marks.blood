@@ -199,7 +199,7 @@ fn Marks.leave(mut m: Marks, s: Scene, name: str, place: [f32; 16]) {
         let meta = s.cluster.tiles[0].meta
         let corners = over_ground(quad, at, { x, z => s.height(x, z) }, meta.scale_x, meta.pos_x.to_f32(), meta.pos_z.to_f32())
         if corners.is_empty() { return }
-        keep(mut m.ground, Mark { slot: t.slot, age: 0.0, middle: at, normal, color, corners }, MOST_ON_GROUND)
+        m.keep(Mark { slot: t.slot, age: 0.0, middle: at, normal, color, corners }, true)
         return
     }
     let corners: Vec<Corner> = []
@@ -208,13 +208,18 @@ fn Marks.leave(mut m: Marks, s: Scene, name: str, place: [f32; 16]) {
         c.p = add(c.p, scaled(normal, MARK_LIFT))
         corners.push(c)
     }
-    keep(mut m.things, Mark { slot: t.slot, age: 0.0, middle: at, normal, color, corners }, MOST_ON_THINGS)
+    m.keep(Mark { slot: t.slot, age: 0.0, middle: at, normal, color, corners }, false)
 }
 
-/// Adds a mark, for which the oldest makes room.
-fn keep(mut ring: Vec<Mark>, move mark: Mark, most: u64) {
-    if ring.len() >= most { let _ = try ring.remove(0) }
-    ring.push(mark)
+/// Adds a mark to those on the ground or on things, where the oldest makes room.
+fn Marks.keep(mut m: Marks, move mark: Mark, on_ground: bool) {
+    if on_ground {
+        if m.ground.len() >= MOST_ON_GROUND { let _ = try m.ground.remove(0) }
+        m.ground.push(mark)
+    } else {
+        if m.things.len() >= MOST_ON_THINGS { let _ = try m.things.remove(0) }
+        m.things.push(mark)
+    }
 }
 
 /// Makes every mark `dt` seconds older and forgets those that have faded.
