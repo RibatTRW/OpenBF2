@@ -1,0 +1,1046 @@
+/// Cameras and their view modes, after Game/Objects/Base/Camera.cpp and FreeCamera.cpp.
+/// The client build only: the terrain queries read the two heights in State, and player look-ups take
+/// ids the caller hands in.
+namespace game.camera
+
+pub const FLT_EPSILON: f32 = 1.1920929e-7
+const TWO_PI: f32 = 6.2831855
+const RECOIL_AMPLITUDE: f32 = 0.6
+const RECOIL_SPEED: f32 = 1.0
+const EXPLOSION_SHAKE_TIME: f32 = 0.6
+const EXPLOSION_SHAKE_AMPLITUDE: f32 = 2.0
+const EXPLOSION_SHAKE_FREQUENCY: f32 = 7.0
+const VEHICLE_SHAKE_AMPLITUDE: f32 = 0.2
+const VEHICLE_SHAKE_FREQUENCY: f32 = 10.0
+const VEHICLE_SHAKE_DISTANCE: f32 = 7.0
+const SPEED_SHAKE_AMP: f32 = 0.5
+const SPEED_SHAKE_FREQUENCY: f32 = 40.0
+const CHECK_CLOSE_VEHICLE_FREQ: f32 = 1.0
+const CHASE_DISTANCE_SCALE: f32 = 2.0
+const INSIDE_SURFACE_CLEARANCE: f32 = 0.09
+
+// Lists of cameras.
+
+pub fn add_template(mut w: game.World, move t: Template) -> u64 {
+    w.camera.templates.push(move t)
+    w.camera.templates.len() - 1
+}
+
+pub fn create(mut w: game.World, template: Template, kind: Kind, object: Option<game.objects.ObjectId>) -> CameraId {
+    let generation: u32 = 1
+    let place = w.camera.cameras.len()
+    let c = Cam { generation, kind, template: template.clone(), object }
+    w.camera.cameras.push(c)
+    let id = CameraId { at: place, generation }
+    new_camera(mut w, id)
+    id
+}
+
+/// Gives the kind's constructor defaults after the common fields were copied from the template.
+priv fn new_camera(mut w: game.World, id: CameraId) {
+    let i = id.at
+    match w.camera.cameras[i].kind {
+        .Vehicle => {
+            w.camera.cameras[i].view_mode = .Inside
+            w.camera.cameras[i].previous_view_mode = .Inside
+            w.camera.cameras[i].pco_id = w.camera.cameras[i].template.pco_id
+            w.camera.cameras[i].camera_id = w.camera.cameras[i].template.camera_id
+        }
+        .Free => {
+            w.camera.cameras[i].view_mode = .Inside
+            w.camera.cameras[i].trace_object_id = 4294967295
+            w.camera.cameras[i].camera_id = 0
+        }
+        .Overhead => {
+            w.camera.cameras[i].view_mode = .Trace
+            w.camera.cameras[i].overhead_view_mode = 3
+            w.camera.cameras[i].trace_object_id = 4294967295
+            w.camera.cameras[i].camera_id = 0
+        }
+    }
+}
+
+pub fn at(w: game.World, id: CameraId) -> u64 {
+    if id.at >= w.camera.cameras.len() || w.camera.cameras[id.at].generation != id.generation {
+        game.stop("a camera was used after it was deleted")
+    }
+    id.at
+}
+
+pub fn get(w: game.World, id: CameraId) -> view Cam { w.camera.cameras[at(w, id)] }
+priv fn edit(mut w: game.World, id: CameraId) -> u64 { at(w, id) }
+
+pub fn view_mode_number(m: ViewMode) -> i32 {
+    match m {
+        .FirstPerson => 0, .Inside => 1, .Nose => 2, .Chase => 3, .FrontChase => 4, .FlyBy => 5, .Trace => 6, .ExternTrace => 7
+    }
+}
+pub fn view_mode_of(n: i32) -> ViewMode {
+    match n { 0 => .FirstPerson, 2 => .Nose, 3 => .Chase, 4 => .FrontChase, 5 => .FlyBy, 6 => .Trace, 7 => .ExternTrace, _ => .Inside }
+}
+priv fn mode_byte(m: ViewMode) -> u8 {
+    match m { .FirstPerson => 0, .Inside => 1, .Nose => 2, .Chase => 3, .FrontChase => 4, .FlyBy => 5, .Trace => 6, .ExternTrace => 7 }
+}
+pub fn get_view_mode(w: game.World, id: CameraId) -> ViewMode {
+    if get(w, id).kind == .Overhead { return view_mode_of(get(w, id).overhead_view_mode) }
+    get(w, id).view_mode
+}
+pub fn set_camera_id(mut w: game.World, id: CameraId, value: i32) { w.camera.cameras[edit(mut w, id)].camera_id = value }
+pub fn get_camera_id(w: game.World, id: CameraId) -> i32 { get(w, id).camera_id }
+pub fn is_active(w: game.World, id: CameraId) -> bool { get(w, id).is_active }
+pub fn set_is_active(mut w: game.World, id: CameraId, value: bool) { w.camera.cameras[edit(mut w, id)].is_active = value }
+pub fn set_interpolated_mode(mut w: game.World, id: CameraId, on: bool) { w.camera.cameras[edit(mut w, id)].interpolated_mode = on }
+pub fn set_trace_object_id(mut w: game.World, id: CameraId, value: u32) { w.camera.cameras[edit(mut w, id)].trace_object_id = value }
+pub fn get_trace_object_id(w: game.World, id: CameraId) -> u32 { get(w, id).trace_object_id }
+pub fn get_pco_id(w: game.World, id: CameraId) -> i32 { get(w, id).pco_id }
+pub fn get_toggle_mouse_look(w: game.World, id: CameraId) -> bool { get(w, id).template.toggle_mouse_look }
+pub fn get_extern_camera_trans(w: game.World, id: CameraId) -> game.Mat4 { get(w, id).extern_camera_trans }
+pub fn set_extern_camera_trans(mut w: game.World, id: CameraId, value: game.Mat4) { w.camera.cameras[edit(mut w, id)].extern_camera_trans = value }
+
+pub fn get_allow_dynamic_lights(w: game.World, id: CameraId) -> bool {
+    if get_view_mode(w, id) == .Inside { return get(w, id).template.allow_inside_dynamic_lights }
+    true
+}
+pub fn get_allow_dynamic_sun(w: game.World, id: CameraId) -> bool {
+    if get_view_mode(w, id) == .Inside { return !get(w, id).template.allow_inside_static_sun }
+    true
+}
+pub fn get_static_sun_direction(w: game.World, id: CameraId) -> game.Vec3 { get(w, id).template.inside_static_sun_direction }
+pub fn get_static_sun_color(w: game.World, id: CameraId) -> game.Vec3 { get(w, id).template.inside_static_sun_color }
+pub fn get_static_sun_damage_color(w: game.World, id: CameraId) -> game.Vec3 { get(w, id).template.inside_static_sun_damage_color }
+pub fn get_static_sun_ambient_color(w: game.World, id: CameraId) -> game.Vec3 { get(w, id).template.inside_static_sun_ambient_color }
+pub fn get_inside_damage_frequency(w: game.World, id: CameraId) -> f32 {
+    if get(w, id).kind == .Vehicle { get(w, id).template.inside_damage_frequency } else { 0.0 }
+}
+pub fn get_inside_damage_threshold(w: game.World, id: CameraId) -> f32 {
+    if get(w, id).kind == .Vehicle { get(w, id).template.inside_damage_threshold } else { 0.0 }
+}
+
+pub fn get_active_fov(w: game.World, id: CameraId) -> f32 {
+    if get(w, id).kind == .Free {
+        let t = get(w, id).template.clone()
+        if get_view_mode(w, id) == .Inside { return t.inside_fov }
+        return t.world_fov
+    }
+    if get(w, id).kind == .Overhead { return get(w, id).template.world_fov }
+    if get_view_mode(w, id) == .Inside { return get(w, id).template.inside_fov }
+    get(w, id).template.world_fov
+}
+
+pub fn allow_camera_mode_cycle(w: game.World, id: CameraId) -> bool { get(w, id).kind != .Free }
+pub fn is_overhead_camera(w: game.World, id: CameraId) -> bool { get(w, id).kind == .Overhead }
+
+// Math helpers in the engine's 32-bit float order.
+priv fn fmod(x: f32, y: f32) -> f32 {
+    let q = (x / y).to_i32()
+    x - q.to_f32() * y
+}
+
+priv fn length_squared(v: game.Vec3) -> f32 { v.x * v.x + v.y * v.y + v.z * v.z }
+
+/// The Vec3 inline normalisation the camera emits: an already-unit vector stays bit-for-bit.
+pub fn normalize(v: game.Vec3) -> game.Vec3 {
+    let ls = length_squared(v)
+    if std.f32.abs(ls - 1.0) >= FLT_EPSILON {
+        if std.f32.abs(ls) >= FLT_EPSILON {
+            let inv = 1.0 / std.f32.sqrt(ls)
+            return game.Vec3 { x: v.x * inv, y: v.y * inv, z: v.z * inv }
+        }
+        return game.NOWHERE
+    }
+    v
+}
+
+pub fn transform_direction(t: game.Mat4, v: game.Vec3) -> game.Vec3 {
+    let m = t.m
+    game.Vec3 {
+        x: m[0] * v.x + m[4] * v.y + m[8] * v.z
+        y: m[1] * v.x + m[5] * v.y + m[9] * v.z
+        z: m[2] * v.x + m[6] * v.y + m[10] * v.z
+    }
+}
+pub fn transform_point(t: game.Mat4, v: game.Vec3) -> game.Vec3 {
+    let d = transform_direction(t, v)
+    game.Vec3 { x: d.x + t.m[12], y: d.y + t.m[13], z: d.z + t.m[14] }
+}
+
+/// Math/Mat4.cpp calcLookAtMatrix, client arm: rows right/up/forward, translation at 12..14.
+pub fn look_at(eye: game.Vec3, target: game.Vec3, up: game.Vec3) -> game.Mat4 {
+    let f = [0.0f32; 16]
+    f[0] = 1.0
+    f[5] = 1.0
+    f[10] = 1.0
+    f[15] = 1.0
+    let fy = target.y - eye.y
+    let fz = target.z - eye.z
+    let fx = target.x - eye.x
+    f[8] = fx
+    f[9] = fy
+    f[10] = fz
+    let len = std.f32.sqrt(fz * fz + fy * fy + fx * fx)
+    if len < FLT_EPSILON {
+        let zero = [0.0f32; 16]
+        zero[0] = 1.0
+        zero[5] = 1.0
+        zero[10] = 1.0
+        zero[15] = 1.0
+        return game.Mat4 { m: zero }
+    }
+    let inv = 1.0 / len
+    f[8] = f[8] * inv
+    f[9] = f[9] * inv
+    f[10] = inv * f[10]
+    let d = f[9] * up.y + f[8] * up.x + f[10] * up.z
+    if std.f32.abs(d - 1.0) < FLT_EPSILON || std.f32.abs(d + 1.0) < FLT_EPSILON {
+        let out = [0.0f32; 16]
+        out[0] = 1.0
+        out[5] = 1.0
+        out[10] = 1.0
+        out[15] = 1.0
+        return game.Mat4 { m: out }
+    }
+    f[0] = up.y * f[10] - up.z * f[9]
+    f[1] = up.z * f[8] - f[10] * up.x
+    f[2] = f[9] * up.x - up.y * f[8]
+    let len_sq = f[1] * f[1] + f[0] * f[0] + f[2] * f[2]
+    if std.f32.abs(len_sq - 1.0) >= FLT_EPSILON {
+        if std.f32.abs(len_sq) >= FLT_EPSILON {
+            let k = 1.0 / std.f32.sqrt(len_sq)
+            f[0] = f[0] * k
+            f[1] = f[1] * k
+            f[2] = k * f[2]
+        } else {
+            f[0] = 0.0; f[1] = 0.0; f[2] = 0.0
+        }
+    }
+    f[4] = f[9] * f[2] - f[1] * f[10]
+    f[5] = f[0] * f[10] - f[2] * f[8]
+    f[6] = f[8] * f[1] - f[9] * f[0]
+    let up_sq = f[4] * f[4] + f[5] * f[5] + f[6] * f[6]
+    if std.f32.abs(up_sq - 1.0) >= FLT_EPSILON {
+        if std.f32.abs(up_sq) >= FLT_EPSILON {
+            let k = 1.0 / std.f32.sqrt(up_sq)
+            f[4] = f[4] * k
+            f[5] = f[5] * k
+            f[6] = k * f[6]
+        } else {
+            f[4] = 0.0; f[5] = 0.0; f[6] = 0.0
+        }
+    }
+    f[12] = eye.x
+    f[13] = eye.y
+    f[14] = eye.z
+    game.Mat4 { m: f }
+}
+
+/// Math/Quat.cpp slerp, the client arm: unordered dot takes the short way.
+pub fn slerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let dot = b.z * a.z + b.y * a.y + a.x * b.x + b.w * a.w
+    if dot >= 0.0 {
+        let scale0: f32 = 0.0
+        let scale1: f32 = 0.0
+        if !(1.0 - dot > 0.000001) {
+            scale0 = 1.0 - t
+            scale1 = t
+        } else {
+            let c = dot
+            if dot < -1.0 { c = -1.0 } else if dot > 1.0 { c = 1.0 }
+            let theta = std.f32.acos(c)
+            let sin_theta = std.f32.sin(theta)
+            scale0 = std.f32.sin((1.0 - t) * theta) / sin_theta
+            scale1 = std.f32.sin(t * theta) / sin_theta
+        }
+        return Quat {
+            x: a.x * scale0 + b.x * scale1, y: a.y * scale0 + b.y * scale1
+            z: a.z * scale0 + b.z * scale1, w: a.w * scale0 + b.w * scale1
+        }
+    }
+    let scale0: f32 = 0.0
+    let scale1: f32 = 0.0
+    if !(dot + 1.0 > 0.000001) {
+        scale0 = 1.0 - t
+        scale1 = t
+    } else {
+        let c = 0.0 - dot
+        if c < -1.0 { c = -1.0 } else if c > 1.0 { c = 1.0 }
+        let theta = std.f32.acos(c)
+        let sin_theta = std.f32.sin(theta)
+        scale0 = std.f32.sin((1.0 - t) * theta) / sin_theta
+        scale1 = std.f32.sin(t * theta) / sin_theta
+    }
+    Quat {
+        x: a.x * scale0 - b.x * scale1, y: a.y * scale0 - b.y * scale1
+        z: a.z * scale0 - b.z * scale1, w: a.w * scale0 - b.w * scale1
+    }
+}
+
+/// Camera.cpp implicitEulerSpring: velocity is assigned before position.
+pub fn implicit_euler_spring(mut s: SpringValue, dt: f32, stiffness: f32, damping: f32, initial_position: f32, initial_velocity: f32) {
+    let coefficient = stiffness - damping * initial_velocity
+    let result = ((stiffness * initial_position - damping * initial_velocity
+        + dt * coefficient * initial_velocity) * dt)
+        / (1.0 - (stiffness * initial_position - damping) * dt - dt * dt * coefficient)
+    s.velocity = result
+    s.position = dt * (initial_velocity + result)
+}
+
+// View modes.
+
+pub fn reset_chase_camera(mut w: game.World, id: CameraId) {
+    let i = edit(mut w, id)
+    w.camera.cameras[i].chase_rotation.x = 0.0
+    w.camera.cameras[i].chase_rotation.y = 0.0
+    w.camera.cameras[i].chase_rotation.z = 0.0
+    w.camera.cameras[i].chase_distance = 0.0
+    w.camera.cameras[i].default_transformation = absolute_of(mut w, id)
+    let d = w.camera.cameras[i].default_transformation
+    w.camera.cameras[i].trace_origin = game.Vec3 { x: d.m[12], y: d.m[13], z: d.m[14] }
+}
+
+priv fn absolute_of(mut w: game.World, id: CameraId) -> game.Mat4 {
+    match get(w, id).object {
+        .Some(o) => game.objects.placement(mut w, o)
+        .None => game.IDENTITY
+    }
+}
+priv fn root_of_camera(mut w: game.World, id: CameraId) -> Option<game.objects.ObjectId> {
+    match get(w, id).object {
+        .Some(o) => .Some(game.objects.root_of(mut w, o))
+        .None => .None
+    }
+}
+priv fn parent_of(w: game.World, id: CameraId) -> Option<game.objects.ObjectId> {
+    match get(w, id).object {
+        .Some(o) => game.objects.get(w, o).parent
+        .None => .None
+    }
+}
+priv fn radius_of(w: game.World, o: game.objects.ObjectId) -> f32 {
+    match game.objects.get(w, o).mesh { .Some(r) => r, .None => 0.0 }
+}
+
+/// The seven-way validation switch and common tail of Camera::setViewMode.
+pub fn set_view_mode(mut w: game.World, id: CameraId, mode: ViewMode, force: bool) -> bool {
+    let i = edit(mut w, id)
+    let m = view_mode_number(mode)
+    if view_mode_number(w.camera.cameras[i].view_mode) == m && !force { return true }
+    let t = w.camera.cameras[i].template
+    match m {
+        0 => { m = 1 }
+        1 => { if !t.cvm_inside { return false } }
+        2 => { if !t.cvm_nose || !w.camera.allow_nose_cam { return false } }
+        3 => {
+            if !t.cvm_chase || !w.camera.allow_external_views { return false }
+            reset_chase_camera(mut w, id)
+        }
+        4 => {
+            if !t.cvm_front_chase || !w.camera.allow_external_views { return false }
+            reset_chase_camera(mut w, id)
+        }
+        5 => {
+            if !t.cvm_fly_by || !w.camera.allow_external_views { return false }
+            w.camera.cameras[i].trace_buffer.clear()
+        }
+        6 => {
+            if !t.cvm_trace { return false }
+            let here = game.objects.position(mut w, w.camera.cameras[i].object ?? game.objects.ObjectId { at: 0, generation: 0 })
+            match parent_of(w, id) {
+                .Some(p) => {
+                    let pt = game.objects.placement(mut w, p)
+                    w.camera.cameras[i].trace_ahead = game.Vec3 { x: here.x + pt.m[8] * 20.0, y: here.y + pt.m[9] * 20.0, z: here.z + pt.m[10] * 20.0 }
+                }
+                .None => {}
+            }
+            let again = absolute_of(mut w, id)
+            w.camera.cameras[i].trace_origin = game.Vec3 { x: again.m[12], y: again.m[13], z: again.m[14] }
+            w.camera.cameras[i].trace_buffer.clear()
+        }
+        7 => {
+            if !t.cvm_extern_trace { return false }
+            let e = w.camera.cameras[i].extern_camera_trans
+            if std.f32.abs(e.m[12]) <= FLT_EPSILON && std.f32.abs(e.m[13]) <= FLT_EPSILON && std.f32.abs(e.m[14]) <= FLT_EPSILON {
+                return false
+            }
+            w.camera.cameras[i].trace_ahead = game.Vec3 {
+                x: e.m[12] + e.m[8] * 20.0, y: e.m[13] + e.m[9] * 20.0, z: e.m[14] + e.m[10] * 20.0
+            }
+        }
+        _ => { return false }
+    }
+    let previous = w.camera.cameras[i].view_mode
+    w.camera.cameras[i].view_mode = view_mode_of(m)
+    w.camera.cameras[i].previous_view_mode = previous
+    true
+}
+
+pub fn prev_view_mode(mut w: game.World, id: CameraId) {
+    let p = get(w, id).previous_view_mode
+    let _ = set_view_mode(mut w, id, p, false)
+}
+
+pub fn reset_camera_view(mut w: game.World, id: CameraId, force: bool) {
+    w.camera.cameras[edit(mut w, id)].trace_buffer.clear()
+    if !set_view_mode(mut w, id, .Inside, force) {
+        // toggleViewMode(this, true): the next allowed mode after Inside.
+        let t = get(w, id).template.clone()
+        if t.cvm_nose && w.camera.allow_nose_cam { let _ = set_view_mode(mut w, id, .Nose, true) }
+        else if t.cvm_chase && w.camera.allow_external_views { let _ = set_view_mode(mut w, id, .Chase, true) }
+        else if t.cvm_front_chase && w.camera.allow_external_views { let _ = set_view_mode(mut w, id, .FrontChase, true) }
+        else if t.cvm_fly_by && w.camera.allow_external_views { let _ = set_view_mode(mut w, id, .FlyBy, true) }
+        else if t.cvm_trace { let _ = set_view_mode(mut w, id, .Trace, true) }
+    }
+    let i = edit(mut w, id)
+    w.camera.cameras[i].previous_view_mode = .Inside
+    w.camera.cameras[i].dword200 = 0
+    w.camera.cameras[i].float208 = -1.0
+    w.camera.cameras[i].dword204 = 0
+    w.camera.cameras[i].extern_camera_trans = game.IDENTITY
+    reset_chase_camera(mut w, id)
+}
+
+pub fn update_camera_view(mut w: game.World, id: CameraId, force: bool) {
+    let i = edit(mut w, id)
+    w.camera.cameras[i].trace_buffer.clear()
+    let m = w.camera.cameras[i].view_mode
+    if !set_view_mode(mut w, id, m, force) { let _ = set_view_mode(mut w, id, .Inside, true) }
+    let i = edit(mut w, id)
+    w.camera.cameras[i].dword200 = 0
+    w.camera.cameras[i].float208 = -1.0
+    w.camera.cameras[i].dword204 = 0
+    w.camera.cameras[i].extern_camera_trans = game.IDENTITY
+    reset_chase_camera(mut w, id)
+}
+
+// Recoil, shake and the frame buffer.
+
+pub fn add_recoil_impulse(mut w: game.World, id: CameraId, speed: f32, size: f32) {
+    let i = edit(mut w, id)
+    let m = w.camera.cameras[i].view_mode
+    if m == .Inside || m == .Nose {
+        w.camera.cameras[i].update_camera_recoil = true
+        w.camera.cameras[i].recoil_impulse_speed = speed
+        w.camera.cameras[i].recoil_impulse_size = size
+        w.camera.cameras[i].camera_recoil_x = 0.0
+    }
+}
+
+pub fn handle_explosion(mut w: game.World, id: CameraId, amount: f32) {
+    let i = edit(mut w, id)
+    w.camera.cameras[i].explosion_shake_time_remaining = EXPLOSION_SHAKE_TIME
+    w.camera.cameras[i].explosion_shake_magnitude = amount
+    if w.camera.cameras[i].template.shake_sensitivity != 0.0 && amount > w.camera.cameras[i].explosion_shake_peak {
+        w.camera.cameras[i].explosion_shake_peak = amount
+        w.camera.cameras[i].explosion_shake_start_time = w.camera.exact_time
+    }
+}
+
+pub fn update_camera_recoil(mut w: game.World, id: CameraId, dt: f32) {
+    let i = edit(mut w, id)
+    if !w.camera.cameras[i].update_camera_recoil {
+        w.camera.cameras[i].camera_recoil_x = 0.0
+        w.camera.cameras[i].camera_recoil_y = 0.0
+        return
+    }
+    w.camera.cameras[i].camera_recoil_x = dt * w.camera.cameras[i].recoil_impulse_speed * RECOIL_SPEED + w.camera.cameras[i].camera_recoil_x
+    if w.camera.cameras[i].camera_recoil_x > 1.0 {
+        w.camera.cameras[i].update_camera_recoil = false
+        w.camera.cameras[i].camera_recoil_x = 0.0
+    }
+    let arg = TWO_PI * w.camera.cameras[i].camera_recoil_x
+    let amp = RECOIL_AMPLITUDE * w.camera.cameras[i].recoil_impulse_size
+    w.camera.cameras[i].camera_recoil_y = std.f32.sin(arg) * amp
+}
+
+/// updateCameraShake. The ground's parent and physics speed are inputs: the caller reads them from the world.
+pub fn update_camera_shake(mut w: game.World, id: CameraId, dt: f32, on_foot: bool, velocity: game.Vec3) {
+    let i = edit(mut w, id)
+    let t = w.camera.cameras[i].template
+    if t.shake_start_speed > 0.0 {
+        let speed = std.f32.sqrt(velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z)
+        if speed > t.shake_start_speed {
+            w.camera.cameras[i].speed_shake_time += dt
+            let range = t.shake_max_speed - t.shake_start_speed
+            let scale: f32 = 1.0
+            if range > 0.0 {
+                scale = (speed - t.shake_start_speed) / range
+                if 0.0 > scale { scale = 0.0 } else if scale > 1.0 { scale = 1.0 }
+            }
+            let phase = fmod(w.camera.cameras[i].speed_shake_time * SPEED_SHAKE_FREQUENCY, TWO_PI)
+            w.camera.cameras[i].speed_shake_roll = std.f32.sin(phase) * (scale * SPEED_SHAKE_AMP)
+        } else {
+            w.camera.cameras[i].speed_shake_roll = 0.0
+        }
+    }
+    if on_foot && w.camera.cameras[i].soldier_shake_x > 0.0 {
+        w.camera.cameras[i].close_vehicle_shake_phase_x = dt * VEHICLE_SHAKE_FREQUENCY + w.camera.cameras[i].close_vehicle_shake_phase_x
+        if w.camera.cameras[i].close_vehicle_shake_phase_x > 1.0 { w.camera.cameras[i].close_vehicle_shake_phase_x -= 1.0 }
+        w.camera.cameras[i].soldier_shake_roll = std.f32.sin(TWO_PI * w.camera.cameras[i].close_vehicle_shake_phase_x)
+            * (w.camera.cameras[i].soldier_shake_x * VEHICLE_SHAKE_AMPLITUDE)
+    } else {
+        w.camera.cameras[i].close_vehicle_shake_phase_x = 0.0
+        w.camera.cameras[i].soldier_shake_roll = 0.0
+    }
+    if on_foot && w.camera.cameras[i].soldier_shake_y > 0.0 {
+        w.camera.cameras[i].close_vehicle_shake_phase_y = dt * VEHICLE_SHAKE_FREQUENCY + w.camera.cameras[i].close_vehicle_shake_phase_y
+        if w.camera.cameras[i].close_vehicle_shake_phase_y > 1.0 { w.camera.cameras[i].close_vehicle_shake_phase_y -= 1.0 }
+        w.camera.cameras[i].soldier_shake_pitch = std.f32.sin(TWO_PI * w.camera.cameras[i].close_vehicle_shake_phase_y)
+            * (w.camera.cameras[i].soldier_shake_y * VEHICLE_SHAKE_AMPLITUDE)
+    } else {
+        w.camera.cameras[i].close_vehicle_shake_phase_y = 0.0
+        w.camera.cameras[i].soldier_shake_pitch = 0.0
+    }
+    if w.camera.cameras[i].explosion_shake_time_remaining > 0.0 {
+        w.camera.cameras[i].explosion_shake_time_remaining -= dt
+        let progress = 1.0 - w.camera.cameras[i].explosion_shake_time_remaining / EXPLOSION_SHAKE_TIME
+        let amplitude = (1.0 - progress) * (EXPLOSION_SHAKE_AMPLITUDE * w.camera.cameras[i].explosion_shake_magnitude)
+        let angle = progress * TWO_PI * EXPLOSION_SHAKE_FREQUENCY
+        w.camera.cameras[i].explosion_shake_roll = std.f32.sin(angle) * amplitude
+    } else {
+        w.camera.cameras[i].explosion_shake_time_remaining = 0.0
+        w.camera.cameras[i].explosion_shake_roll = 0.0
+    }
+}
+
+/// The close-vehicle scan's strength: (7 - distance) / 7, keeping the strongest.
+pub fn close_vehicle_strength(own: game.Vec3, other: game.Vec3) -> f32 {
+    let dx = other.x - own.x
+    let dy = other.y - own.y
+    let dz = other.z - own.z
+    (VEHICLE_SHAKE_DISTANCE - std.f32.sqrt(dx * dx + dy * dy + dz * dz)) / VEHICLE_SHAKE_DISTANCE
+}
+
+pub fn set_close_vehicle_shakes(mut w: game.World, id: CameraId, x: f32, y: f32) {
+    let i = edit(mut w, id)
+    w.camera.cameras[i].soldier_shake_x = x
+    w.camera.cameras[i].soldier_shake_y = y
+}
+
+/// Camera::writeFrame: inserts at the back when empty or when the frame clock is not before the oldest + interval.
+pub fn write_frame(mut w: game.World, id: CameraId, position: game.Vec3, interval: f32) {
+    let i = edit(mut w, id)
+    if w.camera.cameras[i].trace_buffer.is_empty()
+        || !(w.camera.cameras[i].frame_time < w.camera.cameras[i].trace_buffer[0].time + interval) {
+        w.camera.cameras[i].trace_buffer.push(Frame { position, time: w.camera.cameras[i].frame_time })
+    }
+}
+
+/// Camera::readFrame. An empty buffer is a caller fault in C++ (dereferences begin()); here it stops the program.
+pub fn read_frame(mut w: game.World, id: CameraId) -> game.Vec3 {
+    let i = edit(mut w, id)
+    if w.camera.cameras[i].trace_buffer.is_empty() { game.stop("readFrame on an empty trace buffer") }
+    while w.camera.cameras[i].trace_buffer.len() > 1 {
+        if !(w.camera.cameras[i].trace_buffer[1].time < w.camera.cameras[i].frame_time) { break }
+        let _ = w.camera.cameras[i].trace_buffer.remove(0) catch { _ => Frame { position: game.NOWHERE, time: 0.0 } }
+    }
+    let current = w.camera.cameras[i].trace_buffer[0]
+    if w.camera.cameras[i].trace_buffer.len() == 1 { return current.position }
+    let next = w.camera.cameras[i].trace_buffer[1]
+    let blend = (w.camera.cameras[i].frame_time - current.time) / (next.time - current.time)
+    if blend < 0.0 { blend = 0.0 }
+    let inverse = 1.0 - blend
+    game.Vec3 {
+        x: current.position.x * inverse + next.position.x * blend
+        y: current.position.y * inverse + next.position.y * blend
+        z: current.position.z * inverse + next.position.z * blend
+    }
+}
+
+pub fn view_frame(mut w: game.World, id: CameraId) {
+    let frame_position = read_frame(mut w, id)
+    let current = absolute_of(mut w, id)
+    let pos = frame_position
+    let direction = game.Vec3 {
+        x: frame_position.x - current.m[12], y: frame_position.y - current.m[13], z: frame_position.z - current.m[14]
+    }
+    let mode = get(w, id).view_mode
+    if mode == .Chase || mode == .FrontChase {
+        let root = root_of_camera(mut w, id)
+        let radius: f32 = 0.0
+        if root is .Some(r) { radius = radius_of(w, r) * 1.2 }
+        let length = std.f32.sqrt(length_squared(direction))
+        if !(length > 0.01) {
+            direction = game.Vec3 { x: -current.m[8] * radius, y: -current.m[9] * radius, z: -current.m[10] * radius }
+        } else {
+            let scale = radius / length
+            direction = game.Vec3 { x: direction.x * scale, y: direction.y * scale, z: direction.z * scale }
+        }
+        pos = game.Vec3 { x: current.m[12] + direction.x, y: current.m[13] + direction.y, z: current.m[14] + direction.z }
+    }
+    let origin = game.NOWHERE
+    let target = game.Vec3 { x: -direction.x, y: -direction.y, z: -direction.z }
+    let up = game.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    let m = look_at(origin, target, up)
+    m.m[12] = pos.x
+    m.m[13] = pos.y
+    m.m[14] = pos.z
+    w.camera.cameras[edit(mut w, id)].default_transformation = m
+}
+
+pub fn set_recording_valid(mut w: game.World, id: CameraId, valid: bool) {
+    let i = edit(mut w, id)
+    w.camera.cameras[i].recording_valid = valid
+    if valid { w.camera.cameras[i].trace_buffer.clear() }
+}
+
+// Transformations.
+
+pub fn get_transformation(mut w: game.World, id: CameraId, dt: f32) -> game.Mat4 {
+    let kind = get(w, id).kind
+    let mode = get(w, id).view_mode
+    if kind == .Free {
+        if dt <= 0.0 { return get(w, id).transformation }
+        let out = if mode == .Trace {
+            if get(w, id).followed_player_id == -1 { get_transformation_death(mut w, id, dt) }
+            else { get_transformation_follow_player(mut w, id) }
+        } else {
+            absolute_of(mut w, id)
+        }
+        w.camera.cameras[edit(mut w, id)].transformation = out
+        return out
+    }
+    if kind == .Overhead {
+        let out = absolute_of(mut w, id)
+        w.camera.cameras[edit(mut w, id)].default_transformation = out
+        return out
+    }
+    let out = match mode {
+        .Inside | .FirstPerson => trans_inside(mut w, id),
+        .Nose => trans_nose(mut w, id),
+        .Chase => trans_chase(mut w, id, dt, false),
+        .FrontChase => trans_chase(mut w, id, dt, true),
+        .FlyBy => trans_fly_by(mut w, id),
+        .Trace => trans_trace(mut w, id),
+        .ExternTrace => absolute_of(mut w, id)
+    }
+    w.camera.cameras[edit(mut w, id)].default_transformation = out
+    out
+}
+
+priv fn trans_inside(mut w: game.World, id: CameraId) -> game.Mat4 {
+    let m = absolute_of(mut w, id)
+    let roll = w.camera.cameras[id.at].explosion_shake_roll + w.camera.cameras[id.at].soldier_shake_roll
+             + w.camera.cameras[id.at].camera_recoil_y + w.camera.cameras[id.at].speed_shake_roll
+    if std.f32.abs(roll) > FLT_EPSILON {
+        // Rotate the basis about the current forward axis. In radians (the C++ passes degrees; the
+        // shipped caller only ever passes the small accumulated roll).
+        let f = game.Vec3 { x: m.m[8], y: m.m[9], z: m.m[10] }
+        let a = roll * 0.017453293
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        let r = [0.0f32; 9]
+        // Rodrigues around the unit forward axis.
+        let ax = f.x; let ay = f.y; let az = f.z
+        r[0] = c + ax * ax * (1.0 - c)
+        r[1] = ay * ax * (1.0 - c) + az * s
+        r[2] = az * ax * (1.0 - c) - ay * s
+        r[3] = ax * ay * (1.0 - c) - az * s
+        r[4] = c + ay * ay * (1.0 - c)
+        r[5] = az * ay * (1.0 - c) + ax * s
+        r[6] = ax * az * (1.0 - c) + ay * s
+        r[7] = ay * az * (1.0 - c) - ax * s
+        r[8] = c + az * az * (1.0 - c)
+        let old = m
+        for row in 0..3 {
+            for col in 0..3 {
+                m.m[row * 4 + col] = old.m[row * 4] * r[col] + old.m[row * 4 + 1] * r[3 + col] + old.m[row * 4 + 2] * r[6 + col]
+            }
+        }
+    }
+    let ground = w.camera.ground + INSIDE_SURFACE_CLEARANCE
+    if ground > m.m[13] { m.m[13] = ground }
+    if std.f32.abs(m.m[13] - w.camera.water) < 0.025 { m.m[13] = w.camera.water + INSIDE_SURFACE_CLEARANCE }
+    m
+}
+
+priv fn trans_nose(mut w: game.World, id: CameraId) -> game.Mat4 {
+    let t = get(w, id).template.clone()
+    let nose = t.nose_pos
+    if parent_of(w, id) is .Some(p) {
+        nose = transform_direction(game.objects.placement(mut w, p), nose)
+    }
+    let m = absolute_of(mut w, id)
+    m.m[12] += nose.x
+    m.m[13] += nose.y
+    m.m[14] += nose.z
+    m
+}
+
+priv fn trans_chase(mut w: game.World, id: CameraId, dt: f32, front: bool) -> game.Mat4 {
+    let t = get(w, id).template.clone()
+    let root = root_of_camera(mut w, id)
+    if root is .None { return absolute_of(mut w, id) }
+    let root_id = root ?? game.objects.ObjectId { at: 0, generation: 0 }
+    let rt = game.objects.placement(mut w, root_id)
+    let target = game.Vec3 { x: rt.m[12], y: rt.m[13], z: rt.m[14] }
+    if std.f32.sqrt(length_squared(t.chase_offset)) != 0.0 {
+        target = transform_point(rt, t.chase_offset)
+    }
+    let soldier_child = false
+    let desired_distance = t.chase_distance
+    if desired_distance == -1.0 || soldier_child {
+        let radius = radius_of(w, root_id)
+        if radius <= 2.0 { radius = 2.0 }
+        desired_distance = radius * CHASE_DISTANCE_SCALE
+    }
+    let chase_angle = if soldier_child { 0.30000001 } else { t.chase_angle }
+    let sign: f32 = if front { -1.0 } else { 1.0 }
+    let desired_direction = normalize(game.Vec3 {
+        x: -rt.m[8] * sign + rt.m[4] * chase_angle
+        y: -rt.m[9] * sign + rt.m[5] * chase_angle
+        z: -rt.m[10] * sign + rt.m[6] * chase_angle
+    })
+    let desired_rotation = Quat { x: desired_direction.x, y: desired_direction.y, z: desired_direction.z, w: 1.0 }
+    let blend = dt * t.follow_stiffness
+    if blend < 0.0 { blend = 0.0 }
+    if blend > 1.0 { blend = 1.0 }
+    let i = id.at
+    let previous = game.Vec3 { x: w.camera.cameras[i].chase_rotation.x, y: w.camera.cameras[i].chase_rotation.y, z: w.camera.cameras[i].chase_rotation.z }
+    if !(length_squared(previous) <= 0.0) {
+        let interpolated = slerp(w.camera.cameras[i].chase_rotation, desired_rotation, blend)
+        let d = normalize(game.Vec3 { x: interpolated.x, y: interpolated.y, z: interpolated.z })
+        interpolated.x = d.x; interpolated.y = d.y; interpolated.z = d.z
+        w.camera.cameras[i].chase_rotation = interpolated
+    } else {
+        w.camera.cameras[i].chase_rotation = desired_rotation
+    }
+    if !(w.camera.cameras[i].chase_distance <= 0.0) {
+        w.camera.cameras[i].chase_distance = w.camera.cameras[i].chase_distance * (1.0 - blend) + desired_distance * blend
+    } else {
+        w.camera.cameras[i].chase_distance = desired_distance
+    }
+    let rot = w.camera.cameras[i].chase_rotation
+    let dist = w.camera.cameras[i].chase_distance
+    let eye = game.Vec3 { x: target.x + rot.x * dist, y: target.y + rot.y * dist, z: target.z + rot.z * dist }
+    let minimum = w.camera.ground + 1.0
+    let water = w.camera.water + 1.0
+    if water > minimum { minimum = water }
+    if minimum > eye.y { eye.y = minimum }
+    look_at(eye, target, game.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+}
+
+priv fn trans_fly_by(mut w: game.World, id: CameraId) -> game.Mat4 {
+    if parent_of(w, id) is .None || !get(w, id).recording_valid { return get(w, id).default_transformation }
+    let root = root_of_camera(mut w, id)
+    if root is .None { return get(w, id).default_transformation }
+    let root_id = root ?? game.objects.ObjectId { at: 0, generation: 0 }
+    let rt = game.objects.placement(mut w, root_id)
+    let radius = radius_of(w, root_id)
+    let motion = game.Vec3 {
+        x: rt.m[8] * (radius * 1.2), y: rt.m[9] * (radius * 1.2), z: rt.m[10] * (radius * 1.2)
+    }
+    let here = absolute_of(mut w, id)
+    let cam_pos = game.Vec3 { x: here.m[12], y: here.m[13], z: here.m[14] }
+    let scale = 0.40000001 * w.camera.cameras[id.at].float1bc
+    let next = game.Vec3 {
+        x: cam_pos.x + motion.x * scale, y: cam_pos.y + motion.y * scale, z: cam_pos.z + motion.z * scale
+    }
+    let water = w.camera.water + 1.0
+    if water > next.y { next.y = water }
+    write_frame(mut w, id, next, 60.0 * w.camera.cameras[id.at].float1bc)
+    view_frame(mut w, id)
+    let m = get(w, id).default_transformation
+    let terrain = w.camera.ground + 0.5
+    if terrain > m.m[13] {
+        m.m[13] = terrain
+        let adjusted = game.Vec3 { x: m.m[12], y: m.m[13], z: m.m[14] }
+        m = look_at(adjusted, cam_pos, game.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+    }
+    m
+}
+
+priv fn trans_trace(mut w: game.World, id: CameraId) -> game.Mat4 {
+    let here_m = absolute_of(mut w, id)
+    let here = game.Vec3 { x: here_m.m[12], y: here_m.m[13], z: here_m.m[14] }
+    let i = id.at
+    let origin = w.camera.cameras[i].trace_origin
+    w.camera.cameras[i].trace_ahead = game.Vec3 {
+        x: w.camera.cameras[i].trace_ahead.x + here.x - origin.x
+        y: w.camera.cameras[i].trace_ahead.y + here.y - origin.y
+        z: w.camera.cameras[i].trace_ahead.z + here.z - origin.z
+    }
+    let followed = false
+    let vehicle = get(w, id).trace_vehicle
+    if vehicle is .Some(v) {
+        let vm = game.objects.placement(mut w, v)
+        let tp = game.Vec3 { x: vm.m[12], y: vm.m[13], z: vm.m[14] }
+        let sep = game.Vec3 { x: tp.x - here.x, y: tp.y - here.y, z: tp.z - here.z }
+        if std.f32.sqrt(length_squared(sep)) > 2.0 {
+            w.camera.cameras[i].trace_ahead = game.Vec3 {
+                x: w.camera.cameras[i].trace_ahead.x + (tp.x - w.camera.cameras[i].trace_ahead.x) * 0.2
+                y: w.camera.cameras[i].trace_ahead.y + (tp.y - w.camera.cameras[i].trace_ahead.y) * 0.2
+                z: w.camera.cameras[i].trace_ahead.z + (tp.z - w.camera.cameras[i].trace_ahead.z) * 0.2
+            }
+            followed = true
+        }
+    }
+    let parent = parent_of(w, id)
+    if !followed {
+        let dir = normalize(game.Vec3 {
+            x: w.camera.cameras[i].trace_ahead.x - here.x
+            y: w.camera.cameras[i].trace_ahead.y - here.y
+            z: w.camera.cameras[i].trace_ahead.z - here.z
+        })
+        let pt = match parent { .Some(p) => game.objects.placement(mut w, p), .None => game.IDENTITY }
+        let alignment = dir.x * pt.m[8] + dir.y * pt.m[9] + dir.z * pt.m[10]
+        if std.f32.abs(alignment) <= 0.89999998 {
+            w.camera.cameras[i].trace_ahead = game.Vec3 {
+                x: w.camera.cameras[i].trace_ahead.x + (here.x + pt.m[8] * 20.0 - w.camera.cameras[i].trace_ahead.x) * 0.1
+                y: w.camera.cameras[i].trace_ahead.y + (here.y + pt.m[9] * 20.0 - w.camera.cameras[i].trace_ahead.y) * 0.1
+                z: w.camera.cameras[i].trace_ahead.z + (here.z + pt.m[10] * 20.0 - w.camera.cameras[i].trace_ahead.z) * 0.1
+            }
+        } else {
+            w.camera.cameras[i].trace_ahead = game.Vec3 {
+                x: here.x + pt.m[8] * 20.0, y: here.y + pt.m[9] * 20.0, z: here.z + pt.m[10] * 20.0
+            }
+        }
+    }
+    let pt = match parent { .Some(p) => game.objects.placement(mut w, p), .None => game.IDENTITY }
+    let up = game.Vec3 { x: pt.m[4], y: pt.m[5], z: pt.m[6] }
+    let m = look_at(here, w.camera.cameras[i].trace_ahead, up)
+    w.camera.cameras[i].trace_origin = game.Vec3 { x: m.m[12], y: m.m[13], z: m.m[14] }
+    m
+}
+
+// FreeCamera.
+
+pub fn reset_trace_camera(mut w: game.World, id: CameraId) {
+    let i = edit(mut w, id)
+    w.camera.cameras[i].followed_player_id = -1
+    w.camera.cameras[i].trace_object_id = 4294967295
+    w.camera.cameras[i].bool1f0 = true
+    w.camera.cameras[i].death_rotation.x = 0.0
+    w.camera.cameras[i].death_rotation.y = 0.0
+    w.camera.cameras[i].death_rotation.z = 0.0
+    w.camera.cameras[i].death_radius = 0.0
+    w.camera.cameras[i].float184 = 0.0
+}
+
+pub fn free_set_view_mode(mut w: game.World, id: CameraId, mode: ViewMode) {
+    if mode != .Trace {
+        w.camera.cameras[edit(mut w, id)].view_mode = .Inside
+        reset_camera_view(mut w, id, true)
+        return
+    }
+    w.camera.cameras[edit(mut w, id)].view_mode = .Trace
+    reset_trace_camera(mut w, id)
+    let target = get(w, id).trace_target
+    if target is .Some(o) {
+        let m = game.objects.placement(mut w, o)
+        let i = id.at
+        w.camera.cameras[i].mat1ac = m
+        w.camera.cameras[i].object = .Some(o)
+        let root = game.objects.root_of(mut w, o)
+        let radius = radius_of(w, root) * 3.0
+        if radius <= 3.0 { radius = 3.0 }
+        w.camera.cameras[i].death_wanted_radius = radius
+        w.camera.cameras[i].death_target = game.Vec3 { x: m.m[12], y: m.m[13], z: m.m[14] }
+        w.camera.cameras[i].death_direction = game.Vec3 { x: m.m[8], y: m.m[9], z: m.m[10] }
+        let out = get_transformation_death(mut w, id, 0.0)
+        w.camera.cameras[i].transformation = out
+    } else {
+        follow_next_player(mut w, id)
+        if get(w, id).followed_player_id == -1 { w.camera.cameras[edit(mut w, id)].view_mode = .Inside }
+    }
+    reset_camera_view(mut w, id, true)
+}
+
+/// followNextPlayer over a supplied list of players: (id, team, alive, ai). Keeps the old id when none qualify.
+pub fn follow_next_player_from(mut w: game.World, id: CameraId, players: Vec<PlayerChoice>, occupant_id: i32, occupant_team: i32) {
+    let first_other: i32 = -1
+    let passed = false
+    for p in players {
+        if p.team != occupant_team || !p.alive || p.ai { continue }
+        if p.id == occupant_id { continue }
+        if p.id == w.camera.cameras[id.at].followed_player_id {
+            passed = true
+        } else {
+            if first_other == -1 { first_other = p.id }
+            if passed {
+                w.camera.cameras[id.at].followed_player_id = p.id
+                return
+            }
+        }
+    }
+    if first_other != -1 { w.camera.cameras[id.at].followed_player_id = first_other }
+}
+
+pub fn follow_next_player(mut w: game.World, id: CameraId) {
+    // The caller supplies the players in the check; play fills them in from the player list.
+    let _ = id
+}
+
+pub struct PlayerChoice { id: i32, team: i32, alive: bool, ai: bool }
+
+pub fn get_transformation_death(mut w: game.World, id: CameraId, dt: f32) -> game.Mat4 {
+    let i = id.at
+    let first = w.camera.cameras[i].death_rotation.x * w.camera.cameras[i].death_rotation.x
+        + w.camera.cameras[i].death_rotation.y * w.camera.cameras[i].death_rotation.y
+        + w.camera.cameras[i].death_rotation.z * w.camera.cameras[i].death_rotation.z <= 0.0
+    if !first && first { first = false }
+    if w.camera.cameras[i].trace_target is .Some(o)
+        && (game.objects.get(w, o).flags & 1) == 0 {
+        let p = game.objects.position(mut w, o)
+        w.camera.cameras[i].death_target = p
+    }
+    let d = w.camera.cameras[i].death_direction
+    let wanted_dir = normalize(game.Vec3 { x: -d.x, y: -d.y + 0.3, z: -d.z })
+    let wanted = Quat { x: wanted_dir.x, y: wanted_dir.y, z: wanted_dir.z, w: 1.0 }
+    let vehicle = w.camera.cameras[i].trace_vehicle
+    if vehicle is .Some(v) && w.camera.cameras[i].death_radius > w.camera.cameras[i].death_wanted_radius * 0.8 {
+        let vm = game.objects.placement(mut w, v)
+        let tp = game.Vec3 { x: vm.m[12], y: vm.m[13], z: vm.m[14] }
+        let t = w.camera.cameras[i].death_target
+        let traced = normalize(game.Vec3 { x: tp.x - t.x, y: 0.0, z: tp.z - t.z })
+        w.camera.cameras[i].death_direction = traced
+    }
+    let turn = dt * w.camera.cam_stiffness
+    if turn > 1.0 { turn = 1.0 }
+    if turn < 0.0 { turn = 0.0 }
+    if first {
+        let d2 = w.camera.cameras[i].death_direction
+        w.camera.cameras[i].death_rotation.x = -d2.x * 0.1
+        w.camera.cameras[i].death_rotation.y = -d2.y * 0.1
+        w.camera.cameras[i].death_rotation.z = -d2.z * 0.1
+        w.camera.cameras[i].death_radius = 0.5
+        w.camera.cameras[i].death_anchor = w.camera.cameras[i].death_target
+    } else {
+        let current = w.camera.cameras[i].death_rotation
+        let blended = slerp(current, wanted, turn)
+        let dir = normalize(game.Vec3 { x: blended.x, y: blended.y, z: blended.z })
+        w.camera.cameras[i].death_rotation.x = dir.x
+        w.camera.cameras[i].death_rotation.y = dir.y
+        w.camera.cameras[i].death_rotation.z = dir.z
+        w.camera.cameras[i].death_rotation.w = blended.w
+    }
+    let attach = dt * w.camera.cam_interpolate_attach
+    if attach > 1.0 { attach = 1.0 }
+    let old_anchor = w.camera.cameras[i].death_anchor
+    let target = w.camera.cameras[i].death_target
+    w.camera.cameras[i].death_anchor = game.Vec3 {
+        x: old_anchor.x + (target.x - old_anchor.x) * attach
+        y: old_anchor.y + (target.y - old_anchor.y) * attach
+        z: old_anchor.z + (target.z - old_anchor.z) * attach
+    }
+    w.camera.cameras[i].death_radius = w.camera.cameras[i].death_wanted_radius * turn + w.camera.cameras[i].death_radius * (1.0 - turn)
+    let rot = w.camera.cameras[i].death_rotation
+    let anchor = w.camera.cameras[i].death_anchor
+    let radius = w.camera.cameras[i].death_radius
+    let eye = game.Vec3 { x: anchor.x + rot.x * radius, y: anchor.y + rot.y * radius, z: anchor.z + rot.z * radius }
+    let ground = w.camera.ground + w.camera.death_cam_terrain_offset
+    if ground > eye.y { eye.y = ground }
+    let out = look_at(eye, target, game.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+    w.camera.cameras[i].transformation = out
+    out
+}
+
+pub fn get_transformation_follow_player(mut w: game.World, id: CameraId) -> game.Mat4 {
+    // The followed player's camera and vehicle are not known here; the absolute view is the fallback
+    // the C++ takes when the followed player is missing or dead.
+    absolute_of(mut w, id)
+}
+
+// OverheadCamera.
+
+pub fn overhead_handle_input(mut w: game.World, id: CameraId, dt: f32, yaw: f32, yaw_bound: bool,
+                              throttle: f32, throttle_bound: bool) {
+    let y = 0.0
+    if yaw_bound { y = yaw }
+    if y < -1.0 { y = -1.0 } else if y > 1.0 { y = 1.0 }
+    let t = 0.0
+    if throttle_bound { t = throttle }
+    if t < -1.0 { t = -1.0 } else if t > 1.0 { t = 1.0 }
+    let max_speed = get_max_speed(w, id)
+    let step = dt * w.camera.overhead_acceleration
+    let i = id.at
+    if y == 0.0 {
+        if w.camera.cameras[i].pan_state.x > 0.0 {
+            w.camera.cameras[i].pan_state.x -= step
+            if w.camera.cameras[i].pan_state.x <= 0.0 { w.camera.cameras[i].pan_state.x = 0.0 }
+        } else if w.camera.cameras[i].pan_state.x < 0.0 {
+            w.camera.cameras[i].pan_state.x += step
+            if w.camera.cameras[i].pan_state.x > 0.0 { w.camera.cameras[i].pan_state.x = 0.0 }
+        }
+    } else {
+        w.camera.cameras[i].pan_state.x += y * step
+        if w.camera.cameras[i].pan_state.x < -max_speed { w.camera.cameras[i].pan_state.x = -max_speed }
+        else if w.camera.cameras[i].pan_state.x > max_speed { w.camera.cameras[i].pan_state.x = max_speed }
+    }
+    w.camera.cameras[i].pan_state.y = 0.0
+    if t == 0.0 {
+        if w.camera.cameras[i].pan_state.z > 0.0 {
+            w.camera.cameras[i].pan_state.z -= step
+            if w.camera.cameras[i].pan_state.z <= 0.0 { w.camera.cameras[i].pan_state.z = 0.0 }
+        } else if w.camera.cameras[i].pan_state.z < 0.0 {
+            w.camera.cameras[i].pan_state.z += step
+            if w.camera.cameras[i].pan_state.z > 0.0 { w.camera.cameras[i].pan_state.z = 0.0 }
+        }
+    } else {
+        w.camera.cameras[i].pan_state.z += t * step
+        if w.camera.cameras[i].pan_state.z < -max_speed { w.camera.cameras[i].pan_state.z = -max_speed }
+        else if w.camera.cameras[i].pan_state.z > max_speed { w.camera.cameras[i].pan_state.z = max_speed }
+    }
+    if w.camera.cameras[i].pan_state.x != 0.0 || w.camera.cameras[i].pan_state.z != 0.0 {
+        let dx = w.camera.cameras[i].pan_state.x
+        let dz = w.camera.cameras[i].pan_state.z
+        overhead_pan(mut w, id, dx, dz, dt)
+    }
+}
+
+pub fn get_max_speed(w: game.World, id: CameraId) -> f32 {
+    get(w, id).speed_scale * get(w, id).template.follow_stiffness * 100.0
+}
+
+pub fn overhead_pan(mut w: game.World, id: CameraId, dx: f32, dz: f32, dt: f32) {
+    let i = id.at
+    let root = match root_of_camera(mut w, id) {
+        .Some(r) => r
+        .None => return
+    }
+    let rp = game.objects.position(mut w, root)
+    let x = rp.x
+    let y = rp.y
+    let z = rp.z
+    if dt < 0.0 {
+        w.camera.cameras[i].pan_state = game.NOWHERE
+    } else {
+        x += dx * dt
+        z += dz * dt
+    }
+    if w.camera.overhead_limit > 0.0 {
+        let lim = w.camera.overhead_limit
+        if -lim > x { x = -lim } else if x > lim { x = lim }
+        if -lim > z { z = -lim } else if z > lim { z = lim }
+        y = w.camera.ground
+        if w.camera.water > y { y = w.camera.water }
+        let height = get(w, id).template.chase_distance
+        y += height
+    }
+    let f = [0.0f32; 16]
+    f[0] = 1.0; f[5] = 0.0; f[6] = 1.0; f[8] = 0.0; f[9] = -1.0; f[10] = 0.0
+    f[12] = x; f[13] = y; f[14] = z; f[15] = 1.0
+    let m = game.Mat4 { m: f }
+    game.objects.set_placement(mut w, root, m)
+}
+
+// CameraSpring.
+
+priv fn spring_is_zero(v: game.Vec3) -> bool {
+    std.f32.abs(v.x) <= FLT_EPSILON && std.f32.abs(v.y) <= FLT_EPSILON && std.f32.abs(v.z) <= FLT_EPSILON
+}
+
+/// CameraSpring::merge: nonzero vectors replace whole fields; look tests summed absolute components.
+pub fn spring_merge(mut a: Spring, other: Spring) {
+    if !spring_is_zero(other.amplitude) { a.amplitude = other.amplitude }
+    if !spring_is_zero(other.zoom_damping) { a.zoom_damping = other.zoom_damping }
+    if !spring_is_zero(other.stiffness) { a.stiffness = other.stiffness }
+    if !spring_is_zero(other.move_v) { a.move_v = other.move_v }
+    if !(std.f32.abs(other.look_x) + std.f32.abs(other.look_y) <= FLT_EPSILON) {
+        a.look_x = other.look_x
+        a.look_y = other.look_y
+    }
+    if !spring_is_zero(other.hit) { a.hit = other.hit }
+    if !spring_is_zero(other.fire) { a.fire = other.fire }
+}
+
+pub fn spring_vector_is_zero(v: game.Vec3) -> bool { spring_is_zero(v) }
+pub fn spring_look_is_zero(x: f32, y: f32) -> bool { std.f32.abs(x) + std.f32.abs(y) <= FLT_EPSILON }
