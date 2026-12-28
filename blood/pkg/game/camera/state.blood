@@ -1,6 +1,244 @@
 /// Where the player looks from: inside the soldier, on a seat, behind a vehicle, after death.
+/// After Game/Objects/Base/Camera.cpp, FreeCamera.cpp, Game/OverheadCamera.cpp, CameraTemplate.cpp,
+/// DeathCameraArithmetic.h, CameraShakeArithmetic.h and Animation/BoneAnimation/CameraSpring.cpp.
+/// The dedicated server's 80-bit arithmetic is not here: the client calculates in 32-bit floats.
 namespace game.camera
 
-pub struct State {}
+/// Names a camera. Once it is deleted its id finds nothing, also after its place is used again.
+@derive(Copy, Eq) pub struct CameraId { at: u64, generation: u32 }
 
-pub fn State.new() -> State { State {} }
+/// ICameraObject.h: CVMFirstPerson is remapped to CVMInside by setViewMode.
+@derive(Copy, Eq) pub enum ViewMode { FirstPerson, Inside, Nose, Chase, FrontChase, FlyBy, Trace, ExternTrace }
+
+/// The three camera classes in one struct; the fields of a kind are read only while it is that kind.
+@derive(Copy, Eq) pub enum Kind { Vehicle, Free, Overhead }
+
+/// A quaternion as Math/Quat.h stores it: x, y, z, w.
+@derive(Copy, Eq) pub struct Quat { x: f32, y: f32, z: f32, w: f32 }
+
+/// Camera::Frame: a recorded world position and the camera clock when it was written.
+@derive(Copy, Eq) pub struct Frame { position: game.Vec3, time: f32 }
+
+/// What Game/Objects/CameraTemplate.cpp sets. Defaults are the shipped constructor's stores.
+pub struct Template {
+    name: str
+    pco_id: i32
+    has_target: bool
+    camera_id: i32
+    cvm_inside: bool
+    cvm_chase: bool
+    cvm_fly_by: bool
+    cvm_trace: bool
+    cvm_extern_trace: bool
+    cvm_front_chase: bool
+    cvm_nose: bool
+    nose_pos: game.Vec3
+    toggle_mouse_look: bool
+    follow_stiffness: f32
+    chase_distance: f32
+    chase_angle: f32
+    chase_offset: game.Vec3
+    sway_rod_length: f32
+    sway_sensitivity: f32
+    sway_dof_max: f32
+    sway_dof_min: f32
+    sway_right_max: f32
+    sway_right_min: f32
+    sway_spring_strength: f32
+    sway_spring_damping: f32
+    unresolved270: [f32; 20]
+    shake_sensitivity: f32
+    shake_start_speed: f32
+    shake_max_speed: f32
+    bounce_length: f32
+    bounce_sensitivity: f32
+    bounce_strength: f32
+    bounce_damping: f32
+    world_fov: f32
+    inside_fov: f32
+    allow_inside_dynamic_lights: bool
+    allow_inside_static_sun: bool
+    inside_static_sun_direction: game.Vec3
+    inside_static_sun_color: game.Vec3
+    inside_static_sun_damage_color: game.Vec3
+    inside_damage_frequency: f32
+    inside_damage_threshold: f32
+    inside_static_sun_ambient_color: game.Vec3
+    cockpit_lod: i32
+    cockpit_sub_geom: i32
+}
+
+/// One camera object. The Vehicle kind is Camera; Free is FreeCamera; Overhead is OverheadCamera.
+pub struct Cam {
+    generation: u32
+    kind: Kind
+    /// The place of its template in `State.templates`, or its own copy for Free and Overhead.
+    template: Template
+    /// The game object this camera belongs to, when it hangs on one.
+    object: Option<game.objects.ObjectId>
+    ref_count: i32 = 1
+    // Camera
+    view_mode: ViewMode = .Inside
+    previous_view_mode: ViewMode = .Inside
+    saved_view_mode: i32 = 8
+    float1bc: f32 = 8.0
+    chase_rotation: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    chase_distance: f32 = 0.0
+    frame_time: f32 = 0.0
+    recording_valid: bool = false
+    trace_buffer: Vec<Frame> = []
+    is_active: bool = false
+    pco_id: i32 = 0
+    trace_ahead: game.Vec3 = game.NOWHERE
+    trace_origin: game.Vec3 = game.NOWHERE
+    dword200: i32 = 0
+    dword204: i32 = 0
+    float208: f32 = -1.0
+    extern_camera_trans: game.Mat4 = game.IDENTITY
+    trace_object_id: u32 = 0
+    dword258: i32 = -1
+    float25c: f32 = 1.0
+    default_transformation: game.Mat4 = game.IDENTITY
+    camera_id: i32 = 0
+    interpolated_mode: bool = false
+    explosion_shake_peak: f32 = 0.0
+    explosion_shake_start_time: f64 = 0.0
+    speed_shake_time: f32 = 0.0
+    speed_shake_roll: f32 = 0.0
+    update_camera_recoil: bool = false
+    recoil_impulse_speed: f32 = 0.0
+    recoil_impulse_size: f32 = 0.0
+    explosion_shake_time_remaining: f32 = 0.0
+    explosion_shake_magnitude: f32 = 1.0
+    close_vehicle_shake_phase_x: f32 = 0.0
+    close_vehicle_shake_phase_y: f32 = 0.0
+    camera_recoil_x: f32 = 0.0
+    close_vehicle_check_time: f32 = 0.0
+    soldier_shake_x: f32 = 0.0
+    soldier_shake_y: f32 = 0.0
+    camera_recoil_y: f32 = 0.0
+    soldier_shake_roll: f32 = 0.0
+    soldier_shake_pitch: f32 = 0.0
+    explosion_shake_roll: f32 = 0.0
+    // FreeCamera state.
+    followed_player_id: i32 = -1
+    free_view_mode_toggle_armed: bool = true
+    mat1ac: game.Mat4 = game.IDENTITY
+    bool1f0: bool = true
+    vec1f4: game.Vec3 = game.NOWHERE
+    camera_speed_threshold: f32 = 1.0
+    bool204: bool = false
+    camera_speed: f32 = 1.0
+    transformation: game.Mat4 = game.IDENTITY
+    death_direction: game.Vec3 = game.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    death_radius: f32 = 0.0
+    death_rotation: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    death_target: game.Vec3 = game.NOWHERE
+    death_wanted_radius: f32 = 2.0
+    death_anchor: game.Vec3 = game.NOWHERE
+    clamp_to_ground: bool = true
+    // The death camera's weak target and the vehicle a trace follows. C++ finds both through the
+    // player manager; the caller gives them here.
+    trace_target: Option<game.objects.ObjectId> = .None
+    trace_vehicle: Option<game.objects.ObjectId> = .None
+    // OverheadCamera state.
+    overhead_view_mode: i32 = 3
+    float184: f32 = -1.0
+    bool188: bool = true
+    overhead_transformation: game.Mat4 = game.IDENTITY
+    speed_scale: f32 = 1.0
+    pan_state: game.Vec3 = game.NOWHERE
+    default_team: i32 = 0
+}
+
+/// One side's damping spring as Mesh/Animation uses it. The arithmetic lives in spring_state, so only the
+/// coefficients are kept here.
+pub struct Spring {
+    amplitude: game.Vec3 = game.NOWHERE
+    zoom_damping: game.Vec3 = game.NOWHERE
+    stiffness: game.Vec3 = game.NOWHERE
+    move_v: game.Vec3 = game.NOWHERE
+    hit: game.Vec3 = game.NOWHERE
+    fire: game.Vec3 = game.NOWHERE
+    look_x: f32 = 0.0
+    look_y: f32 = 0.0
+}
+
+/// A spring's position and velocity, the pair implicitEulerSpring advances.
+pub struct SpringValue { position: f32 = 0.0, velocity: f32 = 0.0 }
+
+pub struct State {
+    templates: Vec<Template>
+    cameras: Vec<Cam>
+    /// The two policy gates of setViewMode: the server's allowNoseCam and allowExternalViews.
+    allow_nose_cam: bool = true
+    allow_external_views: bool = true
+    /// The client clock getExactTime returns, for an accepted explosion shake.
+    exact_time: f64 = 0.0
+    /// The heightmap the terrain and water queries ask. Worlds without one get 0.
+    ground: f32 = 0.0
+    water: f32 = 0.0
+    /// A stand-in for the fixed game clock's stiffness constants used by death and follow views.
+    cam_stiffness: f32 = 0.1
+    cam_interpolate_attach: f32 = 0.1
+    death_cam_terrain_offset: f32 = 0.1
+    overhead_acceleration: f32 = 250.0
+    /// Half the map width minus 80; zero means no border.
+    overhead_limit: f32 = 0.0
+}
+
+pub fn State.new() -> State {
+    State { templates: [], cameras: [], allow_nose_cam: true, allow_external_views: true, exact_time: 0.0,
+        ground: 0.0, water: 0.0, cam_stiffness: 0.1, cam_interpolate_attach: 0.1, death_cam_terrain_offset: 0.1,
+        overhead_acceleration: 250.0, overhead_limit: 0.0 }
+}
+
+/// CameraTemplate's defaults, from Game/Objects/CameraTemplate.cpp and PerClassTemplateBodies.cpp.
+pub fn Template.new(name: str) -> Template {
+    Template {
+        name: name.clone(), pco_id: -1, has_target: false, camera_id: 0
+        cvm_inside: true, cvm_chase: true, cvm_fly_by: true, cvm_trace: false, cvm_extern_trace: false
+        cvm_front_chase: true, cvm_nose: false
+        nose_pos: game.NOWHERE, toggle_mouse_look: false, follow_stiffness: 1.0, chase_distance: -1.0
+        chase_angle: 0.30000001, chase_offset: game.NOWHERE
+        sway_rod_length: 0.0, sway_sensitivity: 0.0, sway_dof_max: 0.0, sway_dof_min: 0.0
+        sway_right_max: 0.0, sway_right_min: 0.0, sway_spring_strength: 0.0, sway_spring_damping: 0.0
+        unresolved270: [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, -1.0, 1.0, 0.0, 1.0, 0.0, 1.0,
+                        1.0, 0.0, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0]
+        shake_sensitivity: 0.1, shake_start_speed: 0.0, shake_max_speed: 0.0
+        bounce_length: 0.0, bounce_sensitivity: 1.0, bounce_strength: 0.0, bounce_damping: 0.0
+        world_fov: 1.2, inside_fov: 1.2
+        allow_inside_dynamic_lights: true, allow_inside_static_sun: false
+        inside_static_sun_direction: game.Vec3 { x: -0.25, y: -0.5, z: 0.75 }
+        inside_static_sun_color: game.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+        inside_static_sun_damage_color: game.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+        inside_damage_frequency: 3.0, inside_damage_threshold: 0.15
+        inside_static_sun_ambient_color: game.Vec3 { x: 0.7, y: 0.7, z: 0.7 }
+        cockpit_lod: -1, cockpit_sub_geom: -1
+    }
+}
+
+/// FreeCameraTemplate's defaults (PerClassTemplateBodies.cpp): both FOVs 1.2.
+pub fn Template.new_free(name: str) -> Template {
+    let t = Template.new(name.clone())
+    t.cvm_inside = true
+    t.cvm_chase = false
+    t.cvm_fly_by = false
+    t.cvm_trace = true
+    t.cvm_extern_trace = false
+    t.cvm_front_chase = false
+    t.cvm_nose = false
+    t.world_fov = 1.2
+    t.inside_fov = 1.2
+    t
+}
+
+/// OverheadCameraTemplate's defaults: FOV 2.3, speed 10, height 160.
+pub fn Template.new_overhead(name: str) -> Template {
+    let t = Template.new(name.clone())
+    t.world_fov = 2.3
+    t.inside_fov = 2.3
+    t.follow_stiffness = 10.0
+    t.chase_distance = 160.0
+    t
+}

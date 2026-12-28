@@ -1,0 +1,205 @@
+/// The camera's own tests: the view modes, their matrices, the frame buffer, death and overhead pan.
+/// No game file is read.
+namespace game
+
+priv fn cam_world() -> World {
+    let w = World.new()
+    w.objects.use_pool = false
+    w
+}
+
+priv fn cam_root(mut w: World) -> game.objects.ObjectId {
+    let _ = game.objects.add_template(mut w, game.objects.Template { name: "cam_root", number: 1, class: .Plain, kind: .Plain })
+    game.objects.create(mut w, 0, 0, .None)
+}
+
+priv fn cam_child(mut w: World, root: game.objects.ObjectId) -> game.objects.ObjectId {
+    let _ = game.objects.add_template(mut w, game.objects.Template { name: "cam_child", number: 2, class: .Plain, kind: .Plain })
+    let child = game.objects.create(mut w, 1, 0, .None)
+    game.objects.add_child(mut w, root, child)
+    child
+}
+
+priv fn approx(a: f32, b: f32) -> bool { std.f32.abs(a - b) <= 0.0001 }
+
+test "a camera template starts with the shipped defaults and refuses a disabled view mode" {
+    let w = World.new()
+    let t = game.camera.Template.new("stock")
+    assert t.cvm_inside && t.cvm_chase && t.cvm_fly_by && t.cvm_front_chase
+    assert !t.cvm_trace && !t.cvm_extern_trace && !t.cvm_nose
+    assert approx(t.world_fov, 1.2) && approx(t.inside_fov, 1.2)
+    assert approx(t.follow_stiffness, 1.0) && approx(t.chase_distance, -1.0) && approx(t.chase_angle, 0.30000001)
+    let id = game.camera.create(mut w, t, .Vehicle, .None)
+    assert game.camera.get_view_mode(w, id) == .Inside
+    assert approx(game.camera.get_active_fov(w, id), 1.2)
+    assert !game.camera.set_view_mode(mut w, id, .Nose, false)
+    assert game.camera.set_view_mode(mut w, id, .Chase, false)
+    assert game.camera.get_view_mode(w, id) == .Chase
+    game.camera.prev_view_mode(mut w, id)
+    assert game.camera.get_view_mode(w, id) == .Inside
+    let t2 = game.camera.Template.new("free")
+    let f = game.camera.create(mut w, game.camera.Template.new_free("f"), .Free, .None)
+    assert game.camera.get_view_mode(w, f) == .Inside
+    assert game.camera.get_active_fov(w, f) == 1.2
+    let _ = t2
+}
+
+test "mode zero is remapped to inside and an unknown mode is refused" {
+    let w = World.new()
+    let root = cam_root(mut w)
+    let id = game.camera.create(mut w, game.camera.Template.new("t"), .Vehicle, .Some(root))
+    assert game.camera.set_view_mode(mut w, id, .Chase, false)
+    assert game.camera.set_view_mode(mut w, id, .FirstPerson, true)
+    assert game.camera.get_view_mode(w, id) == .Inside
+    assert !game.camera.set_view_mode(mut w, id, .Trace, true)
+}
+
+test "the nose camera rotates the template offset by the parent basis and adds it to the origin" {
+    let w = cam_world()
+    let root = cam_root(mut w)
+    let child = cam_child(mut w, root)
+    let p = game.IDENTITY
+    p.m[0] = 0.0; p.m[2] = 1.0; p.m[8] = -1.0; p.m[10] = 0.0
+    p.m[12] = 10.0; p.m[13] = 20.0; p.m[14] = 30.0
+    game.objects.set_placement(mut w, root, p)
+    game.objects.set_placement(mut w, child, p)
+    let t = game.camera.Template.new("nose")
+    t.cvm_nose = true
+    t.nose_pos = game.Vec3 { x: 1.0, y: 2.0, z: 3.0 }
+    let id = game.camera.create(mut w, t, .Vehicle, .Some(child))
+    assert game.camera.set_view_mode(mut w, id, .Nose, false)
+    let m = game.camera.get_transformation(mut w, id, 0.0)
+    // Direction through the rotated parent: x' = -z, z' = x.
+    assert approx(m.m[12], 10.0 - 3.0) && approx(m.m[13], 22.0) && approx(m.m[14], 31.0)
+}
+
+test "the chase camera converges on the direction behind the root and clamps above the ground" {
+    let w = cam_world()
+    let root = cam_root(mut w)
+    let child = cam_child(mut w, root)
+    let r = game.IDENTITY
+    r.m[12] = 5.0; r.m[13] = 10.0; r.m[14] = 15.0
+    game.objects.set_placement(mut w, root, r)
+    let t = game.camera.Template.new("chase")
+    t.chase_distance = 4.0
+    t.chase_angle = 0.0
+    let id = game.camera.create(mut w, t, .Vehicle, .Some(child))
+    assert game.camera.set_view_mode(mut w, id, .Chase, false)
+    let m = game.camera.get_transformation(mut w, id, 1.0)
+    // Forward of identity root is +z, so chase sits at -z behind the root.
+    assert approx(m.m[12], 5.0) && approx(m.m[14], 11.0)
+    // The eye is clamped to ground + 1.
+    w.camera.ground = 9.0
+    let m2 = game.camera.get_transformation(mut w, id, 1.0)
+    assert approx(m2.m[13], 10.0)
+}
+
+test "writeFrame keeps the oldest frame until its interval passes and readFrame interpolates" {
+    let w = cam_world()
+    let id = game.camera.create(mut w, game.camera.Template.new("f"), .Vehicle, .None)
+    w.camera.cameras[id.at].frame_time = 0.0
+    game.camera.write_frame(mut w, id, game.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, 2.0)
+    w.camera.cameras[id.at].frame_time = 1.0
+    game.camera.write_frame(mut w, id, game.Vec3 { x: 50.0, y: 0.0, z: 0.0 }, 2.0)
+    assert game.camera.get(w, id).trace_buffer.len() == 1
+    w.camera.cameras[id.at].frame_time = 2.0
+    game.camera.write_frame(mut w, id, game.Vec3 { x: 10.0, y: 0.0, z: 0.0 }, 2.0)
+    assert game.camera.get(w, id).trace_buffer.len() == 2
+    w.camera.cameras[id.at].frame_time = 1.0
+    let p = game.camera.read_frame(mut w, id)
+    assert approx(p.x, 5.0)
+    // A negative blend clamps to zero, and no upper clamp applies.
+    w.camera.cameras[id.at].frame_time = -1.0
+    let q = game.camera.read_frame(mut w, id)
+    assert approx(q.x, 0.0)
+    w.camera.cameras[id.at].frame_time = 4.0
+    let later = game.camera.read_frame(mut w, id)
+    assert approx(later.x, 10.0)
+}
+
+test "the death camera starts at its target and eases toward the wanted direction" {
+    let w = cam_world()
+    let id = game.camera.create(mut w, game.camera.Template.new_free("free"), .Free, .None)
+    w.camera.cameras[id.at].death_target = game.Vec3 { x: 0.0, y: 5.0, z: 0.0 }
+    w.camera.cameras[id.at].death_direction = game.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    w.camera.cameras[id.at].death_wanted_radius = 2.0
+    let first = game.camera.get_transformation_death(mut w, id, 0.0)
+    assert approx(w.camera.cameras[id.at].death_radius, 0.5)
+    assert approx(first.m[12], 0.0) && approx(first.m[14], -0.05)
+    assert approx(first.m[13], 5.0)
+    // Wanted direction is -direction + 0.3 y, normalized.
+    let second = game.camera.get_transformation_death(mut w, id, 1.0)
+    assert w.camera.cameras[id.at].death_radius > 0.5
+    assert second.m[14] < first.m[14]
+    assert second.m[13] > 5.0
+}
+
+test "the overhead camera accelerates, clamps to its speed and stays inside the map border" {
+    let w = cam_world()
+    let root = cam_root(mut w)
+    w.camera.overhead_limit = 100.0
+    w.camera.ground = 4.0
+    w.camera.water = 2.0
+    let t = game.camera.Template.new_overhead("over")
+    t.follow_stiffness = 1.0
+    let id = game.camera.create(mut w, t, .Overhead, .Some(root))
+    assert approx(game.camera.get_max_speed(w, id), 100.0)
+    // Accelerate along +x for 2 s: 250 -> 500 clamped at 100 each tick with step 250.
+    game.camera.overhead_handle_input(mut w, id, 1.0, 1.0, true, 0.0, true)
+    assert approx(w.camera.cameras[id.at].pan_state.x, 100.0)
+    let p = game.objects.position(mut w, root)
+    assert approx(p.x, 100.0) && approx(p.y, 4.0 + 160.0)
+    // A negative dt pan resets the pan state.
+    game.camera.overhead_pan(mut w, id, 0.0, 0.0, -1.0)
+    assert w.camera.cameras[id.at].pan_state.x == 0.0
+}
+
+test "recoil runs one sine period and stops after it passes one" {
+    let w = cam_world()
+    let id = game.camera.create(mut w, game.camera.Template.new("r"), .Vehicle, .None)
+    game.camera.add_recoil_impulse(mut w, id, 1.0, 1.0)
+    game.camera.update_camera_recoil(mut w, id, 0.25)
+    assert approx(w.camera.cameras[id.at].camera_recoil_x, 0.25)
+    assert approx(w.camera.cameras[id.at].camera_recoil_y, 0.6)
+    game.camera.update_camera_recoil(mut w, id, 1.0)
+    assert !w.camera.cameras[id.at].update_camera_recoil
+    assert w.camera.cameras[id.at].camera_recoil_y == 0.0
+}
+
+test "an explosion shake is replaced on every call and advances its peak only when stronger" {
+    let w = cam_world()
+    let id = game.camera.create(mut w, game.camera.Template.new("e"), .Vehicle, .None)
+    w.camera.exact_time = 12.0
+    game.camera.handle_explosion(mut w, id, 2.0)
+    assert w.camera.cameras[id.at].explosion_shake_peak == 2.0
+    assert w.camera.cameras[id.at].explosion_shake_start_time == 12.0
+    w.camera.exact_time = 13.0
+    game.camera.handle_explosion(mut w, id, 1.0)
+    assert w.camera.cameras[id.at].explosion_shake_magnitude == 1.0
+    assert w.camera.cameras[id.at].explosion_shake_peak == 2.0
+    assert w.camera.cameras[id.at].explosion_shake_start_time == 12.0
+    game.camera.update_camera_shake(mut w, id, 0.3, false, game.NOWHERE)
+    assert w.camera.cameras[id.at].explosion_shake_time_remaining > 0.0
+    assert w.camera.cameras[id.at].explosion_shake_roll != 0.0
+}
+
+test "the spring keeps a zero vector out and replaces a whole nonzero one" {
+    let a = game.camera.Spring {}
+    let other = game.camera.Spring { amplitude: game.Vec3 { x: 1.0, y: 0.0, z: 2.0 }, look_x: 0.5, look_y: 0.0 }
+    game.camera.spring_merge(mut a, other)
+    assert a.amplitude.x == 1.0 && a.amplitude.z == 2.0
+    assert a.look_x == 0.5 && a.look_y == 0.0
+    assert game.camera.spring_vector_is_zero(game.NOWHERE)
+    assert game.camera.spring_look_is_zero(0.0, 0.0)
+}
+
+test "lookAt and the slerp match the engine's normalization rules" {
+    let m = game.camera.look_at(game.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, game.Vec3 { x: 0.0, y: 0.0, z: 2.0 }, game.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+    assert approx(m.m[8], 0.0) && approx(m.m[9], 0.0) && approx(m.m[10], 1.0)
+    assert approx(m.m[0], 1.0) && approx(m.m[5], 1.0)
+    let n = game.camera.normalize(game.Vec3 { x: 3.0, y: 4.0, z: 0.0 })
+    assert approx(n.x, 0.6) && approx(n.y, 0.8)
+    let q = game.camera.slerp(game.camera.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 },
+                              game.camera.Quat { x: 0.70710677, y: 0.0, z: 0.0, w: 0.70710677 }, 0.5)
+    assert approx(q.x, 0.38268343) && approx(q.w, 0.9238795)
+}
