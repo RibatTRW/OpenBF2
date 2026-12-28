@@ -384,6 +384,30 @@ fn list_audio_settings<H: Storable>(mut m: flash.script.Machine<H>, mut rows: fl
     rows
 }
 
+fn kit_keys() -> Vec<str> {
+    ["BFHQ_antitank", "BFHQ_assault", "BFHQ_engineer", "BFHQ_medic", "BFHQ_specops", "BFHQ_support", "BFHQ_sniper"]
+}
+
+fn vehicle_keys() -> Vec<str> {
+    ["BFHQ_armor", "BFHQ_aviator", "BFHQ_airdefence", "BFHQ_helicopter", "BFHQ_transport", "BFHQ_artillery", "BFHQ_grounddefense"]
+}
+
+fn award_keys() -> Vec<str> {
+    ["BFHQ_eor_teamworkscore", "BFHQ_eor_skillscore", "BFHQ_eor_captures", "BFHQ_eor_assists",
+     "BFHQ_eor_defends", "BFHQ_eor_killassist", "BFHQ_eor_heal", "BFHQ_eor_revive",
+     "BFHQ_eor_replenish", "BFHQ_eor_repairs", "BFHQ_eor_driver"]
+}
+
+fn push_localised<H: Storable>(mut m: flash.script.Machine<H>, rows: flash.script.Rows, key: str) {
+    let text = host_localise_always(mut m, key)
+    flash.script.push_wide(mut m, rows, text)
+}
+
+fn push_localised_skip_empty<H: Storable>(mut m: flash.script.Machine<H>, rows: flash.script.Rows, key: str) {
+    let text = host_localise(mut m, key)
+    flash.script.push_wide(mut m, rows, text)
+}
+
 fn flag_str(b: bool) -> str { if b { "1" } else { "0" } }
 
 fn fetch_selected_record<H: Storable>(mut m: flash.script.Machine<H>, port: i64, address: str) -> flash.script.Data {
@@ -675,6 +699,206 @@ fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: f
         }
         result = .Object(rows.list)
         busy_close(mut m)
+        return
+    }
+    if tok0 == "topPlayers" {
+        let position = atoi_text(tok1)
+        let mode = atoi_text(word_at(id, 2))
+        let rec = eor_info(mut m)
+        let total: i32 = 0
+        if !is_nothing(rec) {
+            let tops = flash.script.data_at(rec, 5)
+            let top = flash.script.data_at(tops, position.to_u64())
+            let name = flash.script.data_text(flash.script.data_at(top, 0))
+            if name.len() != 0 {
+                if mode == 0 {
+                    flash.script.begin_row(mut m, mut rows, 0)
+                    push_localised(mut m, rows, "EOR_playername")
+                    flash.script.push_text(mut m, rows, name.clone())
+                    flash.script.set_whole(mut m, rows, "rank", flash.script.data_whole(flash.script.data_at(top, 5)).to_i32())
+                    let local = host(mut m, "ISwiffHost.isLocalPlayerName", [.Text(name.clone())])
+                    flash.script.set_whole(mut m, rows, "isme", if flash.script.data_flag(local) { 1 } else { 0 })
+                    flash.script.begin_row(mut m, mut rows, 0)
+                    push_localised(mut m, rows, "EOR_teamworkscore")
+                    flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(top, 4)).to_i32())
+                    flash.script.begin_row(mut m, mut rows, 0)
+                    push_localised(mut m, rows, "EOR_combatscore")
+                    flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(top, 3)).to_i32())
+                    flash.script.begin_row(mut m, mut rows, 0)
+                    push_localised(mut m, rows, "EOR_commanderscore")
+                    flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(top, 6)).to_i32())
+                    flash.script.begin_row(mut m, mut rows, 0)
+                    push_localised(mut m, rows, "EOR_mostplayedkit")
+                    let fav_kit = flash.script.data_whole(flash.script.data_at(top, 10))
+                    let kit_keys = kit_keys()
+                    let kit_key = if fav_kit != -1 && fav_kit >= 0 && fav_kit.to_u64() < kit_keys.len() { kit_keys[fav_kit.to_u64()].clone() } else { "" }
+                    push_localised_skip_empty(mut m, rows, kit_key)
+                    flash.script.begin_row(mut m, mut rows, 0)
+                    push_localised(mut m, rows, "EOR_mostplayedvehicle")
+                    let fav_vehicle = flash.script.data_whole(flash.script.data_at(top, 11))
+                    let vehicle_keys = vehicle_keys()
+                    let vehicle_key = if fav_vehicle != -1 && fav_vehicle >= 0 && fav_vehicle.to_u64() < vehicle_keys.len() { vehicle_keys[fav_vehicle.to_u64()].clone() } else { "" }
+                    push_localised_skip_empty(mut m, rows, vehicle_key)
+                    flash.script.begin_row(mut m, mut rows, 0)
+                    push_localised(mut m, rows, "EOR_overallaccuracy")
+                    let accuracy = format_fixed(flash.script.data_number(flash.script.data_at(top, 13)), 6)
+                    flash.script.push_text(mut m, rows, accuracy)
+                    total = 7
+                } else {
+                    let kits = flash.script.data_at(top, 12)
+                    let kit_count = flash.script.data_len(kits)
+                    for i in 0..kit_count {
+                        flash.script.begin_row(mut m, mut rows, 0)
+                        flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(kits, i)).to_i32())
+                        total += 1
+                    }
+                }
+            }
+        }
+        flash.script.set_total(mut m, rows, total)
+        result = .Object(rows.list)
+        return
+    }
+    if tok0 == "topSquads" {
+        let team = atoi_text(tok1)
+        let mode = atoi_text(word_at(id, 2))
+        let rec = eor_info(mut m)
+        let total: i32 = 0
+        if !is_nothing(rec) {
+            let teams = flash.script.data_at(rec, 4)
+            let squad_team = flash.script.data_at(teams, team.to_u64())
+            let squad_name = flash.script.data_text(flash.script.data_at(squad_team, 3))
+            if squad_name.len() != 0 {
+                if mode == 0 {
+                    flash.script.begin_row(mut m, mut rows, 0)
+                    flash.script.push_text(mut m, rows, squad_name.clone())
+                    flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(squad_team, 2)).to_i32())
+                    total = 1
+                } else if mode == 1 {
+                    let leader = flash.script.data_at(squad_team, 4)
+                    let leader_name = flash.script.data_text(flash.script.data_at(leader, 0))
+                    flash.script.begin_row(mut m, mut rows, 0)
+                    flash.script.set_whole(mut m, rows, "rank", flash.script.data_whole(flash.script.data_at(leader, 5)).to_i32())
+                    flash.script.push_text(mut m, rows, leader_name.clone())
+                    flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(leader, 3)).to_i32())
+                    let local = host(mut m, "ISwiffHost.isLocalPlayerName", [.Text(leader_name.clone())])
+                    flash.script.set_whole(mut m, rows, "isme", if flash.script.data_flag(local) { 1 } else { 0 })
+                    total = 1
+                } else if mode == 2 {
+                    let members = flash.script.data_at(squad_team, 5)
+                    let n = flash.script.data_len(members)
+                    for i in 0..n {
+                        let member = flash.script.data_at(members, i)
+                        let member_name = flash.script.data_text(flash.script.data_at(member, 0))
+                        flash.script.begin_row(mut m, mut rows, i.to_i32())
+                        flash.script.set_whole(mut m, rows, "rank", flash.script.data_whole(flash.script.data_at(member, 5)).to_i32())
+                        flash.script.push_text(mut m, rows, member_name.clone())
+                        flash.script.push_whole(mut m, rows, flash.script.data_whole(flash.script.data_at(member, 3)).to_i32())
+                        let local = host(mut m, "ISwiffHost.isLocalPlayerName", [.Text(member_name.clone())])
+                        flash.script.set_whole(mut m, rows, "isme", if flash.script.data_flag(local) { 1 } else { 0 })
+                        total += 1
+                    }
+                }
+            } else {
+                if mode == 0 {
+                    flash.script.begin_row(mut m, mut rows, 0)
+                    flash.script.push_text(mut m, rows, "N/A")
+                    flash.script.push_text(mut m, rows, "")
+                    total = 1
+                } else if mode == 1 || mode == 2 {
+                    flash.script.begin_row(mut m, mut rows, 0)
+                    flash.script.set_whole(mut m, rows, "rank", -1)
+                    flash.script.push_text(mut m, rows, "N/A")
+                    flash.script.push_text(mut m, rows, "")
+                    flash.script.set_whole(mut m, rows, "isme", 0)
+                    total = 1
+                }
+            }
+        }
+        flash.script.set_total(mut m, rows, total)
+        result = .Object(rows.list)
+        return
+    }
+    if tok0 == "hscoreKits" || tok0 == "hscoreVehicles" {
+        let vehicles = tok0 == "hscoreVehicles"
+        let keys = if vehicles { vehicle_keys() } else { kit_keys() }
+        let rec = eor_info(mut m)
+        let total: i32 = 0
+        if !is_nothing(rec) {
+            let leaders = flash.script.data_at(rec, if vehicles { 7 } else { 6 })
+            for k in 0..7i64 {
+                if vehicles && k == 5 { continue }
+                let leader = flash.script.data_at(leaders, k.to_u64())
+                let name = flash.script.data_text(flash.script.data_at(leader, 0))
+                let key = keys[k.to_u64()].clone()
+                flash.script.begin_row(mut m, mut rows, k.to_i32())
+                if name.len() != 0 {
+                    let score = flash.script.data_whole(flash.script.data_at(leader, 2))
+                    if score > 0 {
+                        push_localised(mut m, rows, key)
+                        flash.script.push_text(mut m, rows, name.clone())
+                        flash.script.push_whole(mut m, rows, score.to_i32())
+                        flash.script.set_whole(mut m, rows, "rank", flash.script.data_whole(flash.script.data_at(leader, 1)).to_i32())
+                        let local = host(mut m, "ISwiffHost.isLocalPlayerName", [.Text(name.clone())])
+                        flash.script.set_whole(mut m, rows, "isme", if flash.script.data_flag(local) { 1 } else { 0 })
+                    } else {
+                        push_localised(mut m, rows, key)
+                        flash.script.push_text(mut m, rows, "N/A")
+                        flash.script.push_text(mut m, rows, "")
+                    }
+                } else {
+                    push_localised(mut m, rows, key)
+                    flash.script.push_text(mut m, rows, "N/A")
+                    flash.script.push_text(mut m, rows, "")
+                }
+                total += 1
+            }
+        }
+        flash.script.set_total(mut m, rows, total)
+        result = .Object(rows.list)
+        return
+    }
+    if tok0 == "hscores" {
+        let group = atoi_text(tok1)
+        let first = if group == 0 { 0u32 } else if group == 1 { 1u32 } else if group == 2 { 2u32 } else { 5u32 }
+        let last = if group == 0 { 1u32 } else if group == 1 { 2u32 } else if group == 2 { 5u32 } else { 11u32 }
+        let keys = award_keys()
+        let rec = eor_info(mut m)
+        let total: i32 = 0
+        if !is_nothing(rec) {
+            let awards = flash.script.data_at(rec, 8)
+            let c = first
+            while c < last {
+                let award = flash.script.data_at(awards, c.to_u64())
+                let name = flash.script.data_text(flash.script.data_at(award, 1))
+                let key = keys[c.to_u64()].clone()
+                if name.len() != 0 {
+                    flash.script.begin_row(mut m, mut rows, c.to_i32())
+                    let score = flash.script.data_whole(flash.script.data_at(award, 0))
+                    if score > 0 {
+                        flash.script.set_whole(mut m, rows, "rank", flash.script.data_whole(flash.script.data_at(award, 2)).to_i32())
+                        push_localised(mut m, rows, key)
+                        flash.script.push_text(mut m, rows, name.clone())
+                        flash.script.push_whole(mut m, rows, score.to_i32())
+                        let local = host(mut m, "ISwiffHost.isLocalPlayerName", [.Text(name.clone())])
+                        flash.script.set_whole(mut m, rows, "isme", if flash.script.data_flag(local) { 1 } else { 0 })
+                    } else {
+                        push_localised(mut m, rows, key)
+                        flash.script.push_text(mut m, rows, "N/A")
+                        flash.script.push_text(mut m, rows, "")
+                    }
+                } else {
+                    flash.script.begin_row(mut m, mut rows, c.to_i32())
+                    push_localised(mut m, rows, key)
+                    flash.script.push_text(mut m, rows, "N/A")
+                    flash.script.push_text(mut m, rows, "")
+                }
+                total += 1
+                c += 1
+            }
+        }
+        flash.script.set_total(mut m, rows, total)
+        result = .Object(rows.list)
         return
     }
     if tok0 == "videoSettings" {
