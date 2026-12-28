@@ -1,0 +1,473 @@
+/// Plays a script against the HUD figures port and prints every field after every call.
+/// checks/cpp/figures.cpp plays the same script with the C++ classes and must print the same.
+/// Usage: check_figures <blink|colors|widescreen|occupied> <script>
+namespace check_figures
+
+priv fn num(s: str) -> i32 { (std.num.parse_i64(s) ?? 0).to_i32() }
+priv fn word(s: str) -> u32 { (std.num.parse_i64(s) ?? 0).to_u32() }
+priv fn real(s: str) -> f32 { std.f32.from_bits(word(s)) }
+priv fn yes(b: bool) -> str { if b { "1".clone() } else { "0".clone() } }
+priv fn bits(x: f32) -> u32 { std.f32.to_bits(x) }
+
+priv fn choose(i: i32, a: str, b: str) -> str { if i != 0 { a.clone() } else { b.clone() } }
+
+// ---------- blink ----------
+
+priv fn show_blink(entries: Vec<menu.figures.Entry>) -> str {
+    let s = ""
+    for e in entries {
+        match e {
+            menu.figures.Entry.Normal(b) => {
+                let eb = bits(b.elapsed)
+                let o = yes(b.output)
+                s = "${s}n ${eb} ${o} |"
+            },
+            menu.figures.Entry.High(b) => {
+                let eb = bits(b.elapsed)
+                let o = yes(b.output)
+                s = "${s}h ${eb} ${o} |"
+            },
+            menu.figures.Entry.Float(b) => {
+                let eb = bits(b.elapsed)
+                let fb = if b.has_float_output { bits(b.float_output) } else { 0u32 }
+                s = "${s}F ${eb} ${fb} |"
+            },
+        }
+    }
+    s
+}
+
+priv fn blink_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
+    let entries: Vec<menu.figures.Entry> = []
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let f = line.split(" ")
+        let op = f[0]
+        if op == "new" {
+            entries.clear()
+            out.push("new")
+        } else if op == "n" || op == "h" {
+            let has_src = num(f[1]) != 0
+            let has_out = num(f[2]) != 0
+            let b = menu.figures.Blinker.new(0.0, has_src, has_out, real(f[3]), real(f[4]),
+                real(f[5]), real(f[6]), num(f[7]) != 0)
+            if op == "h" { entries.push(menu.figures.Entry.High(b)) }
+            else { entries.push(menu.figures.Entry.Normal(b)) }
+            out.push(show_blink(entries))
+        } else if op == "f" {
+            let b = menu.figures.FloatBlinker.new(num(f[1]) != 0, num(f[2]) != 0, num(f[3]) != 0,
+                num(f[4]) != 0, real(f[5]), real(f[6]), num(f[7]) != 0)
+            entries.push(menu.figures.Entry.Float(b))
+            out.push(show_blink(entries))
+        } else if op == "src" {
+            let i = num(f[1]).to_u64()
+            let v = real(f[2])
+            match entries[i] {
+                menu.figures.Entry.Normal(b) => {
+                    let c = b
+                    c.has_source = true
+                    c.source = v
+                    entries[i] = menu.figures.Entry.Normal(c)
+                },
+                menu.figures.Entry.High(b) => {
+                    let c = b
+                    c.has_source = true
+                    c.source = v
+                    entries[i] = menu.figures.Entry.High(c)
+                },
+                menu.figures.Entry.Float(b) => {
+                    let c = b
+                    c.has_source = false
+                    c.source = 0.0
+                    entries[i] = menu.figures.Entry.Float(c)
+                },
+            }
+            out.push(show_blink(entries))
+        } else if op == "out" {
+            let i = num(f[1]).to_u64()
+            let v = real(f[2])
+            match entries[i] {
+                menu.figures.Entry.Normal(b) => {
+                    let c = b
+                    c.has_output = true
+                    c.output = v != 0.0
+                    entries[i] = menu.figures.Entry.Normal(c)
+                },
+                menu.figures.Entry.High(b) => {
+                    let c = b
+                    c.has_output = true
+                    c.output = v != 0.0
+                    entries[i] = menu.figures.Entry.High(c)
+                },
+                menu.figures.Entry.Float(b) => {
+                    let c = b
+                    c.has_float_output = true
+                    c.float_output = v
+                    entries[i] = menu.figures.Entry.Float(c)
+                },
+            }
+            out.push(show_blink(entries))
+        } else if op == "gate" {
+            let i = num(f[1]).to_u64()
+            let v = num(f[2]) != 0
+            match entries[i] {
+                menu.figures.Entry.Float(b) => {
+                    let c = b
+                    c.has_gate = true
+                    c.gate = v
+                    entries[i] = menu.figures.Entry.Float(c)
+                },
+                _ => {},
+            }
+            out.push(show_blink(entries))
+        } else if op == "up" {
+            let dt = real(f[1])
+            let i = 0u64
+            while i < entries.len() {
+                match entries[i] {
+                    menu.figures.Entry.Normal(b) => {
+                        let c = b
+                        menu.figures.update(mut c, dt)
+                        entries[i] = menu.figures.Entry.Normal(c)
+                    },
+                    menu.figures.Entry.High(b) => {
+                        let c = b
+                        menu.figures.update_high(mut c, dt)
+                        entries[i] = menu.figures.Entry.High(c)
+                    },
+                    menu.figures.Entry.Float(b) => {
+                        let c = b
+                        menu.figures.update_float(mut c, dt)
+                        entries[i] = menu.figures.Entry.Float(c)
+                    },
+                }
+                i += 1
+            }
+            out.push(show_blink(entries))
+        } else if op == "flush" {
+            out.push("flush")
+        }
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}
+
+// ---------- colors ----------
+
+priv fn color_str(c: menu.Color) -> str {
+    let r = bits(c.r)
+    let g = bits(c.g)
+    let b = bits(c.b)
+    let a = bits(c.a)
+    "${r},${g},${b},${a}"
+}
+
+priv fn colors_main() -> u8 needs { std.sys.Stdio } {
+    let out: Vec<str> = []
+    let s4 = ""
+    for c in menu.figures.teamTopColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("teamTopColors${s4}")
+    s4 = ""
+    for c in menu.figures.ticketColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("ticketColors${s4}")
+    s4 = ""
+    for c in menu.figures.textColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("textColors${s4}")
+    s4 = ""
+    for c in menu.figures.brightColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("brightColors${s4}")
+    s4 = ""
+    for c in menu.figures.defaultChatColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("defaultChatColors${s4}")
+    s4 = ""
+    for c in menu.figures.squadChatColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("squadChatColors${s4}")
+    s4 = ""
+    for c in menu.figures.categoryThreeChatColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("categoryThreeChatColors${s4}")
+    s4 = ""
+    for c in menu.figures.scoreboardNameColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("scoreboardNameColors${s4}")
+    s4 = ""
+    for c in menu.figures.scoreboardSquadColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("scoreboardSquadColors${s4}")
+    s4 = ""
+    for c in menu.figures.scoreboardDeadColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("scoreboardDeadColors${s4}")
+    s4 = ""
+    for c in menu.figures.scoreboardColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("scoreboardColors${s4}")
+    s4 = ""
+    for c in menu.figures.miniControlPointColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("miniControlPointColors${s4}")
+    s4 = ""
+    for c in menu.figures.mapObjectColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("mapObjectColors${s4}")
+    s4 = ""
+    for c in menu.figures.mapSelectedColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("mapSelectedColors${s4}")
+    s4 = ""
+    for c in menu.figures.mapWhiteColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("mapWhiteColors${s4}")
+    s4 = ""
+    for c in menu.figures.mapNeutralColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("mapNeutralColors${s4}")
+    s4 = ""
+    for c in menu.figures.mapTimedColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("mapTimedColors${s4}")
+    s4 = ""
+    for c in menu.figures.mapAlertColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("mapAlertColors${s4}")
+    s4 = ""
+    for c in menu.figures.mapAirstrikeColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("mapAirstrikeColors${s4}")
+    s4 = ""
+    for c in menu.figures.mapOrderColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("mapOrderColors${s4}")
+    s4 = ""
+    for row in menu.figures.mapSquadRequestColors() {
+        for c in row { s4 = "${s4} ${color_str(c)}" }
+    }
+    out.push("mapSquadRequestColors${s4}")
+    s4 = ""
+    for c in menu.figures.squadInviteColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("squadInviteColors${s4}")
+    s4 = ""
+    for c in menu.figures.commanderIconColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("commanderIconColors${s4}")
+    s4 = ""
+    for c in menu.figures.commanderFrameColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("commanderFrameColors${s4}")
+    s4 = ""
+    for c in menu.figures.commanderCellColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("commanderCellColors${s4}")
+    s4 = ""
+    for c in menu.figures.commanderSquadIconColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("commanderSquadIconColors${s4}")
+    s4 = ""
+    for c in menu.figures.commanderNumberColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("commanderNumberColors${s4}")
+    s4 = ""
+    for c in menu.figures.commanderRowFrameColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("commanderRowFrameColors${s4}")
+    s4 = ""
+    for c in menu.figures.commanderHighlightColors() { s4 = "${s4} ${color_str(c)}" }
+    out.push("commanderHighlightColors${s4}")
+    out.push("commanderChatColor ${color_str(menu.figures.commanderChatColor())}")
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}
+
+// ---------- widescreen ----------
+
+priv fn has_id(ids: Vec<i32>, id: i32) -> bool {
+    for x in ids { if x == id { return true } }
+    false
+}
+
+priv fn sorted_ids(ids: Vec<i32>) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for id in ids {
+        let pos = out.len()
+        let j = 0u64
+        while j < out.len() {
+            if pos == out.len() && id < out[j] { pos = j }
+            j += 1
+        }
+        out.push(0)
+        let k = out.len() - 1
+        while k > pos {
+            out[k] = out[k - 1]
+            k -= 1
+        }
+        out[pos] = id
+    }
+    out
+}
+
+priv fn show_state(w: menu.figures.Widescreen, ids: Vec<i32>) -> str {
+    let s = "state"
+    for id in sorted_ids(ids) {
+        let wb = bits(menu.figures.width(w, id))
+        s = "${s} ${id}=${wb}"
+    }
+    s
+}
+
+priv fn widescreen_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
+    let w = menu.figures.Widescreen.new()
+    let ids: Vec<i32> = []
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let f = line.split(" ")
+        let op = f[0]
+        if op == "mod" {
+            menu.figures.configure_mod(mut w, f[1])
+            out.push("mod")
+        } else if op == "policy" {
+            out.push("policy ${yes(menu.figures.is_vanilla(w))}")
+        } else if op == "attach" {
+            let id = num(f[1])
+            menu.figures.attach(mut w, id)
+            if menu.figures.enabled(w, id) && !has_id(ids, id) { ids.push(id) }
+            out.push(show_state(w, ids))
+        } else if op == "detach" {
+            let id = num(f[1])
+            menu.figures.detach(mut w, id)
+            let keep: Vec<i32> = []
+            for x in ids { if x != id { keep.push(x) } }
+            ids.clear()
+            for x in keep { ids.push(x) }
+            out.push(show_state(w, ids))
+        } else if op == "viewport" {
+            let id = num(f[1])
+            let pw = real(f[2])
+            let ph = real(f[3])
+            if id != 0 && menu.figures.enabled(w, id) {
+                menu.figures.update_viewport(mut w, id, pw, ph)
+            }
+            out.push(show_state(w, ids))
+        } else if op == "query" {
+            let id = num(f[1])
+            let e = id != 0 && menu.figures.enabled(w, id)
+            let wb = if e { bits(menu.figures.width(w, id)) } else { bits(800.0) }
+            let eb = if e { bits(menu.figures.edge_offset(w, id)) } else { bits(0.0) }
+            out.push("query ${id} ${yes(e)} ${wb} ${eb}")
+        } else if op == "names" {
+            let name = f[1]
+            let p = menu.figures.parent_for(name)
+            out.push("names ${name} ${p} ${yes(menu.figures.make_movable(name))}")
+        } else if op == "bounds" {
+            let id = num(f[1])
+            let name = f[2]
+            let r = menu.Rect.new(real(f[3]), real(f[4]), real(f[5]), real(f[6]), 0.0)
+            if id != 0 { menu.figures.adjust_bounds(w, id, name, mut r) }
+            let xb = bits(r.x)
+            let yb = bits(r.y)
+            let wb = bits(r.w)
+            let hb = bits(r.h)
+            out.push("bounds ${xb} ${yb} ${wb} ${hb}")
+        }
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}
+
+// ---------- occupied ----------
+
+priv fn show_occupied_name(n: menu.figures.OccupiedNode) -> str {
+    if n.has_name { n.name.clone() } else { "null".clone() }
+}
+
+priv fn occupied_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
+    let out: Vec<str> = []
+    let data = menu.figures.OccupiedData.new(false)
+    let node = menu.figures.OccupiedNode.new(false, "", 0, 0, 0)
+    let ints: Vec<i32> = []
+    let z: u64 = 0
+    while z < 8u64 { ints.push(0i32); z += 1u64 }
+    for line in text.lines() {
+        let f = line.split(" ")
+        let op = f[0]
+        if op == "new" {
+            let has_system = num(f[1]) != 0
+            let has_name = num(f[2]) != 0
+            let node_name = f[3]
+            let seat = num(f[4])
+            let width = num(f[5])
+            let height = num(f[6])
+            data = menu.figures.OccupiedData.new(has_system)
+            node = menu.figures.OccupiedNode.new(has_name, node_name, seat, width, height)
+            z = 0u64
+            while z < 8u64 { ints[z] = 0i32; z += 1u64 }
+            let ts = "textures"
+            for t in data.textures { ts = "${ts} ${t}" }
+            out.push(ts)
+            let wb = bits(node.width)
+            let hb = bits(node.height)
+            out.push("node ${show_occupied_name(node)} ${node.seat} ${wb} ${hb}")
+        } else if op == "icon" {
+            let pos = num(f[1])
+            let icon = num(f[2])
+            let ok = menu.figures.set_occupant_icon(mut data, pos, icon)
+            let h = menu.figures.get_occupant_texture(data, pos)
+            out.push("icon ${yes(ok)} ${h} ${h}")
+        } else if op == "setname" {
+            let has = num(f[1]) != 0
+            let nm = f[2]
+            let ok = menu.figures.set_name(mut node, has, nm)
+            out.push("setname ${yes(ok)} ${show_occupied_name(node)}")
+        } else if op == "setdata" {
+            let present = num(f[1]) != 0
+            let ok = menu.figures.set_data(mut node, present)
+            out.push("setdata ${yes(ok)}")
+        } else if op == "int" {
+            let slot = num(f[1])
+            let value = num(f[2])
+            ints[slot.to_u64()] = value
+            out.push("int ${ints[slot.to_u64()]}")
+        } else if op == "bind" {
+            let index = num(f[1])
+            let slot = num(f[2])
+            let present = num(f[3]) != 0
+            let ok = menu.figures.set_position_binding(mut node, index, slot, present)
+            out.push("bind ${yes(ok)}")
+        } else if op == "paint" {
+            let has_clip = num(f[6]) != 0
+            let b = menu.Rect.new(real(f[1]), real(f[2]), real(f[3]), real(f[4]), real(f[5]))
+            let c = b
+            if has_clip {
+                c = menu.Rect.new(real(f[7]), real(f[8]), real(f[9]), real(f[10]), real(f[11]))
+            }
+            let p = menu.figures.paint(node, data, ints, b, has_clip, c)
+            let count: i32 = if p.painted { 1i32 } else { 0i32 }
+            let s = "paint ${count} ${yes(has_clip)}"
+            if p.painted {
+                let tb = p.texture
+                s = "${s} | ${tb}"
+                for corner in p.quad.corners {
+                    let xb = bits(corner.x)
+                    let yb = bits(corner.y)
+                    let zb = bits(corner.z)
+                    s = "${s} ${xb} ${yb} ${zb}"
+                }
+                let col = p.quad.corners[0].color
+                s = "${s} ${bits(col.r)} ${bits(col.g)} ${bits(col.b)} ${bits(col.a)}"
+            }
+            let cx = if has_clip { bits(c.x) } else { 0u32 }
+            let cy = if has_clip { bits(c.y) } else { 0u32 }
+            let cw = if has_clip { bits(c.w) } else { 0u32 }
+            let ch = if has_clip { bits(c.h) } else { 0u32 }
+            let cz = if has_clip { bits(c.z) } else { 0u32 }
+            s = "${s} | clip ${yes(has_clip)} ${cx} ${cy} ${cw} ${ch} ${cz}"
+            out.push(s)
+        } else if op == "misc" {
+            out.push("misc ${menu.figures.node_type_name()} ${menu.figures.data_type_name()}")
+        } else if op == "stream" {
+            out.push("stream 1 ${menu.figures.stream_properties(node)}")
+        }
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 1 { return 2 }
+    let mode = args[0]
+    if mode == "colors" { return colors_main() }
+    if args.len() < 2 { return 2 }
+    let rest: Vec<str> = []
+    rest.push(args[1].clone())
+    if mode == "blink" { return blink_main(rest) }
+    if mode == "widescreen" { return widescreen_main(rest) }
+    if mode == "occupied" { return occupied_main(rest) }
+    2
+}

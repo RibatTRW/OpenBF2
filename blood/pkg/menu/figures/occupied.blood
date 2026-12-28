@@ -1,0 +1,167 @@
+/// Occupied-vehicle HUD data and node, from Code/BF2/Menu/BfOccupiedVehicleData.cpp and
+/// BfOccupiedVehicleNode.cpp. The eight texture paths are loaded through the HUD system; a map of
+/// seat position to icon index chooses one, clamped to 0..7 as the shipped getter does.
+namespace menu.figures
+
+pub const TEXTURE_PATHS: [str; 8] = [
+    "Ingame/GeneralIcons/empty.tga",
+    "Ingame/Vehicles/Icons/Hud/Positions/vehiclePositionPlayerGreen.tga",
+    "Ingame/Vehicles/Icons/Hud/Positions/vehiclePositionPlayerBlue.tga",
+    "Ingame/Vehicles/Icons/Hud/Positions/vehiclePositionPlayerRed.tga",
+    "Ingame/Vehicles/Icons/Hud/Positions/vehiclePositionEmpty.tga",
+    "Ingame/Vehicles/Icons/Hud/Positions/vehiclePositionTeamBlue.tga",
+    "Ingame/Vehicles/Icons/Hud/Positions/vehiclePositionTeamRed.tga",
+    "Ingame/Vehicles/Icons/Hud/Positions/vehiclePositionSquad.tga",
+]
+
+pub struct IconPair { position: i32, icon: i32 }
+
+pub struct OccupiedData {
+    has_system: bool
+    icons: Vec<IconPair>
+    textures: [i32; 8]
+}
+
+pub fn OccupiedData.new(has_system: bool) -> OccupiedData {
+    // The fixture system returns a nonzero handle for every loaded path; without a system the
+    // eight handles stay zero.
+    let textures: [i32; 8] = if has_system {
+        [1, 2, 3, 4, 5, 6, 7, 8]
+    } else {
+        [0, 0, 0, 0, 0, 0, 0, 0]
+    }
+    OccupiedData { has_system, icons: [], textures }
+}
+
+pub fn set_occupant_icon(mut d: OccupiedData, position: i32, icon: i32) -> bool {
+    let i = 0u64
+    while i < d.icons.len() {
+        if d.icons[i].position == position {
+            d.icons[i].icon = icon
+            return true
+        }
+        i += 1
+    }
+    d.icons.push(IconPair { position, icon })
+    true
+}
+
+pub fn get_occupant_texture(d: OccupiedData, position: i32) -> i32 {
+    let i = 0u64
+    while i < d.icons.len() {
+        if d.icons[i].position == position {
+            let icon = d.icons[i].icon
+            if icon < 0 { icon = 0 }
+            if icon > 7 { icon = 7 }
+            return d.textures[icon.to_u64()]
+        }
+        i += 1
+    }
+    0
+}
+
+/// BfOccupiedVehicleNode state. Bindings name slots in an external integer array; slot 0 is the
+/// node's own zero word, used until a binding is installed.
+pub struct OccupiedNode {
+    has_name: bool
+    name: str
+    seat: i32
+    draw_debug_picture: bool
+    zero: i32
+    has_bind_x: bool
+    bind_x: i32
+    has_bind_y: bool
+    bind_y: i32
+    has_data: bool
+    width: f32
+    height: f32
+}
+
+pub fn node_type_name() -> str { "dice::meme::BfOccupiedVehicleNode".clone() }
+pub fn data_type_name() -> str { "dice::meme::BfOccupiedVehicleData".clone() }
+
+/// The property rows this node streams and the order they are visited.
+pub fn stream_properties(n: OccupiedNode) -> str {
+    let data = if n.has_data { "OccupiedData".clone() } else { "null".clone() }
+    "n:Next node;i:Position;b:Draw debug pic;d:BfOccupiedVehicleData=$data;".clone()
+}
+
+pub fn OccupiedNode.new(has_name: bool, name: str, seat: i32, width: i32, height: i32) -> OccupiedNode {
+    OccupiedNode { has_name, name: name.clone(), seat, draw_debug_picture: false, zero: 0,
+                   has_bind_x: false, bind_x: 0, has_bind_y: false, bind_y: 0, has_data: false,
+                   width: width.to_f32(), height: height.to_f32() }
+}
+
+pub fn set_data(mut n: OccupiedNode, data_present: bool) -> bool {
+    n.has_data = data_present
+    true
+}
+
+/// Index 0 binds x and every other index binds y; a null binding is the one refusal.
+pub fn set_position_binding(mut n: OccupiedNode, index: i32, slot: i32, present: bool) -> bool {
+    if !present { return false }
+    if index == 0 { n.has_bind_x = true; n.bind_x = slot }
+    else { n.has_bind_y = true; n.bind_y = slot }
+    true
+}
+
+pub fn set_name(mut n: OccupiedNode, has_name: bool, name: str) -> bool {
+    n.has_name = has_name
+    n.name = name.clone()
+    true
+}
+
+pub struct Paint {
+    painted: bool
+    texture: i32
+    has_clip: bool
+    clip: menu.Rect
+    quad: menu.Quad
+}
+
+/// paintSelf: with no data the node paints nothing. The placed rectangle offsets the element's
+/// bounds by the bound integers; a missing seat icon is still drawn, tinted transparent black.
+pub fn paint(n: OccupiedNode, d: OccupiedData, ints: Vec<i32>,
+             bounds: menu.Rect, has_clip: bool, clip: menu.Rect) -> Paint {
+    let blank = menu.Quad {
+        has_clip: false,
+        clip: menu.Rect.new(0.0, 0.0, 0.0, 0.0, 0.0),
+        blend: 1, src_blend: 7, dst_blend: 8,
+        corners: [
+            menu.QuadCorner { x: 0.0, y: 0.0, z: 0.0, color: menu.Color.white() },
+            menu.QuadCorner { x: 0.0, y: 0.0, z: 0.0, color: menu.Color.white() },
+            menu.QuadCorner { x: 0.0, y: 0.0, z: 0.0, color: menu.Color.white() },
+            menu.QuadCorner { x: 0.0, y: 0.0, z: 0.0, color: menu.Color.white() },
+        ],
+    }
+    if !n.has_data { return Paint { painted: false, texture: 0, has_clip, clip, quad: blank } }
+    let texture = get_occupant_texture(d, n.seat)
+    let px: i32 = if n.has_bind_x { ints[n.bind_x.to_u64()] } else { n.zero }
+    let py: i32 = if n.has_bind_y { ints[n.bind_y.to_u64()] } else { n.zero }
+    let x: f32 = px.to_f32() + bounds.x
+    let y: f32 = py.to_f32() + bounds.y
+    let right: f32 = (x.to_f64() + n.width.to_f64()).to_f32()
+    let bottom: f32 = (y.to_f64() + n.height.to_f64()).to_f32()
+    let z: f32 = 0.0
+    let white = menu.Color.white()
+    let q = menu.Quad {
+        has_clip,
+        clip,
+        blend: 1, src_blend: 7, dst_blend: 8,
+        corners: [
+            menu.QuadCorner { x, y, z, color: white },
+            menu.QuadCorner { x: right, y, z, color: white },
+            menu.QuadCorner { x: right, y: bottom, z, color: white },
+            menu.QuadCorner { x, y: bottom, z, color: white },
+        ],
+    }
+    if texture == 0 {
+        let transparent = menu.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+        let i = 0u64
+        while i < 4 {
+            q.corners[i].color = transparent
+            i += 1
+        }
+    }
+    Paint { painted: true, texture, has_clip, clip, quad: q }
+}

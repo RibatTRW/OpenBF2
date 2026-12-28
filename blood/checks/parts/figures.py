@@ -1,0 +1,216 @@
+"""The HUD figures: blinking, colours, widescreen layout, occupied-vehicle node and data.
+
+The same random scripts are played by the game's own HudBlinker family, HudColors tables,
+HudWidescreen policy, BfOccupiedVehicleData and BfOccupiedVehicleNode (cpp/figures.cpp) and by
+pkg/menu/figures (programs/check_figures), and every field is printed after every call. A case is
+one printed line. The names and numbers are made up here; no game file is read.
+"""
+import itertools
+import random
+import struct
+import time
+
+import common
+from parts import objects, terrain
+
+NAME = "figures"
+ENGINE = terrain.ENGINE
+BFMEME = ENGINE / "External/BFMeme"
+FLAGS = objects.FLAGS
+INCLUDES = objects.INCLUDES
+SOURCES = [
+    "Menu/HudBlinker.cpp", "Menu/HudColors.cpp", "Menu/HudWidescreen.cpp",
+    "Menu/BfOccupiedVehicleData.cpp", "Menu/BfOccupiedVehicleNode.cpp",
+    *(f"External/BFMeme/{f}" for f in (
+        "Object.cpp", "TypeDescriptor.cpp", "Node.cpp", "Quad.cpp", "Effect.cpp", "Data.cpp",
+        "Stream.cpp", "System.cpp", "NodeState.cpp", "NamedObjectRegistry.cpp", "Event.cpp",
+        "Function.cpp", "Action.cpp", "../../Math/Vec3.cpp")),
+]
+COLOR_DAMAGE = ("pkg/menu/figures/colors.blood", "std.f32.from_bits(1059037088)", "std.f32.from_bits(1059037089)")
+DAMAGES = {
+    "blink": ("pkg/menu/figures/blink.blood", "b.direction = -b.direction", "b.direction = b.direction"),
+    "widescreen": ("pkg/menu/figures/widescreen.blood",
+                   "let widened = if logical > 800.0 { logical } else { 800.0 }",
+                   "let widened = if logical > 800.0 { logical } else { 900.0 }"),
+    "occupied": ("pkg/menu/figures/occupied.blood", "if icon > 7 { icon = 7 }", "if icon > 7 { icon = 6 }"),
+}
+
+
+def bits(f):
+    return struct.unpack("<I", struct.pack("<f", f))[0]
+
+
+def fb(u):
+    return struct.unpack("<f", struct.pack("<I", u & 0xFFFFFFFF))[0]
+
+
+SPECIAL = [0.0, -0.0, 1.0, -1.0, 0.5, 0.3, 0.7, 0.15, 800.0, 1000.0, 1e9, float("nan"), float("inf"), -float("inf"),
+           -4000.0, 4000.0, 1e-30]
+
+
+def number(r):
+    if r.random() < 0.6:
+        return bits(r.choice(SPECIAL))
+    if r.random() < 0.5:
+        return bits(r.uniform(-2.0, 3.0))
+    return r.randrange(0, 1 << 32)
+
+
+def blink_script(seed, scenarios, steps):
+    r = random.Random(seed)
+    lines = []
+    for _ in range(scenarios):
+        lines.append("new")
+        count = r.randint(1, 4)
+        kinds = []
+        for _ in range(count):
+            kind = r.choice("nnhf")
+            smooth = 0
+            if kind == "f":
+                smooth = r.randrange(2)
+                has_gate = r.randrange(2) if smooth else 0
+                lines.append(f"f {has_gate} {r.randrange(2)} {r.randrange(2)} {r.randrange(2)} {number(r)} {number(r)} {smooth}")
+            else:
+                lines.append(f"{kind} {r.randrange(2)} {r.randrange(1, 4)} {number(r)} {number(r)} {number(r)} {number(r)} {r.randrange(2)}")
+            kinds.append((kind, smooth))
+        for _ in range(steps):
+            op = r.random()
+            i = r.randrange(count)
+            if op < 0.5:
+                lines.append(f"up {number(r)}")
+            elif op < 0.65:
+                lines.append(f"src {i} {number(r)}")
+            elif op < 0.78:
+                v = bits(r.choice([0.0, 1.0, 0.5, -0.25, 1.5]))
+                lines.append(f"out {i} {v}")
+            elif op < 0.9:
+                floats = [k for k in range(count) if kinds[k][0] == "f" and kinds[k][1] == 1]
+                if floats:
+                    lines.append(f"gate {r.choice(floats)} {r.randrange(2)}")
+            else:
+                lines.append(f"up {bits(r.choice([0.0, 0.01, 1 / 30, 0.1, 0.5, 2.0]))}")
+    return "\n".join(lines) + "\n"
+
+
+NAMES = ["IngameHudRight", "BottomRightAnimateHud", "BottomRightStaticHud", "Chat", "IngameHudLeft",
+         "BottomLeftStaticHud", "BottomLeftAnimateHud", "Ah1zTVFrame", "F15TVFrame", "F18TVFrame",
+         "HavocTVFrame", "Su30TVFrame", "Su34TVFrame", "Z10TVFrame", "WhiteOutScreen", "TicketInfo",
+         "WarningIcon", "CloseToMedic", "ParachuteIcon", "MinSizeMap", "VoipList", "IngameChatInput",
+         "PlayerNames", "SomethingElse"]
+
+
+def widescreen_script(seed, scenarios, steps):
+    r = random.Random(seed)
+    lines = []
+    paths = ["mods/bf2", "mods/bf2/", "MODS\\BF2", "/x/mods/bf2", "mods/bf2x", "mods/pr", "x/mods/bf2/",
+             "C:\\Games\\BF2\\mods\\bf2\\", "mods/BF2\\", "mods/bf2/extra"]
+    for _ in range(scenarios):
+        lines.append("mod " + r.choice(paths))
+        lines.append("policy")
+        ids = [0, 1, 2, -3]
+        for _ in range(steps):
+            op = r.random()
+            i = r.choice(ids)
+            if op < 0.2:
+                lines.append(f"attach {i}")
+            elif op < 0.3:
+                lines.append(f"detach {i}")
+            elif op < 0.55:
+                pw = r.choice([0, -1, 1, 800, 1024, 1920, 2560, 3840, 1e-20, float("nan"), float("inf"), 1e38])
+                ph = r.choice([0, -1, 1, 600, 768, 1080, 1440, 1600, 1e-20, float("nan"), float("inf"), 1e38])
+                lines.append(f"viewport {i} {bits(pw)} {bits(ph)}")
+            elif op < 0.65:
+                lines.append(f"query {i}")
+            elif op < 0.8:
+                lines.append("names " + r.choice(NAMES))
+            else:
+                name = r.choice(NAMES)
+                lines.append(f"bounds {i} {name} {number(r)} {number(r)} {number(r)} {number(r)}")
+    return "\n".join(lines) + "\n"
+
+
+def occupied_script(seed, scenarios, steps):
+    r = random.Random(seed)
+    lines = []
+    seats = [0, 1, 2, 5, -1]
+    for _ in range(scenarios):
+        has_name = r.randrange(2)
+        name = r.choice(["seat", "Seat_1", "x"])
+        lines.append(f"new {r.randrange(2)} {has_name} {name} {r.choice(seats)} {r.choice([0, 16, 32, -8])} {r.choice([0, 12, 24])}")
+        for _ in range(steps):
+            op = r.random()
+            if op < 0.15:
+                lines.append(f"icon {r.choice(seats + [-2, 7])} {r.choice([-5, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 99])}")
+            elif op < 0.25:
+                hn = r.randrange(2)
+                lines.append(f"setname {hn} {r.choice(['a', 'ab', 'seat_2']) if hn else '-'}")
+            elif op < 0.35:
+                lines.append(f"setdata {r.randrange(2)}")
+            elif op < 0.45:
+                lines.append(f"int {r.randrange(4)} {r.choice([-100, -1, 0, 5, 40])}")
+            elif op < 0.58:
+                lines.append(f"bind {r.randrange(3)} {r.randrange(4)} {r.randrange(2)}")
+            elif op < 0.85:
+                hc = r.randrange(2)
+                args = [number(r) for _ in range(5)]
+                line = "paint " + " ".join(str(a) for a in args) + f" {hc}"
+                if hc:
+                    line += " " + " ".join(str(number(r)) for _ in range(5))
+                lines.append(line)
+            elif op < 0.93:
+                lines.append("misc")
+            else:
+                lines.append("stream")
+    return "\n".join(lines) + "\n"
+
+
+SCRIPTS = {"blink": blink_script(41, 80, 30), "widescreen": widescreen_script(42, 40, 40),
+           "occupied": occupied_script(43, 60, 30)}
+
+
+def play(program, args, out):
+    started = time.monotonic()
+    with open(out, "wb") as f:
+        r = objects.subprocess.run([str(a) for a in (program, *args)], stdout=f, stderr=objects.subprocess.PIPE, timeout=300)
+    if r.returncode:
+        raise common.Failed(f"{program} stopped with {r.returncode}: {r.stderr.decode(errors='replace').strip()[-600:]}")
+    return time.monotonic() - started
+
+
+def check(ctx, damaged):
+    folder = ctx.work / NAME
+    folder.mkdir(parents=True, exist_ok=True)
+    engine = folder / "figures"
+    if not engine.exists():
+        ctx.cxx_compile([common.CHECKS / "cpp/figures.cpp", *(ENGINE / s for s in SOURCES)], FLAGS, engine,
+                        includes=INCLUDES, link=["-Wl,--gc-sections", "-Wl,--unresolved-symbols=ignore-all", "-pthread"])
+    mutations = [DAMAGES[mode] for mode in SCRIPTS]
+    if damaged:
+        mutations.append(COLOR_DAMAGE)
+    tag = "damaged" if damaged else "clean"
+    port = folder / f"check_figures-{tag}"
+    if not port.exists():
+        ctx.blood_build(ctx.workspace(f"figures-{tag}", mutations=mutations, programs=["check_figures"]),
+                        "check_figures.main", port)
+    lines = different = 0
+    seconds = [0.0, 0.0]
+    modes = [("colors", [])] + [(mode, [text]) for mode, text in SCRIPTS.items()]
+    for mode, extra in modes:
+        if extra:
+            steps = folder / f"{mode}.txt"
+            steps.write_text(extra)
+            args = [mode, str(steps)]
+        else:
+            steps = None
+            args = [mode]
+        files = [folder / f"{side}-{mode}-{tag}.out" for side in ("cpp", "blood")]
+        seconds[0] += play(engine, args, files[0])
+        seconds[1] += play(port, args, files[1])
+        with open(files[0], "rb") as a, open(files[1], "rb") as b:
+            for x, y in itertools.zip_longest(a, b):
+                lines += 1
+                different += x != y
+    if not lines:
+        raise common.Failed(f"{NAME}: nothing was printed")
+    return [common.Row(NAME, "functions", lines, different, seconds[0] * 1e9 / lines, seconds[1] * 1e9 / lines,
+                       "blinking, colours, widescreen layout, occupied vehicle data and node, every field after every call")]
