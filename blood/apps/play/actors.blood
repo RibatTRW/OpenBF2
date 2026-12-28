@@ -344,6 +344,27 @@ fn Actors.enlist(mut a: Actors, e: bridge.Entity, template: str, team_code: str)
     a.bodies.push(Body { id: e.id, team: e.team, soldier: move soldier, model, kit, kit_number, weapon, seen: true, trail: Trail.new(e.position) })
 }
 
+/// Loads what the soldiers of these teams wear and carry, with every body the server may draw for one by lot.
+/// Left to the first spawn, a team's kits alone stop the picture for some 60 ms.
+fn Actors.recruit(mut a: Actors, team_codes: [str; 2]) needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let bodies: Vec<str> = []
+    for file in a.paths.keys() {
+        for code in team_codes { if file.contains("_${code}_soldier") && file.ends_with(".skinnedmesh") { bodies.push(file.clone()) } }
+    }
+    for file in bodies {
+        let model = a.model(file)?
+        a.dress(model, OUTSIDE)?
+        // The player's own arms are part of the body's mesh.
+        a.dress(model, FIRST_PERSON)?
+    }
+    for code in team_codes {
+        let (weapon, kit_file, kit_number) = carried(code)
+        let _ = a.weapon(weapon, false)?
+        let kit = a.model(kit_file)?
+        a.dress(kit, kit_number)?
+    }
+}
+
 /// Tells every soldier what the server said about him, `dt` seconds after the tick before.
 fn Actors.report(mut a: Actors, s: bridge.State, t: bridge.Tables, team_codes: [str; 2], dt: f32)
     needs { std.sys.Fs, window.Gl } fails { window.Error } {

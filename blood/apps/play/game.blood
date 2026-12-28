@@ -2,7 +2,7 @@
 namespace play
 
 const HURT_TIME: f64 = 0.45
-/// Seconds without a word from the server before the screen says so.
+/// Seconds without a new tick before the screen says so.
 const QUIET: f64 = 1.5
 
 struct View { camera: scene.Camera, own_eyes: bool, yaw: f32, pitch: f32 }
@@ -17,7 +17,12 @@ struct Game {
     connected: bool
     gone: bool
     gone_at: f64
-    heard_at: f64
+    /// When the server's count last moved.
+    ticked_at: f64
+    /// The round has ended and the next has not begun.
+    over: bool
+    /// The team that won it, or 0.
+    winner: u8
     state: bridge.State
     shown_state: hud.State
     shown_tables: hud.Tables
@@ -56,7 +61,7 @@ struct Game {
 
 fn Game.new(script: bool) -> Game {
     Game {
-        links: [], next_try: 0.0, next_send: 0.0, sequence: 0, connected: false, gone: false, gone_at: 0.0, heard_at: 0.0,
+        links: [], next_try: 0.0, next_send: 0.0, sequence: 0, connected: false, gone: false, gone_at: 0.0, ticked_at: 0.0, over: false, winner: 0,
         state: zeroed(), shown_state: hud_state(zeroed()), shown_tables: hud_tables(bridge.no_tables()),
         playback: Playback.new(), reported: 0, look: Look.new(), display: hud.Hud.new(), script, player: Player.new(),
         kit: bridge.NO_KIT, spawn_point: 0, buttons: 0, tapped: 0, forward: 0.0, sideways: 0.0, slot: 0, slots: [], to_load: [],
@@ -110,7 +115,7 @@ priv fn Game.hear(mut g: Game, move s: bridge.State, now: f64) needs { std.sys.S
     g.has_lived = g.has_lived || s.own.alive
     g.connected = true
     g.gone = false
-    g.heard_at = now
+    g.count(s.tick, was_connected, now)
     g.shown_state = hud_state(s)
     g.shown_tables = hud_tables(g.links[0].tables)
     if g.script { g.player.think(s, g.links[0].tables, g.display, now) }
@@ -118,8 +123,15 @@ priv fn Game.hear(mut g: Game, move s: bridge.State, now: f64) needs { std.sys.S
     g.playback.push(move s, now)
 }
 
-/// Puts a kill or a hit into the display's messages.
-priv fn Game.tell(mut g: Game, e: bridge.Event, level: hud.Level) {
+/// Notes how far the server has counted. Every round counts from 0 again.
+fn Game.count(mut g: Game, tick: u32, was_connected: bool, now: f64) {
+    if !was_connected || tick != g.state.tick { g.ticked_at = now }
+    if !was_connected || tick < g.state.tick { g.over = false }
+}
+
+/// Puts a kill or a hit into the display's messages, and notes the round's end.
+fn Game.tell(mut g: Game, e: bridge.Event, level: hud.Level) {
+    if e.what == bridge.ROUND_END { g.over = true; g.winner = e.team; g.player.picture = "round-over"; return }
     let t: view bridge.Tables = g.links[0].tables
     if e.what == bridge.HIT { g.display.notice("HIT", hud.WHITE, g.state.tick) }
     if e.what != bridge.KILL { return }
@@ -283,15 +295,21 @@ fn Game.camera(mut g: Game, s: scene.Scene, angle: f32, now: f64, dt: f32) -> Vi
     View { camera: scene.camera(scene.v3(112.0, 38.0, -36.0), yaw, 9.0), own_eyes: false, yaw, pitch: 9.0 }
 }
 
-/// Plain messages for what would otherwise look like a game that hangs.
-fn Game.banners(g: Game, mut d: window.Draw2d, size: window.Size, now: f64, alive: bool) {
-    let quiet = now - g.heard_at
-    if quiet > QUIET {
-        banner(mut d, size, 0.3, ["THE SERVER IS LOADING THE NEXT ROUND", "It has said nothing for ${tenths(quiet)} s."], 0xFFC030FF)
-        return
+/// Plain words for what would otherwise look like a game that hangs. None while the round goes on.
+fn Game.message(g: Game, level: hud.Level, now: f64) -> Vec<str> {
+    if g.over {
+        let won = if g.winner >= 1 && g.winner <= 2 { "${level.team_names[(g.winner - 1).to_u64()]} won." } else { "Nobody won." }
+        return ["THE ROUND IS OVER", won, "The next one starts in about half a minute."]
     }
-    if alive && g.paused {
-        banner(mut d, size, 0.3, ["THE MATCH GOES ON", "Click to play on. Esc closes the game."], 0xFFC030FF)
+    if now - g.ticked_at > QUIET { return ["WAITING FOR THE SERVER", "It has said nothing for ${tenths(now - g.ticked_at)} s."] }
+    if g.state.own.alive && g.paused { return ["THE MATCH GOES ON", "Click to play on. Esc closes the game."] }
+    []
+}
+
+fn Game.banners(g: Game, mut d: window.Draw2d, size: window.Size, level: hud.Level, now: f64, alive: bool) {
+    let message = g.message(level, now)
+    if !message.is_empty() {
+        banner(mut d, size, 0.3, message, 0xFFC030FF)
         return
     }
     if !alive && g.shown_tables.spawn_points.is_empty() && g.display.team != 0 {
