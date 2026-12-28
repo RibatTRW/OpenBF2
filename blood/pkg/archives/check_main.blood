@@ -1,0 +1,171 @@
+namespace archives
+
+fn hex_of(d: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(d.len() * 2)
+    for i in 0..d.len() {
+        let b = d[i]
+        let hi = b >> 4
+        let lo = b & 15
+        out.push_byte(hex_digit(hi))
+        out.push_byte(hex_digit(lo))
+    }
+    out.to_str_ascii() ?? ""
+}
+
+fn hex_digit(v: u8) -> u8 {
+    if v < 10 { '0' + v } else { ('a' + v) - 10 }
+}
+
+fn sha256_hex(data: [u8]) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(data)
+    let digest = h.finish()
+    hex_of(digest)
+}
+
+fn write_summary(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(msg)
+}
+
+/// One line per visible file: lowercased game path, TAB, size, TAB, SHA-256.
+fn cmd_manifest(root: str) needs { std.sys.Stdio, std.sys.Fs } fails { Error } {
+    let a = open(root)?
+    mount_level(mut a, "Levels/gaza_2", true)?
+    let files = a.list_files()
+    let out = std.bytes.Bytes.with_capacity(12_000_000)
+    let total = 0u64
+    for i in 0..files.len() {
+        let p = files[i].clone()
+        let data = a.read(p.clone())?
+        total = total + data.len()
+        out.push_str(p)
+        out.push_byte('\t')
+        out.push_u64(data.len())
+        out.push_byte('\t')
+        out.push_str(sha256_hex(data))
+        out.push_byte('\n')
+    }
+    std.sys.Stdio.write_out(out.view_of()) ?? ()
+    let summary = ""
+    summary.push("blood: files=")
+    summary.push_u64(files.len())
+    summary.push(" bytes=")
+    summary.push_u64(total)
+    summary.push("\n")
+    write_summary(summary)
+}
+
+/// One line per requested texture: path, width, height, format, mip offsets, payload size, SHA-256.
+fn cmd_textures(root: str, list_path: str) needs { std.sys.Stdio, std.sys.Fs } fails { Error } {
+    let a = open(root)?
+    mount_level(mut a, "Levels/gaza_2", true)?
+    let listed = std.sys.Fs.read_text(list_path) catch {
+        std.sys.IoError { .. } => fail Error.Io { path: list_path.clone() },
+        std.Malformed { .. } => fail Error.Io { path: list_path.clone() },
+    }
+    let out = std.bytes.Bytes.with_capacity(200_000)
+    let ok = 0u64
+    let bad = 0u64
+    for raw_line in listed.lines() {
+        let p = raw_line.trim().clone()
+        if p.len() == 0 { continue }
+        let result = a.texture(p.clone()) catch {
+            e => {
+                out.push_str(p.clone())
+                out.push_str("\tERROR\t")
+                out.push_str("${e}")
+                out.push_byte('\n')
+                bad = bad + 1
+                let empty = Image { width: 0, height: 0, format: .Rgba8, mip_offsets: Vec.new(), bytes: Vec.new() }
+                empty
+            }
+        }
+        if result.width != 0 || result.height != 0 {
+            out.push_str(p.clone())
+            out.push_byte('\t')
+            out.push_u64(result.width.to_u64())
+            out.push_byte('\t')
+            out.push_u64(result.height.to_u64())
+            out.push_byte('\t')
+            out.push_str(result.format.name())
+            out.push_byte('\t')
+            for m in 0..result.mip_offsets.len() {
+                if m > 0 { out.push_byte(',') }
+                out.push_u64(result.mip_offsets[m])
+            }
+            out.push_byte('\t')
+            out.push_u64(result.bytes.len())
+            out.push_byte('\t')
+            out.push_str(sha256_hex(result.bytes))
+            out.push_byte('\n')
+            ok = ok + 1
+        }
+    }
+    std.sys.Stdio.write_out(out.view_of()) ?? ()
+    let summary = ""
+    summary.push("blood textures: ok=")
+    summary.push_u64(ok)
+    summary.push(" errors=")
+    summary.push_u64(bad)
+    summary.push("\n")
+    write_summary(summary)
+}
+
+/// Opens the given archive and reads every entry; a clean Error proves damage was caught.
+fn cmd_damage(archive_path: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let z = zip_open(archive_path) catch {
+        e => {
+            let msg = "caught: ${e}\n"
+            std.sys.Stdio.write_out(msg) ?? ()
+            return 0
+        }
+    }
+    for i in 0..z.names.len() {
+        let nm = z.names[i].clone()
+        let _data = zip_read(z, nm.clone()) catch {
+            e => {
+                let msg = "caught: ${e}\n"
+                std.sys.Stdio.write_out(msg) ?? ()
+                return 0
+            }
+        }
+    }
+    std.sys.Stdio.write_out("not caught\n") ?? ()
+    1
+}
+
+fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { Error } {
+    if args.len() < 2 {
+        std.sys.Stdio.write_out("usage: check_main manifest ROOT | textures ROOT LIST | damage ARCHIVE\n") ?? ()
+        return 2
+    }
+    let mode = lower_ascii(args[0])
+    if mode == "manifest" {
+        cmd_manifest(args[1].clone())?
+        0
+    } else if mode == "textures" {
+        if args.len() < 3 {
+            std.sys.Stdio.write_out("textures needs a path list\n") ?? ()
+            2
+        } else {
+            cmd_textures(args[1].clone(), args[2].clone())?
+            0
+        }
+    } else if mode == "damage" {
+        cmd_damage(args[1].clone())
+    } else {
+        std.sys.Stdio.write_out("unknown mode\n") ?? ()
+        2
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    dispatch(args) catch {
+        e => {
+            let msg = "error: ${e}\n"
+            std.sys.Stdio.eprintln(msg)
+            1
+        }
+    }
+}

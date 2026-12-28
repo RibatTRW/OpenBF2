@@ -1,0 +1,213 @@
+namespace archives
+
+/// One file entry from a zip archive's central directory. Offsets are absolute in the archive file.
+@derive(Copy)
+pub struct ZipEntry {
+    pub crc: u32
+    pub method: u16
+    pub comp_size: u64
+    pub size: u64
+    pub local_offset: u64
+}
+
+/// A parsed zip archive. Entry names are stored lowercased, with first duplicate winning, as
+/// ZipArchive::readEntries does in Code/BF2/IO/File/ZipArchive.cpp.
+pub struct ZipArchive {
+    pub path: str
+    pub file_size: u64
+    pub entries: Vec<ZipEntry>
+    pub names: Vec<str>
+    pub index: Map<str, u64>
+}
+
+const EOCD_SIG: u32 = 0x0605_4b50
+const CEN_SIG: u32 = 0x0201_4b50
+const LOC_SIG: u32 = 0x0403_4b50
+const MAX_CENTRAL_DIR: u64 = 512_000_000
+
+priv fn u16_at(d: [u8], at: u64) -> u16 {
+    d[at].to_u16() | (d[at + 1].to_u16() << 8)
+}
+
+priv fn u32_at(d: [u8], at: u64) -> u32 {
+    d[at].to_u32() | (d[at + 1].to_u32() << 8) | (d[at + 2].to_u32() << 16) | (d[at + 3].to_u32() << 24)
+}
+
+/// Lowercases ASCII letters in a UTF-8 string; other bytes are kept.
+pub fn lower_ascii(s: str) -> str {
+    let src = std.bytes.of_str(s)
+    let out = Vec.with_capacity(src.len())
+    for i in 0..src.len() {
+        let b = src[i]
+        if b >= 'A' && b <= 'Z' {
+            out.push(b + 32)
+        } else {
+            out.push(b)
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// CRC-32 (IEEE 802.3, the polynomial zip archives store per entry).
+pub fn crc32(data: [u8]) -> u32 {
+    let table: [u32; 256] = [0; 256]
+    for i in 0..256u64 {
+        let c0 = i.to_u32()
+        let c = loop (k: u64 = 0, v: u32 = c0) {
+            if k >= 8 { break v }
+            if (v & 1) != 0 { continue(k + 1, 0xEDB8_8320 ^ (v >> 1)) } else { continue(k + 1, v >> 1) }
+        }
+        table[i] = c
+    }
+    loop (i: u64 = 0, crc: u32 = 0xFFFF_FFFF) {
+        if i >= data.len() { break crc ^ 0xFFFF_FFFF }
+        let idx = ((crc ^ data[i].to_u32()) & 0xFF).to_u64()
+        continue(i + 1, table[idx] ^ (crc >> 8))
+    }
+}
+
+priv fn open_err(path: str) -> Error {
+    Error.Io { path: path.clone() }
+}
+
+/// Reads exactly `len` bytes at `at` from an open archive file.
+fn read_at_partial(fd: std.os.Fd, at: u64, len: u64, path: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    if len == 0 { return Vec.new() }
+    std.sys.Fs.read_exact_at(fd, at, len) catch {
+        std.sys.IoError { .. } => fail Error.Io { path: path.clone() },
+    }
+}
+
+/// Opens and indexes a zip archive from disk; damaged or cut-off files give an Error.
+pub fn zip_open(path: str) -> ZipArchive needs { std.sys.Fs } fails { Error } {
+    let fd = std.sys.Fs.open(path, .Read) catch {
+        std.sys.IoError { .. } => fail open_err(path),
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let file_size = std.sys.Fs.size(fd) catch {
+        std.sys.IoError { .. } => fail open_err(path),
+    }
+    if file_size < 22 {
+        fail Error.BadZip { archive: path.clone(), reason: "shorter than an end-of-central-directory record" }
+    }
+    let tail_len = std.num.min(file_size, 65557)
+    let tail = read_at_partial(fd, file_size - tail_len, tail_len, path)?
+    let found: i64 = loop (i: i64 = tail_len.to_i64() - 22) {
+        if i < 0 { break -1 }
+        let u = i.to_u64()
+        if u32_at(tail, u) == EOCD_SIG {
+            let comment = u16_at(tail, u + 20).to_u64()
+            if u + 22 + comment == tail.len() { break i } else { continue(i - 1) }
+        } else {
+            continue(i - 1)
+        }
+    }
+    if found < 0 {
+        fail Error.BadZip { archive: path.clone(), reason: "no end-of-central-directory record" }
+    }
+    let e = found.to_u64()
+    let disk_no = u16_at(tail, e + 4)
+    let cd_disk = u16_at(tail, e + 6)
+    let entries_disk = u16_at(tail, e + 8)
+    let entries_total = u16_at(tail, e + 10).to_u64()
+    let cd_size = u32_at(tail, e + 12).to_u64()
+    let cd_offset = u32_at(tail, e + 16).to_u64()
+    if disk_no != 0 || cd_disk != 0 || entries_disk.to_u64() != entries_total {
+        fail Error.BadZip { archive: path.clone(), reason: "multi-disk archives are not supported" }
+    }
+    if entries_total == 0xFFFF || cd_offset == 0xFFFF_FFFF || cd_size == 0xFFFF_FFFF {
+        fail Error.BadZip { archive: path.clone(), reason: "zip64 archives are not supported" }
+    }
+    if cd_size > MAX_CENTRAL_DIR || cd_offset > file_size || cd_size > file_size - cd_offset {
+        fail Error.BadZip { archive: path.clone(), reason: "central directory lies outside the file" }
+    }
+    let cd = read_at_partial(fd, cd_offset, cd_size, path)?
+    let entries = Vec.with_capacity(entries_total)
+    let names = Vec.with_capacity(entries_total)
+    let index: Map<str, u64> = Map.new()
+    let pos: u64 = 0
+    for _ in 0..entries_total {
+        if pos + 46 > cd.len() {
+            fail Error.BadZip { archive: path.clone(), reason: "entry header past the central directory" }
+        }
+        if u32_at(cd, pos) != CEN_SIG {
+            fail Error.BadZip { archive: path.clone(), reason: "bad central directory signature" }
+        }
+        let method = u16_at(cd, pos + 10)
+        let crc = u32_at(cd, pos + 16)
+        let comp_size = u32_at(cd, pos + 20).to_u64()
+        let size = u32_at(cd, pos + 24).to_u64()
+        let name_len = u16_at(cd, pos + 28).to_u64()
+        let extra_len = u16_at(cd, pos + 30).to_u64()
+        let comment_len = u16_at(cd, pos + 32).to_u64()
+        let local_offset = u32_at(cd, pos + 42).to_u64()
+        let next = pos + 46 + name_len + extra_len + comment_len
+        if next > cd.len() || next < pos {
+            fail Error.BadZip { archive: path.clone(), reason: "entry metadata past the central directory" }
+        }
+        if comp_size == 0xFFFF_FFFF || size == 0xFFFF_FFFF || local_offset == 0xFFFF_FFFF {
+            fail Error.BadZip { archive: path.clone(), reason: "zip64 entry is not supported" }
+        }
+        let raw_name = cd[pos + 46 .. pos + 46 + name_len]
+        let lowered = lower_ascii(std.text.from_utf8_lossy(raw_name))
+        let is_dir = lowered.len() == 0 || lowered.ends_with("/") || lowered.ends_with("\\")
+        if !is_dir {
+            if !index.contains(lowered.clone()) {
+                let id = entries.len()
+                entries.push(ZipEntry { crc, method, comp_size, size, local_offset })
+                index.insert(lowered.clone(), id)
+                names.push(lowered)
+            }
+        }
+        pos = next
+    }
+    ZipArchive { path: path.clone(), file_size, entries, names, index }
+}
+
+/// Reads the entry named `lower_name` (already lowercased) from an open archive, checking its
+/// size and CRC-32. Damaged or cut-off data returns an Error and never traps.
+pub fn zip_read(z: ZipArchive, lower_name: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let id = match z.index.lookup(lower_name) {
+        .Some(v) => v,
+        .None => fail Error.NotFound { path: lower_name.clone() },
+    }
+    let e = z.entries[id]
+    let fd = std.sys.Fs.open(z.path, .Read) catch {
+        std.sys.IoError { .. } => fail open_err(z.path),
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    if e.local_offset > z.file_size || z.file_size - e.local_offset < 30 {
+        fail Error.BadZip { archive: z.path.clone(), reason: "local file header outside the archive" }
+    }
+    let hdr = read_at_partial(fd, e.local_offset, 30, z.path)?
+    if u32_at(hdr, 0) != LOC_SIG {
+        fail Error.BadZip { archive: z.path.clone(), reason: "bad local file header signature" }
+    }
+    let name_len = u16_at(hdr, 26).to_u64()
+    let extra_len = u16_at(hdr, 28).to_u64()
+    let data_off = e.local_offset + 30 + name_len + extra_len
+    if data_off > z.file_size || e.comp_size > z.file_size - data_off {
+        fail Error.BadZip { archive: z.path.clone(), reason: "entry data runs past the end of the archive" }
+    }
+    let comp = read_at_partial(fd, data_off, e.comp_size, z.path)?
+    let data: Vec<u8> = if e.method == 0 {
+        if e.comp_size != e.size {
+            fail Error.BadZip { archive: z.path.clone(), reason: "stored entry with mismatched sizes" }
+        }
+        comp
+    } else if e.method == 8 {
+        let inflated = std.compress.deflate.inflate_raw(comp, std.num.max(e.size, 1)) catch {
+            _ => fail Error.BadZip { archive: z.path.clone(), reason: "deflate stream is damaged" },
+        }
+        if inflated.len() != e.size {
+            fail Error.BadZip { archive: z.path.clone(), reason: "inflated size does not match the directory" }
+        }
+        inflated
+    } else {
+        fail Error.BadZip { archive: z.path.clone(), reason: "unsupported compression method" }
+    }
+    if crc32(data) != e.crc {
+        fail Error.BadZip { archive: z.path.clone(), reason: "entry CRC-32 does not match" }
+    }
+    data
+}

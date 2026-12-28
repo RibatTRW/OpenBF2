@@ -1,0 +1,291 @@
+namespace archives
+
+/// Everything this package can refuse: an unreadable file, a damaged archive, a missing entry,
+/// or a texture that is cut off or uses a format outside the supported set.
+@derive(Show)
+pub enum Error {
+    Io { path: str }
+    BadZip { archive: str, reason: str }
+    NotFound { path: str }
+    BadScript { path: str, reason: str }
+    BadTexture { path: str, reason: str }
+    Unsupported { path: str, reason: str }
+}
+
+/// A mounted archive together with the virtual directory it was mounted at, lowercased.
+pub struct Mount {
+    pub key: str
+    pub zip: ZipArchive
+}
+
+/// One mod's mounted archives plus its loose files. Later mounts win over earlier ones; within a
+/// mount point the archives are searched newest first, and archives are searched before loose files.
+pub struct Archives {
+    pub root: str
+    pub mounts: Vec<Mount>
+}
+
+fn fix_delims(s: str) -> str {
+    let src = std.bytes.of_str(s)
+    let out = Vec.with_capacity(src.len())
+    for i in 0..src.len() {
+        let b = src[i]
+        if b == '\\' { out.push('/') } else { out.push(b) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Normalizes a game path: forward slashes, lowercased, no leading slash.
+pub fn norm_path(path: str) -> str {
+    let fixed = lower_ascii(fix_delims(path))
+    if fixed.starts_with("/") {
+        let n = fixed.len()
+        lower_ascii(fix_delims(fixed[1..n]))
+    } else {
+        fixed
+    }
+}
+
+/// The mount key for a mount path: forward slashes, lowercased, one trailing slash.
+pub fn mount_key(mount_path: str) -> str {
+    let fixed = norm_path(mount_path)
+    if fixed.ends_with("/") || fixed.is_empty() {
+        fixed
+    } else {
+        let out = ""
+        out.push(fixed)
+        out.push("/")
+        out
+    }
+}
+
+/// Finds `rel` under `root`, matching each path component without regard to letter case.
+fn loose_resolve(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
+    let cur = root.clone()
+    let parts = rel.split("/")
+    for part in parts {
+        if part.len() == 0 { continue }
+        let direct = std.path.join(cur, part)
+        if std.sys.Fs.exists(direct) ?? false {
+            cur = direct
+            continue
+        }
+        let entries = std.sys.Fs.list(cur) ?? []
+        let found: Option<str> = .None
+        for e in entries {
+            if lower_ascii(e.name) == part {
+                found = .Some(e.name.clone())
+            }
+        }
+        let name = match found {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        let next = std.path.join(cur, name)
+        if !(std.sys.Fs.exists(next) ?? false) { return .None }
+        cur = next
+    }
+    .Some(cur)
+}
+
+/// Reads a loose file by game path relative to `root`.
+fn read_loose(root: str, rel_lower: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let actual = match loose_resolve(root, rel_lower) {
+        .Some(p) => p,
+        .None => fail Error.NotFound { path: rel_lower.clone() },
+    }
+    std.sys.Fs.read(actual) catch {
+        std.sys.IoError { .. } => fail Error.Io { path: rel_lower.clone() },
+    }
+}
+
+fn strip_quotes(s: str) -> str {
+    if s.len() >= 2 && s.starts_with("\"") && s.ends_with("\"") {
+        let n = s.len() - 1
+        s[1..n].clone()
+    } else {
+        s.clone()
+    }
+}
+
+fn parse_u64_or(s: str, fallback: u64) -> u64 {
+    std.num.parse_u64(s.trim()) ?? fallback
+}
+
+/// Runs one archives .con script: fileManager.mountArchive, fileManager.fileExists -> var,
+/// if var == value, else, endIf. Other lines are skipped.
+fn run_mount_script(mut a: Archives, script_path: str) -> () needs { std.sys.Fs } fails { Error } {
+    let data = a.read(script_path)?
+    let text = std.text.from_utf8_lossy(data)
+    let vars: Map<str, str> = Map.new()
+    let conds: Vec<(bool, bool, bool)> = Vec.new()
+    for raw_line in text.lines() {
+        let line = raw_line.trim()
+        if line.len() == 0 { continue }
+        let low = lower_ascii(line)
+        if low.starts_with("rem ") || low == "rem" { continue }
+        let tokens = line.split(" ")
+        let clean = Vec.new()
+        for t in tokens {
+            if t.len() > 0 { clean.push(strip_quotes(t)) }
+        }
+        if clean.len() == 0 { continue }
+        let head = lower_ascii(clean[0])
+        let active = if conds.len() == 0 {
+            true
+        } else {
+            conds[conds.len() - 1].0
+        }
+        if head == "if" {
+            let cond = if active && clean.len() >= 4 && lower_ascii(clean[2]) == "==" {
+                let have: str = vars.lookup(lower_ascii(clean[1])) ?? ""
+                parse_u64_or(have, 0) == parse_u64_or(clean[3], 1)
+            } else {
+                false
+            }
+            conds.push((active && cond, cond, active))
+            continue
+        }
+        if head == "else" {
+            if conds.len() > 0 {
+                let top = conds[conds.len() - 1]
+                conds.items.set(conds.len() - 1, (top.2 && !top.1, true, top.2))
+            }
+            continue
+        }
+        if head == "endif" {
+            if conds.len() > 0 { conds.truncate(conds.len() - 1) }
+            continue
+        }
+        if !active { continue }
+        if clean.len() >= 2 && head.starts_with("filemanager.") {
+            let method = head[12 .. head.len()]
+            if method == "fileexists" && clean.len() >= 4 {
+                let var = lower_ascii(clean[clean.len() - 1])
+                let target = clean[1]
+                let have = if a.has(target) { "1" } else { "0" }
+                vars.insert(var, have)
+            } else if method == "mountarchive" && clean.len() >= 3 {
+                a.mount(clean[1], clean[2])?
+            }
+        }
+    }
+}
+
+pub fn Archives.mount(mut a: Archives, archive_rel: str, mount_path: str) -> () needs { std.sys.Fs } fails { Error } {
+    let actual = match loose_resolve(a.root, norm_path(archive_rel)) {
+        .Some(p) => p,
+        .None => fail Error.NotFound { path: archive_rel.clone() },
+    }
+    let zip = zip_open(actual)?
+    a.mounts.push(Mount { key: mount_key(mount_path), zip })
+}
+
+/// Mounts the zips that serverarchives.con and clientarchives.con list, in that order.
+pub fn open(root: str) -> Archives needs { std.sys.Fs } fails { Error } {
+    let a = Archives { root: root.clone(), mounts: Vec.new() }
+    run_mount_script(mut a, "serverarchives.con")?
+    run_mount_script(mut a, "clientarchives.con")?
+    a
+}
+
+/// Mounts a level's archives in GameLogic::load order: server.zip, its ServerArchives.con,
+/// then (for the client) client.zip and its ClientArchives.con.
+pub fn mount_level(mut a: Archives, level_path: str, client: bool) -> () needs { std.sys.Fs } fails { Error } {
+    let normalized = norm_path(level_path)
+    let lp = if normalized.ends_with("/") { normalized[0 .. normalized.len() - 1].clone() } else { normalized.clone() }
+    let key = mount_key(lp.clone())
+    let server_zip = lp.clone()
+    server_zip.push("/server.zip")
+    a.mount(server_zip, lp)?
+    let server_con = key.clone()
+    server_con.push("serverarchives.con")
+    run_mount_script(mut a, server_con)?
+    if client {
+        let client_zip = lp.clone()
+        client_zip.push("/client.zip")
+        a.mount(client_zip, lp)?
+        let client_con = key.clone()
+        client_con.push("clientarchives.con")
+        run_mount_script(mut a, client_con)?
+    }
+}
+
+/// Finds the archive entry for a normalized game path, newest mount first.
+fn find_entry(a: Archives, path_lower: str) -> Option<(u64, str)> {
+    let have_key = false
+    let best_key: str = ""
+    for i in 0..a.mounts.len() {
+        let key = a.mounts[i].key.clone()
+        if path_lower.starts_with(key) {
+            if !have_key || key < best_key {
+                best_key = key
+                have_key = true
+            }
+        }
+    }
+    if !have_key { return .None }
+    let stripped = path_lower[best_key.len() .. path_lower.len()].clone()
+    let result: Option<(u64, str)> = .None
+    for i in 0..a.mounts.len() {
+        let idx = a.mounts.len() - 1 - i
+        if a.mounts[idx].key == best_key && a.mounts[idx].zip.index.contains(stripped) {
+            result = .Some((idx, stripped.clone()))
+            break
+        }
+    }
+    result
+}
+
+/// Reads a file by its game path: mounted archives before loose files, later mounts winning,
+/// names in any letter case.
+pub fn Archives.read(a: Archives, path: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let p = norm_path(path)
+    if find_entry(a, p) is .Some(hit) {
+        return zip_read(a.mounts[hit.0].zip, hit.1)?
+    }
+    read_loose(a.root, p)?
+}
+
+pub fn Archives.has(a: Archives, path: str) -> bool needs { std.sys.Fs } {
+    let p = norm_path(path)
+    if find_entry(a, p) is .Some(_) { return true }
+    match loose_resolve(a.root, p) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+fn walk_loose(root: str, rel: str, mut out: Map<str, u8>) -> () needs { std.sys.Fs } {
+    let dir = if rel.is_empty() { root } else { std.path.join(root, rel) }
+    let entries = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        let leaf = lower_ascii(e.name)
+        let child = if rel.is_empty() { leaf } else { let joined = rel.clone(); joined.push("/"); joined.push(leaf); joined }
+        if e.kind is .Dir {
+            walk_loose(root, child, mut out)
+        } else {
+            out.insert(child, 1)
+        }
+    }
+}
+
+/// Every visible file's normalized game path, sorted: mounted archive entries plus loose files.
+pub fn Archives.list_files(a: Archives) -> Vec<str> needs { std.sys.Fs } {
+    let all = Map.new()
+    walk_loose(a.root, "", mut all)
+    for i in 0..a.mounts.len() {
+        let key = a.mounts[i].key.clone()
+        for j in 0..a.mounts[i].zip.names.len() {
+            let p = key.clone()
+            p.push(a.mounts[i].zip.names[j].clone())
+            all.insert(p, 1)
+        }
+    }
+    let keys = Vec.with_capacity(all.len())
+    for k in all.keys_view() {
+        keys.push(k.clone())
+    }
+    keys.sort()
+    keys
+}
