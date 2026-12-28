@@ -1,0 +1,327 @@
+/// Numbers as text and text as numbers, exactly as the C library's `%.30g`, `%f` and `atof`.
+namespace flash.script
+
+/// The exact decimal digits of a finite `n` without its sign; the value is digits / 10^scale.
+struct Digits { digits: Vec<u8>, scale: i32 }
+
+fn exact(n: f64) -> Digits {
+    let bits = n.to_bits()
+    let field = ((bits >> 52) & 0x7FF).to_i32()
+    let whole = bits & 0xF_FFFF_FFFF_FFFF
+    let power = -1074
+    if field != 0 {
+        whole |= 0x10_0000_0000_0000
+        power = field - 1075
+    }
+    if whole == 0 { return Digits { digits: [0], scale: 0 } }
+    while whole & 1 == 0 {
+        whole >>= 1
+        power += 1
+    }
+    // Base 1e9, lowest first. A fraction m / 2^k is m * 5^k / 10^k.
+    let big: Vec<u64> = []
+    while whole > 0 {
+        big.push(whole % 1000000000)
+        whole /= 1000000000
+    }
+    let scale = 0
+    if power < 0 {
+        scale = -power
+        let left = scale
+        while left >= 12 {
+            times(mut big, 244140625)
+            left -= 12
+        }
+        let last: u64 = 1
+        for _ in 0..left { last *= 5 }
+        times(mut big, last)
+    } else {
+        let left = power
+        while left >= 29 {
+            times(mut big, 536870912)
+            left -= 29
+        }
+        times(mut big, 1u64 << left.to_u64())
+    }
+    let digits: Vec<u8> = []
+    let i = big.len()
+    while i > 0 {
+        i -= 1
+        let unit: u64 = 100000000
+        while unit > 0 {
+            let d = (big[i] / unit % 10).to_u8()
+            if digits.len() > 0 || d != 0 { digits.push(d) }
+            unit /= 10
+        }
+    }
+    Digits { digits, scale }
+}
+
+fn times(mut big: Vec<u64>, by: u64) {
+    let carry: u64 = 0
+    for i in 0..big.len() {
+        let x = big[i] * by + carry
+        big[i] = x % 1000000000
+        carry = x / 1000000000
+    }
+    if carry > 0 { big.push(carry) }
+}
+
+/// Keeps the first `keep` digits, ties to even. Rounding 99 up to 100 lowers the scale by one more.
+fn round_digits(mut d: Digits, keep: i32) {
+    let len = d.digits.len().to_i32()
+    if keep >= len { return }
+    if keep < 0 {
+        d.digits = [0]
+        d.scale = d.scale - len
+        return
+    }
+    let at = keep.to_u64()
+    let up = d.digits[at] > 5
+    if d.digits[at] == 5 {
+        up = keep > 0 && d.digits[at - 1] % 2 == 1
+        for i in at + 1..d.digits.len() { if d.digits[i] != 0 { up = true } }
+    }
+    let kept: Vec<u8> = []
+    for i in 0..at { kept.push(d.digits[i]) }
+    d.scale -= len - keep
+    if up {
+        let i = at
+        let carry = true
+        while carry && i > 0 {
+            i -= 1
+            if kept[i] == 9 { kept[i] = 0 } else {
+                kept[i] += 1
+                carry = false
+            }
+        }
+        if carry {
+            let more: Vec<u8> = [1]
+            for x in kept { more.push(x) }
+            kept = more
+        }
+    }
+    if kept.len() == 0 { kept = [0] }
+    d.digits = kept
+}
+
+fn sign_of(n: f64) -> str { if n.to_bits() >> 63 == 1 { "-" } else { "" } }
+
+/// Digit `i` of `digits`, with zeros on both sides.
+fn digit(d: Digits, i: i32) -> str {
+    if i < 0 || i >= d.digits.len().to_i32() { "0" } else { "${d.digits[i.to_u64()]}" }
+}
+
+/// `%.30g` without a final period, as `as_value::to_tu_string` writes a number.
+pub fn number_text(n: f64) -> str {
+    if n.is_nan() { return "${sign_of(n)}nan" }
+    if n.is_infinite() { return "${sign_of(n)}inf" }
+    if n == n.floor() && n.abs() < 1e15 && n != 0.0 { return "${n.to_i64()}" }
+    if n == 0.0 { return "${sign_of(n)}0" }
+    let d = exact(n)
+    round_digits(mut d, 30)
+    while d.digits.len() > 1 && d.digits[d.digits.len() - 1] == 0 {
+        d.digits.truncate(d.digits.len() - 1)
+        d.scale -= 1
+    }
+    let len = d.digits.len().to_i32()
+    let power = len - 1 - d.scale
+    let out = sign_of(n)
+    if power < -4 || power >= 30 {
+        out = "$out${digit(d, 0)}"
+        if len > 1 {
+            out = "$out."
+            for i in 1..len { out = "$out${digit(d, i)}" }
+        }
+        let size = if power < 0 { -power } else { power }
+        let sign = if power < 0 { "-" } else { "+" }
+        let pad = if size < 10 { "0" } else { "" }
+        return "${out}e$sign$pad$size"
+    }
+    if power < 0 { out = "${out}0" }
+    for i in 0..power + 1 { out = "$out${digit(d, i)}" }
+    if len > power + 1 {
+        out = "$out."
+        for i in power + 1..len { out = "$out${digit(d, i)}" }
+    }
+    out
+}
+
+/// `%f`: six places after the point.
+pub fn fixed_text(n: f64) -> str {
+    if n.is_nan() || n.is_infinite() { return number_text(n) }
+    let d = exact(n)
+    if d.scale > 6 { round_digits(mut d, d.digits.len().to_i32() - (d.scale - 6)) }
+    let first = d.digits.len().to_i32() - 1 - d.scale
+    let out = sign_of(n)
+    let low = if first < 0 { 0 } else { first }
+    for k in 0..low + 1 { out = "$out${digit(d, first - low + k)}" }
+    out = "$out."
+    for k in 1..7i32 { out = "$out${digit(d, first + k)}" }
+    out
+}
+
+fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+fn hex_digit(b: u8) -> i32 {
+    if is_digit(b) { return b.to_i32() - 48 }
+    let l = lower(b)
+    if l >= 97 && l <= 102 { l.to_i32() - 87 } else { -1 }
+}
+
+/// Whether the bytes at `i` read `word`, without regard to case.
+fn reads(b: Vec<u8>, i: u64, word: str) -> bool {
+    if i + word.len() > b.len() { return false }
+    for k in 0..word.len() { if lower(b[i + k]) != word.byte(k) { return false } }
+    true
+}
+
+/// `atof`: the longest number at the start, or 0.
+pub fn leading_number(t: str) -> f64 {
+    let b = to_bytes(t)
+    let n = b.len()
+    let i: u64 = 0
+    while i < n && (b[i] == 32 || (b[i] >= 9 && b[i] <= 13)) { i += 1 }
+    let minus = false
+    if i < n && (b[i] == 43 || b[i] == 45) {
+        minus = b[i] == 45
+        i += 1
+    }
+    let size = 0.0
+    if reads(b, i, "inf") {
+        size = std.f64.from_bits(0x7FF0_0000_0000_0000)
+    } else if reads(b, i, "nan") {
+        size = std.f64.from_bits(0x7FF8_0000_0000_0000)
+    } else if reads(b, i, "0x") && hex_starts(b, i + 2) {
+        size = hex_number(b, i + 2)
+    } else {
+        size = decimal(b, i)
+    }
+    if minus { std.f64.from_bits(size.to_bits() ^ (1u64 << 63)) } else { size }
+}
+
+fn hex_starts(b: Vec<u8>, i: u64) -> bool {
+    if i >= b.len() { return false }
+    if hex_digit(b[i]) >= 0 { return true }
+    b[i] == 46 && i + 1 < b.len() && hex_digit(b[i + 1]) >= 0
+}
+
+fn decimal(b: Vec<u8>, from: u64) -> f64 {
+    let n = b.len()
+    let i = from
+    let text: Vec<u8> = []
+    let digits: i32 = 0
+    while i < n && is_digit(b[i]) {
+        text.push(b[i])
+        digits += 1
+        i += 1
+    }
+    if digits == 0 { text.push(48) }
+    if i < n && b[i] == 46 {
+        i += 1
+        let first = true
+        while i < n && is_digit(b[i]) {
+            if first { text.push(46) }
+            first = false
+            text.push(b[i])
+            digits += 1
+            i += 1
+        }
+    }
+    if digits == 0 { return 0.0 }
+    if i < n && lower(b[i]) == 101 {
+        let k = i + 1
+        let minus = false
+        if k < n && (b[k] == 43 || b[k] == 45) {
+            minus = b[k] == 45
+            k += 1
+        }
+        if k < n && is_digit(b[k]) {
+            // No written number reaches an exponent of 99999, so larger ones all read alike.
+            let power: i32 = 0
+            while k < n && is_digit(b[k]) {
+                if power < 99999 { power = power * 10 + (b[k].to_i32() - 48) }
+                k += 1
+            }
+            text.push(101)
+            if minus { text.push(45) }
+            text.push_str("$power")
+        }
+    }
+    std.num.parse_f64_bytes(text.view_of()) ?? 0.0
+}
+
+/// Hexadecimal digits with a point and a binary exponent; the 65th and later bits only mark a tie.
+fn hex_number(b: Vec<u8>, from: u64) -> f64 {
+    let n = b.len()
+    let i = from
+    let bits: u64 = 0
+    let rest = false
+    let power: i32 = 0
+    let point = false
+    while i < n {
+        if b[i] == 46 && !point {
+            point = true
+            i += 1
+            continue
+        }
+        let d = hex_digit(b[i])
+        if d < 0 { break }
+        if bits >> 59 == 0 {
+            bits = bits << 4 | d.to_u64()
+            if point { power -= 4 }
+        } else {
+            rest = rest || d != 0
+            if !point { power += 4 }
+        }
+        i += 1
+    }
+    if i < n && lower(b[i]) == 112 {
+        let k = i + 1
+        let minus = false
+        if k < n && (b[k] == 43 || b[k] == 45) {
+            minus = b[k] == 45
+            k += 1
+        }
+        let given: i32 = 0
+        while k < n && is_digit(b[k]) {
+            if given < 99999 { given = given * 10 + (b[k].to_i32() - 48) }
+            k += 1
+        }
+        power += if minus { -given } else { given }
+    }
+    if bits == 0 { return 0.0 }
+    while bits >> 60 == 0 {
+        bits <<= 4
+        power -= 4
+    }
+    if rest { bits |= 1 }
+    let out = bits.to_f64()
+    while power > 0 && !out.is_infinite() {
+        let step = if power > 1000 { 1000 } else { power }
+        out *= std.f64.from_bits((step + 1023).to_u64() << 52)
+        power -= step
+    }
+    while power < 0 && out != 0.0 {
+        let step = if power < -1000 { 1000 } else { -power }
+        out *= std.f64.from_bits((1023 - step).to_u64() << 52)
+        power += step
+    }
+    out
+}
+
+/// Text to number: "0x" and hexadecimal digits, or `atof`. Each character multiplies by 16 before
+/// it is checked, so text that goes on after its digits gives 16 times the number.
+pub fn text_number(t: str) -> f64 {
+    if t.len() >= 2 && t.byte(0) == 48 && t.byte(1) == 120 {
+        let out: f64 = 0.0
+        for i in 2..t.len() {
+            out *= 16.0
+            let d = hex_digit(t.byte(i))
+            if d < 0 { break }
+            out += d.to_f64()
+        }
+        return out
+    }
+    leading_number(t)
+}
