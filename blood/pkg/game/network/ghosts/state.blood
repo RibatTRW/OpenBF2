@@ -1,6 +1,224 @@
-/// The objects that the server keeps up to date, after GhostManager.
+/// The objects that the server keeps up to date, after GhostManager.cpp, NetworkManager.cpp and NetworkableBase.cpp.
+///
+/// `attach` says that the server sends word of an object, `added` puts it under the ids it was given, `receive` reads
+/// one message and `guess` moves everything between two messages.
 namespace game.network.ghosts
 
-pub struct State {}
+/// Which C++ class reads what the server says of an object: the subclasses of NetworkableBase.
+@derive(Copy, Eq)
+pub enum Kind {
+    Soldier
+    Simple(Special)
+    Kit
+    // Not read yet: a message about one of these ends in `State.fault`.
+    ControlObject
+    Turret
+    Engine
+    Spring
+    Projectile
+    Item
+    ControlPoint
+    FreeCamera
+    OverheadCamera
+    Target
+    TriggerableTarget
+    Destroyable
+}
 
-pub fn State.new() -> State { State {} }
+/// Simple objects of two classes get something of their own.
+@derive(Copy, Eq)
+pub enum Special { No, Parachute, Supply }
+
+/// How an object is moved between two messages.
+@derive(Copy, Eq)
+pub enum Mode {
+    /// It stays where the last message put it.
+    Still
+    /// It is shown a little in the past, between two messages.
+    Linear
+    /// Not at all.
+    Off
+}
+
+/// How far a part can turn. Parts of different templates share one record in the messages when these are equal.
+@derive(Copy, Eq)
+pub struct Limits {
+    resets: bool = false
+    inputs: [i32; 3] = [-1, -1, -1]
+    most: game.Vec3 = game.NOWHERE
+    least: game.Vec3 = game.NOWHERE
+    speed: game.Vec3 = game.NOWHERE
+    push: game.Vec3 = game.NOWHERE
+}
+
+/// What the scripts set for the network: NetworkableInfo.cpp.
+@derive(Copy, Eq)
+pub struct Info {
+    /// Below 0 the object is never switched off when the server stops sending it.
+    priority: f32 = 1.0
+    mode: Mode = .Still
+    /// It never shares a record.
+    unique: bool = false
+    /// It has an id of its own, also when it hangs on something.
+    own_id: bool = false
+    /// Set for turrets and cameras.
+    limits: Option<Limits> = .None
+}
+
+/// The last four messages about an object, as places in a list of four. After NetworkableBase.
+@derive(Copy, Eq)
+pub struct Ring {
+    /// The next message starts anew.
+    anew: bool = true
+    count: u64 = 0
+    /// The newest and the oldest.
+    head: u64 = 0
+    tail: u64 = 0
+    /// The one being read or shown, and the one it goes on from.
+    now: u64 = 0
+    before: u64 = 0
+}
+
+/// How the object got its place since the last message.
+pub const NOT_GUESSED: i32 = -1
+pub const SNAPPED: i32 = 0
+pub const AHEAD: i32 = 1
+pub const BETWEEN: i32 = 2
+
+/// The networkable of one object: the fields every class has.
+@derive(Copy, Eq)
+pub struct Ghost {
+    there: bool = false
+    id: game.objects.ObjectId
+    kind: Kind = .Kit
+    info: Info = Info {}
+    /// The server sends word of it now.
+    active: bool = true
+    priority: f32 = 1.0
+    /// This computer decides about it. Never so for a client.
+    ours: bool = true
+    /// The number of the player it belongs to, or -1.
+    owner: i32 = -1
+    held: bool = false
+    guessed: i32 = NOT_GUESSED
+    ring: Ring = Ring {}
+}
+
+/// What the server calls by one id: records in the order of the message, each with the objects that share it.
+pub struct Descriptor { net: u32, id: game.objects.ObjectId, groups: Vec<Vec<game.objects.ObjectId>> }
+
+/// How the objects below each seat of a template share records, by their place in the walk.
+pub struct Plan { template: u32, seats: Vec<Vec<Vec<u64>>> }
+
+/// What a later message about the own vehicle goes on from. `cursor` counts the 16-bit words in use, as in C++.
+pub struct Baseline { words: Vec<u16>, cursor: u32 }
+pub const WORDS: u32 = 512
+
+pub struct State {
+    /// By the place of the object in `game.objects.State.list`.
+    list: Vec<Ghost>
+    /// In the order of their ids.
+    descriptors: Vec<Descriptor>
+    /// The ids the server sends word of now, in order.
+    active: Vec<u32>
+    plans: Vec<Plan>
+    baselines: Vec<Baseline>
+    /// The tick of the last message, and its time in seconds.
+    tick: u32
+    time: f64
+    /// The last own move that the server has seen, and the object it was made with.
+    seen_move: i32
+    control: u32
+    /// How long ago things are shown, and how far past the last message they go on, in milliseconds.
+    behind: u32
+    ahead: u32
+    mode: Mode
+    /// 13 in recordings.
+    length_bits: u32
+    /// 2 once a message was refused: the server has to be left.
+    error: i32
+    /// Why C++ stops the game at this point, or nothing. No more is read once it is set.
+    fault: str
+    /// How long the last message was, in bits.
+    bits: u32
+    /// What this client's player rides and walks with. Neither is guessed.
+    vehicle: Option<game.objects.ObjectId>
+    body: Option<game.objects.ObjectId>
+    crews: Vec<Crew>
+    nodes: Vec<Node>
+    armours: Vec<Armour>
+}
+
+pub fn State.new() -> State {
+    State {
+        list: [], descriptors: [], active: [], plans: []
+        baselines: [Baseline { words: Vec.filled(512, 0u16), cursor: 0 } for _ in 0..8]
+        tick: 0, time: 0.0, seen_move: -1, control: 0, behind: 100, ahead: 1200, mode: .Linear, length_bits: 11
+        error: 0, fault: "", bits: 0, vehicle: .None, body: .None, crews: [], nodes: [], armours: []
+    }
+}
+
+/// The server sends word of this object from now on. The object core gives it an id with `game.network.add_object`.
+pub fn attach(mut w: game.World, id: game.objects.ObjectId, kind: Kind, info: Info) {
+    let i = game.objects.at(w, id)
+    while w.network.ghosts.list.len() <= i { w.network.ghosts.list.push(Ghost { id }) }
+    w.network.ghosts.list[i] = Ghost { there: true, id, kind, info, priority: info.priority }
+    match kind {
+        .Soldier => game.network.soldier.attach(mut w, id)
+        .Simple(_) => game.network.simple.attach(mut w, id)
+        .Kit | .ControlObject | .Turret | .Engine | .Spring | .Projectile | .Item | .ControlPoint | .FreeCamera
+        | .OverheadCamera | .Target | .TriggerableTarget | .Destroyable => ()
+    }
+    game.objects.set_net(mut w, id, .Some(0))
+}
+
+pub fn is_ghost(w: game.World, id: game.objects.ObjectId) -> bool {
+    game.objects.is_there(w, id) && id.at < w.network.ghosts.list.len() && w.network.ghosts.list[id.at].there
+        && w.network.ghosts.list[id.at].id == id
+}
+
+/// The place of an object in `State.list`.
+pub fn at(w: game.World, id: game.objects.ObjectId) -> u64 {
+    if !is_ghost(w, id) { game.stop("an object that the server never speaks of was asked for its network state") }
+    id.at
+}
+
+/// C++ stops the game here. Here the reading ends, and whoever called `receive` leaves the server.
+pub fn give_up(mut w: game.World, why: str) { if w.network.ghosts.fault.is_empty() { w.network.ghosts.fault = why.clone() } }
+pub fn failed(w: game.World) -> bool { !w.network.ghosts.fault.is_empty() }
+
+/// The first place in `State.descriptors` whose id is not below `net`.
+priv fn place_of(w: game.World, net: u32) -> u64 {
+    let from: u64 = 0
+    let to = w.network.ghosts.descriptors.len()
+    while from < to {
+        let middle = (from + to) / 2
+        if w.network.ghosts.descriptors[middle].net < net { from = middle + 1 } else { to = middle }
+    }
+    from
+}
+
+/// The place of what the server means by an id, unless its object is gone.
+pub fn find(w: game.World, net: u32) -> Option<u64> {
+    let i = place_of(w, net)
+    if i == w.network.ghosts.descriptors.len() || w.network.ghosts.descriptors[i].net != net { return .None }
+    if is_ghost(w, w.network.ghosts.descriptors[i].id) { .Some(i) } else { .None }
+}
+
+/// Whether a player can take it over. C++ asks each object for that interface.
+pub fn has_seat(w: game.World, id: game.objects.ObjectId) -> bool {
+    match game.objects.class_of(w, id) {
+        .PlayerControlObject | .Soldier => true
+        _ => is_ghost(w, id) && w.network.ghosts.list[id.at].kind == .Simple(.Parachute)
+    }
+}
+
+/// The nearest object that a player can take over, from this one up.
+pub fn seat_above(w: game.World, id: game.objects.ObjectId) -> Option<game.objects.ObjectId> {
+    let up: Option<game.objects.ObjectId> = .Some(id)
+    while up is .Some(o) {
+        if has_seat(w, o) { return .Some(o) }
+        up = game.objects.get(w, o).parent
+    }
+    .None
+}

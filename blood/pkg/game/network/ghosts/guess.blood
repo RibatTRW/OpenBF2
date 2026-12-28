@@ -1,0 +1,43 @@
+/// Where everything is between two messages, after GameClient::predictRemoteObjects.
+namespace game.network.ghosts
+
+/// Moves everything the server sends word of, but for what the own player rides and walks with. `time` is the time
+/// of the world in seconds.
+pub fn guess(mut w: game.World, time: f64) {
+    let now: f32 = (time * 1000.0).to_f32()
+    let vehicle = net_of(w, w.network.ghosts.vehicle)
+    let body = net_of(w, w.network.ghosts.body)
+    let i: u64 = 0
+    while i < w.network.ghosts.active.len() {
+        let net = w.network.ghosts.active[i]
+        i += 1
+        let .Some(d) = find(w, net) else { continue }
+        let first = w.network.ghosts.descriptors[d].id
+        if !w.network.ghosts.list[first.at].active || net == vehicle || net == body { continue }
+        for g in 0..w.network.ghosts.descriptors[d].groups.len() {
+            for n in 0..w.network.ghosts.descriptors[d].groups[g].len() {
+                let id = w.network.ghosts.descriptors[d].groups[g][n]
+                if !is_ghost(w, id) { continue }
+                w.network.ghosts.list[id.at].held = false
+                guess_one(mut w, id, now)
+            }
+        }
+    }
+}
+
+priv fn net_of(w: game.World, id: Option<game.objects.ObjectId>) -> u32 {
+    let .Some(o) = id else { return 0 }
+    if game.objects.is_there(w, o) { game.objects.get(w, o).net ?? 0 } else { 0 }
+}
+
+/// Moves one object to where it is thought to be at `now`, in milliseconds.
+pub fn guess_one(mut w: game.World, id: game.objects.ObjectId, now: f32) {
+    match w.network.ghosts.list[at(w, id)].kind {
+        .Soldier => game.network.soldier.guess(mut w, id, now)
+        .Simple(_) => game.network.simple.guess(mut w, id, now)
+        .Kit => ()
+        // Nothing can have been read about these.
+        .ControlObject | .Turret | .Engine | .Spring | .Projectile | .Item | .ControlPoint | .FreeCamera | .OverheadCamera
+        | .Target | .TriggerableTarget | .Destroyable => ()
+    }
+}

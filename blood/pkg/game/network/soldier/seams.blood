@@ -1,0 +1,49 @@
+/// The calls that a soldier's messages make to systems that are not there yet: ladders, ziplines, items and the
+/// soldier's own bones and camera. Each writes a `game.check.note` and keeps what the messages ask back.
+namespace game.network.soldier
+
+priv fn known(list: Vec<u32>, number: u32) -> bool {
+    for i in 0..list.len() { if list[i] == number { return true } }
+    false
+}
+
+/// Nobody without a player gets on a ladder.
+priv fn take_ladder(mut w: game.World, id: game.objects.ObjectId, ladder: u32) {
+    if !known(w.network.soldiers.ladders, ladder) { return }
+    game.network.ghosts.tell(mut w, "ladder taken", ladder.to_i64(), id)
+    if game.network.ghosts.player_of(mut w, id).is_some() { w.network.soldiers.list[id.at].shown.ladder = ladder }
+}
+priv fn leave_ladder(mut w: game.World, id: game.objects.ObjectId) {
+    let ladder = w.network.soldiers.list[id.at].shown.ladder
+    if !known(w.network.soldiers.ladders, ladder) { return }
+    game.network.ghosts.tell(mut w, "ladder left", ladder.to_i64(), id)
+    w.network.soldiers.list[id.at].shown.ladder = 0
+}
+/// C++ goes wrong when the map has no such ladder. Here nothing moves then.
+priv fn move_on_ladder(mut w: game.World, id: game.objects.ObjectId, ladder: u32, at: f32) {
+    if known(w.network.soldiers.ladders, ladder) { game.network.ghosts.tell(mut w, "ladder $ladder at", std.f32.to_bits(at).to_i64(), id) }
+}
+
+priv fn take_zipline(mut w: game.World, id: game.objects.ObjectId, zipline: u32) {
+    if !known(w.network.soldiers.ziplines, zipline) { return }
+    game.network.ghosts.tell(mut w, "zipline taken", zipline.to_i64(), id)
+    if game.network.ghosts.player_of(mut w, id).is_some() { w.network.soldiers.list[id.at].shown.zipline = zipline }
+}
+priv fn leave_zipline(mut w: game.World, id: game.objects.ObjectId) {
+    let zipline = w.network.soldiers.list[id.at].shown.zipline
+    if !known(w.network.soldiers.ziplines, zipline) { return }
+    game.network.ghosts.tell(mut w, "zipline left", zipline.to_i64(), id)
+    w.network.soldiers.list[id.at].shown.zipline = 0
+}
+priv fn move_on_zipline(mut w: game.World, id: game.objects.ObjectId, zipline: u32, at: f32) {
+    if known(w.network.soldiers.ziplines, zipline) { game.network.ghosts.tell(mut w, "zipline $zipline at", std.f32.to_bits(at).to_i64(), id) }
+}
+
+/// Soldier::enableItem: puts one item of the soldier's into its hands.
+priv fn hold_item(mut w: game.World, id: game.objects.ObjectId, item: i32) {
+    w.network.soldiers.list[id.at].shown.item = item
+    game.network.ghosts.tell(mut w, "item in hands", item.to_i64(), id)
+}
+
+/// Soldier::updateTransformation and updateCameraTransformation.
+priv fn place_parts(mut w: game.World, id: game.objects.ObjectId) { game.network.ghosts.tell(mut w, "soldier parts placed", 0, id) }

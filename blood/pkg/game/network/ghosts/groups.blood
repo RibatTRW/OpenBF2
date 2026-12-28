@@ -1,0 +1,141 @@
+/// Which objects share a record of the messages, after NetworkManager::analyseObject.
+namespace game.network.ghosts
+
+/// The object and everything below it have their ids now: finds out what a message about each id is made of.
+/// Called at the end of `game.network.add_object`.
+pub fn added(mut w: game.World, id: game.objects.ObjectId) {
+    let template = w.objects.templates[game.objects.get(w, id).template].number
+    let seats: Vec<game.objects.ObjectId> = []
+    find_seats(w, id, mut seats)
+    if seats.is_empty() { seats.push(id) }
+    let plan = plan_of(w, template)
+    if plan == w.network.ghosts.plans.len() {
+        let made: Vec<Vec<Vec<u64>>> = []
+        for seat in seats { made.push(share(w, id, walk(w, seat))) }
+        w.network.ghosts.plans.push(Plan { template, seats: made })
+    }
+    for n in 0..seats.len() {
+        let .Some(net) = game.objects.get(w, seats[n]).net else { continue }
+        let members = walk(w, seats[n])
+        // Every object of a template goes by the grouping of the first one, also when it carries other things.
+        if n >= w.network.ghosts.plans[plan].seats.len() { game.stop("an object has more seats than the first of its template") }
+        let groups: Vec<Vec<game.objects.ObjectId>> = []
+        for g in 0..w.network.ghosts.plans[plan].seats[n].len() {
+            let group: Vec<game.objects.ObjectId> = []
+            for i in w.network.ghosts.plans[plan].seats[n][g] {
+                if i >= members.len() { game.stop("an object has fewer parts than the first of its template") }
+                group.push(members[i])
+            }
+            groups.push(group)
+        }
+        if groups.is_empty() { continue }
+        let i = place_of(w, net)
+        if i < w.network.ghosts.descriptors.len() && w.network.ghosts.descriptors[i].net == net { let _ = w.network.ghosts.descriptors.remove(i) catch { _ => return } }
+        w.network.ghosts.descriptors.insert(i, Descriptor { net, id: groups[0][0], groups }) catch { _ => () }
+    }
+}
+
+/// The server stopped using an id. Called by `game.network.remove` for each id it takes away.
+pub fn removed(mut w: game.World, net: u32) {
+    set_active(mut w, net, false)
+    let i = place_of(w, net)
+    if i == w.network.ghosts.descriptors.len() || w.network.ghosts.descriptors[i].net != net { return }
+    let _ = w.network.ghosts.descriptors.remove(i) catch { _ => return }
+}
+
+/// An object came back from the pool: nothing that was sent about it counts any more.
+pub fn start_again(mut w: game.World, id: game.objects.ObjectId) {
+    if !is_ghost(w, id) { return }
+    match w.network.ghosts.list[id.at].kind {
+        .Kit => ()
+        .Soldier => {
+            forget(mut w, id)
+            game.network.soldier.start_again(mut w, id)
+        }
+        .Simple(what) => {
+            forget(mut w, id)
+            game.network.simple.start_again(mut w, id, what)
+        }
+        .ControlObject | .Turret | .Engine | .Spring | .Projectile | .Item | .ControlPoint | .FreeCamera | .OverheadCamera
+        | .Target | .TriggerableTarget | .Destroyable => forget(mut w, id)
+    }
+}
+priv fn forget(mut w: game.World, id: game.objects.ObjectId) {
+    w.network.ghosts.list[id.at].ring = Ring {}
+    w.network.ghosts.list[id.at].active = true
+}
+
+/// Whether the server sends word of an id now.
+pub fn set_active(mut w: game.World, net: u32, on: bool) {
+    let i: u64 = 0
+    while i < w.network.ghosts.active.len() && w.network.ghosts.active[i] < net { i += 1 }
+    let there = i < w.network.ghosts.active.len() && w.network.ghosts.active[i] == net
+    if on && !there { w.network.ghosts.active.insert(i, net) catch { _ => () } }
+    if !on && there { let _ = w.network.ghosts.active.remove(i) catch { _ => 0 } }
+}
+
+priv fn plan_of(w: game.World, template: u32) -> u64 {
+    for i in 0..w.network.ghosts.plans.len() { if w.network.ghosts.plans[i].template == template { return i } }
+    w.network.ghosts.plans.len()
+}
+
+/// The same objects, in the same order, as those that `game.network.add_object` gives an id.
+priv fn find_seats(w: game.World, id: game.objects.ObjectId, mut out: Vec<game.objects.ObjectId>) {
+    if game.objects.class_of(w, id) == .PlayerControlObject { out.push(id) }
+    let child = game.objects.get(w, id).child
+    while child is .Some(c) {
+        find_seats(w, c, mut out)
+        child = game.objects.get(w, c).sibling
+    }
+}
+
+/// Everything of the network from an object down, without what is below another seat.
+priv fn walk(w: game.World, id: game.objects.ObjectId) -> Vec<game.objects.ObjectId> {
+    let out: Vec<game.objects.ObjectId> = []
+    add_walk(w, id, mut out)
+    out
+}
+priv fn add_walk(w: game.World, id: game.objects.ObjectId, mut out: Vec<game.objects.ObjectId>) {
+    if is_ghost(w, id) { out.push(id) }
+    let child = game.objects.get(w, id).child
+    while child is .Some(c) {
+        if !has_seat(w, c) { add_walk(w, c, mut out) }
+        child = game.objects.get(w, c).sibling
+    }
+}
+
+priv fn share(w: game.World, top: game.objects.ObjectId, members: Vec<game.objects.ObjectId>) -> Vec<Vec<u64>> {
+    let groups: Vec<Vec<u64>> = []
+    for i in 0..members.len() {
+        let id = members[i]
+        let ghost = w.network.ghosts.list[id.at]
+        let hangs = game.objects.get(w, id).parent.is_some()
+        if ghost.kind == .Projectile && hangs { continue }
+        if ghost.info.own_id && id != top && hangs { continue }
+        let joined = false
+        if !ghost.info.unique {
+            for g in 0..groups.len() {
+                if alike(w, id, members[groups[g][0]]) {
+                    groups[g].push(i)
+                    joined = true
+                    break
+                }
+            }
+        }
+        if !joined { groups.push([i]) }
+    }
+    groups
+}
+
+/// Whether two objects may share a record.
+priv fn alike(w: game.World, a: game.objects.ObjectId, b: game.objects.ObjectId) -> bool {
+    if game.objects.get(w, a).template == game.objects.get(w, b).template { return true }
+    let .Some(p) = w.network.ghosts.list[a.at].info.limits else { return false }
+    let .Some(q) = w.network.ghosts.list[b.at].info.limits else { return false }
+    if p.resets != q.resets { return false }
+    for i in 0..3 { if p.inputs[i] != q.inputs[i] { return false } }
+    close(p.most, q.most) && close(p.least, q.least) && close(p.speed, q.speed) && close(p.push, q.push)
+}
+priv fn close(a: game.Vec3, b: game.Vec3) -> bool {
+    !(size_of_number(a.x - b.x) > TINY || size_of_number(a.y - b.y) > TINY || size_of_number(a.z - b.z) > TINY)
+}

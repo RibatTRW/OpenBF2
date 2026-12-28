@@ -1,0 +1,283 @@
+/// Reads the part of a message that says how every object is, after GhostManager::processReceivedPacket.
+namespace game.network.ghosts
+
+/// Reads one message. False when the server has to be left, with the reason in `State.error` or `State.fault`.
+pub fn receive(mut w: game.World, mut s: net.BitStream) -> bool {
+    let start = s.at()
+    if s.take(1) != 1 { return true }
+    let tick = s.take(32)
+    let count = s.take(8)
+    let with_control = s.take(1) == 1
+    if !s.error {
+        w.network.ghosts.tick = tick
+        w.network.ghosts.time = tick.to_f64() / 30.0
+        s.reset_origin()
+        // Whether it could be read is not looked at, as shipped: a stream that ran out is noticed below.
+        if with_control { let _ = read_control(mut w, mut s) }
+        if failed(w) { return false }
+    }
+    if s.error {
+        s.clear_error()
+        w.network.ghosts.error = 2
+        return false
+    }
+    for _ in 0..count {
+        if !read_object(mut w, mut s) {
+            w.network.ghosts.error = 2
+            give_up(mut w, "a message about an object could not be read")
+            return false
+        }
+    }
+    s.reset_origin()
+    w.network.ghosts.bits = s.at() - start
+    true
+}
+
+/// One object: nothing, news, or that the server stops sending it.
+priv fn read_object(mut w: game.World, mut s: net.BitStream) -> bool {
+    let action = s.take(2)
+    let net = s.take(16)
+    if action == 0 { return true }
+    if action == 2 {
+        w.network.ghosts.error = 2
+        return false
+    }
+    if action == 3 {
+        stop_ghost(mut w, net)
+        return true
+    }
+    let anew = s.take(1) == 1
+    let bits = s.take(w.network.ghosts.length_bits)
+    if s.error {
+        s.clear_error()
+        return false
+    }
+    let found = find(w, net)
+    if found is .Some(i) {
+        // What waits in the pool is not there for the server's messages.
+        if game.objects.has(w, w.network.ghosts.descriptors[i].id, game.objects.POOLED) { found = .None }
+    }
+    let .Some(i) = found else {
+        if s.skip(bits) { return true }
+        w.network.ghosts.error = 2
+        return false
+    }
+    let id = w.network.ghosts.descriptors[i].id
+    if !w.network.ghosts.list[id.at].active {
+        switch_on(mut w, id)
+        w.network.ghosts.list[id.at].active = true
+        set_active(mut w, net, true)
+        anew = true
+    }
+    let before = s.at()
+    let time: f32 = 1000.0f32 * w.network.ghosts.time.to_f32()
+    if !read_all(mut w, mut s, net, time, anew, false, .None) { return false }
+    if s.at() - before == bits { return true }
+    w.network.ghosts.error = 2
+    false
+}
+
+/// The server sends no more word of an object, mostly because it is far away. It is switched off, but for what a player
+/// here has or what hangs on something.
+priv fn stop_ghost(mut w: game.World, net: u32) {
+    let .Some(i) = find(w, net) else { return }
+    let id = w.network.ghosts.descriptors[i].id
+    let ghost = w.network.ghosts.list[id.at]
+    if !(ghost.priority < 0.0) {
+        let hangs = game.objects.get(w, id).parent.is_some()
+        // Only the low 16 bits of the owner count.
+        let owner = ghost.owner & 0xFFFF
+        if owner >= 0x8000 { owner -= 0x10000 }
+        let off = !hangs
+        if owner >= 0 {
+            let far = false
+            if game.rules.players.from_number(w, owner) is .Some(p) { far = game.rules.players.get(w, p).remote }
+            off = far && !hangs
+        } else if off {
+            // Without a vehicle of one's own nothing is switched off, as shipped.
+            off = false
+            if w.network.ghosts.vehicle is .Some(own) {
+                if game.objects.is_there(w, own) { off = game.objects.root_of(mut w, own) != id }
+            }
+        }
+        if off && (!hangs || has_seat(w, id)) { game.objects.update_flags(mut w, id, game.objects.DISABLED, 0) }
+    }
+    w.network.ghosts.list[id.at].active = false
+    set_active(mut w, net, false)
+}
+
+/// After ServerConnection.cpp's enableObject.
+priv fn switch_on(mut w: game.World, id: game.objects.ObjectId) {
+    let seat = has_seat(w, id)
+    let hangs = game.objects.get(w, id).parent.is_some()
+    if hangs && !seat { return }
+    game.objects.update_flags(mut w, id, 0, game.objects.DISABLED)
+    if seat && !hangs { tell(mut w, "first ghost", 0, id) }
+}
+
+/// Reads every record of an id. Objects that share a record each read the same bits. `base` is the place of the
+/// baseline that the vectors go on from. False when the id is not known.
+priv fn read_all(mut w: game.World, mut s: net.BitStream, net: u32, time: f32, anew: bool, full: bool, base: Option<u64>) -> bool {
+    let .Some(d) = find(w, net) else { return false }
+    for g in 0..w.network.ghosts.descriptors[d].groups.len() {
+        let start = s.mark()
+        for n in 0..w.network.ghosts.descriptors[d].groups[g].len() {
+            let id = w.network.ghosts.descriptors[d].groups[g][n]
+            let _ = s.set_position(start)
+            if !is_ghost(w, id) {
+                give_up(mut w, "an object that shares a record was deleted alone")
+                return true
+            }
+            match w.network.ghosts.list[id.at].kind {
+                .Soldier => game.network.soldier.read(mut w, mut s, id, time, anew, full)
+                .Simple(what) => game.network.simple.read(mut w, mut s, id, what, time, anew, full, base)
+                .Kit => ()
+                .ControlObject | .Turret | .Engine | .Spring | .Projectile | .Item | .ControlPoint | .FreeCamera
+                | .OverheadCamera | .Target | .TriggerableTarget | .Destroyable => not_read(mut w, id)
+            }
+            if failed(w) { return true }
+        }
+    }
+    true
+}
+
+priv fn not_read(mut w: game.World, id: game.objects.ObjectId) {
+    let name = w.objects.templates[game.objects.get(w, id).template].name.clone()
+    give_up(mut w, "messages about $name cannot be read yet")
+}
+
+/// Keeps what the next messages about the own vehicle go on from. Only the first object of each record counts.
+priv fn keep_baseline(mut w: game.World, net: u32, slot: u64, from_start: bool) -> bool {
+    if from_start { w.network.ghosts.baselines[slot].cursor = 0 }
+    let .Some(d) = find(w, net) else { return false }
+    for g in 0..w.network.ghosts.descriptors[d].groups.len() {
+        let id = w.network.ghosts.descriptors[d].groups[g][0]
+        let kept = match w.network.ghosts.list[id.at].kind {
+            .Soldier => w.network.ghosts.baselines[slot].cursor + 1 < WORDS + 1
+            .Simple(_) => game.network.simple.keep_baseline(mut w, id, slot)
+            .Kit => true
+            .ControlObject | .Turret | .Engine | .Spring | .Projectile | .Item | .ControlPoint | .FreeCamera
+            | .OverheadCamera | .Target | .TriggerableTarget | .Destroyable => {
+                not_read(mut w, id)
+                false
+            }
+        }
+        if !kept { return false }
+    }
+    true
+}
+
+/// A vector of a baseline. Past the end C++ reads what lies behind it; here that is no movement at all.
+pub fn Baseline.vector(b: Baseline, at: u32) -> game.Vec3 {
+    let v: [f32; 3] = [0.0; 3]
+    for i in 0..3u32 {
+        let k = (at + i * 2).to_u64()
+        if k + 1 < b.words.len() { v[i.to_u64()] = std.f32.from_bits(b.words[k].to_u32() | (b.words[k + 1].to_u32() << 16)) }
+    }
+    game.Vec3 { x: v[0], y: v[1], z: v[2] }
+}
+pub fn Baseline.set_vector(mut b: Baseline, at: u32, v: game.Vec3) {
+    let parts: [f32; 3] = [v.x, v.y, v.z]
+    for i in 0..3u32 {
+        let k = (at + i * 2).to_u64()
+        let bits = std.f32.to_bits(parts[i.to_u64()])
+        b.words[k] = (bits & 0xFFFF).to_u16()
+        b.words[k + 1] = (bits >> 16).to_u16()
+    }
+}
+
+/// The soldier that a message about `id` is for: the object itself, or who sits there and can be seen.
+priv fn soldier_of(mut w: game.World, id: game.objects.ObjectId) -> Option<game.objects.ObjectId> {
+    if game.objects.class_of(w, id) == .Soldier { return .Some(id) }
+    let .Some(seat) = seat_above(w, id) else { return .None }
+    let i = crew_at(mut w, seat)
+    w.network.ghosts.crews[i].soldier
+}
+
+/// How the own vehicle or soldier is, exactly, and which own move the server had seen by then.
+priv fn read_control(mut w: game.World, mut s: net.BitStream) -> bool {
+    let size = s.take(12)
+    let start = s.mark()
+    let negative = s.take(1) == 1
+    let amount = s.take(31).to_i32()
+    s.reset_origin()
+    let x = s.take_f32()
+    let y = s.take_f32()
+    let z = s.take_f32()
+    s.set_origin(net.Vec3 { x, y, z })
+    let control = s.take(16)
+    let has_parachute = s.take(1) == 1
+    let parachute = if has_parachute { s.take(16) } else { 0u32 }
+    let for_soldier = s.take(1) == 1
+    let kit_net: u32 = 0
+    if for_soldier && s.take(1) == 1 { kit_net = s.take(16) }
+    if s.error {
+        s.clear_error()
+        return false
+    }
+    // Id 0 finds no object.
+    let object: Option<game.objects.ObjectId> = .None
+    if control != 0 && find(w, control) is .Some(i) { object = .Some(w.network.ghosts.descriptors[i].id) }
+    let with_parachute = has_parachute && parachute != 0 && find(w, parachute).is_some()
+
+    if object is .Some(id) {
+        let readable = true
+        if for_soldier {
+            readable = false
+            if soldier_of(mut w, id) is .Some(soldier) {
+                let i = crew_at(mut w, soldier)
+                if w.network.ghosts.crews[i].kit is .Some(kit) {
+                    readable = kit_net != 0 && game.objects.is_there(w, kit) && game.objects.get(w, kit).net == .Some(kit_net)
+                }
+            }
+        }
+        let goes_on = s.take(1) == 1
+        let slot = s.take(3).to_u64()
+        if s.error {
+            s.clear_error()
+            return false
+        }
+        let time: f32 = (1000.0f64 * w.network.ghosts.time).to_f32()
+        if goes_on {
+            w.network.ghosts.baselines[slot].cursor = 0
+            let _ = read_all(mut w, mut s, control, time, true, true, .Some(slot))
+            if with_parachute && !failed(w) { let _ = read_all(mut w, mut s, parachute, time, true, true, .Some(slot)) }
+        } else {
+            let _ = read_all(mut w, mut s, control, time, true, true, .None)
+            if with_parachute && !failed(w) { let _ = read_all(mut w, mut s, parachute, time, true, true, .None) }
+            if failed(w) { return false }
+            if !keep_baseline(mut w, control, slot, true) || (with_parachute && !keep_baseline(mut w, parachute, slot, false)) {
+                give_up(mut w, "the state of the own vehicle does not fit where it is kept")
+            }
+        }
+        if failed(w) { return false }
+        let left = s.take(10)
+        if readable { pass_player_state(mut w, id) }
+        let _ = s.skip(left)
+        if s.error {
+            s.clear_error()
+            return false
+        }
+        if !own_moves(mut w, control, if negative { -amount } else { amount }) { return false }
+        if s.at() - start.position != size {
+            give_up(mut w, "the state of the own vehicle has another length than the server said")
+            return false
+        }
+    }
+    let _ = s.set_position(net.Mark { position: start.position + size, mode: start.mode })
+    true
+}
+
+/// How the own player is: hits, weapon clocks, health bar, stamina. Player::setStateSync reads it in C++. Players do not
+/// keep any of it yet, so its bits are passed over by the length the server sends with them.
+priv fn pass_player_state(mut w: game.World, id: game.objects.ObjectId) { tell(mut w, "player state passed over", 0, id) }
+
+/// The server had seen own moves up to `seen`. C++ now plays the later ones again from the state just read
+/// (GameClient::handleControlObjectState); that belongs to sending them.
+priv fn own_moves(mut w: game.World, control: u32, seen: i32) -> bool {
+    w.network.ghosts.seen_move = seen
+    if w.players.local.is_none() { return false }
+    w.network.ghosts.control = control
+    game.check.note(mut w, "own moves again from $seen for ", control.to_u64())
+    true
+}

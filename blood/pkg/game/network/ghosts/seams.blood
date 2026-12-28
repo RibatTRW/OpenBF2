@@ -1,0 +1,164 @@
+/// The calls that the received state makes to systems that do not keep their half yet: physics nodes, armour, and who
+/// sits where with which weapons. Each writes a `game.check.note` and keeps the value it was given, so that reading it
+/// back gives what C++ gives. A system that fills its part in answers these functions itself.
+namespace game.network.ghosts
+
+/// The vectors of a physics node.
+@derive(Copy, Eq)
+pub enum Vector { Speed, Push, Drag, Spin, SpinPush, SpinDrag, LocalSpeed, LocalSpin }
+
+pub struct Node { number: u64, values: [game.Vec3; 8], sleepiness: i32, last_place: Option<game.Mat4> }
+
+/// `most` and `wreck` are how many hit points it has when whole, and as a wreck.
+pub struct Armour { number: u64, most: f32, wreck: f32, points: f32, damage: i32 }
+
+@derive(Copy, Eq)
+pub struct Weapon { id: game.objects.ObjectId, item: i32 }
+
+/// Who and what is on an object that a player can take over.
+pub struct Crew {
+    id: game.objects.ObjectId
+    player: Option<game.rules.players.PlayerId> = .None
+    /// The soldier whose view this is: only for a place without cameras of its own whose soldier can be seen.
+    soldier: Option<game.objects.ObjectId> = .None
+    kit: Option<game.objects.ObjectId> = .None
+    /// By slot, each in the order C++ keeps them.
+    weapons: [Vec<Weapon>; 3] = [[], [], []]
+    held: [Option<game.objects.ObjectId>; 3] = [.None, .None, .None]
+}
+
+priv fn vector_index(v: Vector) -> u64 {
+    match v { .Speed => 0, .Push => 1, .Drag => 2, .Spin => 3, .SpinPush => 4, .SpinDrag => 5, .LocalSpeed => 6, .LocalSpin => 7 }
+}
+priv fn vector_name(v: Vector) -> str {
+    match v {
+        .Speed => "speed"
+        .Push => "push"
+        .Drag => "drag"
+        .Spin => "spin"
+        .SpinPush => "spin push"
+        .SpinDrag => "spin drag"
+        .LocalSpeed => "local speed"
+        .LocalSpin => "local spin"
+    }
+}
+
+/// The place in `State.nodes` of what is kept of a physics node.
+priv fn node_at(mut w: game.World, node: u64) -> u64 {
+    for i in 0..w.network.ghosts.nodes.len() { if w.network.ghosts.nodes[i].number == node { return i } }
+    w.network.ghosts.nodes.push(Node { number: node, values: [game.NOWHERE; 8], sleepiness: 0, last_place: .None })
+    w.network.ghosts.nodes.len() - 1
+}
+
+pub fn set_vector(mut w: game.World, node: u64, which: Vector, v: game.Vec3) {
+    let i = node_at(mut w, node)
+    w.network.ghosts.nodes[i].values[vector_index(which)] = v
+    if w.check.on {
+        let s = "${std.f32.to_bits(v.x)} ${std.f32.to_bits(v.y)} ${std.f32.to_bits(v.z)}"
+        game.check.note(mut w, "node ${vector_name(which)} $s ", node)
+    }
+}
+pub fn vector_of(mut w: game.World, node: u64, which: Vector) -> game.Vec3 {
+    let i = node_at(mut w, node)
+    w.network.ghosts.nodes[i].values[vector_index(which)]
+}
+
+/// -1 puts a node to sleep.
+pub fn sleepiness(mut w: game.World, node: u64) -> i32 {
+    let i = node_at(mut w, node)
+    w.network.ghosts.nodes[i].sleepiness
+}
+pub fn set_sleepiness(mut w: game.World, node: u64, value: i32) {
+    let i = node_at(mut w, node)
+    w.network.ghosts.nodes[i].sleepiness = value
+    game.check.note(mut w, "node sleepiness $value ", node)
+}
+pub fn wake_node(mut w: game.World, node: u64) {
+    let i = node_at(mut w, node)
+    w.network.ghosts.nodes[i].sleepiness = 0
+    game.check.note(mut w, "node awake ", node)
+}
+
+/// Goes through everything below the object, and through the siblings after it, as shipped.
+pub fn put_to_sleep(mut w: game.World, id: game.objects.ObjectId) {
+    let down: Option<game.objects.ObjectId> = .Some(id)
+    while down is .Some(o) {
+        if game.objects.get(w, o).node is .Some(node) { set_sleepiness(mut w, node, -1) }
+        if game.objects.get(w, o).sibling is .Some(next) { put_to_sleep(mut w, next) }
+        down = game.objects.get(w, o).child
+    }
+}
+
+/// The node takes this for the place it had a tick ago, so that the jump is no movement.
+pub fn set_last_place(mut w: game.World, node: u64, place: game.Mat4) {
+    let i = node_at(mut w, node)
+    w.network.ghosts.nodes[i].last_place = .Some(place)
+    game.check.note(mut w, "node last place ", node)
+}
+
+priv fn armour_at(mut w: game.World, armour: u64) -> u64 {
+    for i in 0..w.network.ghosts.armours.len() { if w.network.ghosts.armours[i].number == armour { return i } }
+    w.network.ghosts.armours.push(Armour { number: armour, most: 0.0, wreck: 0.0, points: 0.0, damage: 0 })
+    w.network.ghosts.armours.len() - 1
+}
+pub fn set_armour_limits(mut w: game.World, armour: u64, most: f32, wreck: f32) {
+    let i = armour_at(mut w, armour)
+    w.network.ghosts.armours[i].most = most
+    w.network.ghosts.armours[i].wreck = wreck
+}
+pub fn most_points(mut w: game.World, armour: u64) -> f32 {
+    let i = armour_at(mut w, armour)
+    w.network.ghosts.armours[i].most
+}
+pub fn wreck_points(mut w: game.World, armour: u64) -> f32 {
+    let i = armour_at(mut w, armour)
+    w.network.ghosts.armours[i].wreck
+}
+pub fn points(mut w: game.World, armour: u64) -> f32 {
+    let i = armour_at(mut w, armour)
+    w.network.ghosts.armours[i].points
+}
+pub fn set_points(mut w: game.World, armour: u64, value: f32) {
+    let i = armour_at(mut w, armour)
+    w.network.ghosts.armours[i].points = value
+    game.check.note(mut w, "armour points ${std.f32.to_bits(value)} ", armour)
+}
+pub fn set_damage_type(mut w: game.World, armour: u64, kind: i32) {
+    let i = armour_at(mut w, armour)
+    w.network.ghosts.armours[i].damage = kind
+    game.check.note(mut w, "armour damage $kind ", armour)
+}
+
+/// The place in `State.crews` of an object that a player can take over.
+pub fn crew_at(mut w: game.World, id: game.objects.ObjectId) -> u64 {
+    for i in 0..w.network.ghosts.crews.len() { if w.network.ghosts.crews[i].id == id { return i } }
+    w.network.ghosts.crews.push(Crew { id })
+    w.network.ghosts.crews.len() - 1
+}
+pub fn set_player(mut w: game.World, id: game.objects.ObjectId, player: Option<game.rules.players.PlayerId>) {
+    let i = crew_at(mut w, id)
+    w.network.ghosts.crews[i].player = player
+}
+pub fn player_of(mut w: game.World, id: game.objects.ObjectId) -> Option<game.rules.players.PlayerId> {
+    let i = crew_at(mut w, id)
+    let .Some(p) = w.network.ghosts.crews[i].player else { return .None }
+    if game.rules.players.is_there(w, p) { .Some(p) } else { .None }
+}
+pub fn set_weapons(mut w: game.World, id: game.objects.ObjectId, slot: u64, move weapons: Vec<Weapon>) {
+    let i = crew_at(mut w, id)
+    w.network.ghosts.crews[i].weapons[slot] = weapons
+}
+pub fn held_weapon(mut w: game.World, id: game.objects.ObjectId, slot: u64) -> Option<game.objects.ObjectId> {
+    let i = crew_at(mut w, id)
+    w.network.ghosts.crews[i].held[slot]
+}
+pub fn hold_weapon(mut w: game.World, id: game.objects.ObjectId, slot: u64, weapon: game.objects.ObjectId) {
+    let i = crew_at(mut w, id)
+    w.network.ghosts.crews[i].held[slot] = .Some(weapon)
+    if w.check.on { game.check.note(mut w, "hold ${game.objects.number_of(w, weapon)} in $slot ", game.objects.number_of(w, id).to_u64()) }
+}
+
+/// Keeps a call about an object with a number in it.
+pub fn tell(mut w: game.World, what: str, value: i64, id: game.objects.ObjectId) {
+    if w.check.on { game.check.note(mut w, "$what $value ", game.objects.number_of(w, id).to_u64()) }
+}
