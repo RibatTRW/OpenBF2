@@ -293,16 +293,32 @@ pub fn is_voice_running(mut w: game.World) -> bool {
 pub fn tick_help(mut w: game.World, _dt: f32, _in_play: bool) { game.check.note(mut w, "help ", 0) }
 /// The votes of the player's new team are to be asked from the server.
 pub fn ask_for_votes(mut w: game.World, id: PlayerId) { note(mut w, "votes ", id) }
-/// The camera that the player looks through shows this view. A player without a vehicle has one only when flying free or
-/// as the commander here.
+/// The camera of this player's body or vehicle shows this view. Only the local player has a camera here.
 pub fn set_view(mut w: game.World, id: PlayerId, view: i32) {
     let p = get(w, id)
     let commands = is_top_down(p) && p.from_above && w.players.local == .Some(id)
+    if w.players.local == .Some(id) { game.rules.commander.set_view(mut w.rules.commander, view) }
     if w.check.on && (commands || p.free_camera || p.vehicle.is_some()) { note(mut w, "view $view ", id) }
 }
-pub fn look_from_free_camera(mut w: game.World, id: PlayerId) { note(mut w, "free camera ", id) }
-/// The local commander looks straight down, or no longer: angle of view, fog and distances change.
-pub fn look_top_down(mut w: game.World, on: bool) { game.check.note(mut w, "top down ", if on { 1 } else { 0 }) }
+/// The free camera comes on and asks its camera for view mode 1, interpolated. A player with no free camera
+/// object has no mode to select, which `set_free_camera` skips.
+pub fn look_from_free_camera(mut w: game.World, id: PlayerId) {
+    if w.players.local == .Some(id) {
+        let _ = game.rules.commander.set_free_camera(mut w.rules.commander, true, true)
+    }
+    note(mut w, "free camera ", id)
+}
+/// The local commander looks straight down, or no longer: angle of view, fog and distances change. The
+/// commander camera's active FOV is the scene's, passed as 0 until the scene holds it.
+pub fn look_top_down(mut w: game.World, on: bool) {
+    let has_camera = if w.players.local is .Some(local) {
+        let p = get(w, local)
+        p.commander && game.rules.players.squads.at(p.team, 0).is_some()
+    } else { false }
+    let view_distance = game.rules.commander.view_distance_of(w.rules.commander)
+    let _ = game.rules.commander.set_top_down(mut w.rules.commander, on, has_camera, 0.0, view_distance)
+    game.check.note(mut w, "top down ", if on { 1 } else { 0 })
+}
 /// The gas mask is on or off now. With it the local player breathes aloud and any soldier tires faster.
 pub fn change_mask(mut w: game.World, id: PlayerId) {
     let on: u64 = if get(w, id).gas_mask { 1 } else { 0 }

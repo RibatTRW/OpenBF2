@@ -21,8 +21,9 @@ Whatever draws takes them from there.
   caller. Whether each object carries a living player and its speed are part of `Present`.
 - The camera objects and the renderer settings themselves: `CameraState` keeps the values that the C++ `Player`
   saves and restores and the view-mode requests; applying them is the scene's work.
-- `Player.cpp`'s link from the player's fields to these functions (`look_top_down`, `look_from_free_camera`,
-  `set_view` in `players/player.blood`), because `world.blood` holds no commander reference yet.
+- `Player.cpp`'s `set_overhead` link into the camera: `players/player.blood`'s `look_top_down`,
+  `look_from_free_camera` and `set_view` call this folder, and `overhead` on `camera.blood` is set by the
+  commander's own `set_overhead`; the player's `set_overhead` does not yet call it.
 - Target and area object triggerables: `State.triggerables` takes whatever other systems register by trigger id.
 
 ## Check
