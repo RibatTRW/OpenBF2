@@ -3,7 +3,25 @@
 The package reads the game's soldiers, weapons and animations, works out bone matrices as the C++
 client does, and gives skinned vertices and draws. It imports nothing but `std`.
 
-## The three checks
+## Using it
+
+`load_set` and `act_out` in `show.blood` do all of this from a folder of files.
+
+1. `new_library()`, then `read_holders` with the text of
+   `objects/soldiers/common/animations/valueholders.inc`. One library serves the whole match.
+2. For each script, load the files `animations_in(text)` names with `read_animation`, give them to
+   `Library.add`, then call `read_moves(text)`. A soldier needs `animationsystem3p.inc` from the
+   common folder and the one of his weapon; the player's own arms need the two `1p` ones. Call
+   `settle_lengths` on every `Moves` once all are read.
+3. `new_soldier(set, first_person, seed)` for each body. For every message from the server call
+   `report`, and for every drawn frame `step` with the seconds since the last one.
+4. For each draw of `read_skinned` or `read_weapon`, `palette` gives the matrices and `skin` the
+   vertices, around the soldier's own place. Geometry 0 is what the player sees of himself and
+   1 what others see; a kit's number picks its geometry. Skip kit and weapon when `armed` is false.
+5. Turn third-person vertices by the soldier's yaw and move them to his place. First-person vertices
+   are around the camera, which looks along z; the game draws them with a 0.82 rad vertical angle.
+
+## Checks
 
 From `blood/`, without any game file:
 
