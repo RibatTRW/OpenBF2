@@ -8,7 +8,7 @@ still in C++.
 
 | Part of a running match | Language | Lines of source | Share |
 |---|---|---|---|
-| Client | Blood | 20,373 | 3% |
+| Client | Blood | 22,309 | 3% |
 | Server and bots | C++ | 690,281 | 97% |
 
 **You bring your own game files.** This repository holds none. This project is not connected with EA,
@@ -16,7 +16,7 @@ B2BF, kr4uzi or Project Reality. **AI agents write much of the code.**
 
 It is early. The Blood client plays Project Reality maps, Gaza unless you name another, on foot against
 bots, on Linux x86-64. Vehicles only stand where the map puts them. It does not yet match OpenBF2's own
-C++ client: tracers and the marks that hits leave are not drawn, for example.
+C++ client: grass and the light that a shot casts are not drawn, for example.
 [Its guide](blood/apps/play/README.md) says how to build, start and play it.
 
 <details>
