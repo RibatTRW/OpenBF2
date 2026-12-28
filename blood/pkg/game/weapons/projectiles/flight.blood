@@ -1,0 +1,212 @@
+/// How bodies fly: PointPhysicsNode.cpp for most, RotationalPointPhysicsNode.cpp for those that also turn.
+///
+/// The order of the sums is that of the C++, because another order rounds differently.
+namespace game.weapons.projectiles
+
+const FASTEST: f32 = 1500.0
+const SMALL: f32 = 0.000001
+const PI: f32 = 3.1415927
+const ALMOST_NOTHING: f32 = 1.1920929e-7
+
+priv fn snap(v: game.Vec3) -> game.Vec3 {
+    game.Vec3 {
+        x: if std.f32.abs(v.x) < SMALL { 0.0 } else { v.x }
+        y: if std.f32.abs(v.y) < SMALL { 0.0 } else { v.y }
+        z: if std.f32.abs(v.z) < SMALL { 0.0 } else { v.z }
+    }
+}
+priv fn plus(a: game.Vec3, b: game.Vec3) -> game.Vec3 { game.Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+priv fn times(v: game.Vec3, by: f32) -> game.Vec3 { game.Vec3 { x: v.x * by, y: v.y * by, z: v.z * by } }
+priv fn square(v: game.Vec3) -> f32 { v.y * v.y + v.x * v.x + v.z * v.z }
+priv fn mean(a: game.Vec3, b: game.Vec3) -> game.Vec3 { snap(times(plus(a, b), 0.5)) }
+
+pub fn Flight.set_speed(mut f: Flight, v: game.Vec3) {
+    let s = square(v)
+    f.speed = snap(if s > FASTEST * FASTEST { times(v, FASTEST / std.f32.sqrt(s)) } else { v })
+}
+pub fn Flight.set_acceleration(mut f: Flight, a: game.Vec3) { f.acceleration = snap(a) }
+/// Only a body that turns has the four values below. For another nothing happens.
+pub fn Flight.set_turning(mut f: Flight, v: game.Vec3) { if f.kind == .TurningPoint { f.turning = snap(v) } }
+pub fn Flight.set_turning_acceleration(mut f: Flight, v: game.Vec3) { if f.kind == .TurningPoint { f.turning_acceleration = snap(v) } }
+pub fn Flight.set_friction(mut f: Flight, v: game.Vec3) { if f.kind == .TurningPoint { f.friction = snap(v) } }
+pub fn Flight.set_turning_friction(mut f: Flight, v: game.Vec3) { if f.kind == .TurningPoint { f.turning_friction = snap(v) } }
+
+/// Stops the body where the server says it is.
+pub fn Flight.stop(mut f: Flight) {
+    f.set_speed(game.NOWHERE)
+    f.set_acceleration(game.NOWHERE)
+    f.set_turning(game.NOWHERE)
+    f.set_turning_acceleration(game.NOWHERE)
+    f.set_turning_friction(game.NOWHERE)
+    f.set_friction(game.NOWHERE)
+}
+
+/// Forgets every movement of a body that is now at `place`.
+pub fn Flight.reset(mut f: Flight, place: game.Vec3) {
+    f.speed = game.NOWHERE
+    f.acceleration = game.NOWHERE
+    f.impulse = game.NOWHERE
+    f.mean_speed = game.NOWHERE
+    f.real_speed = game.NOWHERE
+    f.last_place = place
+    f.under_water = 0.0
+    f.turning = game.NOWHERE
+    f.mean_turning = game.NOWHERE
+    f.turning_acceleration = game.NOWHERE
+    f.friction = game.NOWHERE
+    f.turning_friction = game.NOWHERE
+}
+
+pub fn Flight.sleeps(f: Flight) -> bool { !f.enabled || f.awake_for <= 0 }
+pub fn Flight.wake(mut f: Flight) { f.awake_for = f.sleep_after }
+
+/// The air slows it, and water 25 times as much, once it is deeper than its `radius`.
+priv fn Flight.drag_on(mut f: Flight, radius: f32) {
+    let depth: f32 = f.under_water / radius
+    if depth > 1.0 { depth = 1.0 }
+    let more: f32 = 1.0 - depth + depth * 25.0
+    let lighter: f32 = 1.0 / f.mass
+    let v = times(f.speed, more)
+    if f.kind == .TurningPoint {
+        let a = f.acceleration
+        f.acceleration = game.Vec3 {
+            x: a.x - v.x * PI * radius * radius * f.drag * lighter
+            y: a.y - v.y * PI * radius * radius * f.drag * lighter
+            z: a.z - radius * (PI * v.z * radius) * f.drag * lighter
+        }
+    } else {
+        let area: f32 = radius * radius
+        let a = game.Vec3 {
+            x: v.x * -PI * area * f.drag * lighter
+            y: v.y * -PI * area * f.drag * lighter
+            z: v.z * -PI * area * f.drag * lighter
+        }
+        f.acceleration = snap(plus(f.acceleration, a))
+    }
+}
+
+/// The step of one tick from `place`.
+priv fn Flight.step(mut f: Flight, place: game.Vec3, dt: f32) -> game.Vec3 {
+    f.set_speed(plus(f.speed, f.impulse))
+    let before = f.speed
+    f.set_speed(plus(f.speed, times(f.acceleration, dt)))
+    f.mean_speed = mean(f.speed, before)
+    f.acceleration = game.NOWHERE
+    f.impulse = game.NOWHERE
+    plus(place, times(f.mean_speed, dt))
+}
+
+/// Turns the body for one tick. The answer is its new turn, or none while it hardly turns.
+priv fn Flight.turn(mut f: Flight, place: game.Mat4, dt: f32) -> Option<game.Mat4> {
+    let a = square(f.turning_acceleration)
+    if a > 1000000.0 { f.turning_acceleration = times(f.turning_acceleration, 1000.0 / std.f32.sqrt(a)) }
+    let inertia: f32 = 0.6666667 * f.mass * 0.1 * 0.1
+    let more = times(plus(f.turning_acceleration, f.turning_friction), dt / inertia)
+    if more.z * more.z + more.y * more.y + more.x * more.x > 1000000.0 { more = game.NOWHERE }
+    let before = f.turning
+    f.turning = snap(plus(f.turning, more))
+    f.mean_turning = mean(f.turning, before)
+    f.turning_acceleration = game.NOWHERE
+    f.turning_friction = game.NOWHERE
+    let s = square(f.mean_turning)
+    if !(s > 0.0000010000001) { return .None }
+    let speed = std.f32.sqrt(s)
+    let axis = times(f.mean_turning, 1.0 / speed)
+    let degrees: f32 = speed * dt * 57.295776
+    if std.f32.abs(degrees) > ALMOST_NOTHING { .Some(turned(place, about(axis, degrees))) } else { .Some(place) }
+}
+
+/// A tick passes for the body of a projectile, unless something else moves it. The first of the two passes over all
+/// bodies: PhysicsNodeManager::update.
+pub fn fly(mut w: game.World, id: game.objects.ObjectId, dt: f32) {
+    let top = game.objects.root_of(mut w, id)
+    if game.objects.has(w, top, game.objects.DISABLED) || game.objects.has(w, id, game.objects.DISABLED) { return }
+    let p = at(w, id)
+    let f = w.weapons.projectiles.list[p].flight ?? return ()
+    if f.held || !f.enabled || f.kind == .Mesh { return }
+    if f.drag > 0.0 { f.drag_on(if f.kind == .TurningPoint { game.objects.hit_radius(mut w, id) } else { 0.1 }) }
+    let next = f.step(game.objects.position(mut w, id), dt)
+    game.objects.set_position(mut w, id, next)
+    if f.kind == .TurningPoint {
+        if f.turn(game.objects.placement(mut w, id), dt) is .Some(t) { game.objects.set_placement(mut w, id, t) }
+    }
+    f.acceleration.y = w.weapons.projectiles.gravity * f.gravity + f.acceleration.y
+    w.weapons.projectiles.list[p].flight = .Some(f)
+}
+
+/// The second pass, once everything has moved and hit: how fast the body really went.
+pub fn flown(mut w: game.World, id: game.objects.ObjectId) {
+    if game.objects.has(w, id, game.objects.DISABLED) { return }
+    let p = at(w, id)
+    let f = w.weapons.projectiles.list[p].flight ?? return ()
+    let here = game.objects.position(mut w, id)
+    let last = f.last_place
+    f.real_speed = snap(times(game.Vec3 { x: here.x - last.x, y: here.y - last.y, z: here.z - last.z }, 30.0))
+    f.last_place = here
+    w.weapons.projectiles.list[p].flight = .Some(f)
+}
+
+// Turning about a line: Math/Mat4.cpp and Math/Vec3.cpp.
+
+/// As `Mat4.then` for the nine cells of the turn, which the C++ adds in another order in the last column.
+priv fn turned(left: game.Mat4, right: game.Mat4) -> game.Mat4 {
+    let out = left.then(right)
+    for row in 0..4 {
+        for col in 0..4 { if row == 3 || col == 3 { out.m[row * 4 + col] = left.m[row * 4 + col] } }
+    }
+    let l = left.m
+    let r = right.m
+    out.m[2] = l[0] * r[2] + l[1] * r[6] + l[2] * r[10]
+    out.m[6] = l[6] * r[10] + l[5] * r[6] + l[4] * r[2]
+    out.m[10] = l[10] * r[10] + l[9] * r[6] + l[8] * r[2]
+    out
+}
+
+priv fn cross(a: game.Vec3, b: game.Vec3) -> game.Vec3 {
+    game.Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+/// `v` with a length of 1, or none when it has no direction.
+priv fn direction(v: game.Vec3) -> Option<game.Vec3> {
+    let s: f32 = v.x * v.x + v.y * v.y + v.z * v.z
+    if std.f32.abs(s - 1.0) < ALMOST_NOTHING { return .Some(v) }
+    if std.f32.abs(s) < ALMOST_NOTHING { return .None }
+    .Some(times(v, 1.0 / std.f32.sqrt(s)))
+}
+
+priv fn drop_small(v: game.Vec3) -> game.Vec3 {
+    game.Vec3 {
+        x: if std.f32.abs(v.x) < ALMOST_NOTHING { 0.0 } else { v.x }
+        y: if std.f32.abs(v.y) < ALMOST_NOTHING { 0.0 } else { v.y }
+        z: if std.f32.abs(v.z) < ALMOST_NOTHING { 0.0 } else { v.z }
+    }
+}
+
+/// Three axes at right angles, as rows, the third along `line`.
+priv fn axes(line: game.Vec3) -> game.Mat4 {
+    let flat = std.f32.abs(line.x) < 0.1 && std.f32.abs(line.y) < 0.1
+    let up = game.Vec3 { x: 0.0, y: if flat { 1.0 } else { 0.0 }, z: if flat { 0.0 } else { 1.0 } }
+    let right = game.NOWHERE
+    let along = direction(line) ?? return rows(right, up, game.NOWHERE)
+    right = direction(cross(along, up)) ?? return rows(right, up, along)
+    up = direction(cross(right, along)) ?? game.NOWHERE
+    let last = direction(cross(up, right)) ?? return rows(right, up, game.NOWHERE)
+    rows(drop_small(right), drop_small(up), drop_small(last))
+}
+
+priv fn rows(a: game.Vec3, b: game.Vec3, c: game.Vec3) -> game.Mat4 {
+    game.Mat4 { m: [a.x, a.y, a.z, 0.0, b.x, b.y, b.z, 0.0, c.x, c.y, c.z, 0.0, 0.0, 0.0, 0.0, 1.0] }
+}
+
+priv fn about(line: game.Vec3, degrees: f32) -> game.Mat4 {
+    let basis = axes(line)
+    let radians = (degrees * 0.017453292).to_f64()
+    let sine = std.f64.sin(radians).to_f32()
+    let cosine = std.f64.cos(radians).to_f32()
+    let turn = game.IDENTITY
+    turn.m[0] = cosine
+    turn.m[1] = -sine
+    turn.m[4] = sine
+    turn.m[5] = cosine
+    turned(basis.back(), turn).then(basis)
+}
