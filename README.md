@@ -4,6 +4,8 @@
 [Blood](https://github.com/anomalyco/blood).** The client is in Blood. The server and the bots are
 still in C++.
 
+**[Progress: what you can play, what merged and what comes next](PROGRESS.md)**
+
 | Part of a running match | Language | Lines of source | Share |
 |---|---|---|---|
 | Client | Blood | 16,021 | 2% |
