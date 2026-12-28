@@ -1,0 +1,140 @@
+/// The commander's camera views on the client, after Game/GameLogic/Player.cpp: free camera, overhead camera,
+/// the top-down view's saved display settings, and the view mode that a player's update carries.
+///
+/// The camera objects themselves belong to the scene. What is kept here is what the C++ client's Player does:
+/// which view is on, the view mode asked of the camera, and the settings saved while looking straight down.
+namespace game.rules.commander
+
+/// One request to a camera's `setViewMode(mode, object, interpolated)`.
+@derive(Copy, Eq)
+pub struct ViewRequest { mode: i32, interpolated: bool }
+
+pub struct CameraState {
+    /// The free camera is on (`Player.freeCameraEnabled`).
+    free_camera: bool = false
+    /// The overhead camera is on (`Player.overheadCameraEnabled`).
+    overhead: bool = false
+    /// The top-down view is on (`Player.overheadCameraTopDownView`).
+    top_down: bool = false
+    /// The mirror of `setCommanderCamOverhead`: it is set before the change check and stays when top-down is on
+    /// or off.
+    commander_overhead: bool = false
+    /// What the commander camera's active camera said when the view went down; 0, 0 when none was sent.
+    fov_base: f32 = 0.0
+    fov_extra: f32 = 0.0
+    saved_fog: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    saved_renderer_distance: f32 = 0.0
+    saved_road_distance: f32 = 0.0
+    saved_road_bias: f32 = 0.0
+    saved_dynamic_shadows: bool = false
+    saved_terrain_flag: bool = false
+    saved_view_distance: i32 = 0
+    /// The live settings the top-down view sets.
+    fog: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    renderer_distance: f32 = 0.0
+    road_distance: f32 = 0.0
+    road_bias: f32 = 0.0
+    dynamic_shadows: bool = false
+    terrain_flag: bool = false
+    view_distance: i32 = 500
+    /// Each command's camera mode change, in the order it was asked.
+    requests: Vec<ViewRequest>
+    /// Whether a top-down view has saved the display settings, so that the restore is meaningful.
+    saved: bool = false
+}
+
+pub fn CameraState.new() -> CameraState {
+    CameraState {
+        free_camera: false, overhead: false, top_down: false, commander_overhead: false
+        fov_base: 0.0, fov_extra: 0.0, saved_fog: [0.0, 0.0, 0.0, 0.0]
+        saved_renderer_distance: 0.0, saved_road_distance: 0.0, saved_road_bias: 0.0
+        saved_dynamic_shadows: false, saved_terrain_flag: false, saved_view_distance: 0
+        fog: [0.0, 0.0, 0.0, 0.0], renderer_distance: 0.0, road_distance: 0.0, road_bias: 0.0
+        dynamic_shadows: false, terrain_flag: false, view_distance: 500
+        requests: [], saved: false
+    }
+}
+
+/// `Player::setFreeCameraEnabled`: the overhead camera wins against being turned on; turning it off always
+/// clears the flag. Turning it on selects mode 1 on the free camera's active camera when there is one.
+pub fn set_free_camera(mut s: State, on: bool, has_camera: bool) -> bool {
+    if on && s.camera.overhead { return false }
+    s.camera.free_camera = on
+    if !on { return true }
+    if !has_camera { return true }
+    s.camera.requests.push(ViewRequest { mode: 1, interpolated: true })
+    true
+}
+
+/// `Player::setOverheadCameraEnabled`: turning it off also turns top-down off; every request asks the display
+/// to refresh the commander's view after one second (BF-59's player note carries the HUD event).
+pub fn set_overhead(mut s: State, on: bool, local: bool, has_camera: bool, fov: f32, current_view_distance: i32) -> bool {
+    s.camera.overhead = on
+    if !on { let _ = set_top_down(mut s, false, has_camera, fov, current_view_distance) }
+    let _ = local
+    true
+}
+
+/// `Player::setOverheadCameraTopDownView` on the local client: mirrors the flag through
+/// `setCommanderCamOverhead` before the change check. When the flag changes and a commander camera exists, the
+/// view saves FOV, fog, renderer and road distances, shadows, the terrain flag and view distance, or restores
+/// them. Without a camera only the flag is stored.
+///
+/// `fov` is the commander camera's active FOV, passed by the scene. Returns whether the view changed.
+pub fn set_top_down(mut s: State, on: bool, has_camera: bool, fov: f32, current_view_distance: i32) -> bool {
+    s.camera.commander_overhead = on
+    if on == s.camera.top_down { return false }
+    if has_camera {
+        if on {
+            s.camera.fov_base = fov
+            s.camera.fov_extra = 0.0
+            s.camera.saved_fog = s.camera.fog
+            s.camera.fog = [0.0, 10000.0, 0.0, 1.0]
+            s.camera.saved_renderer_distance = s.camera.renderer_distance
+            s.camera.renderer_distance = 500.0
+            s.camera.saved_road_distance = s.camera.road_distance
+            s.camera.road_distance = 10.0
+            s.camera.saved_road_bias = s.camera.road_bias
+            s.camera.road_bias = -0.000001
+            s.camera.saved_dynamic_shadows = s.camera.dynamic_shadows
+            s.camera.dynamic_shadows = false
+            s.camera.saved_terrain_flag = s.camera.terrain_flag
+            s.camera.terrain_flag = true
+            s.camera.saved_view_distance = current_view_distance
+            s.camera.view_distance = 500
+            s.camera.saved = true
+        } else {
+            s.camera.fov_base = 0.0
+            s.camera.fov_extra = 0.0
+            s.camera.fog = s.camera.saved_fog
+            s.camera.renderer_distance = s.camera.saved_renderer_distance
+            s.camera.road_distance = s.camera.saved_road_distance
+            s.camera.road_bias = s.camera.saved_road_bias
+            s.camera.dynamic_shadows = s.camera.saved_dynamic_shadows
+            s.camera.terrain_flag = s.camera.saved_terrain_flag
+            s.camera.view_distance = s.camera.saved_view_distance
+            s.camera.saved = false
+        }
+    }
+    s.camera.top_down = on
+    true
+}
+
+/// `set_view`: the view mode that a player's update brings (0 to 8), set on the player's own camera without
+/// interpolation.
+pub fn set_view(mut s: State, view: i32) {
+    s.camera.requests.push(ViewRequest { mode: view, interpolated: false })
+}
+
+/// `getCommanderCameraForPlayer`'s client gate: only the local human commander with the top-down view on (and
+/// the mirror flag set) gets the commander camera.
+pub fn commander_camera_visible(s: State, is_local: bool, is_commander: bool) -> bool {
+    if !is_local || !is_commander { return false }
+    if top_down_view(s, is_commander) { return s.camera.commander_overhead }
+    true
+}
+
+/// `Player::getOverheadCameraTopDownView`: the flag only while commander and overhead are both on.
+pub fn top_down_view(s: State, is_commander: bool) -> bool {
+    is_commander && s.camera.overhead && s.camera.top_down
+}

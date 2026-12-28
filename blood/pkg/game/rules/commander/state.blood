@@ -1,6 +1,278 @@
-/// The commander's views and marks, and triggers.
+/// The commander's tools, his camera's views, and the areas that the client triggers itself. After
+/// Game/Objects/Game: Trigger, TriggerManager, AmbientEffectArea, CommanderToolsManager, ArtilleryHandler,
+/// SupplyDropManager; and Game/GameLogic/Player for the client's own camera.
+///
+/// Only the client's half is here. The server decides shots, landings and rounds; what the client does with the
+/// events it receives, and the area checks it runs each tick, is in trigger.blood, ambient.blood, tools.blood and
+/// camera.blood. Nothing sounds, draws or moves here: what the client asks for goes into `State.events` and
+/// `State.marks`, and the systems that draw take it from there.
 namespace game.rules.commander
 
-pub struct State {}
+/// The tick and the length of a tick, set before each tick by whoever runs the ticks, as `WorldPref`.
+@derive(Copy, Eq)
+pub struct Clock { tick: u32 = 0, time: f64 = 0.000000000000000 }
 
-pub fn State.new() -> State { State {} }
+pub const TICK_TIME: f64 = 1.0 / 30.0
+/// No linked effect template: a template number that no list holds.
+pub const NONE_TEMPLATE: u64 = 18446744073709551615
+
+/// The first seed of every Random in the engine (`dice::hfe::Random`).
+pub const SEED: u32 = 0x759DC150
+
+/// What a trigger looks at, from its template.
+@derive(Copy, Eq)
+pub struct TriggerTemplate {
+    /// The mask of TriggerType: 1 time, 2 weapon, 4 movement, 8 object, 16 control point.
+    events: i32 = 0
+    radius: f32 = 0.0
+    trigger_id: i32 = -1
+    chance: f32 = 0.0
+    average_time_between_tests: f32 = 0.0
+    minimum_time_between_triggering: f32 = 1.0
+    for_each_player: bool = false
+}
+
+/// Keeps `chance` between 0 and 1.
+pub fn clamp_chance(chance: f32) -> f32 {
+    if chance < 0.0 { 0.0 } else if chance > 1.0 { 1.0 } else { chance }
+}
+
+/// What a trigger can call: an ordinary object of the world, or an ambient effect area of this state.
+@derive(Copy, Eq)
+pub enum Effector { Object(u64), Area(u64) }
+
+/// Who caused a trigger: nobody, a player's number, or an object.
+@derive(Copy, Eq)
+pub enum Source { Nobody, Player(i32), Object(u64) }
+
+/// An object that the grid finds near a trigger. `players` are the living players in it or its children;
+/// an object with none never activates a trigger.
+@derive(Copy, Eq)
+pub struct Present {
+    object: u64
+    position: game.Vec3 = game.NOWHERE
+    players: [i32; 4] = [0, 0, 0, 0]
+    player_count: u32 = 0
+    /// Its absolute positional speed, for the movement mask (4).
+    speed: f32 = 0.0
+}
+
+/// A triggerable object of the world that a trigger calls by its trigger id.
+@derive(Copy, Eq)
+pub struct Triggerable { trigger_id: i32, effector: Effector }
+
+/// What the client is asked to do, in the order it is asked.
+@derive(Copy, Eq)
+pub enum Event {
+    /// An ordinary effector's `handleMessage(0, source, false)`.
+    EffectorMessage { trigger: u64, effector: Effector, source: Source, position: game.Vec3 }
+    /// An ambient area's `handleAmbientMessage(0, source, position)`.
+    AmbientMessage { trigger: u64, effector: Effector, source: Source, position: game.Vec3 }
+    /// An ambient area plays the effect with this child index, at this place relative to the area.
+    PlayEffect { area: u64, index: i32, position: game.Vec3, on: Option<u64> }
+}
+
+/// The commander's marks of the display, in the order they were posted. The C++ Hud event numbers are 42 for
+/// artillery, 83 for a supply drop, 74 and 75 for the vehicle drop.
+@derive(Copy, Eq)
+pub enum Mark {
+    Uav { team: i32, position: game.Vec3 }
+    Scan { team: i32 }
+    Artillery { position: game.Vec3, accepted: bool }
+    Supply { position: game.Vec3 }
+    VehicleDrop { position: game.Vec3, object: i32, remaining: f32 }
+    VehiclesLeft { remaining: f32 }
+}
+
+/// The client's half of `CommanderToolState`: the timers and counts the server's updates and the world set.
+@derive(Copy, Eq)
+pub struct ToolState {
+    uav_active_time: f32 = 0.0
+    uav_reload_time: f32 = 0.0
+    scan_active_time: f32 = 0.0
+    scan_reload_time: f32 = 0.0
+    uav_position: game.Vec3 = game.NOWHERE
+    artillery_armor: f32 = 0.0
+    uav_armor: f32 = 0.0
+    satellite_armor: f32 = 0.0
+    artillery_count: i32 = 0
+    uav_count: i32 = 0
+    satellite_count: i32 = 0
+    drop_vehicle_count: i32 = 0
+}
+
+/// A remote-controlled object as `updateCommanderToys` sees it: its type (1 artillery, 2 satellite, 3 UAV), its
+/// team, and its root's armor.
+@derive(Copy, Eq)
+pub struct RemoteToy {
+    kind: i32
+    team: i32
+    hit_points: f32
+    max_hit_points: f32
+}
+
+pub struct Tools {
+    /// Team 1 then team 2.
+    teams: [ToolState; 2] = [ToolState {}, ToolState {}]
+    /// By team 0, 1, 2. Team 0 is never kept.
+    last_drop_times: [f64; 3] = [0.0, 0.0, 0.0]
+    /// The C library's random numbers, as MSVCR71 has them on the client.
+    rand_state: u32 = 1
+    /// The teams whose drop vehicles may be called, as the game logic would say.
+    max_drop_vehicles: [i32; 2] = [0, 0]
+    drop_height: f32 = 0.0
+    /// Who plays at this computer, by number (-1 for nobody) and on which team (0 for none).
+    local_player: i32 = -1
+    local_team: i32 = 0
+}
+
+/// One ambient effect's settings, from its `EffectBundleTemplate`'s `m_dist2E0`.
+@derive(Copy, Eq)
+pub struct Lifetime {
+    distribution: i32 = 0
+    value: f32 = 1.0
+    variation: f32 = 0.0
+    relative: bool = false
+}
+
+/// The settings of an `AmbientEffectAreaTemplate`.
+pub struct AmbientTemplate {
+    name: str = ""
+    radius: f32 = 0.0
+    trigger_id: i32 = -1
+    play_at_event_position: bool = false
+    num_networked_effects: i32 = 0
+    linked_effect_container: str = ""
+    project_on_heightmap: bool = true
+    attach_to_event_object: bool = true
+}
+
+/// The template of an effect, looked up by its linked name; `kind` is the C++ class id (3 EffectBundleTemplate,
+/// 2 BundleTemplate, anything else is refused) and `lifetime` its `m_dist2E0`.
+pub struct EffectTemplate {
+    kind: i32 = 0
+    lifetime: Lifetime = Lifetime {}
+    /// The child objects of a container bundle, each a template number.
+    children: Vec<u64> = []
+}
+
+/// An `AmbientEffectArea`.
+pub struct AmbientArea {
+    id: i32
+    template: AmbientTemplate
+    position: game.Vec3
+    template_id: u64
+    linked: u64
+    /// The children of a container held by this area, each an effect template number.
+    children: Vec<u64>
+    last_random: i32
+    /// Weak links to the effects it started; one whose effect is gone is dropped when the next starts.
+    effects: Vec<u64>,
+    alive_effects: Vec<bool>
+    /// The child index of the last effect started, for the display.
+    last_index: i32
+}
+
+/// A `Trigger` and the manager's two lists.
+pub struct Trigger {
+    id: u64
+    template: TriggerTemplate
+    position: game.Vec3
+    last_test_tick: i32 = 0
+    last_trigger_tick: i32 = 0
+    effectors: Vec<Effector>
+    objects_in_area: Vec<Present>
+    last_random: i32 = 1973272912
+    /// Never set in either image; kept as `Trigger::_bool158`.
+    never: bool = false
+}
+
+pub struct State {
+    clock: Clock
+    triggers: Vec<Trigger>
+    /// Active triggers, in the order they became active (a pointer set's order).
+    active: Vec<u64>
+    /// The place of the next trigger to scan, `handleUpdate`'s cursor.
+    next: u64
+    next_trigger: u64
+    areas: Vec<AmbientArea>
+    /// `ambientEffectAreaNextId`.
+    next_area: i32
+    /// The area templates and linked effect templates that the areas point at, by number.
+    ambient_templates: Vec<AmbientTemplate>
+    effect_templates: Vec<EffectTemplate>
+    triggerables: Vec<Triggerable>
+    /// The world's objects, as the grid query near a trigger would find them.
+    present: Vec<Present>
+    tools: Tools
+    /// The process-wide `Rand` that lifetime sampling draws from; the areas keep their own seeds.
+    rand_seed: u32 = SEED
+    normal_valid: bool = false
+    normal_second: f32 = 0.0
+    /// Every lifetime drawn, in order: the one a template resolves at creation and the one playEffect takes.
+    sampled: Vec<f32>
+    /// Where the ground is: `heightmapCluster->getHeightInWorldCoords(x, z)`, set by the terrain.
+    ground: fn(f32, f32) -> f32
+    /// The vehicles that players sit in, for `AmbientEffectArea.trigger`'s event position.
+    vehicles: Vec<VehicleRef>
+    camera: CameraState
+    events: Vec<Event>
+    marks: Vec<Mark>
+}
+
+/// A player's vehicle and where it is.
+@derive(Copy, Eq)
+pub struct VehicleRef { player: i32, object: u64, position: game.Vec3 }
+
+pub fn flat_ground(x: f32, z: f32) -> f32 { let _ = x; let _ = z; 0.0 }
+
+pub fn State.new() -> State {
+    State {
+        clock: Clock { tick: 0, time: 0.0 }
+        triggers: [], active: [], next: 0, next_trigger: 0
+        areas: [], next_area: 0, ambient_templates: [], effect_templates: []
+        triggerables: [], present: []
+        tools: Tools {}
+        rand_seed: SEED, normal_valid: false, normal_second: 0.0
+        sampled: [], ground: flat_ground, vehicles: []
+        camera: CameraState.new()
+        events: [], marks: []
+    }
+}
+
+/// One Lehmer step of `Random::getRaw` modulo 2^31 - 1, with the C++ width and shift of the high half.
+@overflow(wrap)
+pub fn lehmer(seed: u32, factor: u32) -> u32 {
+    let lo = (seed & 0xFFFF) * factor
+    let hi = (seed >> 16).to_i32() * factor.to_i32()
+    let carry = (lo >> 16).to_i32() + hi
+    let r = (lo & 0xFFFF) + ((carry.to_u32() & 0x7FFF) << 16) + (carry >> 15).to_u32()
+    let reduced = (r - 0x7FFFFFFF).to_i32()
+    if reduced < 0 { r } else { reduced.to_u32() }
+}
+
+pub fn raw_random(mut seed: u32) -> u32 {
+    seed = lehmer(seed, 24112)
+    seed = lehmer(seed, 26143)
+    seed
+}
+
+/// A copy of a struct that owns lists, since only plain values are Copy.
+pub fn copy_effectors(v: Vec<Effector>) -> Vec<Effector> { [e for e in v] }
+pub fn copy_presents(v: Vec<Present>) -> Vec<Present> { [p for p in v] }
+pub fn copy_u64s(v: Vec<u64>) -> Vec<u64> { [x for x in v] }
+
+/// The engine's `Rand` draw in `ambientRandom`: `(raw >> 7 | 1) + 1` with the seed kept afterwards.
+pub fn ambient_draw(mut seed: i32) -> u32 {
+    let v = seed.to_u32()
+    let next = raw_random(mut v)
+    seed = next.to_i32()
+    ((next >> 7) | 1) + 1
+}
+
+/// The C library's `rand` as the client's own C runtime (MSVCR71) gives it: 0 to 32767.
+@overflow(wrap)
+pub fn crt_rand(mut state: u32) -> i32 {
+    state = state * 214013 + 2531011
+    ((state >> 16) & 0x7FFF).to_i32()
+}

@@ -1,0 +1,272 @@
+/// Trigger areas that the client checks itself each tick and on events. After Game/Objects/Game/Trigger.cpp and
+/// TriggerManager.cpp, client build only (isServer false).
+namespace game.rules.commander
+
+/// The three event kinds `updateOnEvent` handles. Any other mask bit falls to the time path.
+@derive(Copy, Eq)
+pub enum TriggerEvent { Weapon, Object, ControlPoint }
+
+/// What a trigger's area finds and who activates it: `PCOWithPlayerPredicator` needs a living player in the
+/// object or its children.
+pub fn has_player(p: Present) -> bool { p.player_count > 0 }
+
+/// Strictly inside the sphere, as `fcomip` with `ja`: a point exactly on it is outside.
+pub fn in_area(position: game.Vec3, radius: f32, point: game.Vec3) -> bool {
+    let dx = position.x - point.x
+    let dy = position.y - point.y
+    let dz = position.z - point.z
+    radius > std.f32.sqrt(dz * dz + dy * dy + dx * dx)
+}
+
+/// The index of a trigger in `State.triggers`, or none.
+pub fn copy_trigger(t: Trigger) -> Trigger {
+    Trigger {
+        id: t.id, template: t.template, position: t.position, last_test_tick: t.last_test_tick,
+        last_trigger_tick: t.last_trigger_tick, effectors: copy_effectors(t.effectors),
+        objects_in_area: copy_presents(t.objects_in_area), last_random: t.last_random, never: t.never
+    }
+}
+
+pub fn index_of(s: State, id: u64) -> Option<u64> {
+    for i in 0..s.triggers.len() { if s.triggers[i].id == id { return .Some(i) } }
+    .None
+}
+
+// The manager's life.
+
+/// Appends a trigger. Deliberately no duplicate check and no cursor reset.
+pub fn add_trigger(mut s: State, template: TriggerTemplate, position: game.Vec3) -> u64 {
+    let id = s.next_trigger
+    s.next_trigger += 1
+    s.triggers.push(Trigger { id, template, position, effectors: [], objects_in_area: [] })
+    id
+}
+
+/// Removes every list entry for this trigger, collects its active entries, then erases and resets the cursor.
+pub fn remove_trigger(mut s: State, id: u64) {
+    let kept: Vec<Trigger> = []
+    for i in 0..s.triggers.len() {
+        if s.triggers[i].id != id { kept.push(copy_trigger(s.triggers[i])) }
+    }
+    let still: Vec<u64> = []
+    for a in s.active { if a != id { still.push(a) } }
+    s.triggers = kept
+    s.active = still
+    s.next = 0
+}
+
+/// `removeAll`: the triggers and the active set go; nothing is destroyed here.
+pub fn remove_all(mut s: State) {
+    s.triggers.clear()
+    s.active.clear()
+    s.next = 0
+}
+
+/// Links every trigger to its effectors and drops the invalid ones, in list order. Repeated setup retains the
+/// effectors already linked.
+pub fn setup_trigger_links(mut s: State) {
+    let kept: Vec<Trigger> = []
+    for i in 0..s.triggers.len() {
+        find_effectors(mut s, i)
+        if !s.triggers[i].effectors.is_empty() { kept.push(copy_trigger(s.triggers[i])) }
+    }
+    s.triggers = kept
+    s.next = 0
+}
+
+/// Query appends and never clears: a trigger set up twice keeps the effectors it had.
+pub fn find_effectors(mut s: State, at: u64) {
+    s.triggers[at].never = false
+    let trigger_id = s.triggers[at].template.trigger_id
+    for t in s.triggerables {
+        if t.trigger_id == trigger_id { s.triggers[at].effectors.push(t.effector) }
+    }
+    for area in s.areas {
+        if area.template.trigger_id == trigger_id {
+            s.triggers[at].effectors.push(.Area(area.id.to_u64()))
+        }
+    }
+    // Both stores in the image are false; the byte can never become true.
+    let effectors = copy_effectors(s.triggers[at].effectors)
+    for e in effectors {
+        match e {
+            .Area(id) => if area_index(s, id) is .Some(ai) {
+                if s.areas[ai].template.num_networked_effects <= 0 { s.triggers[at].never = false; break }
+            }
+            .Object(_) => {}
+        }
+    }
+}
+
+// The area test.
+
+/// Overwrites the objects in the trigger's sphere with those that carry a living player.
+pub fn check_trigger_area(mut s: State, at: u64) -> bool {
+    let position = s.triggers[at].position
+    let radius = s.triggers[at].template.radius
+    let inside: Vec<Present> = []
+    for p in s.present {
+        if has_player(p) && in_area(position, radius, p.position) { inside.push(p) }
+    }
+    s.triggers[at].objects_in_area = inside
+    !s.triggers[at].objects_in_area.is_empty()
+}
+
+// Events and time.
+
+/// The tick-seeded roll of `tryRandomTrigger`.
+pub fn try_random_trigger(mut s: State, at: u64, chance: f32) -> bool {
+    if !(chance < 1.0) { return true }
+    let x0 = (s.clock.tick & 0x3FF) + 3793797
+    let x = lehmer(lehmer(x0, 24112), 26143)
+    s.triggers[at].last_random = x.to_i32()
+    let value = ((x.to_i32() >> 7) | 1) + 1
+    let f = value.to_f32() * 0.000000059604645
+    chance > f
+}
+
+/// The elapsed time since the last execution, unsigned ticks multiplied by the tick length.
+priv fn since_triggered(s: State, at: u64) -> f32 {
+    let ticks = (s.clock.tick - s.triggers[at].last_trigger_tick.to_u32()).to_f32()
+    (ticks.to_f64() * s.clock.time).to_f32()
+}
+
+/// A weapon, object or control point event. Weapons visit the active set only; control points have no area test.
+pub fn handle_event(mut s: State, kind: TriggerEvent, source: Source, position: game.Vec3, trigger_id: i32) {
+    match kind {
+        .Weapon => {
+            let list = copy_u64s(s.active)
+            for id in list {
+                let .Some(at) = index_of(s, id) else { continue }
+                let tt = s.triggers[at].template
+                if (trigger_id == -1 || tt.trigger_id == trigger_id)
+                    && tt.events & 2 != 0
+                    && in_area(s.triggers[at].position, tt.radius, position)
+                {
+                    update_on_event(mut s, at, source, position)
+                }
+            }
+        }
+        .ControlPoint => {
+            for at in 0..s.triggers.len() {
+                let tt = s.triggers[at].template
+                if (trigger_id == -1 || tt.trigger_id == trigger_id) && tt.events & 16 != 0 {
+                    update_on_event(mut s, at, source, position)
+                }
+            }
+        }
+        .Object => {
+            for at in 0..s.triggers.len() {
+                let tt = s.triggers[at].template
+                if (trigger_id == -1 || tt.trigger_id == trigger_id)
+                    && tt.events & 8 != 0
+                    && in_area(s.triggers[at].position, tt.radius, position)
+                {
+                    update_on_event(mut s, at, source, position)
+                }
+            }
+        }
+    }
+}
+
+pub fn update_on_event(mut s: State, at: u64, source: Source, position: game.Vec3) {
+    if s.triggers[at].template.minimum_time_between_triggering > since_triggered(s, at) { return }
+    let chance = s.triggers[at].template.chance
+    if try_random_trigger(mut s, at, chance) { execute_trigger(mut s, at, source, position, -1) }
+}
+
+pub fn update_on_time(mut s: State, at: u64) {
+    if s.triggers[at].last_test_tick == 0 { s.triggers[at].last_test_tick = s.clock.tick.to_i32() }
+    if s.triggers[at].template.minimum_time_between_triggering > since_triggered(s, at) { return }
+    let objects = copy_presents(s.triggers[at].objects_in_area)
+    let events = s.triggers[at].template.events
+    let for_each = s.triggers[at].template.for_each_player
+    for object in objects {
+        if events & 4 != 0 {
+            if !(object.speed > 0.1) { continue }
+        } else if events == 0 { continue }
+        let player = if object.player_count > 0 { Source.Player(object.players[0]) } else { Source.Nobody }
+        handle_trigger(mut s, at, player, object.position)
+        if !for_each { break }
+    }
+    s.triggers[at].last_test_tick = s.clock.tick.to_i32()
+}
+
+/// The chance over the ticks since the last test: `1 - (1 - chance / average) ^ exponent`.
+pub fn handle_trigger(mut s: State, at: u64, player: Source, position: game.Vec3) {
+    let ticks = s.clock.tick.to_i32() - s.triggers[at].last_test_tick
+    if ticks <= 0 { return }
+    let elapsed = (ticks.to_f32().to_f64() * s.clock.time).to_f32()
+    let tt = s.triggers[at].template
+    let average = if tt.average_time_between_tests < 1.0 { 1.0 } else { tt.average_time_between_tests }
+    let fraction = tt.chance / average
+    let exponent = if elapsed < 0.0 { 0.0 } else if elapsed > 100.0 { 100.0 } else { elapsed }
+    let chance = 1.0 - std.f32.pow(1.0 - fraction, exponent)
+    if try_random_trigger(mut s, at, chance) { execute_trigger(mut s, at, player, position, -1) }
+}
+
+/// Calls every effector in order only for index -1; any other index still stamps the tick.
+pub fn execute_trigger(mut s: State, at: u64, source: Source, position: game.Vec3, effector_index: i32) {
+    if effector_index == -1 {
+        let effectors = copy_effectors(s.triggers[at].effectors)
+        let id = s.triggers[at].id
+        for e in effectors {
+            match e {
+                .Area(area) => {
+                    s.events.push(.AmbientMessage { trigger: id, effector: e, source, position })
+                    ambient_trigger(mut s, area, source, position)
+                }
+                .Object(_) => {
+                    // The client build's isDedicated() is false, so a plain effector takes handleMessage.
+                    s.events.push(.EffectorMessage { trigger: id, effector: e, source, position })
+                }
+            }
+        }
+    }
+    s.triggers[at].last_trigger_tick = s.clock.tick.to_i32()
+}
+
+/// `TriggerManager::handleUpdate`: at most three unactivated list entries are scanned per call, without wrapping
+/// mid-pass; then the active set is tested. Newly active triggers join after the old active set's update.
+pub fn handle_update(mut s: State, dt: f32) {
+    let _ = dt
+    if s.next >= s.triggers.len() { s.next = 0 }
+    let activated: Vec<u64> = []
+    let tested: i32 = 0
+    while s.next < s.triggers.len() {
+        let at = s.next
+        let id = s.triggers[at].id
+        if !s.active.contains(id) && check_trigger_area(mut s, at) {
+            activated.push(id)
+            let types = s.triggers[at].template.events
+            if types & 1 != 0 || types & 4 != 0 { update_on_time(mut s, at) }
+        }
+        tested += 1
+        s.next += 1
+        if tested >= 3 { break }
+    }
+    let deactivated: Vec<u64> = []
+    let old = copy_u64s(s.active)
+    for id in old {
+        let .Some(at) = index_of(s, id) else { continue }
+        if check_trigger_area(mut s, at) {
+            let types = s.triggers[at].template.events
+            if types & 1 != 0 || types & 4 != 0 { update_on_time(mut s, at) }
+        } else {
+            deactivated.push(id)
+        }
+    }
+    for id in activated {
+        if !s.active.contains(id) { insert_sorted(mut s.active, id) }
+    }
+    let still: Vec<u64> = []
+    for id in s.active { if !deactivated.contains(id) { still.push(id) } }
+    s.active = still
+}
+
+/// A pointer set visits in address order; triggers are numbered as they are made, so id order stands for it.
+priv fn insert_sorted(mut list: Vec<u64>, id: u64) {
+    let at: u64 = 0
+    while at < list.len() && list[at] < id { at += 1 }
+    let _ = list.insert(at, id) catch { _ => {} }
+}
