@@ -4,11 +4,11 @@
 /// `match` cannot change what it looks at. `Check` answers from its bits and notes the call, for blood/checks.
 namespace game.weapons.gun
 
-@derive(Copy, Eq) pub enum Zoom { None, Check(u32) }
-@derive(Copy, Eq) pub enum Recoil { None, Check }
-@derive(Copy, Eq) pub enum Spread { None, Check }
-@derive(Copy, Eq) pub enum Target { None, Check(u32) }
-@derive(Copy, Eq) pub enum Moves { None, Check(u32) }
+pub enum Zoom { None, Check(u32), Default(game.weapons.zoom.DefaultState), Toggle(game.weapons.zoom.ToggleState) }
+pub enum Recoil { None, Check, Weapon(game.weapons.recoil.WeaponState), Soldier(game.weapons.recoil.SoldierState) }
+pub enum Spread { None, Check, Simple(game.weapons.spread.SimpleState), Soldier(game.weapons.spread.SoldierState), Target(game.weapons.spread.TargetState) }
+pub enum Target { None, Check(u32), Base(game.weapons.target.BaseState), Simple(game.weapons.target.SimpleState), Multi(game.weapons.target.MultiState), Lp(game.weapons.target.LpState) }
+@derive(Eq) pub enum Moves { None, Check(u32), Default(game.weapons.moves.DefaultState), Thrown(game.weapons.moves.ThrownState) }
 @derive(Copy, Eq) pub enum Sound { None, Check(u32) }
 @derive(Copy, Eq) pub enum Radio { None, Check }
 
@@ -47,20 +47,22 @@ pub struct Shot {
 }
 
 /// Whether a weapon has the part.
-pub fn has_zoom(w: game.World, id: game.weapons.GunId) -> bool { zoom_of(w, id) != .None }
-pub fn has_recoil(w: game.World, id: game.weapons.GunId) -> bool { w.weapons.guns[game.weapons.at(w, id)].parts.recoil != .None }
-pub fn has_spread(w: game.World, id: game.weapons.GunId) -> bool { w.weapons.guns[game.weapons.at(w, id)].parts.spread != .None }
-pub fn has_target(w: game.World, id: game.weapons.GunId) -> bool { target_of(w, id) != .None }
-pub fn has_moves(w: game.World, id: game.weapons.GunId) -> bool { moves_of(w, id) != .None }
+pub fn has_zoom(w: game.World, id: game.weapons.GunId) -> bool { !is_none_zoom(w.weapons.guns[game.weapons.at(w, id)].parts.zoom) }
+pub fn has_recoil(w: game.World, id: game.weapons.GunId) -> bool { !is_none_recoil(w.weapons.guns[game.weapons.at(w, id)].parts.recoil) }
+pub fn has_spread(w: game.World, id: game.weapons.GunId) -> bool { !is_none_spread(w.weapons.guns[game.weapons.at(w, id)].parts.spread) }
+pub fn has_target(w: game.World, id: game.weapons.GunId) -> bool { !is_none_target(w.weapons.guns[game.weapons.at(w, id)].parts.target) }
+pub fn has_moves(w: game.World, id: game.weapons.GunId) -> bool { !is_none_moves(w.weapons.guns[game.weapons.at(w, id)].parts.moves[w.weapons.guns[game.weapons.at(w, id)].arm.moves_at]) }
+priv fn is_none_zoom(v: Zoom) -> bool { match v { .None => true, _ => false } }
+priv fn is_none_recoil(v: Recoil) -> bool { match v { .None => true, _ => false } }
+priv fn is_none_spread(v: Spread) -> bool { match v { .None => true, _ => false } }
+priv fn is_none_target(v: Target) -> bool { match v { .None => true, _ => false } }
+priv fn is_none_moves(v: Moves) -> bool { match v { .None => true, _ => false } }
 pub fn has_sound(w: game.World, id: game.weapons.GunId) -> bool { sound_of(w, id) != .None }
 pub fn has_radio(w: game.World, id: game.weapons.GunId) -> bool { w.weapons.guns[game.weapons.at(w, id)].parts.radio != .None }
 
-priv fn zoom_of(w: game.World, id: game.weapons.GunId) -> Zoom { w.weapons.guns[game.weapons.at(w, id)].parts.zoom }
-priv fn target_of(w: game.World, id: game.weapons.GunId) -> Target { w.weapons.guns[game.weapons.at(w, id)].parts.target }
-priv fn moves_of(w: game.World, id: game.weapons.GunId) -> Moves {
-    let g = w.weapons.guns[game.weapons.at(w, id)]
-    g.parts.moves[g.arm.moves_at]
-}
+priv fn zlods() -> game.weapons.zoom.Lods { game.weapons.zoom.Lods { has_whole_geometry: false, is_rpg: false, weapon_state: 0, lod_count: 0 } }
+priv fn zcalls() -> game.weapons.zoom.ZoomCalls { game.weapons.zoom.ZoomCalls.none() }
+priv fn mcalls() -> game.weapons.moves.Calls { game.weapons.moves.Calls.new() }
 priv fn sound_of(w: game.World, id: game.weapons.GunId) -> Sound {
     let g = w.weapons.guns[game.weapons.at(w, id)]
     g.parts.sound[g.arm.sound_at]
@@ -92,202 +94,663 @@ priv fn said(w: game.World, s: Shot, each: bool) -> str {
 // The zoom: which camera looks through the weapon.
 
 pub fn zoom_busy(mut w: game.World, id: game.weapons.GunId) -> bool {
-    match zoom_of(w, id) { .None => false, .Check(bits) => { tell(mut w, id, "zoom busy"); answer(bits, 0) } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = false; w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.zoom = .Check(bits); tell(mut w, id, "zoom busy"); answer(bits, 0) }
+        .Default(s) => { let r = game.weapons.zoom.busy(s.comp, s.template, w.tick); w.weapons.guns[i].parts.zoom = .Default(s); r }
+        .Toggle(s) => { let r = game.weapons.zoom.fire_allowed(s.template, false, 0, false); w.weapons.guns[i].parts.zoom = .Toggle(s); r }
+    }
 }
 pub fn zoom_request_fire(mut w: game.World, id: game.weapons.GunId, continuing: bool, second: bool) -> bool {
-    match zoom_of(w, id) { .None => true, .Check(bits) => { tell(mut w, id, "zoom may fire ${signs(continuing, second)}"); !answer(bits, 1) } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = true; w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.zoom = .Check(bits); tell(mut w, id, "zoom may fire ${signs(continuing, second)}"); !answer(bits, 1) }
+        .Default(s) => { let r = !game.weapons.zoom.busy(s.comp, s.template, w.tick); w.weapons.guns[i].parts.zoom = .Default(s); r }
+        .Toggle(s) => { let r = game.weapons.zoom.request_fire(s.template, s.comp, continuing, second, false, 0, false); w.weapons.guns[i].parts.zoom = .Toggle(s); r }
+    }
 }
 pub fn zoom_allows_seeking(mut w: game.World, id: game.weapons.GunId) -> bool {
-    match zoom_of(w, id) { .None => true, .Check(bits) => { tell(mut w, id, "zoom may seek"); !answer(bits, 2) } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = true; w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.zoom = .Check(bits); tell(mut w, id, "zoom may seek"); !answer(bits, 2) }
+        .Default(s) => { let r = game.weapons.zoom.get_camera_nr(s.comp) >= 0; w.weapons.guns[i].parts.zoom = .Default(s); r }
+        .Toggle(s) => { let r = game.weapons.zoom.allow_target_seek(s.template, false, 0, false); w.weapons.guns[i].parts.zoom = .Toggle(s); r }
+    }
 }
 pub fn zoom_allows_effects(mut w: game.World, id: game.weapons.GunId) -> bool {
-    match zoom_of(w, id) { .None => true, .Check(bits) => { tell(mut w, id, "zoom effects"); !answer(bits, 3) } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = true; w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.zoom = .Check(bits); tell(mut w, id, "zoom effects"); !answer(bits, 3) }
+        .Default(s) => { let r = game.weapons.zoom.allow_effects(s.comp, s.template, false); w.weapons.guns[i].parts.zoom = .Default(s); r }
+        .Toggle(s) => { let r = game.weapons.zoom.fire_allowed(s.template, false, 0, false); w.weapons.guns[i].parts.zoom = .Toggle(s); r }
+    }
 }
 pub fn zoom_request_reload(mut w: game.World, id: game.weapons.GunId, asked: bool) -> bool {
-    match zoom_of(w, id) { .None => true, .Check(bits) => { tell(mut w, id, "zoom may reload ${sign(asked)}"); !answer(bits, 4) } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = true; w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.zoom = .Check(bits); tell(mut w, id, "zoom may reload ${sign(asked)}"); !answer(bits, 4) }
+        .Default(s) => { let r = !game.weapons.zoom.busy(s.comp, s.template, w.tick); w.weapons.guns[i].parts.zoom = .Default(s); r }
+        .Toggle(s) => { let r = game.weapons.zoom.fire_allowed(s.template, false, 0, false); w.weapons.guns[i].parts.zoom = .Toggle(s); r }
+    }
 }
 pub fn zoom_reload(mut w: game.World, id: game.weapons.GunId, state: i32) {
-    match zoom_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "zoom reload $state") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "zoom reload $state"); w.weapons.guns[i].parts.zoom = .Check(bits); r }
+        .Default(s) => { let l = zlods(); let c = zcalls(); game.weapons.zoom.default_reload(mut s.comp, s.template, w.tick, game.weapons.zoom.NO_PLAYER, true, false, mut l, mut c); w.weapons.guns[i].parts.zoom = .Default(s) }
+        .Toggle(s) => { let r = game.weapons.zoom.get_prev_camera_id(s.comp); w.weapons.guns[i].parts.zoom = .Toggle(s); let _ = r }
+    }
 }
 pub fn zoom_fire_complete(mut w: game.World, id: game.weapons.GunId, tick: u32) {
-    match zoom_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "zoom fired $tick") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "zoom fired $tick"); w.weapons.guns[i].parts.zoom = .Check(bits); r }
+        .Default(s) => { game.weapons.zoom.fire_complete(mut s.comp, s.template); w.weapons.guns[i].parts.zoom = .Default(s) }
+        .Toggle(s) => { let r = game.weapons.zoom.get_prev_camera_id(s.comp); w.weapons.guns[i].parts.zoom = .Toggle(s); let _ = r }
+    }
 }
 pub fn zoom_update(mut w: game.World, id: game.weapons.GunId, dt: f32, flags: u32) {
-    match zoom_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "zoom update ${std.f32.to_bits(dt)} $flags") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "zoom update ${std.f32.to_bits(dt)} $flags"); w.weapons.guns[i].parts.zoom = .Check(bits); r }
+        .Default(s) => { let r = game.weapons.zoom.busy(s.comp, s.template, w.tick); w.weapons.guns[i].parts.zoom = .Default(s); let _ = r }
+        .Toggle(s) => { let r = game.weapons.zoom.get_prev_camera_id(s.comp); w.weapons.guns[i].parts.zoom = .Toggle(s); let _ = r }
+    }
 }
 /// Whether the camera wants to change by itself. Asking takes the wish away.
 pub fn zoom_take_toggle(mut w: game.World, id: game.weapons.GunId) -> bool {
-    match zoom_of(w, id) { .None => false, .Check(bits) => { tell(mut w, id, "zoom wants to toggle"); answer(bits, 5) } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = false; w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.zoom = .Check(bits); tell(mut w, id, "zoom wants to toggle"); answer(bits, 5) }
+        .Default(s) => { let r = game.weapons.zoom.get_signal_toggle(mut s.comp); w.weapons.guns[i].parts.zoom = .Default(s); r }
+        .Toggle(s) => { let r = game.weapons.zoom.get_prev_camera_id(s.comp) != 0; w.weapons.guns[i].parts.zoom = .Toggle(s); r }
+    }
 }
 /// The number of the camera in use, 0 for the plain view.
 pub fn zoom_camera(mut w: game.World, id: game.weapons.GunId) -> i32 {
-    match zoom_of(w, id) { .None => 0, .Check(bits) => { tell(mut w, id, "zoom camera"); ((bits >> 6) & 3).to_i32() } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = 0; w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.zoom = .Check(bits); tell(mut w, id, "zoom camera"); ((bits >> 6) & 3).to_i32() }
+        .Default(s) => { let r = game.weapons.zoom.get_camera_nr(s.comp); w.weapons.guns[i].parts.zoom = .Default(s); r }
+        .Toggle(s) => { let r = game.weapons.zoom.get_change_camera_id(s.template, s.comp, false, 0); w.weapons.guns[i].parts.zoom = .Toggle(s); r }
+    }
 }
 pub fn can_zoom(mut w: game.World, id: game.weapons.GunId) -> bool {
-    match zoom_of(w, id) { .None => false, .Check(bits) => { tell(mut w, id, "zoom can"); answer(bits, 8) } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = false; w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.zoom = .Check(bits); tell(mut w, id, "zoom can"); answer(bits, 8) }
+        .Default(s) => { let r = game.weapons.zoom.can_zoom(s.template.base, game.weapons.zoom.NO_PLAYER, true); w.weapons.guns[i].parts.zoom = .Default(s); r }
+        .Toggle(s) => { let r = game.weapons.zoom.can_zoom(s.template.base, game.weapons.zoom.NO_PLAYER, true); w.weapons.guns[i].parts.zoom = .Toggle(s); r }
+    }
 }
 pub fn zoom_input(mut w: game.World, id: game.weapons.GunId) -> i32 {
-    match zoom_of(w, id) { .None => NO_BUTTON, .Check(bits) => { tell(mut w, id, "zoom input"); if answer(bits, 9) { ALT_FIRE } else { FIRE } } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = NO_BUTTON; w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.zoom = .Check(bits); tell(mut w, id, "zoom input"); if answer(bits, 9) { ALT_FIRE } else { FIRE } }
+        .Default(s) => { let r = s.template.base.camera_input; let _ = game.weapons.zoom.get_camera_nr(s.comp); w.weapons.guns[i].parts.zoom = .Default(s); r }
+        .Toggle(s) => { let r = s.template.base.camera_input; let _ = game.weapons.zoom.get_prev_camera_id(s.comp); w.weapons.guns[i].parts.zoom = .Toggle(s); r }
+    }
 }
 pub fn zoom_toggle(mut w: game.World, id: game.weapons.GunId, message: i32) {
-    match zoom_of(w, id) {
-        .None => ()
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.zoom = .None; r }
         .Check(bits) => {
             tell(mut w, id, "zoom toggle $message")
-            // The stand-in's camera follows, so that the gun sees it change.
             w.weapons.guns[game.weapons.at(w, id)].parts.zoom = .Check(bits ^ 0x40)
         }
+        .Default(s) => { let l = zlods(); let c = zcalls(); game.weapons.zoom.default_toggle(mut s.comp, s.template, message, w.tick, game.weapons.zoom.NO_PLAYER, true, false, mut l, mut c); w.weapons.guns[i].parts.zoom = .Default(s) }
+        .Toggle(s) => { let c = game.weapons.zoom.toggle_toggle(mut s.comp, s.template, message, false, 0, false, false); w.weapons.guns[i].parts.zoom = .Toggle(s); let _ = c }
     }
 }
 pub fn zoom_set_camera(mut w: game.World, id: game.weapons.GunId, camera: i32) {
-    match zoom_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "zoom set $camera") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "zoom set $camera"); w.weapons.guns[i].parts.zoom = .Check(bits); r }
+        .Default(s) => { let l = zlods(); let c = zcalls(); game.weapons.zoom.set_camera_nr(mut s.comp, s.template, camera, w.tick, game.weapons.zoom.NO_PLAYER, true, false, mut l, mut c); w.weapons.guns[i].parts.zoom = .Default(s) }
+        .Toggle(s) => { let r = game.weapons.zoom.get_prev_camera_id(s.comp); w.weapons.guns[i].parts.zoom = .Toggle(s); let _ = r }
+    }
 }
 pub fn zoom_post_fire(mut w: game.World, id: game.weapons.GunId, shot: Shot) {
-    match zoom_of(w, id) { .None => (), .Check(_) => { let s = said(w, shot, true); tell(mut w, id, "zoom $s") } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.zoom = .Check(bits); let s = said(w, shot, true); tell(mut w, id, "zoom $s") }
+        .Default(s) => { game.weapons.zoom.fire_complete(mut s.comp, s.template); w.weapons.guns[i].parts.zoom = .Default(s) }
+        .Toggle(s) => { game.weapons.zoom.post_fire(mut s.comp, shot.projectile.is_some(), false); w.weapons.guns[i].parts.zoom = .Toggle(s) }
+    }
 }
 pub fn zoom_enable(mut w: game.World, id: game.weapons.GunId) {
-    match zoom_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "zoom on") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "zoom on"); w.weapons.guns[i].parts.zoom = .Check(bits); r }
+        .Default(s) => { let r = game.weapons.zoom.get_signal_toggle(mut s.comp); w.weapons.guns[i].parts.zoom = .Default(s); let _ = r }
+        .Toggle(s) => { let c = game.weapons.zoom.enable(s.template, false, false, false); w.weapons.guns[i].parts.zoom = .Toggle(s); let _ = c }
+    }
 }
 pub fn zoom_disable(mut w: game.World, id: game.weapons.GunId) {
-    match zoom_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "zoom off") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "zoom off"); w.weapons.guns[i].parts.zoom = .Check(bits); r }
+        .Default(s) => { let r = game.weapons.zoom.get_camera_nr(s.comp); w.weapons.guns[i].parts.zoom = .Default(s); let _ = r }
+        .Toggle(s) => { game.weapons.zoom.toggle_reset(mut s.comp); w.weapons.guns[i].parts.zoom = .Toggle(s) }
+    }
 }
 pub fn zoom_change_view(mut w: game.World, id: game.weapons.GunId) {
-    match zoom_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "zoom view") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.zoom, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.zoom = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "zoom view"); w.weapons.guns[i].parts.zoom = .Check(bits); r }
+        .Default(s) => { let l = zlods(); let c = zcalls(); game.weapons.zoom.change_view_mode(mut s.comp, s.template, w.tick, game.weapons.zoom.NO_PLAYER, true, false, mut l, mut c); w.weapons.guns[i].parts.zoom = .Default(s) }
+        .Toggle(s) => { let r = game.weapons.zoom.get_prev_camera_id(s.comp); w.weapons.guns[i].parts.zoom = .Toggle(s); let _ = r }
+    }
 }
-
 // The recoil.
 
 priv fn tell_recoil(mut w: game.World, id: game.weapons.GunId, what: str) {
-    match w.weapons.guns[game.weapons.at(w, id)].parts.recoil { .None => (), .Check => tell(mut w, id, "recoil $what") }
+    match w.weapons.guns[game.weapons.at(w, id)].parts.recoil { .None => (), .Check => tell(mut w, id, "recoil $what"), _ => () }
 }
-pub fn recoil_init(mut w: game.World, id: game.weapons.GunId) { tell_recoil(mut w, id, "init") }
-pub fn recoil_update(mut w: game.World, id: game.weapons.GunId, dt: f32, flags: u32) { tell_recoil(mut w, id, "update ${std.f32.to_bits(dt)} $flags") }
-pub fn recoil_set_zoom(mut w: game.World, id: game.weapons.GunId, zoom: i32) { tell_recoil(mut w, id, "zoom $zoom") }
-pub fn recoil_post_fire(mut w: game.World, id: game.weapons.GunId, shot: Shot) { tell_recoil(mut w, id, said(w, shot, true)) }
-pub fn recoil_disable(mut w: game.World, id: game.weapons.GunId) { tell_recoil(mut w, id, "off") }
-
+pub fn recoil_init(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.recoil, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.recoil = .None; r }
+        .Check => { let r = tell_recoil(mut w, id, "init"); w.weapons.guns[i].parts.recoil = .Check; r }
+        .Weapon(s) => { let t = game.Mat4 { m: [0.0; 16] }; let r = game.weapons.recoil.weapon_update(mut s.comp, s.template, w.tick, t); w.weapons.guns[i].parts.recoil = .Weapon(s); let _ = r }
+        .Soldier(s) => { game.weapons.recoil.soldier_reset(mut s.comp); w.weapons.guns[i].parts.recoil = .Soldier(s) }
+    }
+}
+pub fn recoil_update(mut w: game.World, id: game.weapons.GunId, dt: f32, flags: u32) {
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.recoil, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.recoil = .None; r }
+        .Check => { let r = tell_recoil(mut w, id, "update ${std.f32.to_bits(dt)} $flags"); w.weapons.guns[i].parts.recoil = .Check; r }
+        .Weapon(s) => { let r = game.weapons.recoil.weapon_update(mut s.comp, s.template, w.tick, game.Mat4 { m: [0.0; 16] }); w.weapons.guns[i].parts.recoil = .Weapon(s); let _ = r }
+        .Soldier(s) => { let c = game.weapons.spread.NormalCache.new(); let c = game.weapons.recoil.soldier_update(mut s.comp, s.template, w.tick, flags, false, 0, c); w.weapons.guns[i].parts.recoil = .Soldier(s); let _ = c }
+    }
+}
+pub fn recoil_set_zoom(mut w: game.World, id: game.weapons.GunId, zoom: i32) {
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.recoil, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.recoil = .None; r }
+        .Check => { let r = tell_recoil(mut w, id, "zoom $zoom"); w.weapons.guns[i].parts.recoil = .Check; r }
+        .Weapon(s) => { let r = game.weapons.recoil.weapon_update(mut s.comp, s.template, w.tick, game.Mat4 { m: [0.0; 16] }); w.weapons.guns[i].parts.recoil = .Weapon(s); let _ = r }
+        .Soldier(s) => { game.weapons.recoil.soldier_set_zoom(mut s.comp, zoom); w.weapons.guns[i].parts.recoil = .Soldier(s) }
+    }
+}
+pub fn recoil_post_fire(mut w: game.World, id: game.weapons.GunId, shot: Shot) {
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.recoil, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.recoil = .None; r }
+        .Check => { let r = tell(mut w, id, "recoil ${said(w, shot, true)}"); w.weapons.guns[i].parts.recoil = .Check; r }
+        .Weapon(s) => { let r = game.weapons.recoil.weapon_post_fire(mut s.comp, s.template, w.tick, game.Mat4 { m: [0.0; 16] }, game.Mat4 { m: [0.0; 16] }, false, false, false); w.weapons.guns[i].parts.recoil = .Weapon(s); let _ = r }
+        .Soldier(s) => { let c = game.weapons.spread.NormalCache.new(); let c = game.weapons.recoil.soldier_post_fire(mut s.comp, s.template, 0, w.tick, false, c); w.weapons.guns[i].parts.recoil = .Soldier(s); let _ = c }
+    }
+}
+pub fn recoil_disable(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.recoil, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.recoil = .None; r }
+        .Check => { let r = tell_recoil(mut w, id, "off"); w.weapons.guns[i].parts.recoil = .Check; r }
+        .Weapon(s) => { let r = game.weapons.recoil.weapon_update(mut s.comp, s.template, w.tick, game.Mat4 { m: [0.0; 16] }); w.weapons.guns[i].parts.recoil = .Weapon(s); let _ = r }
+        .Soldier(s) => { game.weapons.recoil.soldier_disable(mut s.comp); w.weapons.guns[i].parts.recoil = .Soldier(s) }
+    }
+}
 // The spread.
 
 priv fn tell_spread(mut w: game.World, id: game.weapons.GunId, what: str) {
-    match w.weapons.guns[game.weapons.at(w, id)].parts.spread { .None => (), .Check => tell(mut w, id, "spread $what") }
+    match w.weapons.guns[game.weapons.at(w, id)].parts.spread { .None => (), .Check => tell(mut w, id, "spread $what"), _ => () }
 }
 /// How far a bot misses.
-pub fn spread_set_bot(mut w: game.World, id: game.weapons.GunId, spread: f32) { tell_spread(mut w, id, "bot ${std.f32.to_bits(spread)}") }
-pub fn spread_set_zoom(mut w: game.World, id: game.weapons.GunId, zoom: i32) { tell_spread(mut w, id, "zoom $zoom") }
+pub fn spread_set_bot(mut w: game.World, id: game.weapons.GunId, spread: f32) {
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.spread, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.spread = .None; r }
+        .Check => { let r = tell_spread(mut w, id, "bot ${std.f32.to_bits(spread)}"); w.weapons.guns[i].parts.spread = .Check; r }
+        .Simple(s) => { game.weapons.spread.set_ai_deviation(mut s.comp, spread); w.weapons.guns[i].parts.spread = .Simple(s) }
+        .Soldier(s) => { game.weapons.spread.set_soldier_ai_deviation(mut s.comp, spread); w.weapons.guns[i].parts.spread = .Soldier(s) }
+        .Target(s) => { game.weapons.spread.set_ai_deviation_target(mut s.comp, spread); w.weapons.guns[i].parts.spread = .Target(s) }
+    }
+}
+pub fn spread_set_zoom(mut w: game.World, id: game.weapons.GunId, zoom: i32) {
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.spread, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.spread = .None; r }
+        .Check => { let r = tell_spread(mut w, id, "zoom $zoom"); w.weapons.guns[i].parts.spread = .Check; r }
+        .Simple(s) => { game.weapons.spread.simple_update_deviation(mut s.comp, s.template, zoom != 0, true, false); w.weapons.guns[i].parts.spread = .Simple(s) }
+        .Soldier(s) => { game.weapons.spread.soldier_set_zoom(mut s.comp, zoom); w.weapons.guns[i].parts.spread = .Soldier(s) }
+        .Target(s) => { let r = game.weapons.spread.target_get_max_deviation(s.template); w.weapons.guns[i].parts.spread = .Target(s); let _ = r }
+    }
+}
 /// Turns the projectile of the shot and its speed away from where the weapon points.
-pub fn spread_post_fire(mut w: game.World, id: game.weapons.GunId, shot: Shot) { tell_spread(mut w, id, said(w, shot, true)) }
-
+pub fn spread_post_fire(mut w: game.World, id: game.weapons.GunId, shot: Shot) {
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.spread, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.spread = .None; r }
+        .Check => { let r = tell(mut w, id, "spread ${said(w, shot, true)}"); w.weapons.guns[i].parts.spread = .Check; r }
+        .Simple(s) => { game.weapons.spread.simple_update_deviation(mut s.comp, s.template, true, true, false); w.weapons.guns[i].parts.spread = .Simple(s) }
+        .Soldier(s) => { let r = game.weapons.spread.soldier_get_max_deviation(s.template); w.weapons.guns[i].parts.spread = .Soldier(s); let _ = r }
+        .Target(s) => { let d = game.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; let r = game.weapons.spread.target_post_fire(s.comp, d, shot.sequence); w.weapons.guns[i].parts.spread = .Target(s); let _ = r }
+    }
+}
 // What the weapon has locked on to.
 
 pub fn target_init(mut w: game.World, id: game.weapons.GunId) {
-    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target init") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "target init"); w.weapons.guns[i].parts.target = .Check(bits); r }
+        .Base(s) => { game.weapons.target.init_component(mut s.comp, false, false); w.weapons.guns[i].parts.target = .Base(s) }
+        .Simple(s) => { game.weapons.target.init_component(mut s.comp.base, false, false); w.weapons.guns[i].parts.target = .Simple(s) }
+        .Multi(s) => { game.weapons.target.init_component(mut s.comp.base, false, false); w.weapons.guns[i].parts.target = .Multi(s) }
+        .Lp(s) => { game.weapons.target.init_component(mut s.comp.base, false, false); w.weapons.guns[i].parts.target = .Lp(s) }
+    }
 }
 pub fn target_reset(mut w: game.World, id: game.weapons.GunId) {
-    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target reset") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "target reset"); w.weapons.guns[i].parts.target = .Check(bits); r }
+        .Base(s) => { let r = game.weapons.target.get_ref(s.comp); w.weapons.guns[i].parts.target = .Base(s); let _ = r }
+        .Simple(s) => { game.weapons.target.simple_busy(); w.weapons.guns[i].parts.target = .Simple(s) }
+        .Multi(s) => { game.weapons.target.multi_busy(); w.weapons.guns[i].parts.target = .Multi(s) }
+        .Lp(s) => { let r = game.weapons.target.get_ref(s.comp.base); w.weapons.guns[i].parts.target = .Lp(s); let _ = r }
+    }
 }
 pub fn target_enable(mut w: game.World, id: game.weapons.GunId) {
-    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target on") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "target on"); w.weapons.guns[i].parts.target = .Check(bits); r }
+        .Base(s) => { let r = game.weapons.target.enable_base(mut s.comp, .None, false); w.weapons.guns[i].parts.target = .Base(s); let _ = r }
+        .Simple(s) => { let r = game.weapons.target.enable_base(mut s.comp.base, .None, false); w.weapons.guns[i].parts.target = .Simple(s); let _ = r }
+        .Multi(s) => { let r = game.weapons.target.enable_base(mut s.comp.base, .None, false); w.weapons.guns[i].parts.target = .Multi(s); let _ = r }
+        .Lp(s) => { let r = game.weapons.target.enable_base(mut s.comp.base, .None, false); w.weapons.guns[i].parts.target = .Lp(s); let _ = r }
+    }
 }
 pub fn target_disable(mut w: game.World, id: game.weapons.GunId) {
-    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target off") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "target off"); w.weapons.guns[i].parts.target = .Check(bits); r }
+        .Base(s) => { game.weapons.target.disable_base(mut s.comp, s.template); w.weapons.guns[i].parts.target = .Base(s) }
+        .Simple(s) => { game.weapons.target.disable_base(mut s.comp.base, s.template.base); w.weapons.guns[i].parts.target = .Simple(s) }
+        .Multi(s) => { game.weapons.target.multi_disable(mut s.comp, s.template); w.weapons.guns[i].parts.target = .Multi(s) }
+        .Lp(s) => { game.weapons.target.disable_base(mut s.comp.base, s.template.base); w.weapons.guns[i].parts.target = .Lp(s) }
+    }
 }
 pub fn target_request_fire(mut w: game.World, id: game.weapons.GunId, continuing: bool, second: bool) -> bool {
-    match target_of(w, id) { .None => true, .Check(bits) => { tell(mut w, id, "target may fire ${signs(continuing, second)}"); !answer(bits, 0) } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = true; w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.target = .Check(bits); tell(mut w, id, "target may fire ${signs(continuing, second)}"); !answer(bits, 0) }
+        .Base(s) => { let r = game.weapons.target.request_fire(mut s.comp, s.template, continuing, second, w.tick, false, false, false).fired; w.weapons.guns[i].parts.target = .Base(s); r }
+        .Simple(s) => { let r = game.weapons.target.request_fire(mut s.comp.base, s.template.base, continuing, second, w.tick, false, false, false).fired; w.weapons.guns[i].parts.target = .Simple(s); r }
+        .Multi(s) => { let r = game.weapons.target.request_fire(mut s.comp.base, s.template.base, continuing, second, w.tick, false, false, false).fired; w.weapons.guns[i].parts.target = .Multi(s); r }
+        .Lp(s) => { let r = game.weapons.target.request_fire(mut s.comp.base, s.template.base, continuing, second, w.tick, false, false, false).fired; w.weapons.guns[i].parts.target = .Lp(s); r }
+    }
 }
 pub fn target_request_reload(mut w: game.World, id: game.weapons.GunId, asked: bool) -> bool {
-    match target_of(w, id) { .None => true, .Check(bits) => { tell(mut w, id, "target may reload ${sign(asked)}"); !answer(bits, 1) } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = true; w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.target = .Check(bits); tell(mut w, id, "target may reload ${sign(asked)}"); !answer(bits, 1) }
+        .Base(s) => { let r = game.weapons.target.request_reload(); w.weapons.guns[i].parts.target = .Base(s); r }
+        .Simple(s) => { let r = game.weapons.target.request_reload(); w.weapons.guns[i].parts.target = .Simple(s); r }
+        .Multi(s) => { let r = game.weapons.target.request_reload(); w.weapons.guns[i].parts.target = .Multi(s); r }
+        .Lp(s) => { let r = game.weapons.target.request_reload(); w.weapons.guns[i].parts.target = .Lp(s); r }
+    }
 }
 pub fn target_reload(mut w: game.World, id: game.weapons.GunId, state: i32) {
-    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target reload $state") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "target reload $state"); w.weapons.guns[i].parts.target = .Check(bits); r }
+        .Base(s) => { game.weapons.target.reload(mut s.comp); w.weapons.guns[i].parts.target = .Base(s) }
+        .Simple(s) => { game.weapons.target.reload(mut s.comp.base); w.weapons.guns[i].parts.target = .Simple(s) }
+        .Multi(s) => { game.weapons.target.reload(mut s.comp.base); w.weapons.guns[i].parts.target = .Multi(s) }
+        .Lp(s) => { game.weapons.target.reload(mut s.comp.base); w.weapons.guns[i].parts.target = .Lp(s) }
+    }
 }
 pub fn target_post_fire(mut w: game.World, id: game.weapons.GunId, shot: Shot) {
-    match target_of(w, id) { .None => (), .Check(_) => { let s = said(w, shot, true); tell(mut w, id, "target $s") } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { let s = said(w, shot, true); tell(mut w, id, "target $s"); w.weapons.guns[i].parts.target = .Check(bits) }
+        .Base(s) => { game.weapons.target.post_fire(); w.weapons.guns[i].parts.target = .Base(s) }
+        .Simple(s) => { let r = game.weapons.target.simple_post_fire(s.comp, .None, shot.projectile.is_some()); w.weapons.guns[i].parts.target = .Simple(s); let _ = r }
+        .Multi(s) => { let r = game.weapons.target.multi_busy(); let _ = r; w.weapons.guns[i].parts.target = .Multi(s) }
+        .Lp(s) => { game.weapons.target.post_fire(); w.weapons.guns[i].parts.target = .Lp(s) }
+    }
 }
 pub fn target_fire_stop(mut w: game.World, id: game.weapons.GunId, second: bool) {
-    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target stop ${sign(second)}") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "target stop ${sign(second)}"); w.weapons.guns[i].parts.target = .Check(bits); r }
+        .Base(s) => { game.weapons.target.stop_base(); w.weapons.guns[i].parts.target = .Base(s) }
+        .Simple(s) => { game.weapons.target.stop_base(); w.weapons.guns[i].parts.target = .Simple(s) }
+        .Multi(s) => { game.weapons.target.stop_base(); w.weapons.guns[i].parts.target = .Multi(s) }
+        .Lp(s) => { game.weapons.target.stop_base(); w.weapons.guns[i].parts.target = .Lp(s) }
+    }
 }
 pub fn target_set_zoom(mut w: game.World, id: game.weapons.GunId, zoom: i32) {
-    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target zoom $zoom") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "target zoom $zoom"); w.weapons.guns[i].parts.target = .Check(bits); r }
+        .Base(s) => { game.weapons.target.set_zoom(mut s.comp, zoom); w.weapons.guns[i].parts.target = .Base(s) }
+        .Simple(s) => { game.weapons.target.set_zoom(mut s.comp.base, zoom); w.weapons.guns[i].parts.target = .Simple(s) }
+        .Multi(s) => { game.weapons.target.set_zoom(mut s.comp.base, zoom); w.weapons.guns[i].parts.target = .Multi(s) }
+        .Lp(s) => { game.weapons.target.set_zoom(mut s.comp.base, zoom); w.weapons.guns[i].parts.target = .Lp(s) }
+    }
 }
 pub fn target_allow_seeking(mut w: game.World, id: game.weapons.GunId, allowed: bool) {
-    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target seek ${sign(allowed)}") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "target seek ${sign(allowed)}"); w.weapons.guns[i].parts.target = .Check(bits); r }
+        .Base(s) => { game.weapons.target.set_allow_target_seek(mut s.comp, allowed); w.weapons.guns[i].parts.target = .Base(s) }
+        .Simple(s) => { game.weapons.target.set_allow_target_seek(mut s.comp.base, allowed); w.weapons.guns[i].parts.target = .Simple(s) }
+        .Multi(s) => { game.weapons.target.set_allow_target_seek(mut s.comp.base, allowed); w.weapons.guns[i].parts.target = .Multi(s) }
+        .Lp(s) => { game.weapons.target.set_allow_target_seek(mut s.comp.base, allowed); w.weapons.guns[i].parts.target = .Lp(s) }
+    }
 }
 pub fn target_update(mut w: game.World, id: game.weapons.GunId, dt: f32, flags: u32) {
-    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target update ${std.f32.to_bits(dt)} $flags") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "target update ${std.f32.to_bits(dt)} $flags"); w.weapons.guns[i].parts.target = .Check(bits); r }
+        .Base(s) => { let r = game.weapons.target.busy_base(); w.weapons.guns[i].parts.target = .Base(s); let _ = r }
+        .Simple(s) => { let r = game.weapons.target.simple_busy(); w.weapons.guns[i].parts.target = .Simple(s); let _ = r }
+        .Multi(s) => { let r = game.weapons.target.multi_busy(); w.weapons.guns[i].parts.target = .Multi(s); let _ = r }
+        .Lp(s) => { let r = game.weapons.target.busy_base(); w.weapons.guns[i].parts.target = .Lp(s); let _ = r }
+    }
 }
 pub fn target_set_state(mut w: game.World, id: game.weapons.GunId, state: u32) {
-    match target_of(w, id) { .None => (), .Check(_) => tell(mut w, id, "target set $state") }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { let r = tell(mut w, id, "target set $state"); w.weapons.guns[i].parts.target = .Check(bits); r }
+        .Base(s) => { game.weapons.target.set_weapon_state(mut s.comp, s.template, state); w.weapons.guns[i].parts.target = .Base(s) }
+        .Simple(s) => { game.weapons.target.set_weapon_state(mut s.comp.base, s.template.base, state); w.weapons.guns[i].parts.target = .Simple(s) }
+        .Multi(s) => { game.weapons.target.set_weapon_state(mut s.comp.base, s.template.base, state); w.weapons.guns[i].parts.target = .Multi(s) }
+        .Lp(s) => { game.weapons.target.set_weapon_state(mut s.comp.base, s.template.base, state); w.weapons.guns[i].parts.target = .Lp(s) }
+    }
 }
 pub fn target_state(mut w: game.World, id: game.weapons.GunId) -> u32 {
-    match target_of(w, id) { .None => 0, .Check(bits) => { tell(mut w, id, "target state"); (bits >> 2) & 1 } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = 0; w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.target = .Check(bits); tell(mut w, id, "target state"); (bits >> 2) & 1 }
+        .Base(s) => { let r = game.weapons.target.get_weapon_state(s.comp, s.template); w.weapons.guns[i].parts.target = .Base(s); r }
+        .Simple(s) => { let r = game.weapons.target.get_weapon_state(s.comp.base, s.template.base); w.weapons.guns[i].parts.target = .Simple(s); r }
+        .Multi(s) => { let r = game.weapons.target.get_weapon_state(s.comp.base, s.template.base); w.weapons.guns[i].parts.target = .Multi(s); r }
+        .Lp(s) => { let r = game.weapons.target.get_weapon_state(s.comp.base, s.template.base); w.weapons.guns[i].parts.target = .Lp(s); r }
+    }
 }
 pub fn target_set_projectile(mut w: game.World, id: game.weapons.GunId, projectile: Option<game.objects.ObjectId>) {
-    match target_of(w, id) {
-        .None => ()
-        .Check(_) => {
-            let number: u32 = 0
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.target = .Check(bits); let number: u32 = 0
             if projectile is .Some(p) { number = game.objects.number_of(w, p) }
             tell(mut w, id, "target projectile $number")
         }
+        .Base(s) => { game.weapons.target.set_current_projectile_base(); w.weapons.guns[i].parts.target = .Base(s) }
+        .Simple(s) => { game.weapons.target.set_current_projectile_base(); w.weapons.guns[i].parts.target = .Simple(s) }
+        .Multi(s) => { game.weapons.target.set_current_projectile_base(); w.weapons.guns[i].parts.target = .Multi(s) }
+        .Lp(s) => { game.weapons.target.set_current_projectile_base(); w.weapons.guns[i].parts.target = .Lp(s) }
     }
 }
 pub fn target_projectile_reset(mut w: game.World, id: game.weapons.GunId, projectile: game.objects.ObjectId) {
-    match target_of(w, id) { .None => (), .Check(_) => { let number = game.objects.number_of(w, projectile); tell(mut w, id, "target lost $number") } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.target = .Check(bits); let number = game.objects.number_of(w, projectile); tell(mut w, id, "target lost $number") }
+        .Base(s) => { game.weapons.target.projectile_was_reset_base(); w.weapons.guns[i].parts.target = .Base(s) }
+        .Simple(s) => { game.weapons.target.projectile_was_reset_base(); w.weapons.guns[i].parts.target = .Simple(s) }
+        .Multi(s) => { game.weapons.target.projectile_was_reset_base(); w.weapons.guns[i].parts.target = .Multi(s) }
+        .Lp(s) => { game.weapons.target.projectile_was_reset_base(); w.weapons.guns[i].parts.target = .Lp(s) }
+    }
 }
 /// A speed for the projectile that the target asks for, or -1 to leave it to the template.
 pub fn target_velocity(mut w: game.World, id: game.weapons.GunId) -> f32 {
-    match target_of(w, id) { .None => -1.0, .Check(bits) => { tell(mut w, id, "target speed"); if answer(bits, 3) { 90.5 } else { -1.0 } } }
+    let i = game.weapons.at(w, id)
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.target, .None)
+    match taken {
+        .None => { let r = -1.0; w.weapons.guns[i].parts.target = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.target = .Check(bits); tell(mut w, id, "target speed"); if answer(bits, 3) { 90.5 } else { -1.0 } }
+        .Base(s) => { let r = game.weapons.target.get_dynamic_velocity_base(); w.weapons.guns[i].parts.target = .Base(s); r }
+        .Simple(s) => { let d = game.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; let r = game.weapons.target.simple_get_dynamic_velocity(s.comp, s.template, .None, d); w.weapons.guns[i].parts.target = .Simple(s); r }
+        .Multi(s) => { let r = game.weapons.target.get_dynamic_velocity_base(); w.weapons.guns[i].parts.target = .Multi(s); r }
+        .Lp(s) => { let r = game.weapons.target.get_dynamic_velocity_base(); w.weapons.guns[i].parts.target = .Lp(s); r }
+    }
 }
-
 // How the weapon and the hands move.
 
 pub fn moves_busy(mut w: game.World, id: game.weapons.GunId) -> bool {
-    match moves_of(w, id) { .None => false, .Check(bits) => { tell_moves(mut w, id, "busy"); answer(bits, 0) } }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = false; w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.moves[at] = .Check(bits); tell_moves(mut w, id, "busy"); answer(bits, 0) }
+        .Default(s) => { let r = game.weapons.moves.busy(s.comp); w.weapons.guns[i].parts.moves[at] = .Default(s); r }
+        .Thrown(s) => { let r = game.weapons.moves.thrown_get_signal_delay_shift_started(); w.weapons.guns[i].parts.moves[at] = .Thrown(s); r }
+    }
 }
 pub fn moves_request_fire(mut w: game.World, id: game.weapons.GunId, continuing: bool, second: bool) -> bool {
-    match moves_of(w, id) { .None => true, .Check(bits) => { tell_moves(mut w, id, "may fire ${signs(continuing, second)}"); !answer(bits, 1) } }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = true; w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.moves[at] = .Check(bits); tell_moves(mut w, id, "may fire ${signs(continuing, second)}"); !answer(bits, 1) }
+        .Default(s) => { let r = game.weapons.moves.request_fire(s.comp, continuing, second); w.weapons.guns[i].parts.moves[at] = .Default(s); r }
+        .Thrown(s) => { let r = game.weapons.moves.request_fire(game.weapons.moves.DefaultAnimation.new(), continuing, second); w.weapons.guns[i].parts.moves[at] = .Thrown(s); r }
+    }
 }
 pub fn moves_zooming(mut w: game.World, id: game.weapons.GunId, zoom: i32) {
-    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "zooming $zoom") }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { let r = tell_moves(mut w, id, "zooming $zoom"); w.weapons.guns[i].parts.moves[at] = .Check(bits); r }
+        .Default(s) => { let r = game.weapons.moves.request_fire(s.comp, true, false); w.weapons.guns[i].parts.moves[at] = .Default(s); let _ = r }
+        .Thrown(s) => { let c = mcalls(); game.weapons.moves.update_on_firing(s.comp.active, mut s.comp, 2, mut c); w.weapons.guns[i].parts.moves[at] = .Thrown(s) }
+    }
 }
 pub fn moves_firing(mut w: game.World, id: game.weapons.GunId, state: i32) {
-    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "firing $state") }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { let r = tell_moves(mut w, id, "firing $state"); w.weapons.guns[i].parts.moves[at] = .Check(bits); r }
+        .Default(s) => { let r = game.weapons.moves.busy(s.comp); w.weapons.guns[i].parts.moves[at] = .Default(s); let _ = r }
+        .Thrown(s) => { let c = mcalls(); game.weapons.moves.update_on_firing(s.comp.active, mut s.comp, state, mut c); w.weapons.guns[i].parts.moves[at] = .Thrown(s) }
+    }
 }
 pub fn moves_reload(mut w: game.World, id: game.weapons.GunId, state: i32) {
-    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "reload $state") }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { let r = tell_moves(mut w, id, "reload $state"); w.weapons.guns[i].parts.moves[at] = .Check(bits); r }
+        .Default(s) => { let c = mcalls(); game.weapons.moves.reload(s.comp.active, state, mut c); w.weapons.guns[i].parts.moves[at] = .Default(s) }
+        .Thrown(s) => { let c = mcalls(); game.weapons.moves.thrown_reload(s.comp.active, mut s.comp, state, mut c); w.weapons.guns[i].parts.moves[at] = .Thrown(s) }
+    }
 }
 pub fn moves_post_reload(mut w: game.World, id: game.weapons.GunId) {
-    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "reloaded") }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { let r = tell_moves(mut w, id, "reloaded"); w.weapons.guns[i].parts.moves[at] = .Check(bits); r }
+        .Default(s) => { let c = mcalls(); game.weapons.moves.reload(s.comp.active, 0, mut c); w.weapons.guns[i].parts.moves[at] = .Default(s) }
+        .Thrown(s) => { let r = game.weapons.moves.thrown_get_signal_delay_shift_started(); w.weapons.guns[i].parts.moves[at] = .Thrown(s); let _ = r }
+    }
 }
 pub fn moves_fire_complete(mut w: game.World, id: game.weapons.GunId, tick: u32) {
-    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "fired $tick") }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { let r = tell_moves(mut w, id, "fired $tick"); w.weapons.guns[i].parts.moves[at] = .Check(bits); r }
+        .Default(s) => { game.weapons.moves.fire_complete(mut s.comp, s.template); w.weapons.guns[i].parts.moves[at] = .Default(s) }
+        .Thrown(s) => { let c = mcalls(); game.weapons.moves.thrown_post_fire(s.comp.active, 1.0, mut c); w.weapons.guns[i].parts.moves[at] = .Thrown(s) }
+    }
 }
 pub fn moves_update(mut w: game.World, id: game.weapons.GunId, dt: f32, flags: u32) {
-    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "update ${std.f32.to_bits(dt)} $flags") }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { let r = tell_moves(mut w, id, "update ${std.f32.to_bits(dt)} $flags"); w.weapons.guns[i].parts.moves[at] = .Check(bits); r }
+        .Default(s) => { let c = mcalls(); game.weapons.moves.update_component(mut s.comp, s.template, w.tick, flags != 0, mut c); w.weapons.guns[i].parts.moves[at] = .Default(s) }
+        .Thrown(s) => { let r = game.weapons.moves.thrown_get_signal_delay_shift_started(); w.weapons.guns[i].parts.moves[at] = .Thrown(s); let _ = r }
+    }
 }
 /// Whether the hands began to work the bolt. Asking takes it away.
 pub fn moves_take_bolt(mut w: game.World, id: game.weapons.GunId) -> bool {
-    match moves_of(w, id) { .None => false, .Check(bits) => { tell_moves(mut w, id, "bolt"); answer(bits, 2) } }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = false; w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.moves[at] = .Check(bits); tell_moves(mut w, id, "bolt"); answer(bits, 2) }
+        .Default(s) => { let r = game.weapons.moves.busy(s.comp); w.weapons.guns[i].parts.moves[at] = .Default(s); r }
+        .Thrown(s) => { let r = game.weapons.moves.thrown_get_signal_delay_shift_started(); w.weapons.guns[i].parts.moves[at] = .Thrown(s); r }
+    }
 }
 pub fn moves_enable(mut w: game.World, id: game.weapons.GunId) {
-    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "on") }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { let r = tell_moves(mut w, id, "on"); w.weapons.guns[i].parts.moves[at] = .Check(bits); r }
+        .Default(s) => { let r = game.weapons.moves.busy(s.comp); w.weapons.guns[i].parts.moves[at] = .Default(s); let _ = r }
+        .Thrown(s) => { game.weapons.moves.thrown_enable(mut s.comp); w.weapons.guns[i].parts.moves[at] = .Thrown(s) }
+    }
 }
 pub fn moves_disable(mut w: game.World, id: game.weapons.GunId) {
-    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "off") }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { let r = tell_moves(mut w, id, "off"); w.weapons.guns[i].parts.moves[at] = .Check(bits); r }
+        .Default(s) => { game.weapons.moves.disable(mut s.comp); w.weapons.guns[i].parts.moves[at] = .Default(s) }
+        .Thrown(s) => { let c = mcalls(); game.weapons.moves.thrown_disable(mut s.comp, mut c); w.weapons.guns[i].parts.moves[at] = .Thrown(s) }
+    }
 }
 pub fn moves_set_ammo(mut w: game.World, id: game.weapons.GunId, left: i32) {
-    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "ammo $left") }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { let r = tell_moves(mut w, id, "ammo $left"); w.weapons.guns[i].parts.moves[at] = .Check(bits); r }
+        .Default(s) => { game.weapons.moves.set_ammo_left(mut s.comp, left); w.weapons.guns[i].parts.moves[at] = .Default(s) }
+        .Thrown(s) => { let r = game.weapons.moves.thrown_get_signal_delay_shift_started(); w.weapons.guns[i].parts.moves[at] = .Thrown(s); let _ = r }
+    }
 }
 pub fn moves_post_fire(mut w: game.World, id: game.weapons.GunId, shot: Shot) {
-    match moves_of(w, id) { .None => (), .Check(_) => { let s = said(w, shot, false); tell_moves(mut w, id, s) } }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { w.weapons.guns[i].parts.moves[at] = .Check(bits); let s = said(w, shot, false); tell_moves(mut w, id, s) }
+        .Default(s) => { let c = mcalls(); game.weapons.moves.post_fire(s.comp.active, s.template, mut c); w.weapons.guns[i].parts.moves[at] = .Default(s) }
+        .Thrown(s) => { let c = mcalls(); game.weapons.moves.thrown_post_fire(s.comp.active, 1.0, mut c); w.weapons.guns[i].parts.moves[at] = .Thrown(s) }
+    }
 }
 pub fn moves_fire_stop(mut w: game.World, id: game.weapons.GunId, second: bool) {
-    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "stop ${sign(second)}") }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { let r = tell_moves(mut w, id, "stop ${sign(second)}"); w.weapons.guns[i].parts.moves[at] = .Check(bits); r }
+        .Default(s) => { let c = mcalls(); game.weapons.moves.fire_stop(s.comp.active, s.template, second, mut c); w.weapons.guns[i].parts.moves[at] = .Default(s) }
+        .Thrown(s) => { let r = game.weapons.moves.thrown_get_signal_delay_shift_started(); w.weapons.guns[i].parts.moves[at] = .Thrown(s); let _ = r }
+    }
 }
 pub fn moves_switch_rate(mut w: game.World, id: game.weapons.GunId, before: i32) {
-    match moves_of(w, id) { .None => (), .Check(_) => tell_moves(mut w, id, "rate was $before") }
+    let i = game.weapons.at(w, id)
+    let at = w.weapons.guns[i].arm.moves_at
+    let taken = std.mem.replace(mut w.weapons.guns[i].parts.moves[at], .None)
+    match taken {
+        .None => { let r = (); w.weapons.guns[i].parts.moves[at] = .None; r }
+        .Check(bits) => { let r = tell_moves(mut w, id, "rate was $before"); w.weapons.guns[i].parts.moves[at] = .Check(bits); r }
+        .Default(s) => { let c = mcalls(); game.weapons.moves.post_switch_fire_rate(s.comp.active, mut c); w.weapons.guns[i].parts.moves[at] = .Default(s) }
+        .Thrown(s) => { let r = game.weapons.moves.thrown_get_signal_delay_shift_started(); w.weapons.guns[i].parts.moves[at] = .Thrown(s); let _ = r }
+    }
 }
-
 // The sounds.
 
 pub fn sound_init(mut w: game.World, id: game.weapons.GunId) {
