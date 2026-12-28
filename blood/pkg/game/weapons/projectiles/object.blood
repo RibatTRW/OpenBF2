@@ -1,24 +1,104 @@
-/// Where a projectile differs from other bundles. The object core calls these for every object of `Kind.Projectile`.
-///
-/// Until the projectiles are written, each does only what a bundle does. A body that follows the C++ calls the same
-/// function `game.objects.base_...` at the place where the C++ calls the class above it.
+/// Where a projectile differs from other bundles. The object core calls these for every object of `Kind.Projectile`, and
+/// each calls the same function `game.objects.base_...` at the place where the C++ calls the class above it.
 namespace game.weapons.projectiles
 
 /// The object was just constructed and has its components, its node and its number, but no children yet.
-pub fn made(mut _w: game.World, _id: game.objects.ObjectId) {}
-/// The object is about to be deleted for good.
-pub fn gone(mut _w: game.World, _id: game.objects.ObjectId) {}
+pub fn made(mut w: game.World, id: game.objects.ObjectId) {
+    let template = game.objects.get(w, id).template
+    let place = row(mut w, template)
+    let t = w.weapons.projectiles.templates.rows[place].clone()
+    let flight: Option<Flight> = .None
+    if game.objects.get(w, id).node.is_some() && t.body is .Some(kind) {
+        let lod = if t.other_collision_lod != -1 { t.other_collision_lod } else if kind == .Mesh { 2 } else { 0 }
+        flight = .Some(Flight { kind, mass: t.mass, gravity: t.gravity, drag: t.drag, other_collision_lod: lod })
+    }
+    let look: Look = if t.has_geometry { .Own } else { .Nothing }
+    let fresh = Projectile { id, template, flight, look, damage: t.damage }
+    while w.weapons.projectiles.by_object.len() <= id.at { w.weapons.projectiles.by_object.push(0) }
+    if game.objects.get(w, id).node is .Some(node) {
+        let i = w.weapons.projectiles.by_node.row(node, id.at)
+        w.weapons.projectiles.by_node.rows[i] = id.at
+    }
+    let old = w.weapons.projectiles.by_object[id.at]
+    if old != 0 {
+        w.weapons.projectiles.list[old - 1] = move fresh
+        return
+    }
+    w.weapons.projectiles.list.push(move fresh)
+    w.weapons.projectiles.by_object[id.at] = w.weapons.projectiles.list.len()
+}
+/// The object is about to be deleted for good. Its row waits for the next object in the same place.
+pub fn gone(mut w: game.World, id: game.objects.ObjectId) {
+    let node = game.objects.get(w, id).node ?? return ()
+    let i = w.weapons.projectiles.by_node.find(node) ?? return ()
+    let _ = w.weapons.projectiles.by_node.templates.remove(i) catch { _ => 0 }
+    let _ = w.weapons.projectiles.by_node.rows.remove(i) catch { _ => 0 }
+}
 
-pub fn init(mut w: game.World, id: game.objects.ObjectId) { game.objects.base_init(mut w, id) }
-pub fn destroy(mut w: game.World, id: game.objects.ObjectId, leave: bool) { game.objects.base_destroy(mut w, id, leave) }
-pub fn sleep(mut w: game.World, id: game.objects.ObjectId) { game.objects.base_sleep(mut w, id) }
-pub fn wake(mut w: game.World, id: game.objects.ObjectId) { game.objects.base_wake(mut w, id) }
-pub fn handle_update(mut w: game.World, id: game.objects.ObjectId, dt: f32) { game.objects.base_update(mut w, id, dt) }
-pub fn handle_frame(mut _w: game.World, _id: game.objects.ObjectId, _dt: f32) {}
-pub fn handle_message(mut w: game.World, id: game.objects.ObjectId, message: i32) { game.objects.bundle_message(mut w, id, message) }
-pub fn seen_radius(mut w: game.World, id: game.objects.ObjectId) -> f32 { game.objects.base_seen_radius(mut w, id) }
+pub fn init(mut w: game.World, id: game.objects.ObjectId) {
+    // Object::init asks the class for the part that the network needs, and a guess of the client has none.
+    if !get(w, id).guess && is_networked(w, id) { game.objects.set_net(mut w, id, .Some(0)) }
+    game.objects.base_init(mut w, id)
+    ready(mut w, id)
+}
+
+pub fn destroy(mut w: game.World, id: game.objects.ObjectId, leave: bool) {
+    reset(mut w, id, !leave)
+    game.objects.base_destroy(mut w, id, leave)
+}
+
+pub fn sleep(mut w: game.World, id: game.objects.ObjectId) {
+    reset(mut w, id, false)
+    game.objects.base_sleep(mut w, id)
+    find_trails(mut w, get(w, id).template)
+    let p = at(w, id)
+    if template_of(w, id).tracer != "" { w.weapons.projectiles.list[p].look = .Nothing }
+    w.weapons.projectiles.list[p].parts = game.weapons.projectiles.parts.Parts {}
+}
+
+pub fn wake(mut w: game.World, id: game.objects.ObjectId) {
+    w.weapons.projectiles.list[at(w, id)].guess = false
+    game.objects.base_wake(mut w, id)
+    init_parts(mut w, id)
+}
+
+pub fn handle_update(mut w: game.World, id: game.objects.ObjectId, dt: f32) { update(mut w, id, dt) }
+pub fn handle_frame(mut w: game.World, id: game.objects.ObjectId, _dt: f32) {
+    scale_tracer(mut w, id)
+}
+pub fn handle_message(mut w: game.World, id: game.objects.ObjectId, message: i32) { tell(mut w, id, message) }
+
+/// A flying tracer is seen as far as it can be long.
+pub fn seen_radius(mut w: game.World, id: game.objects.ObjectId) -> f32 {
+    if template_of(w, id).tracer_scale > 0.0 && get(w, id).active { return template_of(w, id).max_tracer_scale }
+    game.objects.base_seen_radius(mut w, id)
+}
 
 // What `game.movement` hands on. It is asked for every node, so a number that is not a flight's is no mistake.
-pub fn reset_flight(mut _w: game.World, _node: u64) {}
-pub fn enable_flight(mut _w: game.World, _node: u64) {}
-pub fn set_flight_speed(mut _w: game.World, _node: u64, _speed: game.Vec3, _turning: game.Vec3) {}
+
+/// The place of the projectile that a node belongs to.
+priv fn of_node(w: game.World, node: u64) -> Option<u64> {
+    let i = w.weapons.projectiles.by_node.find(node) ?? return .None
+    let place = w.weapons.projectiles.by_object[w.weapons.projectiles.by_node.rows[i]]
+    .Some(place - 1)
+}
+
+pub fn reset_flight(mut w: game.World, node: u64) {
+    let p = of_node(w, node) ?? return ()
+    let f = w.weapons.projectiles.list[p].flight ?? return ()
+    f.reset(game.objects.position(mut w, w.weapons.projectiles.list[p].id))
+    w.weapons.projectiles.list[p].flight = .Some(f)
+}
+pub fn enable_flight(mut w: game.World, node: u64) {
+    let p = of_node(w, node) ?? return ()
+    let f = w.weapons.projectiles.list[p].flight ?? return ()
+    f.enabled = true
+    w.weapons.projectiles.list[p].flight = .Some(f)
+}
+pub fn set_flight_speed(mut w: game.World, node: u64, speed: game.Vec3, turning: game.Vec3) {
+    let p = of_node(w, node) ?? return ()
+    let f = w.weapons.projectiles.list[p].flight ?? return ()
+    f.set_speed(speed)
+    f.set_turning(turning)
+    w.weapons.projectiles.list[p].flight = .Some(f)
+}

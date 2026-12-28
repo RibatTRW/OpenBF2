@@ -1,13 +1,11 @@
 /// One projectile from its launch to its end, after GenericProjectile.cpp as the client runs it.
 ///
-/// The object core calls `made`, `ready`, `ending`, `before_sleep` and so on around its own steps: they are what the C++
-/// class does before and after it calls Bundle.
+/// What the object core asks of it is in object.blood.
 namespace game.weapons.projectiles
 
 const START: i32 = 0
 const STOP: i32 = 1
-/// Two messages that end a projectile: the one of a broken object and the one after its time to live.
-const BROKEN: i32 = 24
+/// Its time to live is over.
 const TIME_OVER: i32 = 29
 const GO_OFF: i32 = 31
 const GO_AWAY: i32 = 32
@@ -17,44 +15,23 @@ const UP: game.Vec3 = game.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
 
 // Its start and its end as an object.
 
-/// The object was constructed.
-pub fn made(mut w: game.World, id: game.objects.ObjectId) {
-    let template = game.objects.get(w, id).template
-    let t = w.weapons.projectiles.templates.rows[row(mut w, template)].clone()
-    let flight: Option<Flight> = .None
-    if game.objects.get(w, id).node.is_some() && t.body is .Some(kind) {
-        let lod = if t.other_collision_lod == -1 && kind == .Mesh { 2 } else if t.other_collision_lod == -1 { 0 } else { t.other_collision_lod }
-        flight = .Some(Flight { kind, mass: t.mass, gravity: t.gravity, drag: t.drag, other_collision_lod: lod })
-    }
-    let fresh = Projectile { id, template, flight, damage: t.damage, look: if t.has_geometry { .Own } else { .Nothing } }
-    while w.weapons.projectiles.by_object.len() <= id.at { w.weapons.projectiles.by_object.push(0) }
-    let place = w.weapons.projectiles.by_object[id.at]
-    if place != 0 {
-        w.weapons.projectiles.list[place - 1] = fresh
-        return
-    }
-    w.weapons.projectiles.list.push(fresh)
-    w.weapons.projectiles.by_object[id.at] = w.weapons.projectiles.list.len()
-}
-
 /// The object and its children are ready for play. One of the server stays hidden until it is launched.
-pub fn ready(mut w: game.World, id: game.objects.ObjectId) {
+priv fn ready(mut w: game.World, id: game.objects.ObjectId) {
     let p = at(w, id)
-    if !w.weapons.projectiles.list[p].guess && is_networked(w, id) { game.objects.set_net(mut w, id, .Some(0)) }
     game.objects.update_flags(mut w, id, 0, 0xC00)
     game.objects.update_flags_below(mut w, id, 0, 0xC00)
     if game.objects.get(w, id).net.is_some() { w.weapons.projectiles.list[p].hidden = true }
     init_parts(mut w, id)
     let name = w.objects.templates[w.weapons.projectiles.list[p].template].name.clone()
-    w.weapons.projectiles.list[p].blast = if std.text.contains(name, "teargas") {
-        .Gas
+    let blast: Blast = .Plain
+    if std.text.contains(name, "teargas") {
+        blast = .Gas
     } else if std.text.contains(name, "flashbang") {
-        .Flash
+        blast = .Flash
     } else if std.text.contains(name, "molotovcocktail") {
-        .Fire
-    } else {
-        .Plain
+        blast = .Fire
     }
+    w.weapons.projectiles.list[p].blast = blast
     if !template_of(w, id).has_camera { return }
     let child = game.objects.get(w, id).child
     while child is .Some(c) {
@@ -68,20 +45,14 @@ pub fn ready(mut w: game.World, id: game.objects.ObjectId) {
 
 priv fn init_parts(mut w: game.World, id: game.objects.ObjectId) {
     let parts = template_of(w, id).parts.clone()
-    w.weapons.projectiles.list[at(w, id)].parts = parts
+    w.weapons.projectiles.list[at(w, id)].parts = move parts
     game.weapons.projectiles.parts.init_sound(mut w, id)
 }
 
-/// The object is about to end.
-pub fn ending(mut w: game.World, id: game.objects.ObjectId, leave: bool) { reset(mut w, id, !leave) }
-
-/// The object goes to the pool. `after_sleep` follows once the core is done with it.
-pub fn before_sleep(mut w: game.World, id: game.objects.ObjectId) { reset(mut w, id, false) }
-
-pub fn after_sleep(mut w: game.World, id: game.objects.ObjectId) {
-    reset_flight(mut w, id)
-    let place = row(mut w, get(w, id).template)
-    // Until the first projectile of a template went to the pool, its projectiles have no trail.
+/// Looks up the templates of the trails. Nothing does it before the first projectile of a template goes to the pool, so
+/// until then its projectiles have none.
+priv fn find_trails(mut w: game.World, template: u64) {
+    let place = row(mut w, template)
     let t = w.weapons.projectiles.templates.rows[place].clone()
     if t.water_trail_template.is_none() && t.water_trail != "" {
         w.weapons.projectiles.templates.rows[place].water_trail_template = game.objects.find_template(w, t.water_trail)
@@ -89,13 +60,7 @@ pub fn after_sleep(mut w: game.World, id: game.objects.ObjectId) {
     if t.trail_template.is_none() && t.trail != "" {
         w.weapons.projectiles.templates.rows[place].trail_template = game.objects.find_template(w, t.trail)
     }
-    let p = at(w, id)
-    if t.tracer != "" { w.weapons.projectiles.list[p].look = .Nothing }
-    w.weapons.projectiles.list[p].parts = game.weapons.projectiles.parts.Parts {}
 }
-
-pub fn before_wake(mut w: game.World, id: game.objects.ObjectId) { w.weapons.projectiles.list[at(w, id)].guess = false }
-pub fn after_wake(mut w: game.World, id: game.objects.ObjectId) { init_parts(mut w, id) }
 
 /// The projectile is over, or goes to the pool. The guess and its lead go even if it never flew.
 pub fn reset(mut w: game.World, id: game.objects.ObjectId, kept: bool) {
@@ -184,13 +149,20 @@ pub fn activate(mut w: game.World, id: game.objects.ObjectId) {
     if template_of(w, id).is_listed { list_add(mut w, id) }
     game.weapons.projectiles.parts.activate_collision(mut w, id)
     let trail = if under_water(w, id) > 0.0 { template_of(w, id).water_trail_template } else { template_of(w, id).trail_template }
-    if trail is .Some(template) && game.weapons.projectiles.trail_chance(mut w, template) {
+    if trail is .Some(template) && trail_shows(mut w, template) {
         let o = game.objects.construct(mut w, template)
         w.weapons.projectiles.list[p].trail = .Some(o)
     }
     start_trail(mut w, id)
     game.objects.update_flags(mut w, id, set, clear)
     game.objects.update_flags_below(mut w, id, set, clear)
+}
+
+/// The effect's template draws a number, and -1 means that this one has no trail.
+priv fn trail_shows(mut w: game.World, template: u64) -> bool {
+    let i = w.weapons.projectiles.trail_draws.find(template) ?? return true
+    let s = w.weapons.projectiles.trail_draws.rows[i]
+    w.weapons.projectiles.random.draw(s) != -1.0
 }
 
 /// Told once the weapon has placed it: damage is lost with the way from here.
@@ -217,7 +189,7 @@ priv fn draw_life(mut w: game.World, id: game.objects.ObjectId) -> f32 {
 // Its tick.
 
 /// `flight` has moved it already.
-pub fn handle_update(mut w: game.World, id: game.objects.ObjectId, dt: f32) {
+priv fn update(mut w: game.World, id: game.objects.ObjectId, dt: f32) {
     let p = at(w, id)
     if w.weapons.projectiles.list[p].hidden { return }
     let wait = game.weapons.projectiles.parts.detonation_wait(w, id)
@@ -308,9 +280,6 @@ priv fn push(mut w: game.World, id: game.objects.ObjectId) {
 /// `v` with a length of 1, or nothing for a `v` of almost nothing.
 priv fn unit(v: game.Vec3) -> game.Vec3 { direction(v) ?? game.NOWHERE }
 
-/// A picture is about to be drawn.
-pub fn handle_frame(mut w: game.World, id: game.objects.ObjectId) { scale_tracer(mut w, id) }
-
 priv fn scale_tracer(mut w: game.World, id: game.objects.ObjectId) {
     let t = template_of(w, id)
     if t.tracer_scale <= 0.0 || get(w, id).look != .Tracer || get(w, id).flight.is_none() { return }
@@ -319,14 +288,9 @@ priv fn scale_tracer(mut w: game.World, id: game.objects.ObjectId) {
     scale(mut w, id, size)
 }
 
-/// How far it can be seen, if that is not the size of the object: a tracer is long.
-pub fn seen_radius(w: game.World, id: game.objects.ObjectId) -> Option<f32> {
-    if template_of(w, id).tracer_scale > 0.0 && get(w, id).active { .Some(template_of(w, id).max_tracer_scale) } else { .None }
-}
-
 // What it is told.
 
-pub fn handle_message(mut w: game.World, id: game.objects.ObjectId, message: i32) {
+priv fn tell(mut w: game.World, id: game.objects.ObjectId, message: i32) {
     let p = at(w, id)
     let hidden = w.weapons.projectiles.list[p].hidden
     match message {
@@ -353,7 +317,7 @@ pub fn handle_message(mut w: game.World, id: game.objects.ObjectId, message: i32
 priv fn time_over(mut w: game.World, id: game.objects.ObjectId) {
     let p = at(w, id)
     if w.weapons.projectiles.list[p].guess {
-        if w.weapons.projectiles.list[p].guess_is_free { handle_message(mut w, id, GO_AWAY) }
+        if w.weapons.projectiles.list[p].guess_is_free { tell(mut w, id, GO_AWAY) }
         return
     }
     if !w.weapons.projectiles.list[p].hidden && game.objects.get(w, id).net.is_none() && speed_of(w, id) is .Some(v) {
@@ -368,9 +332,11 @@ priv fn time_over(mut w: game.World, id: game.objects.ObjectId) {
         }
     }
     let off = template_of(w, id).ends_with_effect && !w.weapons.projectiles.list[p].hidden
-    handle_message(mut w, id, if off { GO_OFF } else { GO_AWAY })
+    tell(mut w, id, if off { GO_OFF } else { GO_AWAY })
 }
 
+@overflow(wrap)
+priv fn unsigned(n: i32) -> u32 { n.to_u32() }
 @overflow(wrap)
 priv fn signed(tick: u32) -> i32 { tick.to_i32() }
 
@@ -384,7 +350,7 @@ pub fn handle_hit(mut w: game.World, id: game.objects.ObjectId, h: game.weapons.
     }
     drop_tracer(mut w, id)
     // Under water it keeps what it hit before, unless it hits water.
-    if under_water(w, id) == 0.0 || w.weapons.projectiles.materials.is_water(material_number(h.material)) {
+    if under_water(w, id) == 0.0 || w.weapons.projectiles.materials.is_water(unsigned(h.material)) {
         w.weapons.projectiles.list[p].hit_material = h.material
     }
     w.weapons.projectiles.list[p].hit_normal = h.normal
@@ -397,9 +363,6 @@ pub fn handle_hit(mut w: game.World, id: game.objects.ObjectId, h: game.weapons.
     let own = template_of(w, id).material
     game.weapons.projectiles.parts.hit(mut w, id, h, own)
 }
-
-@overflow(wrap)
-priv fn material_number(n: i32) -> u32 { n.to_u32() }
 
 /// It goes off, unless it is not armed yet. `forced` is the word of the server, without which one of the server waits.
 pub fn detonate(mut w: game.World, id: game.objects.ObjectId, forced: bool) {
@@ -438,7 +401,8 @@ pub fn hide(mut w: game.World, id: game.objects.ObjectId) {
     game.objects.update_flags_below(mut w, id, 0, 0x1402)
     hold_bodies(mut w, id, true)
     let p = at(w, id)
-    if w.weapons.projectiles.list[p].flight is .Some(f) {
+    if w.weapons.projectiles.list[p].flight is .Some(own) {
+        let f = own
         f.set_speed(game.NOWHERE)
         f.set_acceleration(game.NOWHERE)
         w.weapons.projectiles.list[p].flight = .Some(f)
@@ -456,7 +420,7 @@ pub fn ricochet(mut w: game.World, id: game.objects.ObjectId, offset: game.Vec3,
         if game.weapons.projectiles.parts.ricochet(mut w, id, offset, speed, normal, s) { return true }
     }
     if game.weapons.projectiles.parts.bounces(w, id) { return true }
-    handle_message(mut w, id, GO_OFF)
+    tell(mut w, id, GO_OFF)
     false
 }
 
@@ -468,17 +432,17 @@ pub fn pierce(mut w: game.World, id: game.objects.ObjectId, target: Option<game.
         through = game.weapons.projectiles.parts.pierce(mut w, id, target, offset, own, material, s)
     }
     if !through {
-        handle_message(mut w, id, GO_OFF)
+        tell(mut w, id, GO_OFF)
         return false
     }
-    if !w.weapons.projectiles.materials.is_water(material_number(material)) { return true }
+    if !w.weapons.projectiles.materials.is_water(unsigned(material)) { return true }
     let here = game.objects.position(mut w, id)
     game.objects.set_position(mut w, id, plus(offset, here))
     end_trail(mut w, id)
     let falls = if speed_of(w, id) is .Some(v) { v.y < 0.0 } else { false }
     let t = template_of(w, id)
     // The C++ takes the trail for the air on the way down and the one for water on the way up.
-    let trail = if falls && t.trail != "" { t.trail_template } else if t.water_trail != "" { t.water_trail_template } else { .None }
+    let trail: Option<u64> = if falls && t.trail != "" { t.trail_template } else if t.water_trail != "" { t.water_trail_template } else { .None }
     if trail is .Some(template) {
         let o = game.objects.construct(mut w, template)
         w.weapons.projectiles.list[at(w, id)].trail = .Some(o)
@@ -651,21 +615,9 @@ pub fn set_under_water(mut w: game.World, id: game.objects.ObjectId, depth: f32)
     w.weapons.projectiles.list[p].flight = .Some(f)
 }
 
-priv fn reset_flight(mut w: game.World, id: game.objects.ObjectId) {
-    let p = at(w, id)
-    let f = w.weapons.projectiles.list[p].flight ?? return ()
-    f.reset(game.objects.position(mut w, id))
-    f.enabled = true
-    w.weapons.projectiles.list[p].flight = .Some(f)
-}
-
 /// Seats keep their own physics.
 priv fn reset_bodies(mut w: game.World, id: game.objects.ObjectId) {
     if game.objects.get(w, id).node is .Some(node) { game.movement.reset_node(mut w, node) }
-    if find(w, id) is .Some(p) && w.weapons.projectiles.list[p].flight is .Some(f) {
-        f.reset(game.objects.position(mut w, id))
-        w.weapons.projectiles.list[p].flight = .Some(f)
-    }
     if game.objects.get(w, id).response is .Some(r) { game.movement.reset_response(mut w, r) }
     let child = game.objects.get(w, id).child
     while child is .Some(c) {
@@ -676,7 +628,8 @@ priv fn reset_bodies(mut w: game.World, id: game.objects.ObjectId) {
 
 /// Takes the bodies out of the flight, or puts them back.
 priv fn hold_bodies(mut w: game.World, id: game.objects.ObjectId, held: bool) {
-    if find(w, id) is .Some(p) && w.weapons.projectiles.list[p].flight is .Some(f) {
+    if find(w, id) is .Some(p) && w.weapons.projectiles.list[p].flight is .Some(own) {
+        let f = own
         f.held = held
         w.weapons.projectiles.list[p].flight = .Some(f)
     }
