@@ -39,6 +39,8 @@
 #include "External/BFMeme/TypeDescriptor.h"
 #include "External/BFMeme/NamedObjectRegistry.h"
 #include "Menu/HudKitSelection.h"
+#include "Menu/HudAmmo.h"
+#include "External/BFMeme/Pointer.h"
 #include "Menu/BF2HudManager.h"
 #include "Menu/HudInformationAdapter.h"
 #include "Menu/HudQuestionManager.h"
@@ -63,6 +65,9 @@ namespace world { PlayerManager* playerManager = nullptr; }
 }}
 namespace dice { namespace meme { TransformBoundsFilter transformBoundsFilter = nullptr; } }
 static std::string g_kit_trace;
+static bool g_ammo_positioned = false;
+static std::string g_ammo_trace;
+namespace dice { namespace meme { bool positionPointer(System*, Pointer*, float, float) { g_ammo_positioned = true; g_ammo_trace += 'P'; return true; } } }
 [[noreturn]] static void fixtureUnsupported(const char* name)
 {
     std::fprintf(stderr, "[FRAGMENT] unsupported %s\n", name);
@@ -597,6 +602,89 @@ void kit(const char* path) {
     }
     delete sel;
 }
+
+struct AmmoHud : BF2HudManager {
+    int mode = 0;
+    bool ptr = false, unk1e8 = false;
+    int enable_mode = -1;
+    std::string trace;
+    int getMode() override { return mode; }
+    bool isPointerEnabled() override { return ptr; }
+    void enablePointer(std::intptr_t, int m) override { ptr = true; enable_mode = m; g_ammo_trace += 'E'; }
+    void disablePointer() override { ptr = false; g_ammo_trace += 'D'; }
+    bool unknown1E8() override { return unk1e8; }
+};
+struct AmmoEvents : EventManager {
+    bool registerEventHandler(EventCategory, IEventListener*, int) override { return true; }
+    bool unregisterEventHandler(EventCategory, IEventListener*) override { return true; }
+};
+
+void ammo(const char* path) {
+    std::ifstream script(path);
+    std::string line;
+    RecordingSystem system;
+    AmmoHud hud;
+    AmmoEvents events;
+    KitPlayers players;
+    KitPlayer player;
+    world::playerManager = &players;
+    hudManager = &hud;
+    eventManager = &events;
+    HudAmmo* a = nullptr;
+    auto reset = [&]() {
+        delete a;
+        system.loaded.clear();
+        g_ammo_positioned = false;
+        g_kit_trace.clear();
+        g_ammo_trace.clear();
+        hud.mode = 24; hud.ptr = false; hud.unk1e8 = false; hud.enable_mode = -1;
+        players.result = nullptr; player.alive = false;
+        a = new HudAmmo(&system);
+    };
+    auto txt = [](const std::string& v) { return v.empty() ? std::string("-") : v; };
+    auto print = [&]() {
+        std::string loaded = system.loaded.empty() ? "-" : txt(system.loaded.back());
+        std::printf("ammo f010=%s f014=%s f018=%d f01c=%s f020=%s f02c=%s f090=%s f094=%s f0a0=%d f0a4=%d"
+            " f0ac=%d f0ad=%d f0ae=%d f0af=%d f0b0=%d f0e8=%d f0e9=%d f0ea=%d f0eb=%d f0f8=%s"
+            " f131=%d f132=%d f133=%d f134=%d f13a=%d f13b=%d f13c=%d f13d=%d f13e=%d"
+            " f148=%s f164=%s f18c=%d f1a0=%s f1a4=%s | ptr=%d loaded=%s pos=%d emode=%d trace=%s\n",
+            sb(a->m_field010).c_str(), sb(a->m_field014).c_str(), a->m_field018 ? 1 : 0,
+            sb(a->m_field01c).c_str(), sb(a->m_field020).c_str(), sb(a->m_field02c).c_str(),
+            sb(a->m_field090).c_str(), sb(a->m_field094).c_str(), a->m_field0a0, a->m_field0a4 ? 1 : 0,
+            a->m_field0ac ? 1 : 0, a->m_field0ad ? 1 : 0, a->m_field0ae ? 1 : 0, a->m_field0af ? 1 : 0,
+            a->m_field0b0 ? 1 : 0, a->m_field0e8 ? 1 : 0, a->m_field0e9 ? 1 : 0, a->m_field0ea ? 1 : 0,
+            a->m_field0eb ? 1 : 0, sb(a->m_field0f8).c_str(),
+            a->m_field131 ? 1 : 0, a->m_field132 ? 1 : 0, a->m_field133 ? 1 : 0, a->m_field134 ? 1 : 0,
+            a->m_field13a ? 1 : 0, a->m_field13b ? 1 : 0, a->m_field13c ? 1 : 0, a->m_field13d ? 1 : 0,
+            a->m_field13e ? 1 : 0, txt(a->m_field148).c_str(), txt(a->m_field164).c_str(),
+            a->m_field18c ? 1 : 0, txt(a->m_field1a0).c_str(), txt(a->m_field1a4).c_str(),
+            hud.ptr ? 1 : 0, loaded.c_str(), g_ammo_positioned ? 1 : 0, hud.enable_mode,
+            g_ammo_trace.empty() ? "-" : g_ammo_trace.c_str());
+    };
+    while (std::getline(script, line)) {
+        std::istringstream in(line);
+        std::string op; in >> op;
+        if (op == "new") { reset(); }
+        else if (op == "world") {
+            int has, alive, mode, ptr, unk;
+            in >> has >> alive >> mode >> ptr >> unk;
+            players.result = has ? &player : nullptr;
+            player.alive = alive != 0;
+            hud.mode = mode; hud.ptr = ptr != 0; hud.unk1e8 = unk != 0;
+        }
+        else if (op == "a4") { int v; in >> v; a->m_field0a4 = v != 0; }
+        else if (op == "f20") { unsigned u; in >> u; a->m_field020 = at_bits(u); }
+        else if (op == "firerate") { int v; in >> v; std::string r = a->getFireRateIconPath(v); a->updateString(&a->m_field1a4, r.c_str()); }
+        else if (op == "pclips") { int v; in >> v; a->updatePrimaryClips(v); }
+        else if (op == "sclips") { int v; in >> v; a->updateSecondaryClips(v); }
+        else if (op == "setmode") { int v; in >> v; a->setHudMode(v); }
+        else if (op == "hide") { int v; in >> v; a->hide(v != 0); }
+        else if (op == "pointer") { int v; in >> v; a->updatePointer(v != 0); }
+        else if (op == "sync") { a->syncHudMode(); }
+        print();
+    }
+    delete a;
+}
 } // namespace
 #endif
 
@@ -611,6 +699,7 @@ int main(int argc, char** argv) {
     else if (mode == "widescreen") ws(argv[2]);
     else if (mode == "occupied") occupied(argv[2]);
     else if (mode == "kit") kit(argv[2]);
+    else if (mode == "ammo") ammo(argv[2]);
     else return 2;
     return 0;
 #else

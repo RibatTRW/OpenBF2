@@ -19,7 +19,7 @@ BFMEME = ENGINE / "External/BFMeme"
 FLAGS = objects.FLAGS
 INCLUDES = objects.INCLUDES
 SOURCES = [
-    "Menu/HudBlinker.cpp", "Menu/HudColors.cpp", "Menu/HudWidescreen.cpp", "Menu/HudKitSelection.cpp",
+    "Menu/HudBlinker.cpp", "Menu/HudColors.cpp", "Menu/HudWidescreen.cpp", "Menu/HudKitSelection.cpp", "Menu/HudAmmo.cpp", "Core/StringUtil.cpp",
     "Menu/BfOccupiedVehicleData.cpp", "Menu/BfOccupiedVehicleNode.cpp",
     *(f"External/BFMeme/{f}" for f in (
         "Object.cpp", "TypeDescriptor.cpp", "Node.cpp", "Quad.cpp", "Effect.cpp", "Data.cpp",
@@ -34,6 +34,7 @@ DAMAGES = {
                    "let widened = if logical > 800.0 { logical } else { 900.0 }"),
     "occupied": ("pkg/menu/figures/occupied.blood", "if icon > 7 { icon = 7 }", "if icon > 7 { icon = 6 }"),
     "kit": ("pkg/menu/figures/kit.blood", "k.selected_kit[1] = kit", "k.selected_kit[1] = kit + 1"),
+    "ammo": ("pkg/menu/figures/ammo.blood", "a.field132 = clips > 1", "a.field132 = clips > 2"),
 }
 
 
@@ -195,8 +196,40 @@ def kit_script(seed, scenarios, steps):
     return "\n".join(lines) + "\n"
 
 
+def ammo_script(seed, scenarios, steps):
+    r = random.Random(seed)
+    lines = []
+    for _ in range(scenarios):
+        lines.append("new")
+        lines.append("world {} {} {} {} {}".format(
+            r.randrange(2), r.randrange(2), r.choice([0, 1, 3, 4, 5, 7, 8, 11, 12, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 27, 28, 30]),
+            r.randrange(2), r.randrange(2)))
+        lines.append(f"a4 {r.randrange(2)}")
+        for _ in range(steps):
+            op = r.random()
+            if op < 0.16:
+                lines.append(f"firerate {r.choice([-2, -1, 0, 1, 5, 9, 42])}")
+            elif op < 0.32:
+                lines.append(f"pclips {r.choice([-2, -1, 0, 1, 2, 3, 7])}")
+            elif op < 0.48:
+                lines.append(f"sclips {r.choice([-2, -1, 0, 1, 2, 3, 7])}")
+            elif op < 0.66:
+                lines.append(f"setmode {r.choice([0, 1, 2, 3, 5, 7, 8, 11, 12, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 27, 28, 30])}")
+            elif op < 0.80:
+                lines.append(f"hide {r.randrange(2)}")
+            elif op < 0.92:
+                lines.append(f"pointer {r.randrange(2)}")
+            else:
+                lines.append("sync")
+        lines.append(f"f20 {r.choice([0, 1065353216, 1107296256, 1084227584, 3221225472])}")
+        lines.append("sync")
+        lines.append("pointer 1")
+    return "\n".join(lines) + "\n"
+
+
 SCRIPTS = {"blink": blink_script(41, 80, 30), "widescreen": widescreen_script(42, 40, 40),
-           "occupied": occupied_script(43, 60, 30), "kit": kit_script(44, 40, 20)}
+           "occupied": occupied_script(43, 60, 30), "kit": kit_script(44, 40, 20),
+           "ammo": ammo_script(45, 40, 30)}
 
 
 def play(program, args, out):

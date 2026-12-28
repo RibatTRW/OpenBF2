@@ -534,6 +534,69 @@ priv fn kit_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     0
 }
 
+// ---------- ammo ----------
+
+priv fn ammo_line(a: menu.figures.Ammo) -> str {
+    let f010 = bits(a.field010)
+    let f014 = bits(a.field014)
+    let f01c = bits(a.field01c)
+    let f020 = bits(a.field020)
+    let f02c = bits(a.field02c)
+    let f090 = bits(a.field090)
+    let f094 = bits(a.field094)
+    let f0f8 = bits(a.field0f8)
+    let s148 = if a.field148.len() == 0 { "-".clone() } else { a.field148.clone() }
+    let s164 = if a.field164.len() == 0 { "-".clone() } else { a.field164.clone() }
+    let s1a0 = if a.field1a0.len() == 0 { "-".clone() } else { a.field1a0.clone() }
+    let s1a4 = if a.field1a4.len() == 0 { "-".clone() } else { a.field1a4.clone() }
+    let loaded = if a.loaded_path.len() == 0 { "-".clone() } else { a.loaded_path.clone() }
+    let trace = if a.trace.len() == 0 { "-".clone() } else { a.trace.clone() }
+    let line = "ammo f010=${f010} f014=${f014} f018=${yes(a.field018)} f01c=${f01c} f020=${f020} f02c=${f02c} f090=${f090} f094=${f094} f0a0=${a.field0a0} f0a4=${yes(a.field0a4)} f0ac=${yes(a.field0ac)} f0ad=${yes(a.field0ad)} f0ae=${yes(a.field0ae)} f0af=${yes(a.field0af)} f0b0=${yes(a.field0b0)} f0e8=${yes(a.field0e8)} f0e9=${yes(a.field0e9)} f0ea=${yes(a.field0ea)} f0eb=${yes(a.field0eb)} f0f8=${f0f8}"
+    line = "${line} f131=${yes(a.field131)} f132=${yes(a.field132)} f133=${yes(a.field133)} f134=${yes(a.field134)} f13a=${yes(a.field13a)} f13b=${yes(a.field13b)} f13c=${yes(a.field13c)} f13d=${yes(a.field13d)} f13e=${yes(a.field13e)} f148=${s148} f164=${s164} f18c=${yes(a.field18c)} f1a0=${s1a0} f1a4=${s1a4}"
+    "${line} | ptr=${yes(a.pointer_enabled)} loaded=${loaded} pos=${yes(a.pointer_positioned)} emode=${a.enable_mode} trace=${trace}"
+}
+
+priv fn ammo_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
+    let a = menu.figures.Ammo.new()
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let f = line.split(" ")
+        let op = f[0]
+        if op == "new" {
+            a = menu.figures.Ammo.new()
+        } else if op == "world" {
+            a.has_local = num(f[1]) != 0
+            a.local_alive = num(f[2]) != 0
+            a.hud_mode = num(f[3])
+            a.pointer_enabled = num(f[4]) != 0
+            a.hud_unknown_1e8 = num(f[5]) != 0
+        } else if op == "a4" {
+            a.field0a4 = num(f[1]) != 0
+        } else if op == "f20" {
+            a.field020 = real(f[1])
+        } else if op == "firerate" {
+            a.field1a4 = menu.figures.get_fire_rate_icon_path(mut a, num(f[1]))
+        } else if op == "pclips" {
+            menu.figures.update_primary_clips(mut a, num(f[1]))
+        } else if op == "sclips" {
+            menu.figures.update_secondary_clips(mut a, num(f[1]))
+        } else if op == "setmode" {
+            menu.figures.set_hud_mode(mut a, num(f[1]))
+        } else if op == "hide" {
+            menu.figures.hide(mut a, num(f[1]) != 0)
+        } else if op == "pointer" {
+            menu.figures.update_pointer(mut a, num(f[1]) != 0)
+        } else if op == "sync" {
+            menu.figures.sync_hud_mode(mut a)
+        }
+        out.push(ammo_line(a))
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 1 { return 2 }
@@ -546,5 +609,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if mode == "widescreen" { return widescreen_main(rest) }
     if mode == "occupied" { return occupied_main(rest) }
     if mode == "kit" { return kit_main(rest) }
+    if mode == "ammo" { return ammo_main(rest) }
     2
 }
