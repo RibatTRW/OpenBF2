@@ -1,87 +1,236 @@
-/// Collision components. DefaultCollisionComp is complete; the three special kinds keep their template
-/// values and getters, and their collision bodies remain to be written (see the report).
+/// Collision components: what each kind does on a hit, a tick, reset and stick.
 namespace game.weapons.projectiles.parts
 
-/// What a collision did. `handled` is what handleCollision returns; `window` means the target took the
-/// collision itself; `damage_animation` asks for Soldier::playDamageAnimations.
-pub struct CollisionResult {
-    handled: bool
-    window: bool
-    damage_animation: bool
+priv fn vec_norm(v: game.Vec3) -> game.Vec3 {
+    let length = v.x * v.x + v.y * v.y + v.z * v.z
+    if std.f32.abs(length - 1.0) < 1.1920929e-7 { return v }
+    if std.f32.abs(length) < 1.1920929e-7 { return game.NOWHERE }
+    let inverse = 1.0f32 / std.f32.sqrt(length)
+    game.Vec3 { x: v.x * inverse, y: v.y * inverse, z: v.z * inverse }
 }
 
-pub fn DefaultCollision.has_collision_effect(c: DefaultCollision) -> bool { c.has_collision_effect }
-pub fn DefaultCollision.is_bouncing(c: DefaultCollision) -> bool { c.is_bouncing }
-pub fn DefaultCollision.activate(mut c: DefaultCollision) {}
-pub fn DefaultCollision.reset(mut c: DefaultCollision) { c.collision_handled = false }
-
-/// getDefaultCollisionType: only a bouncing projectile against a non-water material answers 1.
-pub fn DefaultCollision.default_collision_type(c: DefaultCollision, collision_type: i32, material: Material) -> i32 {
-    if !c.is_bouncing { return 0 }
-    if material.has_water_physics { 0 } else { 1 }
+pub fn collision_say(mut w: game.World, text: str) {
+    if w.check.on { w.check.notes.push(text.clone()) }
 }
 
-const CID_DESTROYABLE_WINDOW_TEMPLATE: u32 = 38275
-const CID_DESTROYABLE_WINDOWS_BUNDLE_TEMPLATE: u32 = 38276
-const CID_UAV_VEHICLE_TEMPLATE: u32 = 38277
-const CID_SOLDIER_TEMPLATE: u32 = 3733
+pub fn projectile_place(mut w: game.World, id: game.objects.ObjectId) -> game.Mat4 {
+    game.objects.placement(mut w, id)
+}
 
-/// handleCollision: windows answer for themselves; a UAV hears the call and still takes the normal
-/// path; a hit on the firing root during the first second is refused; then game logic handles it.
-pub fn DefaultCollision.handle_collision(mut c: DefaultCollision, mut shot: Shot, target_present: bool,
-                                         velocity: game.Vec3, normal: game.Vec3, collision_offset: game.Vec3,
-                                         collision_type: i32, b: i32, collision_type_override: i32) -> CollisionResult {
-    let out = CollisionResult { handled: false, window: false, damage_animation: false }
-    if target_present {
-        if shot.target_class_id == CID_DESTROYABLE_WINDOW_TEMPLATE
-            || shot.target_class_id == CID_DESTROYABLE_WINDOWS_BUNDLE_TEMPLATE {
-            out.handled = true
-            out.window = true
-            return out
-        }
-        if shot.target_class_id == CID_UAV_VEHICLE_TEMPLATE {
-            // The result is discarded; normal handling follows.
-            out.window = true
-        }
-        let firing_root = shot.launcher_vehicle
-        if firing_root is .Some(root) && shot.target_is_firing_root && shot.time.to_f32() - shot.launch_time < 1.0 {
-            return out
+pub fn projectile_position(mut w: game.World, id: game.objects.ObjectId) -> game.Vec3 {
+    projectile_place(mut w, id).place()
+}
+
+/// WorldPref::getWorldTime as the client has it: ticks times one thirtieth.
+pub fn world_time(w: game.World) -> f64 { w.tick.to_f64() / 30.0 }
+
+pub fn target_root(mut w: game.World, target: game.objects.ObjectId) -> game.objects.ObjectId {
+    game.objects.root_of(mut w, target)
+}
+
+pub fn firing_root(w: game.World, id: game.objects.ObjectId) -> Option<game.objects.ObjectId> {
+    let weak = game.weapons.projectiles.get(w, id).launcher_vehicle
+    if weak is .Some(weak) { game.objects.find_weak(w, weak) } else { .None }
+}
+
+fn in_first_second(w: game.World, id: game.objects.ObjectId) -> bool {
+    world_time(w) - game.weapons.projectiles.get(w, id).launched_at.to_f64() < 1.0
+}
+
+pub fn default_type(w: game.World, bouncing: bool, material: i32) -> i32 {
+    if !bouncing { return 0 }
+    if w.weapons.projectiles.materials.is_water(material.to_u32()) { 0 } else { 1 }
+}
+
+priv fn other_number(w: game.World, o: Option<game.objects.ObjectId>) -> u32 {
+    if o is .Some(id) { game.objects.number_of(w, id) } else { 0 }
+}
+
+pub fn default_hit(mut w: game.World, id: game.objects.ObjectId, h: Hit, _own: i32) -> bool {
+    let c = match game.weapons.projectiles.get(w, id).parts.collision.clone() {
+        .Some(.Default(c)) => c
+        _ => return false
+    }
+    if h.other is .Some(target) {
+        if firing_root(w, id) is .Some(root) && root == target_root(mut w, target) && in_first_second(w, id) {
+            return false
         }
     }
-    let mut_type = collision_type
-    if collision_type_override != -1 { mut_type = collision_type_override }
-    // The PE normalizer, including its zero-length result.
-    let length = normal.x * normal.x + normal.y * normal.y + normal.z * normal.z
-    let mut_unit = normal
-    if !(std.f32.abs(length - 1.0) < 1.1920929e-7) {
-        if std.f32.abs(length) < 1.1920929e-7 {
-            mut_unit = game.NOWHERE
-        } else {
-            let inverse = 1.0f32 / std.f32.sqrt(length)
-            mut_unit = game.Vec3 { x: normal.x * inverse, y: normal.y * inverse, z: normal.z * inverse }
+    let _normal = vec_norm(h.normal)
+    if !c.collision_handled && game.weapons.projectiles.get(w, id).damage > 0.0 && h.other is .Some(target) {
+        if game.objects.class_of(w, target) == .Soldier {
+            collision_say(mut w, "soldier animate ${game.objects.number_of(w, target)}")
         }
     }
-    if !c.collision_handled && shot.damage > 0.0 && target_present && shot.target_soldier {
-        out.damage_animation = true
+    let c = DefaultCollision { has_collision_effect: c.has_collision_effect, is_bouncing: c.is_bouncing, collision_handled: true }
+    put_collision(mut w, id, .Default(c))
+    collision_say(mut w, "gameLogic collision ${game.objects.number_of(w, id)} ${other_number(w, h.other)}")
+    true
+}
+
+pub fn sticky_update(mut w: game.World, id: game.objects.ObjectId) {
+    let p = game.weapons.projectiles.get(w, id)
+    let c = match p.parts.collision.clone() {
+        .Some(.Sticky(c)) => c
+        _ => return
     }
-    c.collision_handled = true
-    // gameLogic->handleCollisionForProjectile returns true unconditionally in the shipped body.
-    out.handled = true
+    if !c.pending_stick { return }
+    if !p.guess { return }
+    if game.objects.get(w, id).destroyed || game.objects.get(w, id).leaving { return }
+    let host = c.host
+    let c2 = StickyCollision {
+        has_collision_effect: c.has_collision_effect, is_bouncing: c.is_bouncing, max_stick_angle: c.max_stick_angle
+        stick_to_terrain: c.stick_to_terrain, stick_to_static_objects: c.stick_to_static_objects
+        stick_to_vehicles: c.stick_to_vehicles, host: c.host, pending_stick: false
+        stick_transform: c.stick_transform, physics_disabled: c.physics_disabled
+    }
+    if host is .Some(h) && game.objects.find_weak(w, h) is .Some(host_id) {
+        c2 = sticky_stick(mut w, id, c2, host_id, c2.stick_transform)
+    } else {
+        c2 = sticky_absolute(mut w, id, c2, c2.stick_transform)
+    }
+    put_collision(mut w, id, .Sticky(c2))
+}
+
+pub fn sticky_stick(mut w: game.World, id: game.objects.ObjectId, c: StickyCollision, host: game.objects.ObjectId, transform: game.Mat4) -> StickyCollision {
+    let out = c
+    if game.objects.get(w, id).parent is .Some(old) { game.objects.remove_child(mut w, old, id) }
+    out.host = .Some(game.objects.weak(w, host))
+    game.objects.add_child(mut w, host, id)
+    game.objects.set_placement_within(mut w, id, transform)
+    if !out.physics_disabled {
+        set_flight_enabled(mut w, id, false)
+        out.physics_disabled = true
+    }
     out
 }
 
-pub fn StickyCollision.has_collision_effect(c: StickyCollision) -> bool { c.has_collision_effect }
-pub fn StickyCollision.is_bouncing(c: StickyCollision) -> bool { c.is_bouncing }
-pub fn StickyCollision.max_stick_angle(c: StickyCollision) -> f32 { c.max_stick_angle }
-pub fn StickyCollision.activate(mut c: StickyCollision) { c.pending_stick = false }
-pub fn StickyCollision.set_pending_stick(mut c: StickyCollision, on: bool) { c.pending_stick = on }
+pub fn sticky_absolute(mut w: game.World, id: game.objects.ObjectId, c: StickyCollision, transform: game.Mat4) -> StickyCollision {
+    let out = c
+    if !game.weapons.projectiles.get(w, id).guess {
+        if game.objects.get(w, id).parent is .Some(old) { game.objects.remove_child(mut w, old, id) }
+    }
+    game.objects.set_placement(mut w, id, transform)
+    game.objects.update_flags(mut w, id, 0, 0x100)
+    if !out.physics_disabled {
+        set_flight_enabled(mut w, id, false)
+        out.physics_disabled = true
+    }
+    out
+}
 
-pub fn ReplenishCollision.has_collision_effect(c: ReplenishCollision) -> bool { c.has_collision_effect }
-pub fn ReplenishCollision.is_bouncing(c: ReplenishCollision) -> bool { c.is_bouncing }
-pub fn ReplenishCollision.strength(c: ReplenishCollision) -> f32 { c.replenishing_strength }
-pub fn ReplenishCollision.kind(c: ReplenishCollision) -> ReplenishingType { c.replenishing_type }
-pub fn ReplenishCollision.activate(mut c: ReplenishCollision) {}
+pub fn sticky_reset(mut w: game.World, id: game.objects.ObjectId, keep_parent: bool) {
+    let c = match game.weapons.projectiles.get(w, id).parts.collision.clone() {
+        .Some(.Sticky(c)) => c
+        _ => return
+    }
+    collision_say(mut w, "sticky remove ${game.objects.number_of(w, id)}")
+    if game.objects.get(w, id).parent is .Some(old) && !keep_parent {
+        game.objects.remove_child(mut w, old, id)
+    }
+    let out = c
+    if out.physics_disabled {
+        game.objects.update_flags(mut w, id, 0x100, 0)
+        out.physics_disabled = false
+        set_flight_enabled(mut w, id, true)
+    }
+    put_collision(mut w, id, .Sticky(out))
+}
 
-pub fn ResurrectCollision.has_collision_effect(c: ResurrectCollision) -> bool { c.has_collision_effect }
-pub fn ResurrectCollision.is_bouncing(c: ResurrectCollision) -> bool { c.is_bouncing }
-pub fn ResurrectCollision.activate(mut c: ResurrectCollision) {}
+pub fn sticky_hit(mut w: game.World, id: game.objects.ObjectId, h: Hit, own: i32) -> bool {
+    let guessing = game.weapons.projectiles.get(w, id).guess
+    let c = match game.weapons.projectiles.get(w, id).parts.collision.clone() {
+        .Some(.Sticky(c)) => c
+        _ => return false
+    }
+    if game.objects.get(w, id).parent is .Some(_) { return false }
+    if h.other is .Some(target) {
+        if firing_root(w, id) is .Some(root) && root == target_root(mut w, target) && in_first_second(w, id) {
+            return false
+        }
+    }
+    collision_say(mut w, "gameLogic collision ${game.objects.number_of(w, id)} ${other_number(w, h.other)}")
+    if h.other is .Some(target) && game.objects.class_of(w, target) == .PlayerControlObject {
+        return true
+    }
+    if c.pending_stick { return false }
+    let out = c
+    if c.max_stick_angle > h.normal.y {
+        out.pending_stick = false
+        put_collision(mut w, id, .Sticky(out))
+        return true
+    }
+    let frame = game.objects.placement(mut w, id)
+    let row0 = vec_norm(game.Vec3 { x: frame.m[0], y: frame.m[1], z: frame.m[2] })
+    let up0 = vec_norm(h.normal)
+    let cross0 = game.Vec3 { x: row0.y * up0.z - row0.z * up0.y, y: row0.z * up0.x - row0.x * up0.z, z: row0.x * up0.y - row0.y * up0.x }
+    let row2 = vec_norm(cross0)
+    let cross1 = game.Vec3 { x: up0.y * row2.z - up0.z * row2.y, y: up0.z * row2.x - up0.x * row2.z, z: up0.x * row2.y - up0.y * row2.x }
+    let row0b = vec_norm(cross1)
+    let cross2 = game.Vec3 { x: row2.y * row0b.z - row2.z * row0b.y, y: row2.z * row0b.x - row2.x * row0b.z, z: row2.x * row0b.y - row2.y * row0b.x }
+    let up = vec_norm(cross2)
+    let oriented = frame
+    oriented.m[0] = row0b.x; oriented.m[1] = row0b.y; oriented.m[2] = row0b.z
+    oriented.m[4] = up.x; oriented.m[5] = up.y; oriented.m[6] = up.z
+    oriented.m[8] = row2.x; oriented.m[9] = row2.y; oriented.m[10] = row2.z
+    game.objects.set_placement(mut w, id, oriented)
+    let push_out = STICK_DEFAULT_DISTANCE
+    let along = h.normal.x * h.offset.x + h.normal.y * h.offset.y + h.normal.z * h.offset.z + push_out
+    let host = h.other
+    if host is .Some(host_id) && !guessing {
+        let bundle_inverse = game.Mat4.back(game.objects.placement(mut w, host_id))
+        let world = game.objects.placement(mut w, id)
+        world.m[12] += along * h.normal.x
+        world.m[13] += along * h.normal.y
+        world.m[14] += along * h.normal.z
+        out.stick_transform = world.then(bundle_inverse)
+        out.host = .Some(game.objects.weak(w, host_id))
+    } else {
+        out.stick_transform = game.objects.placement(mut w, id)
+        out.stick_transform.m[12] += along * h.normal.x
+        out.stick_transform.m[13] += along * h.normal.y
+        out.stick_transform.m[14] += along * h.normal.z
+        out.host = .None
+    }
+    if w.weapons.projectiles.materials.is_water(own.to_u32()) {
+        put_collision(mut w, id, .Sticky(out))
+        return true
+    }
+    if (out.stick_to_terrain || h.other is .Some(_)) && (out.stick_to_static_objects || h.other is .None) {
+        out.pending_stick = true
+        put_collision(mut w, id, .Sticky(out))
+        return false
+    }
+    put_collision(mut w, id, .Sticky(out))
+    true
+}
+
+pub fn replenish_hit(mut w: game.World, id: game.objects.ObjectId, h: Hit, _own: i32) -> bool {
+    let c = match game.weapons.projectiles.get(w, id).parts.collision.clone() {
+        .Some(.Replenish(c)) => c
+        _ => return false
+    }
+    if h.other is .Some(target) {
+        if firing_root(w, id) is .Some(root) && root == target_root(mut w, target) {
+            let reject = game.weapons.projectiles.get(w, id).launch_tick + 30
+            if w.tick < reject { return false }
+        }
+    }
+    let heal: i32 = match c.replenishing_type { .Heal => 1, .Ammo => 0 }
+    collision_say(mut w, "gameLogic replenish ${heal} ${game.objects.number_of(w, id)} ${other_number(w, h.other)}")
+    true
+}
+
+pub fn resurrect_hit(mut w: game.World, id: game.objects.ObjectId, h: Hit, _own: i32) -> bool {
+    let c = match game.weapons.projectiles.get(w, id).parts.collision.clone() {
+        .Some(.Resurrect(c)) => c
+        _ => return false
+    }
+    if h.other is .Some(target) {
+        if firing_root(w, id) is .Some(root) && root == target_root(mut w, target) && in_first_second(w, id) {
+            return false
+        }
+    }
+    collision_say(mut w, "gameLogic resurrect ${game.objects.number_of(w, id)} ${other_number(w, h.other)}")
+    false
+}

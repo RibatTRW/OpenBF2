@@ -43,6 +43,30 @@ pub struct Parts {
     sound: Option<Sound> = .None
 }
 
+/// A hit as the collision response tells it: the other object, the speed of the hit, the way the surface faces, the
+/// place of the hit seen from the projectile, a number the C++ only hands on, and the material that was hit.
+@derive(Copy, Eq)
+pub struct Hit {
+    other: Option<game.objects.ObjectId>
+    speed: game.Vec3
+    normal: game.Vec3
+    offset: game.Vec3
+    number: i32
+    material: i32
+}
+
+/// What a bounce and a way through both are told about the projectile: how much of the speed is left, the damage of its
+/// template, a life drawn anew, when and where it was launched and the damage that it still does.
+@derive(Copy, Eq)
+pub struct Shot {
+    kept: f32
+    full_damage: f32
+    life: f32
+    launched: f32
+    start: game.Vec3
+    damage: f32
+}
+
 /// TargetObject ids: TargetType in Game/Objects/TargetObjectTemplate.h.
 @derive(Copy, Eq)
 pub enum TargetType { None, Laser, Heat, Unique }
@@ -62,99 +86,6 @@ pub enum ReplenishingType { Heal, Ammo }
 @derive(Copy, Eq)
 pub enum TriggerType { None, Personnel, Vehicle, Pco }
 
-<<<<<<< HEAD
-=======
-/// The projectile values a component reads or writes. A caller fills it from its `Projectile` and writes
-/// back what a function changed. All numbers are the client's (DEDICATED=0) 32-bit ones.
-pub struct Shot {
-    /// The object's id, printed by the check.
-    object: game.objects.ObjectId
-    /// Where it is and how it faces: Object::getAbsoluteTransformation.
-    transform: game.Mat4
-    /// Object::getAbsolutePosition, kept equal to the transform's place by the caller.
-    position: game.Vec3
-    /// Its physics node's positional speed.
-    speed: game.Vec3
-    /// GenericProjectile::getProjectileDamage().
-    damage: f32
-    /// GenericProjectile::getDamage(position).
-    damage_here: f32
-    /// GenericProjectile::getWorldLaunchTime().
-    launch_time: f32
-    /// GenericProjectile::m_dword1BC, the launch tick.
-    launch_tick: u32
-    /// Its team, launcher and weapon; weak ids that may find nothing.
-    team: i32
-    launcher_vehicle: Option<game.objects.WeakId>
-    launcher_weapon: Option<game.objects.WeakId>
-    /// PhysicsNode::getOtherCollisionLod(), -1 when unset.
-    other_collision_lod: i32
-    /// The world's tick and time, from WorldPref.
-    tick: u32
-    time: f64
-    /// System::getExactTime().
-    exact_time: f32
-    /// The object template the projectile has, and the target it currently follows or seeks.
-    template: u64
-    target: Option<game.objects.WeakId>
-    physics_enabled: bool
-    /// Whether the caller has a target object to give to the component.
-    has_target: bool
-    /// What the target answers to TargetObject::getTargetActive and ::getTargetObjectId.
-    target_active: bool = true
-    target_object_id: i32 = -1
-    /// What the target's root is, and the candidate the game logic offers a seek.
-    target_root: Option<game.objects.WeakId> = .None
-    candidate: Option<game.objects.WeakId> = .None
-    candidate_root: Option<game.objects.WeakId> = .None
-    /// Set by a probe or a seek call the check must see.
-    probe_found: bool = false
-    /// What a follow component reads: the parent template's kill-heat flag, gravity, debug flag.
-    parent_kills_missiles: bool = false
-    parent_position: game.Vec3 = game.NOWHERE
-    gravity: f32 = 0.0
-    gravity_modifier: f32 = 1.0
-    debug_missiles: bool = false
-    /// What a collision sees of its target.
-    target_class_id: u32 = 0
-    target_is_firing_root: bool = false
-    target_soldier: bool = false
-    target_present: bool = false
-}
-
-pub fn Shot.new(object: game.objects.ObjectId) -> Shot {
-    Shot {
-        object, transform: game.IDENTITY, position: game.NOWHERE, speed: game.NOWHERE, damage: 0.0
-        damage_here: 0.0, launch_time: 0.0, launch_tick: 0, team: 0, launcher_vehicle: .None
-        launcher_weapon: .None, other_collision_lod: -1, tick: 0, time: 0.0, exact_time: 0.0
-        template: 0, target: .None, physics_enabled: true, has_target: false, target_active: true
-        target_object_id: -1, target_root: .None, candidate: .None, candidate_root: .None
-        probe_found: false, parent_kills_missiles: false, parent_position: game.NOWHERE
-        gravity: 0.0, gravity_modifier: 1.0, debug_missiles: false, target_class_id: 0
-        target_is_firing_root: false, target_soldier: false, target_present: false
-    }
-}
-
-pub fn Shot.place(mut s: Shot, p: game.Vec3) -> Shot {
-    s.transform.m[12] = p.x
-    s.transform.m[13] = p.y
-    s.transform.m[14] = p.z
-    s.position = p
-    s
-}
-
-/// A surface the projectile crosses; the material fields are those of Physics/Material.h.
-pub struct Material {
-    has_water_physics: bool = false
-    override_never_penetrate: bool = false
-    damage_loss: f32 = 1.0
-    min_damage_loss: f32 = 0.0
-    max_damage_loss: f32 = 100000.0
-    penetration_deviation: f32 = 0.0
-    one_sided: bool = false
-}
-
->>>>>>> 65cde96 (feat(game): add projectile component logic, collision, seek, ricochet, penetrate and tests)
 /// The material and geometry results a probe can give; a caller fills it from the physics it has.
 pub struct Probe {
     /// CollisionFaceInfo, passed through opaque; the check compares its first word.
@@ -340,10 +271,13 @@ pub struct PreDestinedFollow {
 pub struct DefaultPenetrate {
     can_penetrate_solid: bool = true
     can_penetrate_water: bool = true
+    random_state: i32 = 0
 }
 
 /// RicochetComponents/DefaultRicochetComp.h. The template has no values.
-pub struct DefaultRicochet {}
+pub struct DefaultRicochet {
+    random_state: i32 = 0
+}
 
 // ---------------------------------------------------------------- seek
 

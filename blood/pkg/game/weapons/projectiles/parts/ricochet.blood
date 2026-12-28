@@ -1,8 +1,7 @@
 /// RicochetComponents/DefaultRicochetComp.cpp, client arm (DEDICATED=0).
 namespace game.weapons.projectiles.parts
 
-/// The inlined generator: two half steps of the 24112/26143 generator. Its state is this component's
-/// own sequence; penetration has a separate one.
+/// The inlined generator: two half steps of the 24112/26143 generator.
 pub fn random_half_step(value: u32, factor: i32, mask_high: bool) -> u32 {
     let low = (value & 0xFFFF) * factor.to_u32()
     let masked = if mask_high { value & 0x7FFFFFFF } else { value }
@@ -17,14 +16,39 @@ pub fn random_step(seed: i32) -> i32 {
     random_half_step(random_half_step(seed.to_u32(), 24112, true), 26143, false).to_i32()
 }
 
-/// The signed deviation scaled by the caller (penetration passes the material's deviation).
 pub fn random_deviation_scaled(state: i32, scale: f32) -> f32 {
     let raw = (((state >> 7) | 1) + 1).to_f32()
     (0.5f32 - raw * 5.9604645e-8f32) * scale
 }
 
+pub fn least_damage(t: game.weapons.projectiles.ProjectileTemplate) -> f32 {
+    if t.min_damage >= 0.0 { t.min_damage } else { t.damage }
+}
 
-priv fn normalise(v: game.Vec3) -> game.Vec3 {
+pub fn projectile_damage_at(mut w: game.World, id: game.objects.ObjectId, point: game.Vec3) -> f32 {
+    let p = game.weapons.projectiles.get(w, id)
+    let t = game.weapons.projectiles.template_of(w, id)
+    let damage = p.damage
+    let least = least_damage(t)
+    if least >= damage { return least }
+    if damage > least && t.loses_damage_from > 0.0 {
+        let dx = point.x - p.start.x
+        let dy = point.y - p.start.y
+        let dz = point.z - p.start.z
+        let distance = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+        let under_water = if p.flight is .Some(f) { f.under_water } else { 0.0 }
+        if under_water > 0.0 { distance *= 100.0 }
+        if distance > t.loses_damage_from {
+            if !(distance > t.loses_damage_to) {
+                return damage - (damage - least) / (t.loses_damage_to - t.loses_damage_from) * (distance - t.loses_damage_from)
+            }
+            return least
+        }
+    }
+    damage
+}
+
+priv fn r_normalise(v: game.Vec3) -> game.Vec3 {
     let length = v.x * v.x + v.y * v.y + v.z * v.z
     if std.f32.abs(length - 1.0) < 1.1920929e-7 { return v }
     if std.f32.abs(length) < 1.1920929e-7 { return game.NOWHERE }
@@ -32,97 +56,73 @@ priv fn normalise(v: game.Vec3) -> game.Vec3 {
     game.Vec3 { x: v.x * inverse, y: v.y * inverse, z: v.z * inverse }
 }
 
-priv fn cross3(a: game.Vec3, b: game.Vec3) -> game.Vec3 {
-    game.Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
-}
-
-/// The result of one ricochet attempt. The three reference arguments of the C++ are fields here.
-pub struct RicochetResult {
-    bounced: bool
-    current_damage: f32
-    last_ricochet_time: f32
-    position: game.Vec3
-    /// The new speed to give the projectile's physics node.
-    speed: game.Vec3
-    /// Seconds of lifetime left, posted as message 29.
-    remaining_time: f32
-    /// The random state after the two draws.
-    random_state: i32
-}
-
-/// ricochet(impactOffset, incomingVelocity, surfaceNormal, retainedFraction, baseProjectileDamage,
-/// sampledLifetime, lastRicochetTime, ricochetWorldPosition, currentDamage).
-///
-/// A successful bounce writes the frame's rows and place into `shot.transform` and `shot.position`,
-/// gives `shot` the new speed, and returns the remaining lifetime; `last_ricochet_time` is the
-/// exact clock. `shot.damage_here` is getDamage(current position).
-pub fn ricochet(mut shot: Shot, impact_offset: game.Vec3, incoming: game.Vec3, normal: game.Vec3,
-                retained_fraction: f32, base_damage: f32, sampled_lifetime: f32,
-                last_ricochet_time: f32, current_damage: f32) -> RicochetResult {
-    let current = shot.position
-    let damage_now = shot.damage_here * retained_fraction
-    let out = RicochetResult {
-        bounced: false, current_damage: damage_now, last_ricochet_time
-        position: game.NOWHERE, speed: game.NOWHERE, remaining_time: 0.0, random_state: 0
+pub fn ricochet_apply(mut w: game.World, id: game.objects.ObjectId, impact_offset: game.Vec3, incoming: game.Vec3,
+                      normal: game.Vec3, s: Shot) -> bool {
+    let c = match game.weapons.projectiles.get(w, id).parts.ricochet.clone() {
+        .Some(.Default(c)) => c
+        _ => return false
     }
-    if base_damage * 0.1f32 > damage_now { return out }
-
+    let here = game.objects.position(mut w, id)
+    let current_damage = projectile_damage_at(mut w, id, here) * s.kept
+    if s.full_damage * 0.1 > current_damage {
+        let p = game.weapons.projectiles.get(w, id)
+        set_damage(mut w, id, current_damage)
+        return false
+    }
     let v = incoming
     let n = normal
     let along = (v.y * n.y + v.z * n.z) + v.x * n.x
     let px = (n.x + n.x) * along
-    let doubled_z = n.z + n.z
     let direction = game.Vec3 {
-        x: (shot.speed.x - v.x) + (v.x - px)
-        y: (shot.speed.y - v.y) + (v.y - (n.y + n.y) * along)
-        z: (shot.speed.z - v.z) + (v.z - doubled_z * along)
+        x: v.x - px
+        y: v.y - (n.y + n.y) * along
+        z: v.z - (n.z + n.z) * along
     }
-
-    let row2 = normalise(direction)
-    let row1_before = game.Vec3 { x: shot.transform.m[4], y: shot.transform.m[5], z: shot.transform.m[6] }
-    let initial_right = cross3(row1_before, row2)
-    let row0 = initial_right
-    let row1 = cross3(row2, initial_right)
-
+    let speed0 = if game.weapons.projectiles.get(w, id).flight is .Some(f) { f.speed } else { game.NOWHERE }
+    direction.x = (speed0.x - v.x) + direction.x
+    direction.y = (speed0.y - v.y) + direction.y
+    direction.z = (speed0.z - v.z) + direction.z
+    let frame = game.objects.placement(mut w, id)
+    let row2 = r_normalise(direction)
+    let row1 = game.Vec3 { x: frame.m[4], y: frame.m[5], z: frame.m[6] }
+    let cross0 = game.Vec3 { x: row1.y * row2.z - row1.z * row2.y, y: row1.z * row2.x - row1.x * row2.z, z: row1.x * row2.y - row1.y * row2.x }
+    let row0 = cross0
+    let cross1 = game.Vec3 { x: row2.y * cross0.z - row2.z * cross0.y, y: row2.z * cross0.x - row2.x * cross0.z, z: row2.x * cross0.y - row2.y * cross0.x }
+    row1 = cross1
     let d = direction
     let speed = std.f32.sqrt(d.x * d.x + d.z * d.z + d.y * d.y)
-
-    let first = random_step((shot.tick % 0x3FF).to_i32())
+    let tick = w.tick
+    let first = random_step((tick % 0x3FF).to_i32())
     let second = random_step(first)
-    let a = random_deviation_scaled(first, 0.2)
-    let b = random_deviation_scaled(second, 0.2)
-
+    c.random_state = second
+    let deviation_a = random_deviation_scaled(first, 0.2)
+    let deviation_b = random_deviation_scaled(second, 0.2)
     let perturbed = game.Vec3 {
-        x: (row2.x + row0.x * a) + row1.x * b
-        y: (row2.y + row0.y * a) + row1.y * b
-        z: (row2.z + row0.z * a) + row1.z * b
+        x: ((row0.x * deviation_a) + row2.x) + row1.x * deviation_b
+        y: ((row0.y * deviation_a) + row2.y) + row1.y * deviation_b
+        z: ((row0.z * deviation_a) + row2.z) + row1.z * deviation_b
     }
-    let forward = normalise(perturbed)
-    let right = normalise(cross3(row1, forward))
-    let up = normalise(cross3(forward, right))
-
-    let new_speed = game.Vec3 { x: forward.x * speed, y: forward.y * speed, z: forward.z * speed }
-    let world = game.Vec3 {
-        x: impact_offset.x + current.x, y: impact_offset.y + current.y, z: impact_offset.z + current.z
-    }
-    let frame = shot.transform
-    frame.m[0] = right.x; frame.m[1] = right.y; frame.m[2] = right.z
-    frame.m[4] = up.x; frame.m[5] = up.y; frame.m[6] = up.z
-    frame.m[8] = forward.x; frame.m[9] = forward.y; frame.m[10] = forward.z
+    row2 = r_normalise(perturbed)
+    // rebuild right and up from row1 x row2, row2 x right
+    let cross2 = game.Vec3 { x: row1.y * row2.z - row1.z * row2.y, y: row1.z * row2.x - row1.x * row2.z, z: row1.x * row2.y - row1.y * row2.x }
+    row0 = r_normalise(cross2)
+    let cross3 = game.Vec3 { x: row2.y * row0.z - row2.z * row0.y, y: row2.z * row0.x - row2.x * row0.z, z: row2.x * row0.y - row2.y * row0.x }
+    row1 = r_normalise(cross3)
+    frame.m[0] = row0.x; frame.m[1] = row0.y; frame.m[2] = row0.z
+    frame.m[4] = row1.x; frame.m[5] = row1.y; frame.m[6] = row1.z
+    frame.m[8] = row2.x; frame.m[9] = row2.y; frame.m[10] = row2.z
+    let new_speed = game.Vec3 { x: row2.x * speed, y: row2.y * speed, z: row2.z * speed }
+    let current = game.objects.position(mut w, id)
+    let world = game.Vec3 { x: impact_offset.x + current.x, y: impact_offset.y + current.y, z: impact_offset.z + current.z }
     frame.m[12] = world.x; frame.m[13] = world.y; frame.m[14] = world.z
-    shot.transform = frame
-    shot.position = world
-    shot.speed = new_speed
-
-    let total = sampled_lifetime * retained_fraction + shot.launch_time
-    let remaining = total - shot.time.to_f32()
-    shot.probe_found = true
-    out.bounced = true
-    out.current_damage = damage_now
-    out.position = world
-    out.speed = new_speed
-    out.remaining_time = remaining
-    out.random_state = second
-    out.last_ricochet_time = shot.exact_time
-    out
+    game.objects.set_placement(mut w, id, frame)
+    game.weapons.projectiles.set_speed(mut w, id, new_speed)
+    let total = s.life * s.kept + game.weapons.projectiles.get(w, id).launched_at
+    let remaining = (total.to_f64() - world_time(w)).to_f32()
+    collision_say(mut w, "postMessage 29")
+    set_damage(mut w, id, current_damage)
+    set_start(mut w, id, world)
+    set_launched_exactly(mut w, id, remaining)
+    put_ricochet(mut w, id, .Default(c))
+    true
 }
