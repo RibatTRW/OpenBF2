@@ -291,6 +291,52 @@ fn mk_award(score: i64, name: str, rank: i64) -> flash.script.Data {
     .List([.Whole(score), .Text(n), .Whole(rank)])
 }
 
+
+fn mk_equip(template: str, display: str, unlock: i64, item: i64, etype: i64) -> flash.script.Data {
+    let t = template.clone()
+    let d = display.clone()
+    .List([.Text("$t.tweak"), .Text(t), .Text(d), .Text("desc"), .Whole(1), .Whole(2), .Whole(3), .Whole(unlock), .Whole(item), .Whole(etype)])
+}
+
+fn mk_kit(index: i64, file: str, template: str, hud: str, equips: Vec<flash.script.Data>) -> flash.script.Data {
+    let f = file.clone()
+    let t = template.clone()
+    let h = hud.clone()
+    .List([.Whole(index), .Text(f), .Text(t), .Text(h), .Number(1.0), .List(equips.clone())])
+}
+
+fn mk_menu_team(id: i64, index: i64, name: str, path: str, kits: Vec<flash.script.Data>) -> flash.script.Data {
+    let n = name.clone()
+    let p = path.clone()
+    .List([.Whole(id), .Whole(index), .Text(n), .Text(p), .List(kits.clone())])
+}
+
+fn mk_menu_teams() -> flash.script.Data {
+    let us_eq: Vec<flash.script.Data> = []
+    us_eq.push(mk_equip("rifle", "Rifle", 0, 1, 0))
+    us_eq.push(mk_equip("rifle_dup", "Dup", 0, 1, 0))
+    us_eq.push(mk_equip("rifle_lock", "Locked", 5, 1, 0))
+    us_eq.push(mk_equip("pistol", "Pistol", 0, 2, 1))
+    us_eq.push(mk_equip("medkit", "Medkit", 0, 3, 0))
+    us_eq.push(mk_equip("grenade", "Grenade", 0, 4, 0))
+    us_eq.push(mk_equip("smoke", "Smoke", 0, 5, 1))
+    us_eq.push(mk_equip("repair", "Repair", 0, 6, 0))
+    us_eq.push(mk_equip("c4", "C4", 0, 7, 1))
+    us_eq.push(mk_equip("knife", "Knife", 0, 8, 0))
+    us_eq.push(mk_equip("extra", "Extra", 0, 9, 0))
+    let kits_us: Vec<flash.script.Data> = []
+    kits_us.push(mk_kit(0, "assault", "kit_assault", "KitAssault", us_eq))
+    let one_eq: Vec<flash.script.Data> = []
+    one_eq.push(mk_equip("heal", "Heal", 0, 1, 0))
+    kits_us.push(mk_kit(1, "medic", "kit_medic", "KitMedic", one_eq))
+    let kit_mec: Vec<flash.script.Data> = []
+    kit_mec.push(mk_kit(0, "mec_assault", "mec_kit_assault", "MecKitAssault", one_eq))
+    let teams: Vec<flash.script.Data> = []
+    teams.push(mk_menu_team(1, 0, "US", "us", kits_us))
+    teams.push(mk_menu_team(2, 1, "MEC", "mec", kit_mec))
+    .List(teams)
+}
+
 fn probe_answer(mut m: flash.script.Machine<Probe>, what: str, args: Vec<flash.script.Data>, mut answer: flash.script.Data) {
     let first = if args.len() > 0 { data_show(args[0].clone()) } else { "" }
     let line = "$what|$first"
@@ -352,6 +398,21 @@ fn probe_answer(mut m: flash.script.Machine<Probe>, what: str, args: Vec<flash.s
         answer = flash.script.Data.List([.Flag(true), .List(rows)])
     }
     else if what == "ISwiffHost.getModCount" { answer = flash.script.Data.List([.Flag(true), .Whole(2)]) }
+    else if what == "IMenuTeamManager.getTeamCount" { answer = .Whole(2) }
+    else if what == "IMenuTeamManager.getTeam" {
+        let idx = if args.len() > 0 { flash.script.data_whole(args[0]) } else { 0 }
+        let teams = mk_menu_teams()
+        if idx == 0 { answer = flash.script.data_at(teams, 0) }
+        else if idx == 1 { answer = flash.script.data_at(teams, 1) }
+        else { answer = .Nothing }
+    }
+    else if what == "IMenuTeamManager.findTeamById" {
+        let id = if args.len() > 0 { flash.script.data_whole(args[0]) } else { 0 }
+        let teams = mk_menu_teams()
+        if id == 1 { answer = flash.script.data_at(teams, 0) }
+        else if id == 2 { answer = flash.script.data_at(teams, 1) }
+        else { answer = .Nothing }
+    }
     else if what == "ISwiffHost.getEntriesEC8" {
         let entries: Vec<flash.script.Data> = []
         entries.push(.List([.Text("CreditKeyA"), .Whole(14)]))
@@ -734,6 +795,18 @@ fn hash_call(mut m: flash.script.Machine<Probe>, path: str, name: str) -> u32 {
         fixed.push([.Text("credits"), .Number(0.0), .Number(10.0)])
         fixed.push([.Text("credits"), .Number(1.0), .Number(1.0)])
         fixed.push([.Text("credits"), .Number(-1.0), .Number(10.0)])
+        fixed.push([.Text("teams"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("teams"), .Number(1.0), .Number(1.0)])
+        fixed.push([.Text("teams"), .Number(-1.0), .Number(10.0)])
+        fixed.push([.Text("kits 1 0"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("kits 1 1"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("kits 1 0"), .Number(1.0), .Number(1.0)])
+        fixed.push([.Text("kits 2 1"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("equipments 0 0"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("equipments 0 0"), .Number(2.0), .Number(4.0)])
+        fixed.push([.Text("equipments 1 0"), .Number(-1.0), .Number(2.0)])
+        fixed.push([.Text("equipslots 1 0"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("equipslots 2 0"), .Number(0.0), .Number(10.0)])
     }
     for args in fixed {
         if name == "voipStopTest" { m.player.voip_test_running = true }
@@ -908,7 +981,7 @@ test "General.getListRevision" {
 test "General.getListEntries" {
     let m = flash.script.new_machine(Probe { asked: [], mode: 0 }, probe_answer)
     let h = hash_call(mut m, "General", "getListEntries")
-    assert h == 4184904908u32
+    assert h == 837709916u32
 }
 
 test "bf2.Logic.isGameRunning" {

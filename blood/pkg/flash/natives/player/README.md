@@ -18,11 +18,12 @@ recorder host.
   `staticExtendedServerInfo`, `topPlayers`, `topSquads`, `hscoreKits`, `hscoreVehicles`,
   `hscores`, `serverList`, `serverListLAN`, `favouriteServers`, `installedMaps`, `eorsinfo`,
   `demobm`, `demos`, `gender`, `modfilter`, `age`, `ranklist`, `suggestNicks`, `missionList`,
-  `profileSearch`, `mods`, `teamSummary`, `credits`, `tempList`, and the shared empty answer; it returns no result for `serverHistory`, as the shipped branch does.
+  `profileSearch`, `mods`, `teamSummary`, `credits`, `teams`, `kits`, `equipments`,
+  `equipslots`, `tempList`, and the shared empty answer; it returns no result for `serverHistory`, as the shipped branch does.
   The arms whose helpers live after line 4,522 in `SwiffPlayer.cpp` or in
   `SwiffNativesRecovered.inl` (`dateOfBirth`, `playerStats`, `wpstats`, `profileSelection`,
-  `teams`, `kits`, `equipments`, `unlockeq`, awards, leaderboards, `mapList`, `gmodes`,
-  `weaponselect`, missions, search, mods and the profile edit arms), remain for later pieces.
+  `unlockeq`, awards, leaderboards, `mapList`, `gmodes`, `weaponselect` and the profile edit
+  arms), remain for later pieces.
 - Logic: `isGameRunning`, `getActivateReason`, `getFrameLabel`, `getModVersion`, `active`,
   `setAsync`, `setDecimals`, `disconnectGame`, `setIsLoading`, `getIsLoading`,
   `isFirstTimeLoading`, `isAbortLoadLevel`, `getNumRoundsLeft`, `isLoadingDemo`, `readyToPlay`,

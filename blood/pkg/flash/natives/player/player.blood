@@ -592,6 +592,105 @@ fn list_mods<H: Storable>(mut m: flash.script.Machine<H>, start: i32, end: i32) 
 }
 
 
+
+fn list_teams<H: Storable>(mut m: flash.script.Machine<H>, start: i32, end: i32) -> flash.script.Value {
+    let rows = flash.script.begin_rows(mut m)
+    let total: i32 = 0
+    let k: u32 = 0
+    let count = flash.script.data_whole(host(mut m, "IMenuTeamManager.getTeamCount", [])).to_u32()
+    while k < count {
+        if in_window_u(k, start, end) {
+            let team = host(mut m, "IMenuTeamManager.getTeam", [.Whole(k.to_i64())])
+            flash.script.begin_row(mut m, mut rows, flash.script.data_whole(flash.script.data_at(team, 0)).to_i32())
+            push_localised_skip_empty(mut m, rows, flash.script.data_text(flash.script.data_at(team, 2)))
+        }
+        total += 1
+        k += 1
+        count = flash.script.data_whole(host(mut m, "IMenuTeamManager.getTeamCount", [])).to_u32()
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
+fn list_kits<H: Storable>(mut m: flash.script.Machine<H>, w1: str, w2: str, start: i32, end: i32) -> flash.script.Value {
+    let rows = flash.script.begin_rows(mut m)
+    let team_id = atoi_text(w1)
+    let selected = atoi_text(w2)
+    let team = host(mut m, "IMenuTeamManager.findTeamById", [.Whole(team_id.to_i64())])
+    let kits = flash.script.data_at(team, 4)
+    let count = flash.script.data_len(kits)
+    let total: i32 = 0
+    for k in 0..count {
+        if in_window_u(k.to_u32(), start, end) {
+            let kit = flash.script.data_at(kits, k)
+            flash.script.begin_row(mut m, mut rows, flash.script.data_whole(flash.script.data_at(kit, 0)).to_i32())
+            push_localised_skip_empty(mut m, rows, flash.script.data_text(flash.script.data_at(kit, 3)))
+            flash.script.set_text(mut m, rows, "kitid", flash.script.data_text(flash.script.data_at(kit, 2)))
+            if k.to_i32() == selected { flash.script.set_whole(mut m, rows, "selected", 1) }
+        }
+        total += 1
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
+fn list_equipments<H: Storable>(mut m: flash.script.Machine<H>, w1: str, w2: str, start: i32, end: i32) -> flash.script.Value {
+    let rows = flash.script.begin_rows(mut m)
+    let team_index = atoi_text(w1)
+    let kit_position = atoi_text(w2)
+    let team = host(mut m, "IMenuTeamManager.getTeam", [.Whole(team_index.to_i64())])
+    let kits = flash.script.data_at(team, 4)
+    let kit = flash.script.data_at(kits, if kit_position < 0 { 0u64 } else { kit_position.to_u64() })
+    let items = flash.script.data_at(kit, 5)
+    let count = flash.script.data_len(items)
+    let total: i32 = 0
+    for k in 0..count {
+        if in_window_u(k.to_u32(), start, end) {
+            let e = flash.script.data_at(items, k)
+            flash.script.begin_row(mut m, mut rows, k.to_i32())
+            push_localised_skip_empty(mut m, rows, flash.script.data_text(flash.script.data_at(e, 2)))
+        }
+        total += 1
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
+fn list_equip_slots<H: Storable>(mut m: flash.script.Machine<H>, w1: str, w2: str) -> flash.script.Value {
+    let rows = flash.script.begin_rows(mut m)
+    let id = atoi_text(w1)
+    let kit_position = atoi_text(w2)
+    let team = host(mut m, "IMenuTeamManager.findTeamById", [.Whole(id.to_i64())])
+    let kits = flash.script.data_at(team, 4)
+    let kit = flash.script.data_at(kits, if kit_position < 0 { 0u64 } else { kit_position.to_u64() })
+    let items = flash.script.data_at(kit, 5)
+    let count = flash.script.data_len(items)
+    let total: i32 = 0
+    for slot in 0..8i32 {
+        let k: u64 = 0
+        while k < count {
+            let e = flash.script.data_at(items, k)
+            let item_index = flash.script.data_whole(flash.script.data_at(e, 8)).to_i32()
+            let unlock_level = flash.script.data_whole(flash.script.data_at(e, 7)).to_i32()
+            if item_index != slot + 1 || unlock_level != 0 {
+                k += 1
+                continue
+            }
+            flash.script.begin_row_text(mut m, mut rows, flash.script.data_text(flash.script.data_at(e, 1)))
+            push_localised_skip_empty(mut m, rows, flash.script.data_text(flash.script.data_at(e, 2)))
+            flash.script.set_whole(mut m, rows, "slot", slot)
+            flash.script.set_whole(mut m, rows, "available", 1)
+            let weapon = if flash.script.data_whole(flash.script.data_at(e, 9)).to_i32() == 0 { 1 } else { 0 }
+            flash.script.set_whole(mut m, rows, "weapon", weapon)
+            flash.script.set_whole(mut m, rows, "selected", if m.player.equipment_index == item_index { 1 } else { 0 })
+            total += 1
+            break
+        }
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
 fn list_credits<H: Storable>(mut m: flash.script.Machine<H>, start: i32, end: i32) -> flash.script.Value {
     let entries = host(mut m, "ISwiffHost.getEntriesEC8", [])
     let rows = flash.script.begin_rows(mut m)
@@ -1192,6 +1291,22 @@ fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: f
     }
     if tok0 == "mods" {
         result = list_mods(mut m, start, end)
+        return
+    }
+    if tok0 == "teams" {
+        result = list_teams(mut m, start, end)
+        return
+    }
+    if tok0 == "kits" {
+        result = list_kits(mut m, word_at(id, 1), word_at(id, 2), start, end)
+        return
+    }
+    if tok0 == "equipments" {
+        result = list_equipments(mut m, word_at(id, 1), word_at(id, 2), start, end)
+        return
+    }
+    if tok0 == "equipslots" {
+        result = list_equip_slots(mut m, word_at(id, 1), word_at(id, 2))
         return
     }
     if tok0 == "credits" {
