@@ -10,6 +10,8 @@
 #include <vector>
 #include "Core/Ids.h"
 #include "Core/System.h"
+#include "Physics/BasicPhysicsSystem.h"
+#include "Scene/Object/ObjectTypes/Base/ObjectTemplateManager.h"
 #include "Physics/IPhysicsNode.h"
 #include "Physics/Material.h"
 #include "Physics/MaterialManager.h"
@@ -20,6 +22,9 @@
 #include "Game/Objects/ObjectLayoutAccess.h"
 #include "Game/Objects/Base/SimpleObjectTemplate.h"
 #include "Game/IGameLogic.h"
+#include "Core/System.h"
+#include "Physics/BasicPhysicsSystem.h"
+#include "Scene/Object/ObjectTypes/Base/ObjectTemplateManager.h"
 #include "Game/Objects/Projectiles/GenericProjectile.h"
 #include "Game/Objects/Projectiles/GenericProjectileTemplate.h"
 #include "Game/Objects/Projectiles/ProjectileCompTemplates.h"
@@ -43,10 +48,12 @@ namespace dice { namespace hfe { namespace world {
 extern IBase* materialManager;
 extern ObjectManager* objectManager;
 extern PhysicsNodeManager* physicsNodeManager;
+extern ObjectTemplateManager* objectTemplateManager;
 extern ResponsePhysicsManager* responsePhysicsManager;
 } } }
 
 static long nothing() { return 0; }
+static double zeroDouble() { return 0.0; }
 static long retOne() { return 1; }
 
 struct FakeManager : public IPhysicsNodeManager {
@@ -124,7 +131,12 @@ static void show(const char* what, const char* extra) {
         showVec(pos); showVec(sp);
         std::printf(" %u", bits(p->m_damage));
         showVec(p->m_startPos);
-        std::printf(" %d %u %u", p->m_dword1BC, bits(p->getWorldLaunchTime()), 0u);
+        std::printf(" %d %u %u %u", p->m_dword1BC, bits(p->getWorldLaunchTime()), 0u, bits(p->m_exactLaunchTime));
+        {
+            const Mat4& tr = p->getAbsoluteTransformation();
+            std::printf(" mat=");
+            for (int k = 0; k < 16; ++k) std::printf("%s%u", k ? "," : "", bits(tr.m[k]));
+        }
         if (in.colKind) {
             std::printf(" col=%d", in.colKind);
             if (in.colKind == 1) {
@@ -207,6 +219,7 @@ static void makeProjectile(int idx, float dmg, float minDmg, float from, float t
     in.tpl->m_material = 0;
     in.tpl->m_field198 = 0;
     in.tpl->m_timeToLive = RandomDistribution();
+    in.tpl->m_timeToLive.value = 3.0f;
     in.p = new GenericProjectile(in.tpl);
     in.node = new partscheck::FakeNode();
     in.node->setObject(in.p);
@@ -268,11 +281,21 @@ int main(int, char** argv) {
     static void* manager[1024]; manager[0] = table;
     static void* retTable[512]; for (void*& t : retTable) t = reinterpret_cast<void*>(&retOne);
     retTable[63] = reinterpret_cast<void*>(&nothing);
+    retTable[174] = reinterpret_cast<void*>(&nothing);
     static void* logic[1024]; logic[0] = retTable;
     Object::mObjectManager = reinterpret_cast<ObjectManager*>(manager);
     objectManager = reinterpret_cast<ObjectManager*>(manager);
     responsePhysicsManager = reinterpret_cast<ResponsePhysicsManager*>(manager);
+    objectTemplateManager = reinterpret_cast<ObjectTemplateManager*>(manager);
     dice::hfe::gameLogic = reinterpret_cast<IGameLogic*>(logic);
+    static void* sysTable[64]; for (void*& t : sysTable) t = reinterpret_cast<void*>(&nothing);
+    sysTable[3] = reinterpret_cast<void*>(&zeroDouble);
+    static void* sysObj[4]; sysObj[0] = sysTable;
+    dice::hfe::g_system = reinterpret_cast<System*>(sysObj);
+    static void* physTable[32]; for (void*& t : physTable) t = reinterpret_cast<void*>(&nothing);
+    physTable[8] = reinterpret_cast<void*>(&zeroDouble);
+    static void* physObj[4]; physObj[0] = physTable;
+    basicPhysicsSystem = reinterpret_cast<IBase*>(physObj);
     static FakeManager physicsManager;
     physicsNodeManager = reinterpret_cast<PhysicsNodeManager*>(&physicsManager);
     MaterialManager* mm = new MaterialManager();
@@ -321,17 +344,18 @@ int main(int, char** argv) {
             } else if (kind == "detonation") attachDetonation(in0, variant.c_str());
             else if (kind == "follow") attachFollow(in0, variant.c_str());
             else if (kind == "seek") attachSeek(in0, variant.c_str());
-            else if (kind == "ricochet") { in0.ricT = new DefaultRicochetCompTemplate(); in0.ric = new DefaultRicochetComp(in0.ricT); in0.ric->setObject(in0.p); in0.ric->init(in0.p); }
-            else if (kind == "penetrate") { in0.penT = new DefaultPenetrateCompTemplate(); in0.pen = new DefaultPenetrateComp(in0.penT); in0.pen->setObject(in0.p); in0.pen->init(in0.p); }
+            else if (kind == "ricochet") { in0.ricT = new DefaultRicochetCompTemplate(); in0.ric = new DefaultRicochetComp(in0.ricT); in0.ric->setObject(in0.p); in0.ric->init(in0.p); in0.p->m_ricochetComp = in0.ric; }
+            else if (kind == "penetrate") { in0.penT = new DefaultPenetrateCompTemplate(); in0.pen = new DefaultPenetrateComp(in0.penT); in0.pen->setObject(in0.p); in0.pen->init(in0.p); in0.p->m_penetrateComp = in0.pen; }
             continue;
         }
         if (op == "cfg") {
             std::string name, val; in >> name >> val; float v = num(val.c_str());
-            if (name == "targetdist") { in0.detDefT->setDetonateDistanceToTarget(v); }
-            else if (name == "trigger") { in0.detDefT->setTriggerRadius(v); }
-            else if (name == "until") { in0.detDefT->setTimeUntilCanDetonate(v); }
-            else if (name == "triggertime") { in0.detDefT->setTriggerTime(v); }
-            else if (name == "ftrigger") { in0.detDefT->setTriggerTime(v); }
+            DefaultDetonationCompTemplate* dt = in0.detKind == 2 ? static_cast<DefaultDetonationCompTemplate*>(in0.detRepT) : in0.detDefT;
+            if (name == "targetdist") { if (dt) dt->setDetonateDistanceToTarget(v); }
+            else if (name == "trigger") { if (dt) dt->setTriggerRadius(v); }
+            else if (name == "until") { if (in0.detKind == 1) in0.detDef->m_timeUntilCanDetonate = v; else if (in0.detKind == 2) static_cast<DefaultDetonationComp*>(in0.detRep)->m_timeUntilCanDetonate = v; }
+            else if (name == "triggertime") { if (dt) dt->setTriggerTime(v); }
+            else if (name == "ftrigger") { if (in0.detKind == 1) in0.detDef->m_float28 = v; else if (in0.detKind == 2) static_cast<DefaultDetonationComp*>(in0.detRep)->m_float28 = v; }
             else if (name == "maxangle") { if (in0.colStickyT) in0.colStickyT->setMaxStickAngle(v); }
             else if (name == "stickterrain") { if (in0.colStickyT) in0.colStickyT->setStickToTerrain(v != 0); }
             else if (name == "stickstatic") { if (in0.colStickyT) in0.colStickyT->setStickToStaticObjects(v != 0); }
@@ -385,6 +409,10 @@ int main(int, char** argv) {
         else if (op == "seek_activate") { if (in0.seekKind == 1) in0.seekFix->activate(); else if (in0.seekKind == 2) in0.seekClo->activate(); }
         else if (op == "seek_target") { int ti, forced = 0; in >> ti; in >> forced; IObject* t = targetAt(ti); if (in0.seekKind == 1) in0.seekFix->setTargetObject(t, forced != 0); else if (in0.seekKind == 2) in0.seekClo->setTargetObject(t, forced != 0); }
         else if (op == "seek_got") { int r = -2; if (in0.seekKind == 1) r = indexOf(in0.seekFix->getTargetObject()); else if (in0.seekKind == 2) r = indexOf(in0.seekClo->getTargetObject()); SAY("%d", r); }
+        else if (op == "rico") { std::string a,b,c,d,e,f,g,h,k,kept; in >> a>>b>>c>>d>>e>>f>>g>>h>>k>>kept; bool r = in0.p->ricochet(Vec3{num(a.c_str()),num(b.c_str()),num(c.c_str())}, Vec3{num(d.c_str()),num(e.c_str()),num(f.c_str())}, Vec3{num(g.c_str()),num(h.c_str()),num(k.c_str())}, num(kept.c_str())); SAY("%d", r ? 1 : 0); }
+        else if (op == "pierce") { int ti; std::string a,b,c,own,mat,kept; in >> ti >> a>>b>>c>>own>>mat>>kept; bool r = in0.p->penetrate(targetAt(ti), Vec3{num(a.c_str()),num(b.c_str()),num(c.c_str())}, snum(own.c_str()), snum(mat.c_str()), num(kept.c_str())); SAY("%d", r ? 1 : 0); }
+        else if (op == "ricoraw") { std::string a,b,c,d,e,f,g,h,k,kept,full,life; in >> a>>b>>c>>d>>e>>f>>g>>h>>k>>kept>>full>>life; float last = in0.p->m_exactLaunchTime; Vec3 start = in0.p->m_startPos; float dmg = in0.p->m_damage; bool r = in0.ric->ricochet(Vec3{num(a.c_str()),num(b.c_str()),num(c.c_str())}, Vec3{num(d.c_str()),num(e.c_str()),num(f.c_str())}, Vec3{num(g.c_str()),num(h.c_str()),num(k.c_str())}, num(kept.c_str()), num(full.c_str()), num(life.c_str()), last, start, dmg); in0.p->m_exactLaunchTime=last; in0.p->m_startPos=start; in0.p->m_damage=dmg; SAY("%d", r ? 1 : 0); }
+        else if (op == "pierceraw") { int ti; std::string a,b,c,own,mat,kept,minD,life; in >> ti >> a>>b>>c>>own>>mat>>kept>>minD>>life; float outTime = in0.p->m_exactLaunchTime; Vec3 outPos = in0.p->m_startPos; float outDmg = in0.p->m_damage; bool r = in0.pen->penetrate(targetAt(ti), Vec3{num(a.c_str()),num(b.c_str()),num(c.c_str())}, snum(own.c_str()), snum(mat.c_str()), num(kept.c_str()), num(minD.c_str()), num(life.c_str()), outTime, outPos, outDmg); in0.p->m_exactLaunchTime=outTime; in0.p->m_startPos=outPos; in0.p->m_damage=outDmg; SAY("%d", r ? 1 : 0); }
         else { std::fprintf(stderr, "what is %s\n", op.c_str()); return 2; }
         show(op.c_str(), out);
     }

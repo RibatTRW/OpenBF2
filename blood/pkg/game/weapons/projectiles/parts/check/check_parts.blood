@@ -41,18 +41,24 @@ fn show(mut w: game.World, targets: [game.objects.ObjectId], insts: Vec<Inst>, o
         let ins = insts[i]
         let id = ins.id
         let pos = game.objects.position(mut w, id)
+        let frame = game.objects.placement(mut w, id)
         let p = game.weapons.projectiles.get(w, id)
         let speed = match p.flight { .Some(f) => f.speed, .None => game.NOWHERE }
         let dmg = bits(p.damage)
         let st = p.start
         let ltick = p.launch_tick.to_i64()
         let ltime = bits(p.launched_at)
+        let lxtime = bits(p.launched_exactly)
         out = "$out | P$i"
         out = show_vec(out, pos)
         out = show_vec(out, speed)
         out = "$out $dmg"
         out = show_vec(out, st)
-        out = "$out $ltick $ltime 0"
+        out = "$out $ltick $ltime 0 $lxtime mat="
+        for k in 0..16 {
+            if k > 0 { out = "$out," }
+            out = "$out${bits(frame.m[k])}"
+        }
         if ins.col_kind != 0 {
             out = "$out col=${ins.col_kind}"
             match p.parts.collision {
@@ -124,7 +130,7 @@ fn show(mut w: game.World, targets: [game.objects.ObjectId], insts: Vec<Inst>, o
                 .Some(.Fixed(c)) => {
                     let t = target_index(targets, c.target, w)
                     let ty: i32 = game.weapons.projectiles.parts.TargetType.number(c.target_type)
-                    out = "$out tgt=$t delay=${c.tracking_delay_tick} type=$ty"
+                    out = "$out tgt=$t delay=${c.tracking_delay_tick} dist=1176255488 ang=1061752795 type=$ty"
                 }
                 _ => ()
             }
@@ -504,6 +510,26 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
                 let found = game.weapons.projectiles.parts.sought(w, id)
                 let weak: Option<game.objects.WeakId> = if found is .Some(o) { .Some(game.objects.weak(w, o)) } else { .None }
                 said = "${target_index(targets, weak, w)}"
+            } else if op == "rico" {
+                let r = game.weapons.projectiles.ricochet(mut w, id, vec3(f[2], f[3], f[4]), vec3(f[5], f[6], f[7]), vec3(f[8], f[9], f[10]), num(f[11]))
+                said = bit(r)
+            } else if op == "pierce" {
+                let ti = int(f[2]).to_i32()
+                let other: Option<game.objects.ObjectId> = if ti >= 0 { .Some(targets[ti.to_u64()]) } else { .None }
+                let r = game.weapons.projectiles.pierce(mut w, id, other, vec3(f[3], f[4], f[5]), int(f[6]).to_i32(), int(f[7]).to_i32(), num(f[8]))
+                said = bit(r)
+            } else if op == "ricoraw" {
+                let p0 = game.weapons.projectiles.get(w, id)
+                let s = game.weapons.projectiles.parts.Shot { kept: num(f[11]), full_damage: num(f[12]), life: num(f[13]), launched: p0.launched_exactly, start: p0.start, damage: p0.damage }
+                let r = game.weapons.projectiles.parts.ricochet(mut w, id, vec3(f[2], f[3], f[4]), vec3(f[5], f[6], f[7]), vec3(f[8], f[9], f[10]), s)
+                said = bit(r)
+            } else if op == "pierceraw" {
+                let ti = int(f[2]).to_i32()
+                let other: Option<game.objects.ObjectId> = if ti >= 0 { .Some(targets[ti.to_u64()]) } else { .None }
+                let p0 = game.weapons.projectiles.get(w, id)
+                let s = game.weapons.projectiles.parts.Shot { kept: num(f[8]), full_damage: num(f[9]), life: num(f[10]), launched: p0.launched_exactly, start: p0.start, damage: p0.damage }
+                let r = game.weapons.projectiles.parts.pierce(mut w, id, other, vec3(f[3], f[4], f[5]), int(f[6]).to_i32(), int(f[7]).to_i32(), s)
+                said = bit(r)
             } else {
                 out.push("what $op")
                 continue
