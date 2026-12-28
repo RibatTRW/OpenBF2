@@ -1,0 +1,387 @@
+/// Every state of the HUD at 1280x720 and 1920x1080, and what the spawn screen's mouse and keys do.
+/// Intent: the task's ask that checks cover waiting, choosing, alive, low ammunition, dead and round over
+/// at both sizes with nothing overlapping or outside the screen. The names and positions are made up, laid out
+/// as a level's 16 player co-operative layer gives them.
+namespace hud
+
+priv const SMALL: Size = Size { width: 1280, height: 720 }
+priv const LARGE: Size = Size { width: 1920, height: 1080 }
+
+priv fn level() -> Level {
+    Level { team_names: ["Reds", "Blues"], team_codes: ["reds", "blues"], half_size: 256.0, folder: "levels/made_valley" }
+}
+
+priv fn at(x: f32, z: f32) -> Vec3 { Vec3 { x, y: 25.0, z } }
+
+priv fn tables() -> Tables {
+    let names: Vec<str> = []
+    // 0..6 flags.
+    for place in ["bluecamp", "chapel", "ford", "longmarket", "inn", "cottages", "redbarn"] {
+        names.push("cpname_made_valley_2_coop16_$place")
+    }
+    // 7..13 the first side's kits, 14..20 the second's, whose names all end in a variant word, 21 the rifle.
+    for role in ["leader", "scout", "gunner", "engineer", "specialist", "medic", "sniper"] { names.push("reds_$role") }
+    for role in ["leader", "scout", "gunner", "engineer", "specialist", "medic", "sniper"] { names.push("blues_${role}_snowy") }
+    names.push("blues_rif_toy")
+    let spots: [Vec3; 7] = [at(-180.0, 150.0), at(-60.0, 90.0), at(-150.0, 10.0), at(20.0, -10.0), at(90.0, -80.0), at(175.0, -60.0), at(150.0, -190.0)]
+    let flags: Vec<Flag> = []
+    for i in 0..7u64 { flags.push(Flag { id: (i + 1).to_u16(), name: i.to_u16(), position: spots[i] }) }
+    let points: Vec<SpawnPoint> = [
+        SpawnPoint { id: 11, team: 2, flag: 0, position: at(-180.0, 150.0) },
+        SpawnPoint { id: 12, team: 2, flag: 0, position: at(-120.0, 190.0) },
+        SpawnPoint { id: 21, team: 2, flag: 2, position: at(-145.0, 20.0) },
+        SpawnPoint { id: 31, team: 2, flag: 1, position: at(-55.0, 85.0) },
+    ]
+    let kits: Vec<Kit> = []
+    for team in 1..3u8 {
+        for slot in 0..7u8 { kits.push(Kit { team, slot, name: (7 + (team - 1).to_u64() * 7 + slot.to_u64()).to_u16() }) }
+    }
+    Tables { names, flags, spawn_points: points, kits }
+}
+
+priv const RIFLE: u16 = 21
+
+priv fn soldier(id: u16, team: u8, health: f32, x: f32, z: f32) -> Entity {
+    Entity { id, kind: SOLDIER, team, flags: 0, name: 0, position: at(x, z), rotation: Vec3 { x: 90.0, y: 0.0, z: 0.0 }, health }
+}
+
+priv fn state(tick: u32, alive: bool, magazine: u16, wait: f32) -> State {
+    State {
+        tick
+        tickets: [250, 300]
+        owners: [2, 2, 2, 0, 1, 1, 1]
+        own: Own {
+            entity: 100, alive, health: if alive { 100.0 } else { 0.0 }, magazine, spare_magazines: 5,
+            weapon: if alive { RIFLE } else { NONE }, can_spawn: !alive && wait <= 0.0, seconds_to_spawn: wait,
+        }
+        entities: [soldier(100, 2, if alive { 100.0 } else { 0.0 }, -180.0, 150.0), soldier(101, 1, 100.0, 90.0, -80.0)]
+    }
+}
+
+priv fn still() -> Controls { Controls { mouse_x: 0.0, mouse_y: 0.0, clicked: false, keys: [] } }
+
+priv fn keys(move list: Vec<Key>) -> Controls { Controls { mouse_x: 0.0, mouse_y: 0.0, clicked: false, keys: list } }
+
+priv fn click_on(box: Rect) -> Controls {
+    Controls { mouse_x: box.x + box.w / 2.0, mouse_y: box.y + box.h / 2.0, clicked: true, keys: [] }
+}
+
+priv fn has_widget(f: Frame, name: str) -> bool {
+    for w in f.widgets {
+        if w.name == name { return true }
+    }
+    false
+}
+
+priv fn says(f: Frame, words: str) -> bool {
+    for w in f.widgets {
+        for item in w.items {
+            match item {
+                Item.Text { text, .. } => { if text.contains(words) { return true } },
+                _ => {},
+            }
+        }
+    }
+    false
+}
+
+priv fn pictures_drawn(f: Frame) -> u64 {
+    let n = 0u64
+    for w in f.widgets {
+        for item in w.items {
+            match item { Item.Picture { .. } => { n += 1 }, _ => {} }
+        }
+    }
+    n
+}
+
+priv fn all_pictures() -> Pictures { Pictures { names: wanted_pictures(level()) } }
+priv fn no_pictures() -> Pictures { Pictures { names: [] } }
+
+/// Prints each fault, then says whether there were none.
+priv fn clean(f: Frame, screen: Size) -> bool {
+    let found = problems(f, screen)
+    for line in found { dbg(line.clone()) }
+    found.len() == 0
+}
+
+/// The six states, each reached the way a game reaches it.
+priv fn frame_of(which: str, have: Pictures, screen: Size) -> Frame {
+    let h = Hud.new()
+    let t = tables()
+    let lv = level()
+    if which == "waiting" {
+        return h.draw(lv, t, state(1, false, 0, 0.0), false, have, screen)
+    }
+    let first = state(1, false, 0, 0.0)
+    let _ = h.update(lv, t, first, true, still(), screen)
+    if which == "choosing" { return h.draw(lv, t, first, true, have, screen) }
+    let alive = state(2, true, 30, 0.0)
+    let _ = h.update(lv, t, alive, true, still(), screen)
+    if which == "alive" { return h.draw(lv, t, alive, true, have, screen) }
+    if which == "low" {
+        let low = state(3, true, 6, 0.0)
+        let _ = h.update(lv, t, low, true, still(), screen)
+        return h.draw(lv, t, low, true, have, screen)
+    }
+    if which == "dead" {
+        let dead = state(3, false, 0, 4.2)
+        let _ = h.update(lv, t, dead, true, still(), screen)
+        return h.draw(lv, t, dead, true, have, screen)
+    }
+    let over = state(4, true, 30, 0.0)
+    over.tickets = [0, 57]
+    let _ = h.update(lv, t, over, true, still(), screen)
+    h.draw(lv, t, over, true, have, screen)
+}
+
+priv fn check_state(which: str, expected: Vec<str>, words: Vec<str>) {
+    for screen in [SMALL, LARGE] {
+        for have in 0..2u64 {
+            let frame = frame_of(which, if have == 0 { no_pictures() } else { all_pictures() }, screen)
+            assert clean(frame, screen)
+            assert frame.widgets.len() == expected.len()
+            for name in expected { assert has_widget(frame, name) }
+            for text in words { assert says(frame, text) }
+            if have == 0 { assert pictures_drawn(frame) == 0 }
+            else if which != "waiting" { assert pictures_drawn(frame) > 0 }
+        }
+    }
+}
+
+priv fn spawn_widgets() -> Vec<str> { ["tickets", "messages", "title", "side", "kits", "points", "map", "spawn", "help"] }
+
+test "waiting for the server" {
+    check_state("waiting", ["waiting"], ["WAITING"])
+}
+
+test "choosing a side, a kit and a spawn point" {
+    check_state("choosing", spawn_widgets(), ["CHOOSE SIDE", "REDS", "BLUES", "1 LEADER", "5 SPECIALIST", "1 BLUECAMP", "2 FORD", "3 CHAPEL", "SPAWN"])
+}
+
+test "alive" {
+    check_state("alive", ["crosshair", "tickets", "messages", "map", "health", "ammo"], ["REDS 250", "300 BLUES", "HEALTH 100", "30", "5 MAGS", "BLUES RIF TOY"])
+}
+
+test "low ammunition" {
+    check_state("low", ["crosshair", "tickets", "messages", "map", "health", "ammo"], ["LOW AMMO", "6"])
+    assert !says(frame_of("alive", no_pictures(), SMALL), "LOW AMMO")
+}
+
+test "dead, with the time left and the spawn screen" {
+    check_state("dead", spawn_widgets(), ["YOU DIED - RESPAWN IN 5 S", "YOU WERE KILLED"])
+}
+
+test "round over" {
+    check_state("round-over", ["tickets", "round-over"], ["ROUND OVER", "BLUES WINS", "REDS 0 - 57 BLUES"])
+}
+
+test "pictures are asked for by the path the game mounts them at" {
+    let wanted = wanted_pictures(level())
+    assert wanted.contains("levels/made_valley/hud/minimap/ingamemap.dds")
+    assert wanted.contains("menu/hud/texture/ingame/flags/icons/hud/score/blues/scoreboard_flag.tga")
+    assert wanted.contains("menu/hud/texture/ingame/flags/icons/minimap/reds/minimap_cp.tga")
+}
+
+test "a variant word every kit ends in is left out, and only then" {
+    let t = tables()
+    assert kit_labels(t, level(), 2)[4] == "SPECIALIST"
+    assert kit_labels(t, level(), 1)[4] == "SPECIALIST"
+    t.names[14] = "blues_leader"
+    assert kit_labels(t, level(), 2)[4] == "SPECIALIST SNOWY"
+}
+
+test "menu pictures name their entry in Project Reality's own archive, the level's map does not" {
+    let entry = own_menu_entry(PICTURE_AMMO) ?? ""
+    assert entry == "hud/texture/ingame/bars/ammobackground.tga"
+    assert own_menu_entry("levels/made_valley/hud/minimap/ingamemap.dds").is_none()
+}
+
+test "the next round opens on choosing, not on a death" {
+    let h = Hud.new()
+    let t = tables()
+    let lv = level()
+    let _ = h.update(lv, t, state(1, true, 30, 0.0), true, still(), SMALL)
+    let over = state(2, true, 30, 0.0)
+    over.tickets = [0, 57]
+    let _ = h.update(lv, t, over, true, still(), SMALL)
+    let next = state(3, false, 0, 0.0)
+    let _ = h.update(lv, t, next, true, still(), SMALL)
+    assert h.screen(t, next, true) == .Choosing
+}
+
+test "warnings for a weapon" {
+    assert ammo_warning(30, 5, 30, false) == ""
+    assert ammo_warning(7, 5, 30, false) == "LOW AMMO"
+    assert ammo_warning(8, 5, 30, false) == ""
+    assert ammo_warning(0, 5, 30, false) == "EMPTY - RELOAD"
+    assert ammo_warning(0, 0, 30, false) == "OUT OF AMMO"
+    assert ammo_warning(30, 0, 30, false) == "NO SPARE MAGAZINES"
+    assert ammo_warning(1, 2, 1, false) == ""
+    assert ammo_warning(12, 2, 30, true) == "RELOADING"
+}
+
+test "names from the game's files are made readable" {
+    assert shown_name("cpname_made_valley_2_coop16_longmarket") == "LONGMARKET"
+    assert shown_name("blues_sniper_snowy") == "BLUES SNIPER SNOWY"
+}
+
+test "keys choose a kit and a spawn point and ask to spawn" {
+    let h = Hud.new()
+    let t = tables()
+    let lv = level()
+    let s = state(1, false, 0, 0.0)
+    // Nothing is sent as a spawn point until the player asks.
+    let idle = h.update(lv, t, s, true, still(), SMALL)
+    assert idle.kit == 0 && idle.spawn_point == 0 && !idle.switch_team
+    let kit = h.update(lv, t, s, true, keys([Key.Down, Key.Down]), SMALL)
+    assert kit.kit == 2 && kit.spawn_point == 0
+    // Right to the spawn points; the second row is the ford's point.
+    let spot = h.update(lv, t, s, true, keys([Key.Right, Key.Number { n: 2 }, Key.Confirm]), SMALL)
+    assert spot.kit == 2 && spot.spawn_point == 21
+    let cancelled = h.update(lv, t, s, true, keys([Key.Confirm]), SMALL)
+    assert cancelled.spawn_point == 0
+}
+
+test "the mouse picks a kit, a row, a map marker and the spawn button" {
+    for screen in [SMALL, LARGE] {
+        let h = Hud.new()
+        let t = tables()
+        let lv = level()
+        let s = state(1, false, 0, 0.0)
+        let l = spawn_layout(screen)
+        let _ = h.update(lv, t, s, true, still(), screen)
+        assert h.update(lv, t, s, true, click_on(list_row(l, l.kits, 5)), screen).kit == 5
+        let _ = h.update(lv, t, s, true, click_on(list_row(l, l.points, 2)), screen)
+        assert h.update(lv, t, s, true, click_on(l.button), screen).spawn_point == 31
+        let marks = place_markers(l, lv, places(t, 2))
+        assert h.update(lv, t, s, true, click_on(marks[0]), screen).spawn_point == 11
+    }
+}
+
+test "picking the other side presses the switch button once, then follows the server" {
+    let h = Hud.new()
+    let t = tables()
+    let lv = level()
+    let s = state(1, false, 0, 0.0)
+    let l = spawn_layout(SMALL)
+    let _ = h.update(lv, t, s, true, still(), SMALL)
+    let _ = h.update(lv, t, s, true, keys([Key.Confirm]), SMALL)
+    let picked = h.update(lv, t, s, true, click_on(side_button(l, 1)), SMALL)
+    // The spawn point asked for before must not go out while the server moves the player.
+    assert picked.switch_team && picked.spawn_point == 0 && picked.kit == 0
+    assert h.side() == 1
+    assert says(h.draw(lv, t, s, true, no_pictures(), SMALL), "CHANGING SIDE")
+    assert !h.update(lv, t, s, true, click_on(side_button(l, 1)), SMALL).switch_team
+    // No answer within three seconds: the player is still with the Blues.
+    let late = state(100, false, 0, 0.0)
+    let _ = h.update(lv, t, late, true, still(), SMALL)
+    assert h.side() == 2
+    assert says(h.draw(lv, t, late, true, no_pictures(), SMALL), "SIDE CHANGE REFUSED")
+}
+
+// A playtest of a real match: with a side clicked, the 3 printed beside a kit did nothing, and 1 and 2 changed sides.
+test "a number picks the kit it is printed beside, also after a click on a side" {
+    let h = Hud.new()
+    let t = tables()
+    let lv = level()
+    let s = state(1, false, 0, 0.0)
+    let l = spawn_layout(SMALL)
+    let _ = h.update(lv, t, s, true, still(), SMALL)
+    let _ = h.update(lv, t, s, true, click_on(side_button(l, 2)), SMALL)
+    let named = kit_labels(t, lv, 2)[2]
+    assert says(h.draw(lv, t, s, true, no_pictures(), SMALL), "3 $named")
+    let third = h.update(lv, t, s, true, keys([Key.Number { n: 3 }]), SMALL)
+    assert third.kit == 2 && !third.switch_team
+    let first = h.update(lv, t, s, true, keys([Key.Number { n: 1 }]), SMALL)
+    assert first.kit == 0 && !first.switch_team
+    // Once a spawn point is clicked the numbers pick spawn points, so the kits show none.
+    let _ = h.update(lv, t, s, true, click_on(list_row(l, l.points, 0)), SMALL)
+    assert !says(h.draw(lv, t, s, true, no_pictures(), SMALL), "3 $named")
+}
+
+// Found in review: a side asked for at tick 5400 as the round ended kept the player from spawning until tick 5491 of the next.
+test "a side change the last round never answered does not hold up the next round" {
+    let h = Hud.new()
+    let t = tables()
+    let lv = level()
+    let _ = h.update(lv, t, state(5399, false, 0, 0.0), true, still(), SMALL)
+    assert h.update(lv, t, state(5400, false, 0, 0.0), true, click_on(side_button(spawn_layout(SMALL), 1)), SMALL).switch_team
+    let fresh = h.update(lv, t, state(1, false, 0, 0.0), true, keys([Key.Confirm]), SMALL)
+    assert h.side() == 2
+    assert fresh.spawn_point == 11
+}
+
+test "a list longer than its rows scrolls to the chosen row" {
+    let h = Hud.new()
+    let t = tables()
+    for slot in 7..12u8 { t.kits.push(Kit { team: 2, slot, name: 14 }) }
+    let lv = level()
+    let s = state(1, false, 0, 0.0)
+    let _ = h.update(lv, t, s, true, still(), SMALL)
+    // Nothing is above the first row yet, so a click where the scroll row would be changes nothing.
+    let l = spawn_layout(SMALL)
+    assert h.update(lv, t, s, true, keys([Key.Down, Key.Down]), SMALL).kit == 2
+    assert h.update(lv, t, s, true, click_on(scroll_up(l, l.kits)), SMALL).kit == 2
+    let down: Vec<Key> = []
+    for _ in 0..20u64 { down.push(Key.Down) }
+    assert h.update(lv, t, s, true, keys(move down), SMALL).kit == 11
+    let frame = h.draw(lv, t, s, true, no_pictures(), SMALL)
+    assert clean(frame, SMALL)
+    assert says(frame, "^ MORE")
+}
+
+test "hits, soldiers going down and flags changing hands are told, then fade" {
+    let h = Hud.new()
+    let t = tables()
+    let lv = level()
+    let _ = h.update(lv, t, state(1, true, 30, 0.0), true, still(), SMALL)
+    let next = state(2, true, 30, 0.0)
+    next.own.health = 62.0
+    next.entities[1].health = 0.0
+    next.owners[3] = 2
+    let _ = h.update(lv, t, next, true, still(), SMALL)
+    let frame = h.draw(lv, t, next, true, no_pictures(), SMALL)
+    assert says(frame, "YOU ARE HIT") && says(frame, "ENEMY DOWN") && says(frame, "BLUES TOOK LONGMARKET")
+    assert says(frame, "HEALTH 62")
+    assert clean(frame, SMALL)
+    let later = state(2 + NOTICE_TICKS, true, 30, 0.0)
+    assert !says(h.draw(lv, t, later, true, no_pictures(), SMALL), "ENEMY DOWN")
+}
+
+test "damaged readings still give a clean screen" {
+    let h = Hud.new()
+    let t = tables()
+    let lv = Level { team_names: ["A side with a very long name indeed", "Blues"], team_codes: ["reds", "blues"], half_size: 0.0, folder: "levels/made_valley" }
+    // A flag index and a weapon name that point nowhere.
+    t.spawn_points.push(SpawnPoint { id: 41, team: 2, flag: 200, position: at(90000.0, -90000.0) })
+    let s = state(1, true, 30, 0.0)
+    s.own.health = std.f32.from_bits(0x7FC0_0000)
+    s.own.weapon = 9999
+    s.entities[0].position = Vec3 { x: std.f32.from_bits(0x7FC0_0000), y: 0.0, z: 99999.0 }
+    s.owners = [2]
+    for screen in [SMALL, LARGE] {
+        let _ = h.update(lv, t, s, true, still(), screen)
+        assert clean(h.draw(lv, t, s, true, all_pictures(), screen), screen)
+        let dead = state(5, false, 0, std.f32.from_bits(0x7F80_0000))
+        let _ = h.update(lv, t, dead, true, still(), screen)
+        assert clean(h.draw(lv, t, dead, true, all_pictures(), screen), screen)
+        let _ = h.update(lv, t, s, true, still(), screen)
+    }
+}
+
+test "the layout check catches each kind of fault" {
+    let good = frame_of("alive", no_pictures(), SMALL)
+    assert problems(good, SMALL).len() == 0
+    // The same frame on a smaller screen reaches past its edges.
+    assert problems(good, Size { width: 1000, height: 600 }).len() > 0
+    let damaged = frame_of("alive", no_pictures(), SMALL)
+    // The small map moved over the tickets.
+    damaged.widgets[3].bounds = damaged.widgets[1].bounds
+    let found = problems(damaged, SMALL)
+    assert found.contains("tickets overlaps map")
+    assert found.contains("map draws outside itself")
+    let crowded = frame_of("alive", no_pictures(), SMALL)
+    crowded.widgets[4].items.push(Item.Text { x: 20.0, y: 660.0, scale: 2.0, color: WHITE, text: "OVER" })
+    assert problems(crowded, SMALL).contains("text of health overlaps text of health")
+}
