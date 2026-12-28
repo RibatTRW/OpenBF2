@@ -1,0 +1,72 @@
+/// Compares Blood's world with what a recorded tick says about objects, and names the first
+/// difference by tick and field.
+namespace replay
+
+fn bits(v: f32) -> str { "${std.f32.to_bits(v)}" }
+
+fn key_of(r: Replay, id: Option<game.objects.ObjectId>) -> u32 {
+    let .Some(want) = id else { return recorded.NOBODY }
+    for key in r.ids.keys_view() {
+        if r.ids.lookup(key) == .Some(want) { return key }
+    }
+    recorded.NOBODY
+}
+
+fn world_place(mut w: game.World, id: game.objects.ObjectId) -> [f32; 12] {
+    let m = game.objects.placement(mut w, id).m
+    let out: [f32; 12] = [0.0; 12]
+    for row in 0..4u64 {
+        for col in 0..3u64 { out[row * 3 + col] = m[row * 4 + col] }
+    }
+    out
+}
+
+fn diff(tick: u32, field: str, recorded_value: str, blood: str) -> Difference {
+    Difference { tick, field: field.clone(), recorded: recorded_value.clone(), blood: blood.clone() }
+}
+
+/// The first field of the Blood world that differs from the recording at this tick, or None.
+pub fn check_world(mut r: Replay, rec: recorded.Recording, tick: recorded.Tick) -> Option<Difference> {
+    for key in tick.objects.gone {
+        if r.ids.lookup(key) is .Some(id) {
+            if game.objects.is_there(r.world, id) {
+                return .Some(diff(tick.number, "objects $key gone", "gone", "present"))
+            }
+        }
+    }
+    for change in tick.objects.changed {
+        let key = change.key
+        let .Some(id) = r.ids.lookup(key) else {
+            return .Some(diff(tick.number, "objects $key present", "present", "missing"))
+        }
+        if !game.objects.is_there(r.world, id) {
+            return .Some(diff(tick.number, "objects $key alive", "alive", "deleted"))
+        }
+        let template_at = game.objects.get(r.world, id).template
+        let world_template = r.world.objects.templates[template_at].name
+        let rec_template = recorded.name_text(rec, change.row.name)
+        if world_template != rec_template {
+            return .Some(diff(tick.number, "objects $key template", rec_template, world_template))
+        }
+        let world_net = game.objects.get(r.world, id).net ?? recorded.NO_NAME.to_u32()
+        let rec_net = change.row.network.to_u32()
+        if world_net != rec_net {
+            return .Some(diff(tick.number, "objects $key network", "$rec_net", "$world_net"))
+        }
+        // A parent the recording did not list cannot be put into the world; compare only what it holds.
+        if change.row.parent == recorded.NOBODY || r.ids.lookup(change.row.parent).is_some() {
+            let world_parent = key_of(r, game.objects.get(r.world, id).parent)
+            if world_parent != change.row.parent {
+                return .Some(diff(tick.number, "objects $key parent", "${change.row.parent}", "$world_parent"))
+            }
+        }
+        let place = world_place(mut r.world, id)
+        for i in 0..12u64 {
+            if std.f32.to_bits(place[i]) != std.f32.to_bits(change.row.place[i]) {
+                return .Some(diff(tick.number, "objects $key place[$i]",
+                    bits(change.row.place[i]), bits(place[i])))
+            }
+        }
+    }
+    .None
+}
