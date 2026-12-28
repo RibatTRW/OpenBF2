@@ -87,6 +87,9 @@ pub struct Scene {
     tree_ambient: V3
     tree_sun: V3
     water_color: V3
+    /// The placed emitters of smoke and fire.
+    plumes: Vec<Plume>
+    effect_sun: V3
 }
 
 priv fn game_file(a: archives.Archives, path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
@@ -421,6 +424,7 @@ priv struct Stage {
     lightmapped: u64
     slots: u32
     attached: u64
+    plumes: Vec<Plume>
 }
 
 /// A mesh with three geometries has an inside, an outside and a wreck, and a carried weapon with two has a
@@ -490,6 +494,23 @@ priv fn Stage.put(mut g: Stage, a: archives.Archives, level: str, path: str, b: 
         first_light,
     })
     true
+}
+
+/// Sets up the emitters whose script and picture can be used, until the level has all the sprites it may have.
+priv fn Stage.light_fires(mut g: Stage, a: archives.Archives, trace: [u8], found: Vec<(str, [f32; 16])>)
+    needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let names: Set<str> = Set.new()
+    for (name, _) in found { let _ = names.insert(name.clone()) }
+    let known = emitters(trace, names)
+    let room = MOST_SPRITES
+    for (name, place) in found {
+        let .Some(e) = known.get_cloned(name) else { continue }
+        if !e.usable() || e.most() > room { continue }
+        let .Some(picture) = g.assets.picture(a, e.picture)? else { continue }
+        g.assets.textures[picture.to_u64()].set_sampling(window.Sampling { repeat: false })?
+        room -= e.most()
+        g.plumes.push(Plume { emitter: e, place, picture })
+    }
 }
 
 /// Lifts the objects from `first` on until none reaches below the ground. A vehicle's spawner lies at the
@@ -575,7 +596,7 @@ pub fn load(root: str, name: str, mode: str, size: u64, say: str -> ()) -> Scene
         table: light_table(std.text.from_utf8_lossy(game_file(a, "levels/$name/lightmaps/objects/lightmapatlas.tai") ?? [])),
         switches: switch_table(world.trace.view_of()),
         own_normals: kept_normals(world.trace.view_of()),
-        lights: [], lightmapped: 0, slots: 0, attached: 0,
+        lights: [], lightmapped: 0, slots: 0, attached: 0, plumes: [],
     }
     let base = stage.fill(a, world, level, name, say) catch {
         e => {
@@ -584,10 +605,11 @@ pub fn load(root: str, name: str, mode: str, size: u64, say: str -> ()) -> Scene
         },
     }
     let Base { cluster, rules, ground_layers, low_detail, sky, sky_picture } = base
-    let Stage { assets, ground, roads, shapes, objects, lights, undrawn, missing_meshes, lightmapped, slots, .. } = stage
+    let Stage { assets, ground, roads, shapes, objects, lights, undrawn, missing_meshes, lightmapped, slots, plumes, .. } = stage
     Scene {
         level, assets, ground, rules, ground_layers, low_detail, roads, shapes, objects, lights, sky, sky_picture,
-        cluster, undrawn, missing_meshes, lightmapped, slots,
+        cluster, undrawn, missing_meshes, lightmapped, slots, plumes,
+        effect_sun: colour(world, "lightmanager", "effectsuncolor", v3(1.0, 1.0, 1.0)),
         tree_ambient: colour(world, "lightmanager", "treeambientcolor", v3(0.5, 0.5, 0.5)),
         tree_sun: colour(world, "lightmanager", "treesuncolor", v3(1.0, 1.0, 1.0)),
         water_color: colour(world, "renderer", "watercolor", v3(0.2, 0.25, 0.3)),
@@ -619,10 +641,14 @@ priv fn Stage.fill(mut stage: Stage, a: archives.Archives, world: scripts.World,
     say("roads: ${stage.roads.len()}")
 
     let tree = template_tree(world.trace.view_of())
+    let effects: Vec<(str, [f32; 16])> = []
     for o in level.objects {
         let place = world_matrix(v3(o.position.x, o.position.y, o.position.z), o.rotation.x, o.rotation.y, o.rotation.z)
         stage.stand(a, world, tree, name, o.template, place)?
+        for (emitter, at) in tree.effects(o.template, place) { effects.push((emitter.clone(), at)) }
     }
+    stage.light_fires(a, world.trace.view_of(), effects)?
+    say("smoke and fire: ${stage.plumes.len()} of ${effects.len()} emitters")
     say("objects: ${stage.objects.len()} meshes at ${level.objects.len()} places, ${stage.attached} of them attached to another, ${stage.lightmapped} with their own lightmap")
     let before = stage.objects.len()
     let spawned: u64 = 0
