@@ -293,25 +293,33 @@ pub fn Emitter.startable(e: Emitter) -> bool {
 pub fn Tree.effects(t: Tree, template: str, place: [f32; 16]) -> Vec<(str, [f32; 16])> {
     let out: Vec<(str, [f32; 16])> = []
     let left: u32 = 4096
-    t.find_effects(template, place, false, 0, mut left, mut out)
+    t.find_effects(template, place, false, false, 0, mut left, mut out)
+    out
+}
+
+/// The emitters of empty cases below them.
+fn Tree.throwers(t: Tree, template: str, place: [f32; 16]) -> Vec<(str, [f32; 16])> {
+    let out: Vec<(str, [f32; 16])> = []
+    let left: u32 = 4096
+    t.find_effects(template, place, true, false, 0, mut left, mut out)
     out
 }
 
 /// `left` counts down the templates looked at, for a damaged script whose bundles hold each other.
 priv fn Tree.find_effects(
-    t: Tree, template: str, place: [f32; 16], bundled: bool, depth: u32, mut left: u32, mut out: Vec<(str, [f32; 16])>,
+    t: Tree, template: str, place: [f32; 16], cases: bool, bundled: bool, depth: u32, mut left: u32, mut out: Vec<(str, [f32; 16])>,
 ) {
     if depth > DEEPEST || left == 0 { return }
     left -= 1
     let .Some(i) = t.index.get_cloned(lower(template)) else { return }
     let b: view Branch = t.branches[i]
-    if kind_of(b.kind).is_some() {
-        if bundled { out.push((b.name.clone(), place)) }
+    if kind_of(b.kind).is_some() || b.kind == "emitter" {
+        if bundled && cases == (b.kind == "emitter") { out.push((b.name.clone(), place)) }
         return
     }
     for c in b.children {
         let local = world_matrix(c.position, c.turn.x, c.turn.y, c.turn.z)
-        t.find_effects(c.template, multiply(local, place), bundled || b.kind == "effectbundle", depth + 1, mut left, mut out)
+        t.find_effects(c.template, multiply(local, place), cases, bundled || b.kind == "effectbundle", depth + 1, mut left, mut out)
     }
 }
 
@@ -376,6 +384,8 @@ struct Smoke {
     clock: f64
     /// One for everything in the air, because the engine lets all effects share the same room.
     air: Air
+    marks: Marks
+    fliers: Vec<Flier>
     flakes: Vec<Flake>
     corners: Vec<f32>
     /// How many of `flakes` cover what is behind them. They come first, the farthest before the nearer ones;
@@ -405,7 +415,7 @@ fn Smoke.new(p: window.Program, effect_sun: V3) -> Smoke needs { window.Gl } fai
     let out = Smoke {
         program: p, view: p.location("view_projection")?, eye: p.location("eye")?, fog_color: p.location("fog_color")?,
         fog_range: p.location("fog_range")?, glowing: p.location("glowing")?, vao: 0, vbo: 0,
-        effect_sun, standing: [], burning: false, clock: 0.0, air: Air.new(), flakes: [], corners: [], covering: 0,
+        effect_sun, standing: [], burning: false, clock: 0.0, air: Air.new(), marks: Marks.new(), fliers: [], flakes: [], corners: [], covering: 0,
     }
     let vao: u32 = 0
     let vbo: u32 = 0
@@ -574,24 +584,29 @@ fn Renderer.load_sprites(mut r: Renderer, s: Scene, mut plumes: Vec<Plume>, c: C
     let count = r.smoke.flakes.len()
     if count == 0 { return 0 }
     r.smoke.fill(plumes, s.assets.pieces, c)
+    r.send_sprites(s, c, view)?
+    count
+}
+
+/// Puts the corners in `r.smoke` on the graphics card and readies the sprites' program.
+fn Renderer.send_sprites(mut r: Renderer, s: Scene, c: Camera, view: [f32; 16]) needs { window.Gl } fails { window.Error } {
     window.Gl.bind_buffer(0x8892, r.smoke.vbo)
     window.Gl.buffer_f32(0x8892, (r.smoke.corners.len() * 4).to_i64(), r.smoke.corners, 0x88E0)
-    no_error("glBufferData(sprites)")?
     let (range, tint) = fog_numbers(s)
     let q = r.smoke.program
     q.set_mat4(r.smoke.view, view)?
     q.set_vec3(r.smoke.eye, c.eye.x, c.eye.y, c.eye.z)?
     q.set_vec4(r.smoke.fog_range, range[0], range[1], range[2], range[3])?
     q.set_vec4(r.smoke.fog_color, tint[0], tint[1], tint[2], tint[3])?
-    count
 }
 
-/// Does the same for what stands in the level, which has burnt for as long as one of its particles lives before it is
-/// first seen.
+/// Draws the marks on walls and ground, and then does the same for what stands in the level, which has burnt for as
+/// long as one of its particles lives before it is first seen.
 fn Renderer.load_standing(mut r: Renderer, s: Scene, c: Camera, view: [f32; 16]) -> u64
     needs { window.Gl } fails { window.Error } {
     let dt = std.num.max((r.seconds - r.smoke.clock).to_f32(), 0.0)
     r.smoke.clock = r.seconds
+    r.draw_marks(s, c, view, dt)?
     if !r.smoke.burning {
         r.smoke.burning = true
         dt = 0.0
@@ -648,7 +663,6 @@ fn Renderer.draw_sprites(mut r: Renderer, s: Scene, from: u64, end: u64, mut cou
         r.bind(s, 0, first.picture)?
         window.Gl.bind_vertex_array(r.smoke.vao)
         window.Gl.draw_arrays(4, first.first.to_i32(), corners.to_i32())
-        no_error("glDrawArrays(sprites)")?
         counts.draws += 1
         counts.triangles += corners.to_u64() / 3
         at = next

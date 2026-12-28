@@ -321,7 +321,7 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
     actors.recruit(sides)?
     let pictures = load_pictures(game, actors.files, level)?
     let blasts = Blasts.new(actors)
-    while blasts.prepare(mut s, mut actors)? {}
+    while blasts.prepare(mut painter, mut s, mut actors)? {}
     let ears = Ears.new(std.sys.Env.var("BF2_BLOOD_SOUNDS") ?? "", actors.files)
     let fog = fog_of(s)
     let path = bridge.default_path()
@@ -396,15 +396,16 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
         let aspect = size.width.to_f32() / std.num.max(size.height, 1).to_f32()
         let view = g.camera(s, angle, now, dt)
         ears.prepare(actors)
-        let _ = blasts.prepare(mut s, mut actors)?
-        blasts.fire(mut actors, g.playback, std.mem.replace(mut g.shots, 0), view)
-        blasts.land(mut actors, std.mem.take(mut g.impacts), g.links[0].tables)
+        let _ = blasts.prepare(mut painter, mut s, mut actors)?
+        blasts.fire(mut painter, mut actors, g.playback, std.mem.replace(mut g.shots, 0), g.state.own.entity, view)
+        blasts.land(mut painter, s, mut actors, std.mem.take(mut g.impacts), g.links[0].tables)
         let own_noises = g.own_noises(actors, view.camera.eye)
         ears.frame(mut actors, move own_noises, view.camera.eye, view.yaw, view.pitch)
         painter.seconds = now
         let _ = painter.frame(s, view.camera, size)?
         let shown = actors.draw(g.playback, view.camera, aspect, fog, g.state.own.entity, view.own_eyes)?
         let _ = painter.bursts(s, mut blasts.world, view.camera, size, dt)?
+        painter.fliers(s, view.camera, size, dt)?
         if view.own_eyes {
             actors.draw_arms(view.camera.eye, view.yaw, view.pitch, aspect, fog, g.aimed(actors, now))?
             let _ = painter.bursts(s, mut blasts.hands, arms_camera(view.camera.eye, view.yaw, view.pitch), size, dt)?

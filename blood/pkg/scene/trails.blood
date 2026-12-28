@@ -222,3 +222,259 @@ fn System.ribbons(s: System, c: Camera, mut out: Vec<f32>) {
         }
     }
 }
+
+/// How a round's script says that some of its shots show, and from which mesh.
+pub struct Tracer {
+    template: str = ""
+    /// Every how many shots one is seen.
+    interval: u32 = 1
+    scaler: f32 = 0.0
+    most: f32 = 100.0
+    least: f32 = 5.0
+    size: f32 = 1.0
+}
+
+/// How an `Emitter` throws out an empty case, and how the case flies. Along the emitter's own axes, right, up and
+/// ahead: metres and radians a second, and degrees for the first turn.
+pub struct Throw {
+    template: str = ""
+    speed: [Lot; 3] = [Lot {}; 3]
+    spin: [Lot; 3] = [Lot {}; 3]
+    turn: Lot = Lot {}
+    first_person: bool = true
+    third_person: bool = true
+}
+
+/// The mesh and the life that a `Particle` template names.
+pub struct CaseLook { geometry: str = "", life: Lot = Lot { a: 10.0 } }
+
+/// A tracer or an empty case under way.
+@derive(Copy)
+pub struct Flier {
+    piece: u32
+    at: V3
+    /// Metres a second.
+    way: V3
+    /// The mesh's own axes, as long as it is enlarged.
+    axes: [f32; 9]
+    /// Radians a second about each of them.
+    spin: V3
+    left: f32
+    tracer: bool
+    /// The height a case comes to rest at where it was thrown out above the ground, as in a house.
+    floor: f32 = -1.0e6
+}
+
+/// The most of them at once. The engine's own limit is far higher, and nobody can count cases.
+const MOST_FLIERS: u64 = 512
+const DEGREES: f32 = 57.295776
+/// How far a round is followed when nothing says that it landed.
+const TRACER_LIFE: f32 = 1.5
+
+/// Every command and value that the trace gives the template `name`.
+fn each_setting(trace: [u8], name: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let active = false
+    for line in std.text.from_utf8_lossy(trace).lines() {
+        let words = line.split("\t")
+        if words.len() < 3 || !words[0].starts_with("objecttemplate.") { continue }
+        let command = words[0][15..words[0].len()]
+        if command == "create" || command == "active" || command == "activesafe" { active = lower(words[words.len() - 1]) == lower(name) }
+        else if active { out.push((command.clone(), words[2].clone())) }
+    }
+    out
+}
+
+/// What the trace of a round's scripts says about its tracers, or `.None` for a round that has none.
+pub fn tracer(trace: [u8], name: str) -> Option<Tracer> {
+    let out = Tracer {}
+    for (command, value) in each_setting(trace, name) {
+        let x = sane(scripts.atof(value).to_f32())
+        match command {
+            "tracertemplate" => { out.template = lower(value) },
+            "tracerinterval" => { out.interval = std.num.max(x, 1.0).to_u32() },
+            "tracerscaler" => { out.scaler = x },
+            "maxtracerscaler" => { out.most = x },
+            "mintracerscaler" => { out.least = x },
+            "tracersizemodifier" => { out.size = x },
+            _ => {},
+        }
+    }
+    if out.scaler > 0.0 && !out.template.is_empty() { .Some(out) } else { .None }
+}
+
+/// What the trace says about the emitter of cases `name`.
+pub fn throw_of(trace: [u8], name: str) -> Throw {
+    let out = Throw {}
+    for (command, value) in each_setting(trace, name) {
+        match command {
+            "template" => { out.template = lower(value) },
+            "positionalspeedinright" => { out.speed[0] = lot(value) },
+            "positionalspeedinup" => { out.speed[1] = lot(value) },
+            "positionalspeedindof" => { out.speed[2] = lot(value) },
+            "rotationalspeedinright" => { out.spin[0] = lot(value) },
+            "rotationalspeedinup" => { out.spin[1] = lot(value) },
+            "rotationalspeedindof" => { out.spin[2] = lot(value) },
+            "zrotation" => { out.turn = lot(value) },
+            "showinfirstperson" => { out.first_person = scripts.atof(value) != 0.0 },
+            "showinthirdperson" => { out.third_person = scripts.atof(value) != 0.0 },
+            _ => {},
+        }
+    }
+    out
+}
+
+/// What the trace says about the `Particle` template `name`.
+pub fn body_of(trace: [u8], name: str) -> CaseLook {
+    let out = CaseLook { geometry: lower(name) }
+    for (command, value) in each_setting(trace, name) {
+        if command == "geometry" { out.geometry = lower(value) }
+        if command == "timetolive" { out.life = lot(value) }
+    }
+    out
+}
+
+/// A tracer that leaves `from` with the velocity `way`, turned and drawn out as GenericProjectile does it.
+pub fn Tracer.fly(t: Tracer, piece: u32, from: V3, way: V3) -> Flier {
+    let ahead = unit(way)
+    let right = unit(v3(ahead.z, 0.0, 0.0 - ahead.x))
+    let up = cross(ahead, right)
+    let long = (t.most + t.least) * 0.5 * t.size
+    Flier {
+        piece, at: from, way, spin: v3(0.0, 0.0, 0.0), left: TRACER_LIFE, tracer: true,
+        axes: [right.x * t.size, right.y * t.size, right.z * t.size, up.x * t.size, up.y * t.size, up.z * t.size, ahead.x * long, ahead.y * long, ahead.z * long],
+    }
+}
+
+/// An empty case thrown out at `place`.
+pub fn Throw.toss(t: Throw, piece: u32, life: Lot, place: [f32; 16], floor: f32, mut series: Series) -> Flier {
+    // The engine draws ahead first, then up, then right.
+    let ahead = f(series.by(t.speed[2]))
+    let up = f(series.by(t.speed[1]))
+    let right = f(series.by(t.speed[0]))
+    let turn = f(series.by(t.turn))
+    let spin_right = f(series.by(t.spin[0]))
+    let spin_up = f(series.by(t.spin[1]))
+    let spin_ahead = f(series.by(t.spin[2]))
+    let axes = axes_of(place)
+    let way = v3(
+        axes[0] * right + axes[3] * up + axes[6] * ahead, axes[1] * right + axes[4] * up + axes[7] * ahead,
+        axes[2] * right + axes[5] * up + axes[8] * ahead,
+    )
+    Flier {
+        piece, at: v3(place[12], place[13], place[14]), way, axes: both(turned(turn, 2), axes),
+        spin: v3(spin_right, spin_up, spin_ahead), left: std.num.max(f(series.by(life)), 0.1), tracer: false, floor,
+    }
+}
+
+/// Moves it on by `dt` seconds. False when it is over.
+///
+/// [CHOSEN, not recovered] The engine moves cases with its physics and lets them bounce off everything. This client
+/// has no such physics: a case falls freely and lies still on the ground, or on the floor its shooter stands on.
+pub fn Flier.move_on(mut b: Flier, dt: f32, ground: f32) -> bool {
+    b.left -= dt
+    if b.left <= 0.0 { return false }
+    if b.tracer {
+        b.at = add(b.at, scaled(b.way, dt))
+        return b.at.y >= ground
+    }
+    let rest = std.num.max(ground, b.floor)
+    if b.way.x == 0.0 && b.way.y == 0.0 && b.way.z == 0.0 { return true }
+    b.way.y -= 9.81 * dt
+    b.at = add(b.at, scaled(b.way, dt))
+    b.axes = both(both(turned(b.spin.z * dt * DEGREES, 2), both(turned(b.spin.x * dt * DEGREES, 0), turned(b.spin.y * dt * DEGREES, 1))), b.axes)
+    if b.at.y <= rest + 0.01 && b.way.y < 0.0 {
+        b.at.y = rest + 0.01
+        b.way = v3(0.0, 0.0, 0.0)
+    }
+    true
+}
+
+/// Lets a tracer whose way leads through `at` end there.
+pub fn end_tracers(mut fliers: Vec<Flier>, at: V3) {
+    for i in 0..fliers.len() {
+        let b = fliers[i]
+        let speed = length(b.way)
+        if !b.tracer || speed <= 0.0 { continue }
+        let there = sub(at, b.at)
+        let ahead = dot(there, b.way) / speed
+        if length(sub(there, scaled(b.way, ahead / speed))) > 1.5 { continue }
+        fliers[i].left = std.num.min(b.left, std.num.max(ahead / speed, 0.0001))
+    }
+}
+
+/// One of an effect's emitters of cases, with the mesh and the life of what it throws out.
+pub struct Cast { throw: Throw, place: [f32; 16], piece: u32, life: Lot }
+
+/// The mesh and the life of a `Particle` or tracer template, or `.None` when its mesh is not there.
+pub fn Effects.piece(e: Effects, mut s: Scene, a: archives.Archives, template: str) -> Option<(u32, Lot)>
+    needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let key = lower(template)
+    let .Some(script) = e.files.get_cloned(key) else { return .None }
+    let trace = effect_trace(e.files, { p => game_file(a, p) }, key)
+    let look = body_of(trace.view_of(), key)
+    let name = base_name(script)
+    let folder = script[0..(script.find("$name.") ?? 0)]
+    let .Some(piece) = s.assets.piece_at(a, "${folder}meshes/${look.geometry}.bundledmesh")? else { return .None }
+    .Some((piece, look.life))
+}
+
+/// Throws out the cases of an effect at `place`. `floor` is the height its shooter stands at.
+pub fn Renderer.toss(mut r: Renderer, e: Effects, name: str, place: [f32; 16], own_hands: bool, floor: f32) {
+    for c in e.casts_of(name) {
+        if !(if own_hands { c.throw.first_person } else { c.throw.third_person }) || r.smoke.fliers.len() >= MOST_FLIERS { continue }
+        r.smoke.fliers.push(c.throw.toss(c.piece, c.life, multiply(c.place, place), floor, mut r.smoke.air.series))
+    }
+}
+
+/// Lets a tracer fly from `from` with the velocity `way`.
+pub fn Renderer.trace(mut r: Renderer, t: Tracer, piece: u32, from: V3, way: V3) {
+    if r.smoke.fliers.len() < MOST_FLIERS { r.smoke.fliers.push(t.fly(piece, from, way)) }
+}
+
+/// Ends the tracers that a round landing at `at` belongs to.
+pub fn Renderer.landed(mut r: Renderer, at: V3) { end_tracers(mut r.smoke.fliers, at) }
+
+/// Moves tracers and cases on by `dt` seconds and draws them over a frame that already holds everything solid.
+pub fn Renderer.fliers(mut r: Renderer, s: Scene, c: Camera, size: window.Size, dt: f32) needs { window.Gl } fails { window.Error } {
+    let i: u64 = 0
+    while i < r.smoke.fliers.len() {
+        let at = r.smoke.fliers[i].at
+        if r.smoke.fliers[i].move_on(std.num.min(dt, LONGEST), s.height(at.x, at.z)) { i += 1; continue }
+        let last = r.smoke.fliers.len() - 1
+        if i < last { r.smoke.fliers.swap(i, last) }
+        let _ = try r.smoke.fliers.pop()
+    }
+    if size.is_empty() || r.smoke.fliers.is_empty() { return }
+    let view = view_projection(c, size.width.to_f32() / size.height.to_f32())
+    let seen = frustum(view)
+    let by = r.smoke.effect_sun
+    let lit = add(from_script(s.level.sun.ambient_color), scaled(from_script(s.level.sun.color), 0.75))
+    let solid = v3(lit.x / std.num.max(by.x, 0.001), lit.y / std.num.max(by.y, 0.001), lit.z / std.num.max(by.z, 0.001))
+    r.smoke.flakes.clear()
+    r.smoke.corners.clear()
+    // The glowing ones go over the solid ones.
+    for glowing in [false, true] {
+        for b in r.smoke.fliers {
+            let p: view Piece = s.assets.pieces[b.piece.to_u64()]
+            let wide = std.num.max(length(v3(b.axes[0], b.axes[1], b.axes[2])), length(v3(b.axes[6], b.axes[7], b.axes[8])))
+            if b.tracer != glowing || !seen.sees(b.at, p.reach * wide) { continue }
+            let first = r.smoke.corners.len() / CORNER_NUMBERS
+            p.put(b.at, b.axes, if glowing { v3(1.0, 1.0, 1.0) } else { solid }, 1.0, mut r.smoke.corners)
+            r.smoke.flakes.push(Flake {
+                distance: 0.0, picture: p.picture, additive: glowing, plume: 0, grain: 0, alpha: 1.0, first: first.to_u32(),
+                corners: (p.corners.len() / 5).to_u32(),
+            })
+        }
+    }
+    let count = r.smoke.flakes.len()
+    if count == 0 { return }
+    for i in 0..16 { r.bound[i] = std.u32.MAX }
+    window.set_cull(.Off, true)?
+    window.set_depth(.Read)?
+    r.send_sprites(s, c, view)?
+    let counts = Counts {}
+    r.draw_sprites(s, 0, count, mut counts)?
+    window.set_blend(.Off)?
+    window.set_depth(.Off)?
+}

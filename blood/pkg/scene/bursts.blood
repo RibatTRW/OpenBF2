@@ -4,18 +4,20 @@ namespace scene
 
 pub struct Effects {
     /// The script that creates each effect and emitter, by its name.
-    priv files: Map<str, str>
+    files: Map<str, str>
     /// The effects asked for so far, as indexes into `parts`.
     priv known: Map<str, u64>
     /// The emitters of each, standing at their places in the effect.
     priv parts: Vec<Vec<Plume>>
+    /// What else each throws out: empty cases.
+    priv casts: Vec<Vec<Cast>>
     table: Materials
     /// Emitters of kinds that are not drawn, and scripts that are not there, once each.
     refused: Vec<str>
 }
 
-/// For two materials the effects of a round that stays, glances off and comes out again.
-pub struct Materials { cells: Map<u32, [u32; 3]>, names: Vec<str> }
+/// For two materials the effects of a round that stays, glances off and comes out again, and the marks it leaves.
+pub struct Materials { cells: Map<u32, [u32; 3]>, marks: Map<u32, [u32; 3]>, names: Vec<str> }
 
 const NO_EFFECT: u32 = 0xFFFFFFFF
 
@@ -47,13 +49,14 @@ priv fn words_of(text: [u8]) -> Vec<str> {
 
 priv const CELL: str = "materialmanager.createcell "
 priv const CELL_EFFECT: str = "materialmanager.seteffecttemplate "
+priv const CELL_MARK: str = "materialmanager.setdecaltemplate "
 priv const CREATES: str = "objecttemplate.create "
 
 priv fn cell_key(own: u32, other: u32) -> u32 { (own << 16) | (other & 0xFFFF) }
 
 /// Reads materialmanagersettings.con.
 pub fn materials(text: [u8]) -> Materials {
-    let out = Materials { cells: Map.new(), names: [] }
+    let out = Materials { cells: Map.new(), marks: Map.new(), names: [] }
     let index: Map<str, u32> = Map.new()
     let key: Option<u32> = .None
     let from: u64 = 0
@@ -62,7 +65,10 @@ pub fn materials(text: [u8]) -> Materials {
         if begins(text, start, end, CELL) {
             let w = words_of(text[start..end])
             key = if w.len() == 3 { .Some(cell_key(scripts.atof(w[1]).to_u32(), scripts.atof(w[2]).to_u32())) } else { .None }
-        } else if begins(text, start, end, CELL_EFFECT) {
+            continue
+        }
+        let mark = begins(text, start, end, CELL_MARK)
+        if mark || begins(text, start, end, CELL_EFFECT) {
             let .Some(k) = key else { continue }
             let w = words_of(text[start..end])
             if w.len() != 3 { continue }
@@ -74,33 +80,43 @@ pub fn materials(text: [u8]) -> Materials {
                 index.insert(w[2].clone(), name)
                 out.names.push(w[2].clone())
             }
-            let cell = out.cells.get_cloned(k) ?? [NO_EFFECT; 3]
+            let cell = (if mark { out.marks.get_cloned(k) } else { out.cells.get_cloned(k) }) ?? [NO_EFFECT; 3]
             cell[how] = name
-            out.cells.insert(k, cell)
+            if mark { out.marks.insert(k, cell) } else { out.cells.insert(k, cell) }
         }
     }
     out
 }
 
-priv fn Materials.cell(m: Materials, own: u16, other: u16, how: u8) -> u32 {
-    let .Some(cell) = m.cells.get_cloned(cell_key(own.to_u32(), other.to_u32())) else { return NO_EFFECT }
+priv fn cell_of(cells: Map<u32, [u32; 3]>, own: u16, other: u16, how: u8) -> u32 {
+    let .Some(cell) = cells.get_cloned(cell_key(own.to_u32(), other.to_u32())) else { return NO_EFFECT }
     if how < 3 && cell[how.to_u64()] != NO_EFFECT { cell[how.to_u64()] } else { cell[0] }
 }
 
 /// The effect of material `own` meeting `other`, or an empty name: the pair's own, else what `own` does to material 0,
 /// as MaterialManager::getEffectTemplate looks it up.
-pub fn Materials.effect(m: Materials, own: u16, other: u16, how: u8) -> str {
-    let found = m.cell(own, other, how)
-    if found == NO_EFFECT { found = m.cell(own, 0, how) }
+pub fn Materials.effect(m: Materials, own: u16, other: u16, how: u8) -> str { m.find(m.cells, own, other, how) }
+
+/// The mark that `own` leaves on `other`, looked up the same way.
+pub fn Materials.mark(m: Materials, own: u16, other: u16, how: u8) -> str { m.find(m.marks, own, other, how) }
+
+priv fn Materials.find(m: Materials, cells: Map<u32, [u32; 3]>, own: u16, other: u16, how: u8) -> str {
+    let found = cell_of(cells, own, other, how)
+    if found == NO_EFFECT { found = cell_of(cells, own, 0, how) }
     m.names.get_cloned(found.to_u64()) ?? ""
 }
 
 /// Every effect that `own` can make, for loading them before they are needed.
-pub fn Materials.all_of(m: Materials, own: u16) -> Vec<str> {
+pub fn Materials.all_of(m: Materials, own: u16) -> Vec<str> { m.all_in(m.cells, own) }
+
+/// Every mark that `own` can leave.
+pub fn Materials.marks_of(m: Materials, own: u16) -> Vec<str> { m.all_in(m.marks, own) }
+
+priv fn Materials.all_in(m: Materials, cells: Map<u32, [u32; 3]>, own: u16) -> Vec<str> {
     let out: Vec<str> = []
-    for k in m.cells.keys() {
+    for k in cells.keys() {
         if k >> 16 != own.to_u32() { continue }
-        for n in m.cells.get_cloned(k) ?? [NO_EFFECT; 3] {
+        for n in cells.get_cloned(k) ?? [NO_EFFECT; 3] {
             let name = m.names.get_cloned(n.to_u64()) ?? ""
             if !name.is_empty() && !out.contains(name) { out.push(name) }
         }
@@ -122,7 +138,7 @@ pub fn created(text: [u8]) -> Vec<str> {
 }
 
 pub fn Effects.new(a: archives.Archives) -> Effects needs { std.sys.Fs } {
-    let out = Effects { files: Map.new(), known: Map.new(), parts: [], table: Materials { cells: Map.new(), names: [] }, refused: [] }
+    let out = Effects { files: Map.new(), known: Map.new(), parts: [], casts: [], table: Materials { cells: Map.new(), marks: Map.new(), names: [] }, refused: [] }
     for f in a.list_files() {
         if !f.starts_with("objects/effects/") || !(f.ends_with(".con") || f.ends_with(".tweak")) { continue }
         for name in created(game_file(a, f) ?? []) { if out.files.get_cloned(name).is_none() { out.files.insert(name.clone(), f.clone()) } }
@@ -190,8 +206,19 @@ pub fn Effects.load(mut e: Effects, mut s: Scene, a: archives.Archives, name: st
         if !x.startable() { continue }
         if s.assets.plume(a, x, place, most)? is .Some(p) { parts.push(p) }
     }
+    let casts: Vec<Cast> = []
+    for (emitter, place) in tree.throwers(key, STILL) {
+        let throw = throw_of(trace.view_of(), emitter)
+        if e.piece(mut s, a, throw.template)? is .Some((piece, life)) { casts.push(Cast { throw, place, piece, life }) }
+    }
     e.known.insert(key, e.parts.len())
     e.parts.push(move parts)
+    e.casts.push(move casts)
+}
+
+fn Effects.casts_of(e: Effects, name: str) -> Vec<Cast> {
+    let .Some(index) = e.known.get_cloned(lower(name)) else { return [] }
+    e.casts[index].clone()
 }
 
 /// Puts an effect at `place`, to start with the next `Renderer.bursts` that is given `out`. `own_hands` picks what the
