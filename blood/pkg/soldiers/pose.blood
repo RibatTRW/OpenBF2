@@ -1,0 +1,182 @@
+namespace soldiers
+
+/// One animation, or a mix of two, waiting to be applied to a pose. `a` and `b` index the list of
+/// animations the caller holds; `b` is -1 for one animation alone.
+@derive(Copy)
+pub struct Stage {
+    /// How far this stage replaces the ones before it. At 1 it replaces them completely.
+    pub weight: f32
+    pub a: i32
+    pub time_a: f32
+    /// 0 gives `a`, 1 gives `b`.
+    pub blend: f32
+    /// How far all stages together replace the matrices the bones already had.
+    pub factor: f32
+    pub b: i32
+    pub time_b: f32
+}
+
+/// A bone's extra turn after the animations, such as the spine following the aim.
+@derive(Copy)
+pub struct Turn { pub bone: u64, pub turn: Mat4 }
+
+/// One soldier's bones. It keeps its matrices between frames, because a stage of less than full
+/// weight mixes with what was there.
+pub struct Pose {
+    pub local: Vec<Mat4>
+    /// Bone matrices relative to `place`'s frame, which is what a skinned draw needs.
+    pub world: Vec<Mat4>
+    stages: Vec<Stage>
+    /// Up to five stages for each bone, oldest first.
+    queue: Vec<u32>
+    waiting: Vec<u8>
+}
+
+const DEPTH: u64 = 5
+
+pub fn new_pose(s: Skeleton) -> Pose {
+    let p = Pose {
+        local: s.rest.clone()
+        world: Vec.filled(s.count(), identity())
+        stages: []
+        queue: Vec.filled(s.count() * DEPTH, 0u32)
+        waiting: Vec.filled(s.count(), 0u8)
+    }
+    p.place(s, .None, [])
+    p
+}
+
+/// Skeleton::applyAnimation and applyAnimations.
+pub fn Pose.add(mut p: Pose, anims: Vec<Animation>, stage: Stage) {
+    if stage.weight <= 0.0 { return }
+    let st = stage
+    if st.weight > 1.0 { st.weight = 1.0 }
+    let index = p.stages.len().to_u32()
+    p.stages.push(st)
+    let base = anims[st.a.to_u64()].base_bone
+    for i in 0..anims[st.a.to_u64()].bones.len() {
+        let bone = anims[st.a.to_u64()].bones[i]
+        // The engine tests for 0 here, so a base of -1 also passes and lets every bone through.
+        if (base != 0 && bone.to_i32() < base) || bone.to_u64() >= p.waiting.len() { continue }
+        let b = bone.to_u64()
+        let n = p.waiting[b].to_u64()
+        if st.weight >= 1.0 { n = 0 }
+        if n == DEPTH {
+            for k in 1..DEPTH { p.queue[b * DEPTH + k - 1] = p.queue[b * DEPTH + k] }
+            n = DEPTH - 1
+        }
+        p.queue[b * DEPTH + n] = index
+        p.waiting[b] = (n + 1).to_u8()
+    }
+}
+
+/// Skeleton::executeAnimations: mixes the waiting stages into the local matrices. `weight` is the
+/// animation system's own fade, 1 when it is not fading.
+pub fn Pose.settle(mut p: Pose, s: Skeleton, anims: Vec<Animation>, weight: f32) {
+    // Frame pairs depend only on the animation and time, so each stage needs them once.
+    let pairs_a = Vec.with_capacity<FramePair>(p.stages.len())
+    let pairs_b = Vec.with_capacity<FramePair>(p.stages.len())
+    for i in 0..p.stages.len() {
+        let st = p.stages[i]
+        pairs_a.push(anims[st.a.to_u64()].frame_pair(st.time_a))
+        pairs_b.push(if st.b >= 0 { anims[st.b.to_u64()].frame_pair(st.time_b) } else { FramePair { a: 0, b: 0, part: 0.0 } })
+    }
+    for bone in 0..p.local.len() {
+        let n = p.waiting[bone].to_u64()
+        if n == 0 { continue }
+        let running = weight
+        let turn = TURN_NONE
+        let at = ZERO
+        for k in 0..n {
+            let index = p.queue[bone * DEPTH + k].to_u64()
+            let st = p.stages[index]
+            running = running * st.factor
+            let one = stage_sample(p, s, anims, st, bone, pairs_a[index], pairs_b[index])
+            if k > 0 && st.weight < 1.0 {
+                turn = slerp(turn, one.turn, st.weight)
+                at = blend_point(at, one.at, st.weight)
+            } else {
+                turn = one.turn
+                at = one.at
+            }
+        }
+        if running < 1.0 {
+            let now = Quat.from_mat(p.local[bone])
+            if std.f32.abs(now.x) < 0.001f32 { now.x = 0.0 }
+            if std.f32.abs(now.y) < 0.001f32 { now.y = 0.0 }
+            if std.f32.abs(now.z) < 0.001f32 { now.z = 0.0 }
+            let m = p.local[bone].m
+            turn = slerp(now, turn, running)
+            at = blend_point(Vec3 { x: m[12], y: m[13], z: m[14] }, at, running)
+        }
+        p.local[bone] = turn.to_mat(at)
+        p.waiting[bone] = 0
+    }
+    p.stages.truncate(0)
+}
+
+priv fn stage_sample(p: Pose, s: Skeleton, anims: Vec<Animation>, st: Stage, bone: u64, fa: FramePair, fb: FramePair) -> Sample {
+    let first = st.a.to_u64()
+    if st.b >= 0 {
+        let x = anims[first].sample(bone, fa)
+        let y = anims[st.b.to_u64()].sample(bone, fb)
+        return Sample { turn: slerp(x.turn, y.turn, st.blend), at: blend_point(x.at, y.at, st.blend) }
+    }
+    if anims[first].base_bone == bone.to_i32() { return without_parents(p, s, anims[first], bone, fa) }
+    anims[first].sample(bone, fa)
+}
+
+/// Skeleton::calculateTransformed: the bone keeps the direction it has in the animation's own
+/// skeleton even when the bones above it are moved by something else.
+priv fn without_parents(p: Pose, s: Skeleton, a: Animation, bone: u64, f: FramePair) -> Sample {
+    let t = TURN_NONE
+    let above = identity()
+    let at = ZERO
+    let b = bone.to_i32()
+    while b >= 0 {
+        let i = b.to_u64()
+        let one = a.sample(i, f)
+        let q = one.turn
+        t = Quat {
+            x: q.w * t.x + (t.y * q.z - t.z * q.y) + q.x * t.w
+            y: q.y * t.w + q.x * t.z - t.x * q.z + t.y * q.w
+            z: t.x * q.y - q.x * t.y + q.z * t.w + t.z * q.w
+            w: q.w * t.w - (t.z * q.z + t.y * q.y + t.x * q.x)
+        }
+        if i == bone { at = one.at } else { above = turn_mult(above, p.local[i]) }
+        b = s.parent[i]
+    }
+    let i = Quat.from_mat(above)
+    let size = i.x * i.x + i.y * i.y + i.z * i.z + i.w * i.w
+    if std.f32.abs(size) <= std.f32.EPSILON { i = Quat { x: 0.0, y: 0.0, z: 0.0, w: 0.0 } } else {
+        let back = 1.0f32 / size
+        i = Quat { x: -i.x * back, y: -i.y * back, z: -i.z * back, w: i.w * back }
+    }
+    Sample {
+        turn: Quat {
+            x: i.x * t.w + (t.y * i.z - t.z * i.y) + i.w * t.x
+            y: i.w * t.y + (i.y * t.w + (t.z * i.x - t.x * i.z))
+            z: i.w * t.z + (i.z * t.w + (t.x * i.y - t.y * i.x))
+            w: i.w * t.w - (t.y * i.y + t.x * i.x + t.z * i.z)
+        }
+        at
+    }
+}
+
+/// Skeleton::transform: works out `world` from `local`. `root` is the place of the skeleton itself.
+pub fn Pose.place(mut p: Pose, s: Skeleton, root: Option<Mat4>, turns: [Turn]) {
+    for bone in 0..p.local.len() {
+        let m = p.local[bone]
+        let up = s.parent[bone]
+        if up >= 0 { m = mult(m, p.world[up.to_u64()]) } else if root is .Some(r) { m = mult(m, r) }
+        for i in 0..turns.len() {
+            if turns[i].bone != bone { continue }
+            if up < 0 { m = mult(m, turns[i].turn) } else {
+                let turned = turn_mult(m, turns[i].turn)
+                for c in 12..15u64 { turned.m[c] = m.m[c] }
+                m = turned
+            }
+        }
+        p.world[bone] = m
+    }
+}

@@ -1,0 +1,189 @@
+namespace soldiers
+
+/// One .baf file: seven compressed channels (rotation x y z w, position x y z) for each bone it
+/// moves, at 24 frames a second.
+pub struct Animation {
+    pub bones: Vec<u16>
+    /// Which entry of `tracks` a bone uses, or -1.
+    slot: Vec<i32>
+    tracks: Vec<Track>
+    pub frames: u16
+    position_scale: f32
+    pub length: f32
+    inverse_length: f32
+    /// Set by the scripts, not by the file.
+    pub looping: bool
+    pub blend_in: f32
+    /// The first bone this animation may move; rotation above it is measured without its parents.
+    /// -1 when the scripts do not set it.
+    pub base_bone: i32
+}
+
+priv struct Track {
+    samples: Vec<u16>
+    /// First word of each channel.
+    start: [u32; 7]
+}
+
+/// Which two frames a time falls between, worked out once for all bones.
+@derive(Copy)
+pub struct FramePair { pub a: u32, pub b: u32, pub part: f32 }
+
+@derive(Copy)
+pub struct Sample { pub turn: Quat, pub at: Vec3 }
+
+const ROTATION_SCALE: f32 = 0.000030518509f32
+
+pub fn read_animation(d: [u8]) -> Animation fails { Bad } {
+    let at: u64 = 0
+    let version = take_u32(d, mut at, "the version")?
+    if version != 4 { fail Bad { what: "animation version $version, not 4", at: 0 } }
+    let count = take_u16(d, mut at, "the bone count")?.to_u64()
+    let bones = Vec.with_capacity<u16>(count)
+    let highest: u64 = 0
+    for _ in 0..count {
+        let id = take_u16(d, mut at, "the bone list")?
+        if id > 1023 { fail Bad { what: "bone number $id", at } }
+        if id.to_u64() + 1 > highest { highest = id.to_u64() + 1 }
+        bones.push(id)
+    }
+    let slot = Vec.filled(highest, -1i32)
+    for i in 0..count { slot[bones[i].to_u64()] = i.to_i32() }
+    let frames = take_u32(d, mut at, "the frame count")?
+    if frames == 0 || frames > 65535 { fail Bad { what: "$frames frames", at } }
+    let bits = take_u8(d, mut at, "the precision")?
+    if bits > 15 { fail Bad { what: "precision of $bits bits", at } }
+    let tracks = Vec.with_capacity<Track>(count)
+    for i in 0..count {
+        tracks.push(read_track(d, mut at, frames, bones[i])?)
+    }
+    let length = frames.to_f32() / 24.0f32
+    Animation {
+        bones: move bones
+        slot: move slot
+        tracks: move tracks
+        frames: frames.to_u16()
+        position_scale: 1.0f32 / ((1u32 << bits) - 1).to_f32()
+        length
+        inverse_length: 1.0f32 / length
+        looping: true
+        blend_in: 0.0
+        base_bone: -1
+    }
+}
+
+priv fn read_track(d: [u8], mut at: u64, frames: u32, bone: u16) -> Track fails { Bad } {
+    let total = take_u16(d, mut at, "a bone's word count")?.to_u64()
+    let samples = Vec.with_capacity<u16>(total)
+    let start: [u32; 7] = [0, 0, 0, 0, 0, 0, 0]
+    for channel in 0..7u64 {
+        start[channel] = samples.len().to_u32()
+        let words = take_u16(d, mut at, "a channel's word count")?.to_u64()
+        // The engine shortens a channel that would pass the bone's total; the words left over
+        // belong to the next channel's count, so the file position is still right.
+        if samples.len() + words > total { words = total - samples.len() }
+        for _ in 0..words { samples.push(take_u16(d, mut at, "a channel's words")?) }
+        check_runs(samples, start[channel].to_u64(), frames, bone, channel, at)?
+    }
+    Track { samples: move samples, start }
+}
+
+/// The sampler walks run blocks without any check, so every frame must be reachable here.
+priv fn check_runs(s: Vec<u16>, first: u64, frames: u32, bone: u16, channel: u64, at: u64) fails { Bad } {
+    let block = first
+    let covered: u32 = 0
+    while covered < frames {
+        if block >= s.len() { fail Bad { what: "bone $bone channel $channel stops at frame $covered of $frames", at } }
+        let head = s[block]
+        let run = (head & 127).to_u32()
+        let step = (head >> 8).to_u64()
+        let last = if (head & 128) != 0 { block + 1 } else {
+            let left = frames - covered
+            let used = if run < left { run } else { left }
+            block + used.to_u64()
+        }
+        if run == 0 || last >= s.len() { fail Bad { what: "bone $bone channel $channel has a broken run at frame $covered", at } }
+        covered += run
+        if covered < frames && step == 0 { fail Bad { what: "bone $bone channel $channel repeats a run", at } }
+        block += step
+    }
+}
+
+pub fn Animation.set_length(mut a: Animation, seconds: f32) {
+    a.length = seconds
+    a.inverse_length = 1.0f32 / seconds
+}
+
+priv fn Animation.track(a: Animation, bone: u64) -> Option<u64> {
+    if bone >= a.slot.len() || a.slot[bone] < 0 { .None } else { .Some(a.slot[bone].to_u64()) }
+}
+
+priv fn Track.value(t: Track, channel: u64, frame: u32, scale: f32) -> f32 {
+    let f = frame
+    let block = t.start[channel].to_u64()
+    let head = t.samples[block]
+    while f > (head & 127).to_u32() - 1 {
+        f -= (head & 127).to_u32()
+        block += (head >> 8).to_u64()
+        head = t.samples[block]
+    }
+    let word = if (head & 128) != 0 { t.samples[block + 1] } else { t.samples[block + 1 + f.to_u64()] }
+    let signed = if word > 32767 { word.to_i32() - 65536 } else { word.to_i32() }
+    scale * signed.to_f32()
+}
+
+/// BoneAnimation::updateFrameCache.
+pub fn Animation.frame_pair(a: Animation, time: f32) -> FramePair {
+    let count = a.frames.to_i32()
+    let n = time * a.inverse_length
+    let span = count
+    if !a.looping {
+        span = count - 1
+        if n >= 1.0 {
+            let before = if count >= 2 { count - 2 } else { 0 }
+            return FramePair { a: before.to_u32(), b: (count - 1).to_u32(), part: 1.0 }
+        }
+        if n <= 0.0 {
+            return FramePair { a: 0, b: if count > 1 { 1 } else { 0 }, part: 0.0 }
+        }
+    }
+    let whole = std.f32.trunc(n)
+    let fraction = n - whole
+    if fraction < 0.0 { fraction = fraction + 1.0 }
+    let scaled = fraction * span.to_f32()
+    let frame = std.f32.trunc(scaled)
+    let first = frame.to_i32()
+    if first >= count { first = 0 }
+    let second = first + 1
+    if second >= count { second = 0 }
+    FramePair { a: first.to_u32(), b: second.to_u32(), part: scaled - frame }
+}
+
+/// BoneAnimation::getValue: a bone the file does not move gives no rotation and no position.
+pub fn Animation.sample(a: Animation, bone: u64, p: FramePair) -> Sample {
+    let .Some(i) = a.track(bone) else { return Sample { turn: TURN_NONE, at: ZERO } }
+    let q: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let v: [f32; 3] = [0.0, 0.0, 0.0]
+    let w: [f32; 3] = [0.0, 0.0, 0.0]
+    for c in 0..4u64 {
+        q[c] = a.tracks[i].value(c, p.a, ROTATION_SCALE)
+        q[c + 4] = a.tracks[i].value(c, p.b, ROTATION_SCALE)
+    }
+    for c in 0..3u64 {
+        let first = a.tracks[i].value(c + 4, p.a, a.position_scale)
+        let second = a.tracks[i].value(c + 4, p.b, a.position_scale)
+        v[c] = first
+        w[c] = second
+    }
+    let turn = slerp(
+        Quat { x: q[0], y: q[1], z: q[2], w: q[3] },
+        Quat { x: q[4], y: q[5], z: q[6], w: q[7] },
+        p.part,
+    )
+    let first = Vec3 { x: v[0], y: v[1], z: v[2] }
+    let second = Vec3 { x: w[0], y: w[1], z: w[2] }
+    let still = std.f32.abs(second.x - first.x) <= std.f32.EPSILON
+        && std.f32.abs(second.y - first.y) <= std.f32.EPSILON
+        && std.f32.abs(second.z - first.z) <= std.f32.EPSILON
+    Sample { turn, at: if still { first } else { blend_point(first, second, p.part) } }
+}

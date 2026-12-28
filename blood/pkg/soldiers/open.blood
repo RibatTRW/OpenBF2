@@ -1,0 +1,58 @@
+namespace soldiers
+
+/// How many files of each kind opened, and what was wrong with the others.
+pub struct Opened {
+    pub meshes: u64
+    pub weapons: u64
+    pub skeletons: u64
+    pub scripts: u64
+    pub animations: u64
+    pub draws: u64
+    pub vertices: u64
+    pub refused: Vec<str>
+    /// Animations that scripts name and the game does not have.
+    pub missing: Vec<str>
+}
+
+/// Opens every file of a list; each line is a kind and a path. Reading a script opens every
+/// animation it names.
+pub fn open_all(root: str, list: str) -> Opened needs { std.sys.Fs } fails { Bad } {
+    let o = Opened { meshes: 0, weapons: 0, skeletons: 0, scripts: 0, animations: 0, draws: 0, vertices: 0, refused: [], missing: [] }
+    let lib = new_library()
+    lib.read_holders(read_words(root, "objects/soldiers/common/animations/valueholders.inc")?)
+    for line in list.lines() {
+        let w = words(line)
+        if w.len() < 2 { continue }
+        try { open_one(root, w[0], w[1], mut lib, mut o)? } catch {
+            Bad { what, at } => o.refused.push("${w[1]}: $what (byte $at)")
+        }
+    }
+    o.animations += lib.anims.len()
+    let once: Map<str, u64> = Map.new()
+    for i in 0..lib.missing.len() { once.insert(lib.missing[i].clone(), 1) }
+    o.missing = once.keys()
+    o
+}
+
+priv fn open_one(root: str, kind: str, path: str, mut lib: Library, mut o: Opened) needs { std.sys.Fs } fails { Bad } {
+    if kind == "moves" {
+        let _ = load_moves(mut lib, root, path)?
+        o.scripts += 1
+        return
+    }
+    let d = read_file(root, path)?
+    if kind == "animation" {
+        let _ = read_animation(d)?
+        o.animations += 1
+    } else if kind == "skeleton" {
+        let _ = read_skeleton(d)?
+        o.skeletons += 1
+    } else {
+        let m = if kind == "weapon" { read_weapon(d)? } else { read_skinned(d)? }
+        if kind == "weapon" { o.weapons += 1 } else { o.meshes += 1 }
+        o.vertices += m.vertices.len() / VERTEX
+        for g in 0..m.geometries.len() {
+            for l in 0..m.geometries[g].details.len() { o.draws += m.geometries[g].details[l].draws.len() }
+        }
+    }
+}

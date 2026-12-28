@@ -1,0 +1,232 @@
+namespace soldiers
+
+/// A small drawing program without a window or graphics card, so the check can show what the draws
+/// look like. The game's own drawing belongs to the window and scene packages.
+pub struct Canvas {
+    pub width: u64
+    pub height: u64
+    colour: Vec<Vec3>
+    depth: Vec<f32>
+}
+
+@derive(Copy)
+pub struct Camera {
+    pub at: Vec3
+    pub right: Vec3
+    pub up: Vec3
+    pub ahead: Vec3
+    /// Height of the view, in radians.
+    pub angle: f32
+}
+
+/// One decoded size of a texture: red, green, blue and alpha from 0 to 1.
+priv struct Level { width: u64, height: u64, texels: Vec<[f32; 4]> }
+
+pub struct Texture { levels: Vec<Level> }
+
+pub fn new_canvas(width: u64, height: u64, back: Vec3) -> Canvas {
+    Canvas { width, height, colour: Vec.filled(width * height, back), depth: Vec.filled(width * height, 1000000.0f32) }
+}
+
+priv fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+priv fn dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+priv fn unit(a: Vec3) -> Vec3 {
+    let n = std.f32.sqrt(dot(a, a))
+    if n < 0.000001f32 { return a }
+    Vec3 { x: a.x / n, y: a.y / n, z: a.z / n }
+}
+
+pub fn look(at: Vec3, to: Vec3, angle: f32) -> Camera {
+    let ahead = unit(Vec3 { x: to.x - at.x, y: to.y - at.y, z: to.z - at.z })
+    let right = unit(cross(Vec3 { x: 0.0, y: 1.0, z: 0.0 }, ahead))
+    Camera { at, right, up: cross(ahead, right), ahead, angle }
+}
+
+/// Reads the DXT1, DXT3 and DXT5 textures soldiers, kits and weapons use.
+pub fn read_texture(d: [u8]) -> Texture fails { Bad } {
+    let at: u64 = 0
+    if take_u32(d, mut at, "a texture")? != 542327876 { fail Bad { what: "not a DDS texture", at: 0 } }
+    need(d, 0, 128, "a texture")?
+    let height = std.bytes.load_u32_le(d, 12).to_u64()
+    let width = std.bytes.load_u32_le(d, 16).to_u64()
+    let count = std.bytes.load_u32_le(d, 28).to_u64()
+    if width == 0 || height == 0 || width > 8192 || height > 8192 { fail Bad { what: "a $width by $height texture", at: 12 } }
+    let kind = d[87]
+    if d[84] != 'D' || (kind != '1' && kind != '3' && kind != '5') { fail Bad { what: "a texture format that is not DXT1, 3 or 5", at: 84 } }
+    let size: u64 = if kind == '1' { 8 } else { 16 }
+    at = 128
+    let levels: Vec<Level> = []
+    for _ in 0..(if count == 0 { 1u64 } else { count }) {
+        let bytes = ((width + 3) / 4) * ((height + 3) / 4) * size
+        need(d, at, bytes, "a texture")?
+        levels.push(read_level(d, at, width, height, kind))
+        at += bytes
+        if width == 1 && height == 1 { break }
+        if width > 1 { width = width / 2 }
+        if height > 1 { height = height / 2 }
+    }
+    Texture { levels: move levels }
+}
+
+priv fn from_565(c: u16) -> [f32; 4] {
+    [((c >> 11) & 31).to_f32() / 31.0f32, ((c >> 5) & 63).to_f32() / 63.0f32, (c & 31).to_f32() / 31.0f32, 1.0f32]
+}
+
+priv fn read_level(d: [u8], from: u64, width: u64, height: u64, kind: u8) -> Level {
+    let across = (width + 3) / 4
+    let size: u64 = if kind == '1' { 8 } else { 16 }
+    let texels = Vec.filled(width * height, [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+    for b in 0..across * ((height + 3) / 4) {
+        let at = from + b * size
+        let c = at + size - 8
+        let first = std.bytes.load_u16_le(d, c)
+        let second = std.bytes.load_u16_le(d, c + 2)
+        let p = [from_565(first), from_565(second), from_565(0), from_565(0)]
+        let four = kind != '1' || first > second
+        for i in 0..3u64 {
+            if four {
+                p[2][i] = (p[0][i] * 2.0f32 + p[1][i]) / 3.0f32
+                p[3][i] = (p[0][i] + p[1][i] * 2.0f32) / 3.0f32
+            } else { p[2][i] = (p[0][i] + p[1][i]) / 2.0f32 }
+        }
+        if !four { p[3][3] = 0.0 }
+        let picks = std.bytes.load_u32_le(d, c + 4)
+        for i in 0..16u64 {
+            let x = (b % across) * 4 + i % 4
+            let y = (b / across) * 4 + i / 4
+            if x >= width || y >= height { continue }
+            let t = p[((picks >> (i * 2).to_u32()) & 3).to_u64()]
+            if kind == '3' {
+                let half = if i % 2 == 0 { d[at + i / 2] & 15 } else { d[at + i / 2] >> 4 }
+                t[3] = half.to_f32() / 15.0f32
+            } else if kind == '5' { t[3] = alpha_of(d, at, i) }
+            texels[y * width + x] = t
+        }
+    }
+    Level { width, height, texels: move texels }
+}
+
+priv fn alpha_of(d: [u8], at: u64, i: u64) -> f32 {
+    let a = d[at].to_f32()
+    let b = d[at + 1].to_f32()
+    let bit = i * 3
+    let low = d[at + 2 + bit / 8].to_u32()
+    let high = if bit / 8 < 5 { d[at + 3 + bit / 8].to_u32() } else { 0 }
+    let pick = ((low | (high << 8)) >> (bit % 8).to_u32()) & 7
+    let n = pick.to_f32()
+    let v = if pick == 0 { a } else if pick == 1 { b }
+        else if d[at] > d[at + 1] { (a * (8.0f32 - n) + b * (n - 1.0f32)) / 7.0f32 }
+        else if pick == 6 { 0.0f32 } else if pick == 7 { 255.0f32 }
+        else { (a * (6.0f32 - n) + b * (n - 1.0f32)) / 5.0f32 }
+    v / 255.0f32
+}
+
+priv fn Texture.at(t: Texture, u: f32, v: f32, texels_per_pixel: f32) -> [f32; 4] {
+    let level: u64 = 0
+    let rate = texels_per_pixel
+    while rate > 1.5f32 && level + 1 < t.levels.len() {
+        rate = rate * 0.5f32
+        level += 1
+    }
+    let l = t.levels[level]
+    let x = ((u - std.f32.floor(u)) * l.width.to_f32()).to_u64()
+    let y = ((v - std.f32.floor(v)) * l.height.to_f32()).to_u64()
+    let across = if x >= l.width { l.width - 1 } else { x }
+    l.texels[(if y >= l.height { l.height - 1 } else { y }) * l.width + across]
+}
+
+@derive(Copy)
+priv struct Corner { x: f32, y: f32, z: f32, u: f32, v: f32, light: f32 }
+
+/// Draws one material from the vertices `skin` gave for it. `turn` places the body in the picture.
+pub fn Canvas.draw(mut c: Canvas, mesh: Mesh, d: Draw, v: Vec<f32>, texture: Option<view Texture>, turn: Mat4, cam: Camera) {
+    let scale = c.height.to_f32() * 0.5f32 / std.f32.tan(cam.angle * 0.5f32)
+    let sun = unit(Vec3 { x: -0.5, y: 0.8, z: -0.6 })
+    let count = v.len() / SKINNED_VERTEX
+    let corners = Vec.with_capacity<Corner>(count)
+    for i in 0..count {
+        let o = i * SKINNED_VERTEX
+        let p = move_point(turn, Vec3 { x: v[o], y: v[o + 1], z: v[o + 2] })
+        let n = unit(turn_vector(turn, Vec3 { x: v[o + 3], y: v[o + 4], z: v[o + 5] }))
+        let r = Vec3 { x: p.x - cam.at.x, y: p.y - cam.at.y, z: p.z - cam.at.z }
+        let z = dot(r, cam.ahead)
+        let near = if z < 0.01f32 { 0.01f32 } else { z }
+        let lit = dot(n, sun)
+        corners.push(Corner {
+            x: c.width.to_f32() * 0.5f32 + dot(r, cam.right) / near * scale
+            y: c.height.to_f32() * 0.5f32 - dot(r, cam.up) / near * scale
+            z
+            u: v[o + 6]
+            v: v[o + 7]
+            light: 0.45f32 + (if lit > 0.0 { lit * 0.75f32 } else { 0.0f32 })
+        })
+    }
+    for t in 0..d.index_count.to_u64() / 3 {
+        let i = d.first_index.to_u64() + t * 3
+        let a = corners[(mesh.indices[i] - d.first_vertex).to_u64()]
+        let b = corners[(mesh.indices[i + 1] - d.first_vertex).to_u64()]
+        let e = corners[(mesh.indices[i + 2] - d.first_vertex).to_u64()]
+        // Triangles that reach behind the camera are left out; none of the pictures has any that show.
+        if a.z < 0.02f32 || b.z < 0.02f32 || e.z < 0.02f32 { continue }
+        c.fill(a, b, e, d.alpha, texture)
+    }
+}
+
+priv fn least(a: f32, b: f32, c: f32) -> f32 { std.f32.min(a, std.f32.min(b, c)) }
+priv fn most(a: f32, b: f32, c: f32) -> f32 { std.f32.max(a, std.f32.max(b, c)) }
+
+priv fn Canvas.fill(mut c: Canvas, a: Corner, b: Corner, e: Corner, alpha: Alpha, texture: Option<view Texture>) {
+    let area = (b.x - a.x) * (e.y - a.y) - (e.x - a.x) * (b.y - a.y)
+    // Triangles that face the camera run clockwise on the screen.
+    if std.f32.abs(area) < 0.00001f32 || (area < 0.0 && alpha == Alpha.Solid) { return }
+    let left = std.f32.max(0.0, std.f32.floor(least(a.x, b.x, e.x)))
+    let top = std.f32.max(0.0, std.f32.floor(least(a.y, b.y, e.y)))
+    let right = std.f32.min(c.width.to_f32() - 1.0f32, most(a.x, b.x, e.x))
+    let bottom = std.f32.min(c.height.to_f32() - 1.0f32, most(a.y, b.y, e.y))
+    if right < left || bottom < top { return }
+    let rate: f32 = 1.0
+    if texture is .Some(t) {
+        let texels = std.f32.abs((b.u - a.u) * (e.v - a.v) - (e.u - a.u) * (b.v - a.v)) * t.levels[0].width.to_f32() * t.levels[0].height.to_f32()
+        rate = std.f32.sqrt(texels / std.f32.abs(area))
+    }
+    for y in top.to_u64()..bottom.to_u64() + 1 {
+        for x in left.to_u64()..right.to_u64() + 1 {
+            let px = x.to_f32() + 0.5f32
+            let py = y.to_f32() + 0.5f32
+            let wb = ((px - a.x) * (e.y - a.y) - (e.x - a.x) * (py - a.y)) / area
+            let we = ((b.x - a.x) * (py - a.y) - (px - a.x) * (b.y - a.y)) / area
+            let wa = 1.0f32 - wb - we
+            if wa < 0.0 || wb < 0.0 || we < 0.0 { continue }
+            let back = wa / a.z + wb / b.z + we / e.z
+            let z = 1.0f32 / back
+            let at = y * c.width + x
+            if z >= c.depth[at] { continue }
+            let u = (a.u * wa / a.z + b.u * wb / b.z + e.u * we / e.z) * z
+            let v = (a.v * wa / a.z + b.v * wb / b.z + e.v * we / e.z) * z
+            let s: [f32; 4] = [0.6, 0.6, 0.6, 1.0]
+            if texture is .Some(t) { s = t.at(u, v, rate) }
+            if alpha == Alpha.Test && s[3] <= 0.5f32 { continue }
+            let light = a.light * wa + b.light * wb + e.light * we
+            let new = Vec3 { x: s[0] * light, y: s[1] * light, z: s[2] * light }
+            if alpha == Alpha.Blend { c.colour[at] = blend_point(c.colour[at], new, s[3]) } else {
+                c.colour[at] = new
+                c.depth[at] = z
+            }
+        }
+    }
+}
+
+/// The picture as a PPM file.
+pub fn Canvas.ppm(c: Canvas) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(c.width * c.height * 3 + 32)
+    out.push_str("P6\n${c.width} ${c.height}\n255\n")
+    for i in 0..c.colour.len() {
+        let p = c.colour[i]
+        for v in [p.x, p.y, p.z] { out.push_byte((std.f32.max(0.0, std.f32.min(1.0, v)) * 255.0f32).to_u8()) }
+    }
+    out.into_vec()
+}

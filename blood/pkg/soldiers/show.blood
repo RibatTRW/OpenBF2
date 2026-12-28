@@ -1,0 +1,111 @@
+namespace soldiers
+
+/// The files one pictured soldier is made of, as paths in the game's folders.
+pub struct Cast {
+    pub body: str
+    pub kit: str
+    pub kit_number: u64
+    pub weapon: str
+    pub script: str
+}
+
+/// A made-up report for a pose name: stand, walk, run, sprint, crouch, crouchwalk, prone, crawl,
+/// fire, reload or die.
+pub fn made_up(pose: str) -> (Report, f32) {
+    let r = Report { place: ZERO, turn: ZERO, health: 1.0, flags: 0 }
+    let speed: f32 = 0.0
+    if pose == "walk" { speed = 1.5 }
+    if pose == "run" { speed = 3.9 }
+    if pose == "sprint" {
+        speed = 7.0
+        r.flags = SPRINTING
+    }
+    if pose.starts_with("crouch") { r.flags = CROUCHING }
+    if pose == "crouchwalk" { speed = 1.7 }
+    if pose == "prone" || pose == "crawl" { r.flags = LYING }
+    if pose == "crawl" { speed = 0.7 }
+    if pose == "fire" { r.flags = FIRING }
+    if pose == "reload" { r.flags = RELOADING }
+    if pose == "die" { r.health = 0.0 }
+    (r, speed)
+}
+
+/// Stands a soldier in a pose for `seconds`, at 60 steps a second. Four seconds of rest come first,
+/// because drawing the weapon takes three.
+pub fn act_out(set: Set, lib: Library, pose: str, first_person: bool, seconds: f32) -> Soldier {
+    let s = new_soldier(set, first_person, 1)
+    let ahead = Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    let (rest, _) = made_up("stand")
+    s.report_moving(rest, ZERO, 0.0, 0.0)
+    for _ in 0..240 { s.step(set, lib, 1.0f32 / 60.0f32) }
+    let (now, speed) = made_up(pose)
+    // The scripts play the walk only while aiming; other slow steps are a slower run.
+    s.zoomed = pose == "zoom" || pose == "walk"
+    s.report_moving(now, if speed > 0.0 { ahead } else { ZERO }, speed, 0.0)
+    for _ in 0..(seconds * 60.0f32).to_u64() { s.step(set, lib, 1.0f32 / 60.0f32) }
+    s
+}
+
+pub fn load_set(mut lib: Library, root: str, script: str, first_person: bool) -> Set needs { std.sys.Fs } fails { Bad } {
+    let common = "objects/soldiers/common/animations"
+    let person = if first_person { "1p" } else { "3p" }
+    let set = Set {
+        skeleton: read_skeleton(read_file(root, "$common/${person}_setup.ske")?)?
+        body: load_moves(mut lib, root, "$common/animationsystem$person.inc")?
+        item: load_moves(mut lib, root, script)?
+    }
+    set.body.settle_lengths(lib)
+    set.item.settle_lengths(lib)
+    set
+}
+
+priv fn Canvas.show(mut c: Canvas, root: str, mesh: Mesh, g: u64, pose: Pose, turn: Mat4, cam: Camera) needs { std.sys.Fs } fails { Bad } {
+    let d = mesh.geometries[g].details[0]
+    let m = palette(d, pose)
+    for i in 0..d.draws.len() {
+        let v = skin(mesh, d.draws[i], m)
+        let name = if d.draws[i].textures.len() > 0 { d.draws[i].textures[0].clone() } else { "" }
+        let bytes = read_file(root, texture_path_for(name, "gaza")) ?? read_file(root, texture_path(name))?
+        let t = read_texture(bytes)?
+        c.draw(mesh, d.draws[i], v, .Some(t), turn, cam)
+    }
+}
+
+/// Draws a soldier with his kit and weapon. `turn` 0 shows his back and 180 his face. `chase` views
+/// him as the C++ client's outside camera does, 3.4 m from the soldier's own place.
+pub fn picture(root: str, cast: Cast, pose: str, seconds: f32, turn: f32, chase: bool, width: u64, height: u64) -> Canvas needs { std.sys.Fs } fails { Bad } {
+    let lib = new_library()
+    lib.read_holders(read_words(root, "objects/soldiers/common/animations/valueholders.inc")?)
+    let set = load_set(mut lib, root, cast.script, false)?
+    let s = act_out(set, lib, pose, false, seconds)
+    let c = new_canvas(width, height, Vec3 { x: 0.62, y: 0.66, z: 0.70 })
+    let low = pose == "prone" || pose == "crawl" || pose == "die"
+    let cam = if chase { look(Vec3 { x: 0.0, y: 0.0, z: -3.4 }, ZERO, 1.1) } else {
+        look(
+            Vec3 { x: 0.0, y: if low { 0.9 } else { 0.35 }, z: if low { -5.4 } else { -4.2 } },
+            Vec3 { x: 0.0, y: if low { -0.75 } else { -0.08 }, z: 0.0 },
+            0.55,
+        )
+    }
+    let place = turn_y(turn)
+    c.show(root, read_skinned(read_file(root, cast.body)?)?, 1, s.pose, place, cam)?
+    if s.armed() {
+        c.show(root, read_skinned(read_file(root, cast.kit)?)?, cast.kit_number, s.pose, place, cam)?
+        c.show(root, read_weapon(read_file(root, cast.weapon)?)?, 1, s.pose, place, cam)?
+    }
+    c
+}
+
+/// Draws what the player sees of himself: arms and weapon in front of the camera.
+pub fn arms(root: str, cast: Cast, pose: str, seconds: f32, width: u64, height: u64) -> Canvas needs { std.sys.Fs } fails { Bad } {
+    let lib = new_library()
+    lib.read_holders(read_words(root, "objects/soldiers/common/animations/valueholders.inc")?)
+    let set = load_set(mut lib, root, cast.script, true)?
+    let s = act_out(set, lib, pose, true, seconds)
+    let c = new_canvas(width, height, Vec3 { x: 0.62, y: 0.66, z: 0.70 })
+    // The engine draws the arms with their own field of view, soldier-fov1p.
+    let cam = look(ZERO, Vec3 { x: 0.0, y: 0.0, z: 1.0 }, 0.82)
+    c.show(root, read_skinned(read_file(root, cast.body)?)?, 0, s.pose, identity(), cam)?
+    c.show(root, read_weapon(read_file(root, cast.weapon)?)?, 0, s.pose, identity(), cam)?
+    c
+}

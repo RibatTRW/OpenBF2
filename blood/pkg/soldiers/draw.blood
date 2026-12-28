@@ -1,0 +1,59 @@
+namespace soldiers
+
+/// f32 values for each vertex `skin` gives: place 3, normal 3, texture 2, tangent 3.
+pub const SKINNED_VERTEX: u64 = 11
+
+/// The matrices for one level of detail, in the order its vertices' bone numbers use.
+pub fn palette(d: Detail, p: Pose) -> Vec<Mat4> {
+    let out = Vec.with_capacity<Mat4>(d.joints.len())
+    for i in 0..d.joints.len() {
+        let j = d.joints[i]
+        out.push(if j.bone >= 0 && j.bone.to_u64() < p.world.len() { full_mult(j.bind, p.world[j.bone.to_u64()]) } else { identity() })
+    }
+    out
+}
+
+/// Moves one draw's vertices with the skeleton, as shaders/skinnedmesh.fx does: each vertex mixes
+/// two matrices by its weight. The result starts at the draw's first vertex.
+pub fn skin(mesh: Mesh, draw: Draw, m: Vec<Mat4>) -> Vec<f32> {
+    let count = draw.vertex_count.to_u64()
+    let out = Vec.with_capacity<f32>(count * SKINNED_VERTEX)
+    for i in 0..count {
+        let v = (draw.first_vertex.to_u64() + i) * VERTEX
+        let w = mesh.vertices[v + 11]
+        let a = m[mesh.vertices[v + 12].to_u64()]
+        let t = a
+        if w < 1.0 {
+            let b = m[mesh.vertices[v + 13].to_u64()]
+            for c in 0..16u64 { t.m[c] = a.m[c] * w + b.m[c] * (1.0f32 - w) }
+        }
+        let p = move_point(t, Vec3 { x: mesh.vertices[v], y: mesh.vertices[v + 1], z: mesh.vertices[v + 2] })
+        let n = turn_vector(t, Vec3 { x: mesh.vertices[v + 3], y: mesh.vertices[v + 4], z: mesh.vertices[v + 5] })
+        let g = turn_vector(t, Vec3 { x: mesh.vertices[v + 8], y: mesh.vertices[v + 9], z: mesh.vertices[v + 10] })
+        out.push(p.x)
+        out.push(p.y)
+        out.push(p.z)
+        out.push(n.x)
+        out.push(n.y)
+        out.push(n.z)
+        out.push(mesh.vertices[v + 6])
+        out.push(mesh.vertices[v + 7])
+        out.push(g.x)
+        out.push(g.y)
+        out.push(g.z)
+    }
+    out
+}
+
+/// The file a material's texture name stands for: names with a folder are used as they are, and the
+/// one shared shine table lives in Common.
+pub fn texture_path(name: str) -> str {
+    let s = plain_name(name)
+    if s.contains("specularlut_pow36") { "common/textures/specularlut_pow36.dds" } else { s }
+}
+
+/// The same texture in the map's own colours, such as gaza; use it when that file exists.
+pub fn texture_path_for(name: str, suffix: str) -> str {
+    let s = texture_path(name)
+    if s.ends_with(".dds") { "${s[0..s.len() - 4]}_${plain_name(suffix)}.dds" } else { s }
+}

@@ -1,0 +1,374 @@
+namespace soldiers
+
+/// Every animation the scripts name, shared by all soldiers and weapons as in the engine: a length
+/// or loop setting in one script changes the animation everywhere.
+pub struct Library {
+    pub anims: Vec<Animation>
+    pub paths: Vec<str>
+    by_path: Map<str, u64>
+    /// Animations a script named and the caller could not supply.
+    pub missing: Vec<str>
+    holders: Vec<Holder>
+    by_holder: Map<str, u64>
+}
+
+/// The speeds between which a movement plays, from valueholders.inc.
+@derive(Copy)
+priv struct Holder { min: f32, normal: f32, max: f32, stop_on: u32, pass_on: u32 }
+
+@derive(Copy)
+priv struct Part { start: f32, anim: u64 }
+
+priv struct Bundle {
+    parts: Vec<Part>
+    length: f32
+    last_event: f32
+    fade_in: f32
+    fade_out: f32
+    looping: bool
+    abrupt: bool
+    last_at_stop: bool
+    speed_as_time: bool
+    backward: bool
+    forever: bool
+    has_loop: bool
+}
+
+@derive(Copy, Eq)
+priv enum Kind { Plain, Pose, Idle, Random, Message, Switch, Movement, Forward, Side, Up, Turn, Look }
+
+priv struct Trigger {
+    kind: Kind
+    children: Vec<u64>
+    bundles: Vec<u64>
+    fade_in: f32
+    prio: i64
+    message: u32
+    holder: i64
+    idle_min: f32
+    idle_max: f32
+    is_child: bool
+    under_idle: bool
+    on_change: bool
+    use_direction: bool
+}
+
+/// One animationsystem.inc file: which animations play for which movement, pose and message.
+pub struct Moves {
+    bundles: Vec<Bundle>
+    triggers: Vec<Trigger>
+    by_name: Map<str, u64>
+}
+
+pub fn new_library() -> Library {
+    Library { anims: [], paths: [], by_path: Map.new(), missing: [], holders: [], by_holder: Map.new() }
+}
+
+priv fn number(s: str) -> f32 { (std.num.parse_f64(s) ?? 0.0).to_f32() }
+
+/// Puts `x` at `at`, moving the ones from there on back by one.
+fn insert_at<T: std.Clone>(mut v: Vec<T>, at: u64, x: T) {
+    v.push(x.clone())
+    let i = v.len() - 1
+    while i > at {
+        v[i] = v[i - 1].clone()
+        i -= 1
+    }
+    v[at] = x.clone()
+}
+
+priv fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.with_capacity(64)
+    for i in 0..line.len() + 1 {
+        let c = if i < line.len() { line.byte(i) } else { ' ' }
+        if c == ' ' || c == '\t' || c == '\r' {
+            if word.len() > 0 {
+                out.push(word.to_str() ?? "")
+                word.clear()
+            }
+        } else { word.push_byte(c) }
+    }
+    out
+}
+
+/// Reads valueholders.inc. Call it before any animation system is read.
+pub fn Library.read_holders(mut lib: Library, text: str) {
+    let now: i64 = -1
+    for line in text.lines() {
+        let w = words(line)
+        if w.len() < 2 { continue }
+        let key = plain_name(w[0])
+        if key == "animationsystem.createvalueholder" {
+            let name = plain_name(w[1])
+            if lib.by_holder.contains_str(name) { continue }
+            now = lib.holders.len().to_i64()
+            lib.by_holder.insert(move name, lib.holders.len())
+            lib.holders.push(Holder { min: 0.0, normal: 0.0, max: 0.0, stop_on: 0, pass_on: 0 })
+        } else if now >= 0 {
+            let i = now.to_u64()
+            if key == "animationvalueholder.values" && w.len() >= 4 {
+                lib.holders[i].min = number(w[1])
+                lib.holders[i].normal = std.f32.abs(number(w[2]))
+                lib.holders[i].max = number(w[3])
+            } else if key == "animationvalueholder.stoponmessage" { lib.holders[i].stop_on = number(w[1]).to_u32() }
+            else if key == "animationvalueholder.passonmessage" { lib.holders[i].pass_on = number(w[1]).to_u32() }
+        }
+    }
+}
+
+/// The .baf files a script names, in plain form, each once. Load these, then call `add`.
+pub fn animations_in(text: str) -> Vec<str> {
+    let seen: Map<str, u64> = Map.new()
+    for line in text.lines() {
+        let w = words(line)
+        if w.len() < 2 { continue }
+        let key = plain_name(w[0])
+        if key == "animationsystem.createanimation" || key == "animationbundle.addanimation" {
+            seen.insert(plain_name(w[1]), 1)
+        }
+    }
+    seen.keys()
+}
+
+/// Gives the library an animation under the path the scripts use.
+pub fn Library.add(mut lib: Library, path: str, move a: Animation) {
+    let name = plain_name(path)
+    if lib.by_path.contains_str(name) { return }
+    lib.by_path.insert(name.clone(), lib.anims.len())
+    lib.anims.push(move a)
+    lib.paths.push(move name)
+}
+
+pub fn Library.has(lib: Library, path: str) -> bool { lib.by_path.contains_str(plain_name(path)) }
+
+pub fn Library.find(lib: Library, path: str) -> Option<u64> { lib.by_path.lookup_str(plain_name(path)) }
+
+priv fn Library.touch(mut lib: Library, path: str) -> i64 {
+    let name = plain_name(path)
+    if lib.by_path.lookup_str(name) is .Some(i) { return i.to_i64() }
+    lib.missing.push(move name)
+    -1
+}
+
+/// Reads one animationsystem.inc. Lines about a missing animation, sounds and the camera spring are
+/// passed over.
+pub fn Library.read_moves(mut lib: Library, text: str) -> Moves {
+    let m = Moves { bundles: [], triggers: [], by_name: Map.new() }
+    let names: Map<str, u64> = Map.new()
+    let anim: i64 = -1
+    let bundle: i64 = -1
+    let trigger: i64 = -1
+    let remark = false
+    for line in text.lines() {
+        let w = words(line)
+        if w.len() == 0 { continue }
+        let key = plain_name(w[0])
+        if key == "beginrem" { remark = true }
+        if key == "endrem" {
+            remark = false
+            continue
+        }
+        if remark || key == "rem" || w.len() < 2 { continue }
+        let v = w[1].clone()
+        if key == "animationsystem.createanimation" { anim = lib.touch(v) }
+        else if key == "animationsystem.createbundle" {
+            // A second bundle of the same name is refused and leaves no bundle to set.
+            bundle = -1
+            let name = plain_name(v)
+            if !names.contains_str(name) {
+                bundle = m.bundles.len().to_i64()
+                names.insert(move name, m.bundles.len())
+                m.bundles.push(new_bundle())
+            }
+        } else if key == "animationsystem.createtrigger" && w.len() >= 3 {
+            // A second trigger of the same name is refused, and the lines after it go on changing
+            // the trigger before.
+            let name = plain_name(w[2])
+            if m.by_name.contains_str(name) { continue }
+            let .Some(kind) = kind_of(v) else { continue }
+            trigger = m.triggers.len().to_i64()
+            m.by_name.insert(move name, m.triggers.len())
+            m.triggers.push(new_trigger(kind))
+        }
+        else if key.starts_with("animationmanager.") && anim >= 0 { set_animation(mut lib.anims[anim.to_u64()], key, v) }
+        else if key.starts_with("animationbundle.") && bundle >= 0 { lib.set_bundle(mut m.bundles[bundle.to_u64()], key, w) }
+        else if key.starts_with("animationtrigger.") && trigger >= 0 { m.set_trigger(lib, names, trigger.to_u64(), key, v) }
+    }
+    m.set_order()
+    m.settle_lengths(lib)
+    m
+}
+
+priv fn new_bundle() -> Bundle {
+    Bundle {
+        parts: []
+        length: 1.0
+        last_event: 0.0
+        fade_in: 0.2
+        fade_out: 0.1
+        looping: true
+        abrupt: false
+        last_at_stop: false
+        speed_as_time: false
+        backward: false
+        forever: false
+        has_loop: false
+    }
+}
+
+priv fn new_trigger(kind: Kind) -> Trigger {
+    Trigger {
+        kind
+        children: []
+        bundles: []
+        fade_in: 0.0
+        prio: 0
+        message: 0
+        holder: -1
+        idle_min: 5.0
+        idle_max: 10.0
+        is_child: false
+        under_idle: false
+        on_change: false
+        use_direction: false
+    }
+}
+
+priv fn kind_of(s: str) -> Option<Kind> {
+    if s == "Trigger" { .Some(Kind.Plain) }
+    else if s == "PoseTrigger" { .Some(Kind.Pose) }
+    else if s == "IdleTrigger" { .Some(Kind.Idle) }
+    else if s == "RandomTrigger" { .Some(Kind.Random) }
+    else if s == "MessageTrigger" { .Some(Kind.Message) }
+    else if s == "SwitchMessageTrigger" { .Some(Kind.Switch) }
+    else if s == "MovementTrigger" { .Some(Kind.Movement) }
+    else if s == "ForwardTrigger" { .Some(Kind.Forward) }
+    else if s == "SideTrigger" { .Some(Kind.Side) }
+    else if s == "UpTrigger" { .Some(Kind.Up) }
+    else if s == "TurnTrigger" { .Some(Kind.Turn) }
+    else if s == "LookAroundTrigger" { .Some(Kind.Look) }
+    else { .None }
+}
+
+priv fn set_animation(mut a: Animation, key: str, v: str) {
+    if key == "animationmanager.looping" { a.looping = number(v) != 0.0 }
+    else if key == "animationmanager.length" { a.set_length(number(v)) }
+    else if key == "animationmanager.fadeintime" { a.blend_in = number(v) }
+    else if key == "animationmanager.ignoremotherorientation" { a.base_bone = number(v).to_i32() }
+}
+
+priv fn Library.set_bundle(mut lib: Library, mut b: Bundle, key: str, w: Vec<str>) {
+    let v = w[1]
+    let on = number(v) != 0.0
+    if key == "animationbundle.addanimation" {
+        let i = lib.touch(v)
+        if i < 0 { return }
+        // New animations go in front, so four listed left, right, back, forward are used as
+        // 0 forward, 1 back, 2 right, 3 left.
+        insert_at(mut b.parts, 0, Part { start: 0.0, anim: i.to_u64() })
+        if lib.anims[i.to_u64()].looping { b.has_loop = true }
+    } else if key == "animationbundle.setanimationstarttime" && w.len() >= 3 { b.set_start(lib, v, number(w[2])) }
+    else if key == "animationbundle.setanimationlength" && w.len() >= 3 {
+        let i = lib.touch(v)
+        if i >= 0 { lib.anims[i.to_u64()].set_length(number(w[2])) }
+    }
+    else if key == "animationbundle.seteventstarttime" && w.len() >= 3 {
+        let t = number(w[2])
+        if t > b.last_event { b.last_event = t }
+    }
+    else if key == "animationbundle.length" { b.length = number(v) }
+    else if key == "animationbundle.fadeintime" { b.fade_in = number(v) }
+    else if key == "animationbundle.fadeouttime" { b.fade_out = number(v) }
+    else if key == "animationbundle.islooping" { b.looping = on }
+    else if key == "animationbundle.abruptplayback" { b.abrupt = on }
+    else if key == "animationbundle.jumptolastanimationatstop" { b.last_at_stop = on }
+    else if key == "animationbundle.usespeedastime" { b.speed_as_time = on }
+    else if key == "animationbundle.playbackward" { b.backward = on }
+    else if key == "animationbundle.playforever" { b.forever = on }
+}
+
+priv fn Bundle.set_start(mut b: Bundle, lib: Library, path: str, start: f32) {
+    let .Some(anim) = lib.find(path) else { return }
+    for i in 0..b.parts.len() {
+        if b.parts[i].anim != anim { continue }
+        if b.parts[i].start == start { return }
+        for k in i + 1..b.parts.len() { b.parts[k - 1] = b.parts[k] }
+        b.parts.truncate(b.parts.len() - 1)
+        let at: u64 = 0
+        while at < b.parts.len() && b.parts[at].start < start { at += 1 }
+        insert_at(mut b.parts, at, Part { start, anim })
+        return
+    }
+}
+
+priv fn Moves.set_trigger(mut m: Moves, lib: Library, names: Map<str, u64>, t: u64, key: str, v: str) {
+    if key == "animationtrigger.addchild" {
+        if m.by_name.lookup_str(plain_name(v)) is .Some(c) {
+            m.triggers[t].children.push(c)
+            m.triggers[c].is_child = true
+            if m.triggers[t].kind == Kind.Idle || m.triggers[t].under_idle { m.triggers[c].under_idle = true }
+        }
+    } else if key == "animationtrigger.addbundle" {
+        if names.lookup_str(plain_name(v)) is .Some(b) { m.triggers[t].bundles.push(b) }
+    }
+    else if key == "animationtrigger.valueholder" {
+        if lib.by_holder.lookup_str(plain_name(v)) is .Some(h) { m.triggers[t].holder = h.to_i64() }
+    }
+    else if key == "animationtrigger.fadeintime" { m.triggers[t].fade_in = number(v) }
+    else if key == "animationtrigger.message" { m.triggers[t].message = number(v).to_u32() }
+    else if key == "animationtrigger.usedirection" { m.triggers[t].use_direction = number(v) != 0.0 }
+    else if key == "animationtrigger.triggeronacceleration" { m.triggers[t].on_change = number(v) != 0.0 }
+    else if key == "animationtrigger.idletime" {
+        let i = v.find("/") ?? v.len()
+        if i < v.len() {
+            m.triggers[t].idle_min = number(v[0..i])
+            m.triggers[t].idle_max = number(v[i + 1..v.len()])
+        }
+    }
+}
+
+/// TriggerManager::setPriosForTriggers: triggers nobody lists, by name, each before its children.
+priv fn Moves.set_order(mut m: Moves) {
+    let names = m.by_name.keys()
+    std.slice.sort(mut names)
+    let next: i64 = 0
+    for i in 0..names.len() {
+        let t = m.by_name.lookup_str(names[i]) ?? 0
+        if !m.triggers[t].is_child { m.number_from(t, mut next, 0) }
+    }
+}
+
+priv fn Moves.number_from(mut m: Moves, t: u64, mut next: i64, depth: u64) {
+    // A trigger that lists itself would never end; no shipped file nests more than ten deep.
+    if depth > 64 { return }
+    next += 1
+    m.triggers[t].prio = next
+    for i in 0..m.triggers[t].children.len() {
+        m.number_from(m.triggers[t].children[i], mut next, depth + 1)
+    }
+}
+
+/// Bundle::adjustLength. Scripts read later can still change an animation's length, so call this
+/// again for every system once all of them are read.
+pub fn Moves.settle_lengths(mut m: Moves, lib: Library) {
+    for i in 0..m.bundles.len() {
+        if m.bundles[i].parts.len() == 0 { continue }
+        let longest = m.bundles[i].last_event
+        for k in 0..m.bundles[i].parts.len() {
+            let p = m.bundles[i].parts[k]
+            if lib.anims[p.anim].looping { m.bundles[i].has_loop = true }
+            let end = p.start + lib.anims[p.anim].length
+            if end > longest { longest = end }
+        }
+        m.bundles[i].length = longest
+    }
+}
+
+fn in_range(h: Holder, value: f32) -> bool {
+    if h.min == h.max { return true }
+    // Ranges below zero are written with the far end last, such as -1 to -10.
+    let low = if h.min < 0.0 { h.max } else { h.min }
+    let high = if h.min < 0.0 { h.min } else { h.max }
+    !(low > value || value > high)
+}

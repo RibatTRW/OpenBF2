@@ -1,0 +1,233 @@
+namespace soldiers
+
+/// Sixteen numbers in the C++ engine's order: rows are the axes, the position is 12, 13 and 14.
+@derive(Copy)
+pub struct Mat4 { pub m: [f32; 16] }
+
+@derive(Copy)
+pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }
+
+@derive(Copy)
+pub struct Quat { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
+
+const ZERO: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+const TURN_NONE: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+
+pub fn identity() -> Mat4 {
+    Mat4 { m: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0] }
+}
+
+/// The order the three products of each cell are added in. Sums of floats depend on it, so it is
+/// taken from the client's matrixarith::affine4 to give the same bits.
+const ORDER: [u8; 36] = [
+    0, 1, 2, 1, 0, 2, 0, 2, 1,
+    2, 1, 0, 2, 1, 0, 0, 2, 1,
+    2, 1, 0, 2, 1, 0, 0, 2, 1,
+    2, 1, 0, 2, 1, 0, 0, 2, 1,
+]
+const ORDER_TURN_Z: [u8; 9] = [0, 1, 2, 2, 1, 0, 2, 1, 0]
+
+/// `a` then `b`: a child's local matrix times its parent's.
+pub fn mult(a: Mat4, b: Mat4) -> Mat4 {
+    let out = identity()
+    for col in 0..3u64 {
+        for row in 0..4u64 {
+            let o = (row * 3 + col) * 3
+            let i = ORDER[o].to_u64()
+            let j = ORDER[o + 1].to_u64()
+            let k = ORDER[o + 2].to_u64()
+            let v = a.m[row * 4 + i] * b.m[i * 4 + col] + a.m[row * 4 + j] * b.m[j * 4 + col]
+            v = v + a.m[row * 4 + k] * b.m[k * 4 + col]
+            if row == 3 { v = v + b.m[12 + col] }
+            out.m[row * 4 + col] = v
+        }
+    }
+    out
+}
+
+/// Only the rotation of `a` then `b`; the position of the result is zero.
+pub fn turn_mult(a: Mat4, b: Mat4) -> Mat4 {
+    let out = identity()
+    for col in 0..3u64 {
+        for row in 0..3u64 {
+            let z = col == 2
+            let o = if z { row * 3 } else { (row * 3 + col) * 3 }
+            let i = (if z { ORDER_TURN_Z[o] } else { ORDER[o] }).to_u64()
+            let j = (if z { ORDER_TURN_Z[o + 1] } else { ORDER[o + 1] }).to_u64()
+            let k = (if z { ORDER_TURN_Z[o + 2] } else { ORDER[o + 2] }).to_u64()
+            let v = a.m[row * 4 + i] * b.m[i * 4 + col] + a.m[row * 4 + j] * b.m[j * 4 + col]
+            out.m[row * 4 + col] = v + a.m[row * 4 + k] * b.m[k * 4 + col]
+        }
+    }
+    out
+}
+
+const ORDER_FULL: [u8; 64] = [
+    0, 2, 1, 3, 3, 1, 0, 2, 3, 1, 0, 2, 0, 3, 2, 1,
+    1, 2, 3, 0, 1, 0, 3, 2, 1, 0, 3, 2, 2, 1, 0, 3,
+    3, 0, 2, 1, 1, 0, 3, 2, 1, 0, 3, 2, 0, 1, 3, 2,
+    2, 1, 3, 0, 0, 3, 2, 1, 0, 3, 2, 1, 2, 3, 1, 0,
+]
+
+/// All sixteen cells, as the skinning palette is built.
+pub fn full_mult(a: Mat4, b: Mat4) -> Mat4 {
+    let out = identity()
+    for col in 0..4u64 {
+        for row in 0..4u64 {
+            let o = (row * 4 + col) * 4
+            let i = ORDER_FULL[o].to_u64()
+            let v = a.m[row * 4 + i] * b.m[i * 4 + col]
+            for t in 1..4u64 {
+                let k = ORDER_FULL[o + t].to_u64()
+                v = v + a.m[row * 4 + k] * b.m[k * 4 + col]
+            }
+            out.m[row * 4 + col] = v
+        }
+    }
+    out
+}
+
+/// The inverse of a rotation and a position.
+pub fn rigid_inverse(a: Mat4) -> Mat4 {
+    let out = identity()
+    for r in 0..3u64 {
+        for c in 0..3u64 { out.m[r * 4 + c] = a.m[c * 4 + r] }
+    }
+    for c in 0..3u64 {
+        out.m[12 + c] = -(a.m[12] * out.m[c] + a.m[13] * out.m[4 + c] + a.m[14] * out.m[8 + c])
+    }
+    out
+}
+
+pub fn move_point(a: Mat4, p: Vec3) -> Vec3 {
+    Vec3 {
+        x: p.x * a.m[0] + p.y * a.m[4] + p.z * a.m[8] + a.m[12]
+        y: p.x * a.m[1] + p.y * a.m[5] + p.z * a.m[9] + a.m[13]
+        z: p.x * a.m[2] + p.y * a.m[6] + p.z * a.m[10] + a.m[14]
+    }
+}
+
+pub fn turn_vector(a: Mat4, p: Vec3) -> Vec3 {
+    Vec3 {
+        x: p.x * a.m[0] + p.y * a.m[4] + p.z * a.m[8]
+        y: p.x * a.m[1] + p.y * a.m[5] + p.z * a.m[9]
+        z: p.x * a.m[2] + p.y * a.m[6] + p.z * a.m[10]
+    }
+}
+
+/// Quat::toMat, with `at` as the position row.
+pub fn Quat.to_mat(q: Quat, at: Vec3) -> Mat4 {
+    let s = 2.0f32 / (q.y * q.y + q.x * q.x + q.z * q.z + q.w * q.w)
+    let xs = q.x * s
+    let ys = q.y * s
+    let zs = q.z * s
+    let xx = q.x * xs
+    let yy = q.y * ys
+    let zz = q.z * zs
+    let xy = q.x * ys
+    let xz = q.x * zs
+    let yz = q.z * ys
+    let xw = q.w * xs
+    let yw = q.w * ys
+    let zw = q.w * zs
+    Mat4 { m: [
+        1.0 - (yy + zz), xy - zw, xz + yw, 0.0,
+        xy + zw, 1.0 - (zz + xx), yz - xw, 0.0,
+        xz - yw, xw + yz, 1.0 - (xx + yy), 0.0,
+        at.x, at.y, at.z, 1.0,
+    ] }
+}
+
+/// Quat::fromMat: the rotation of a matrix as a unit quaternion.
+pub fn Quat.from_mat(a: Mat4) -> Quat {
+    let trace = a.m[0] + a.m[5] + a.m[10]
+    let v: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
+    if trace > 0.0 {
+        let s = std.f32.sqrt(trace + 1.0)
+        let t = 0.5f32 / s
+        v = [(a.m[9] - a.m[6]) * t, (a.m[2] - a.m[8]) * t, t * (a.m[4] - a.m[1]), 0.5f32 * s]
+    } else {
+        let i: u64 = if a.m[5] > a.m[0] { 1 } else { 0 }
+        if a.m[10] > a.m[5 * i] { i = 2 }
+        let j = (i + 1) % 3
+        let k = (j + 1) % 3
+        let s = std.f32.sqrt(a.m[5 * i] - (a.m[5 * k] + a.m[5 * j]) + 1.0)
+        v[i] = s * 0.5
+        // A tiny s is used as it is; the normalise below then gives no rotation.
+        if std.f32.abs(s) > 0.00000023841858f32 { s = 0.5f32 / s }
+        v[3] = (a.m[4 * k + j] - a.m[4 * j + k]) * s
+        v[j] = (a.m[4 * i + j] + a.m[4 * j + i]) * s
+        v[k] = s * (a.m[4 * i + k] + a.m[4 * k + i])
+    }
+    let len = std.f32.sqrt(v[3] * v[3] + v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    if len >= std.f32.EPSILON {
+        Quat { x: v[0] / len, y: v[1] / len, z: v[2] / len, w: v[3] / len }
+    } else { TURN_NONE }
+}
+
+/// Quat::slerp as the client compiles it: 32-bit products, the sines kept in 64 bits until used.
+pub fn slerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let dot = b.z * a.z + b.y * a.y + a.x * b.x + b.w * a.w
+    let flip = dot < 0.0
+    let near: f32 = if flip { dot + 1.0 } else { 1.0 - dot }
+    let first: f32 = 1.0 - t
+    let second = t
+    if near.to_f64() > 0.000001f64 {
+        let c = if flip { -dot } else { dot }
+        c = if c > 1.0 { 1.0 } else if c < -1.0 { -1.0 } else { c }
+        let angle: f64 = 0.0
+        if c < 1.0 && c > -1.0 {
+            let root = std.f32.sqrt((1.0f32 + c) * (1.0f32 - c))
+            angle = std.f64.atan2(root.to_f64(), c.to_f64())
+        }
+        let stored = angle.to_f32()
+        let inverse = (1.0f64 / std.f64.sin(angle)).to_f32()
+        first = (std.f64.sin(((1.0f32 - t) * stored).to_f64()) * inverse.to_f64()).to_f32()
+        second = (std.f64.sin((stored * t).to_f64()) * inverse.to_f64()).to_f32()
+    }
+    if flip {
+        Quat {
+            x: a.x * first - b.x * second
+            y: a.y * first - b.y * second
+            z: a.z * first - b.z * second
+            w: a.w * first - b.w * second
+        }
+    } else {
+        Quat {
+            x: a.x * first + b.x * second
+            y: a.y * first + b.y * second
+            z: a.z * first + b.z * second
+            w: a.w * first + b.w * second
+        }
+    }
+}
+
+pub fn blend_point(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    Vec3 { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t }
+}
+
+/// A rotation about the x axis, in degrees, with the engine's sign.
+pub fn turn_x(degrees: f32) -> Mat4 {
+    let r = degrees * 0.017453292f32
+    let s = std.f32.sin(r)
+    let c = std.f32.cos(r)
+    let out = identity()
+    out.m[5] = c
+    out.m[6] = s
+    out.m[9] = -s
+    out.m[10] = c
+    out
+}
+
+/// A rotation about the y axis, in degrees, with the engine's sign.
+pub fn turn_y(degrees: f32) -> Mat4 {
+    let r = degrees * 0.017453292f32
+    let s = std.f32.sin(r)
+    let c = std.f32.cos(r)
+    let out = identity()
+    out.m[0] = c
+    out.m[2] = -s
+    out.m[8] = s
+    out.m[10] = c
+    out
+}

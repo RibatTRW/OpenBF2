@@ -1,0 +1,275 @@
+namespace soldiers
+
+/// How a draw treats the transparency of its first texture.
+@derive(Copy, Eq)
+pub enum Alpha {
+    Solid,
+    /// Mixed with what is behind it, and not written to the depth buffer.
+    Blend,
+    /// Pixels at or under half are left out.
+    Test,
+}
+
+/// One material's triangles in a level of detail.
+pub struct Draw {
+    /// Into the mesh's `indices`. The indices already point into the whole vertex list.
+    pub first_index: u32
+    pub index_count: u32
+    pub first_vertex: u32
+    pub vertex_count: u32
+    /// As written in the file: colour first, then normal or shine maps.
+    pub textures: Vec<str>
+    pub effect: str
+    pub technique: str
+    pub alpha: Alpha
+    pub two_sided: bool
+}
+
+/// Ties a skinning matrix to a bone. `bind` takes a point from the mesh to the bone's own frame.
+/// `bone` is -1 for a part that does not move with any bone.
+@derive(Copy)
+pub struct Joint { pub bone: i32, pub bind: Mat4 }
+
+pub struct Detail {
+    pub low: Vec3
+    pub high: Vec3
+    /// All matrices the level needs; a vertex's bone numbers index this list.
+    pub joints: Vec<Joint>
+    pub draws: Vec<Draw>
+}
+
+pub struct Geometry { pub details: Vec<Detail> }
+
+@derive(Copy, Eq)
+pub enum Use { Place, Normal, Texture, Tangent, Weight, Bones }
+
+/// One entry of the vertex layout, counted in f32.
+@derive(Copy)
+pub struct Attribute { pub what: Use, pub first: u32, pub count: u32 }
+
+/// f32 values for each vertex in `Mesh.vertices`: place 3, normal 3, texture 2, tangent 3,
+/// weight 1, bones 2.
+pub const VERTEX: u64 = 14
+
+/// A soldier, kit or weapon that moves with a skeleton.
+pub struct Mesh {
+    pub vertices: Vec<f32>
+    pub indices: Vec<u32>
+    /// 0 is what the player sees of himself, 1 is what others see. Kit files hold many kits.
+    pub geometries: Vec<Geometry>
+}
+
+pub fn layout() -> [Attribute; 6] {
+    [
+        Attribute { what: Use.Place, first: 0, count: 3 },
+        Attribute { what: Use.Normal, first: 3, count: 3 },
+        Attribute { what: Use.Texture, first: 6, count: 2 },
+        Attribute { what: Use.Tangent, first: 8, count: 3 },
+        Attribute { what: Use.Weight, first: 11, count: 1 },
+        Attribute { what: Use.Bones, first: 12, count: 2 },
+    ]
+}
+
+priv struct Source { place: i64, normal: i64, texture: i64, tangent: i64, weight: i64, bones: i64 }
+
+/// Reads a .skinnedmesh.
+pub fn read_skinned(d: [u8]) -> Mesh fails { Bad } { read_mesh(d, 11, 0, 0)? }
+
+/// Reads a weapon's .bundledmesh. Part 0 follows `base_bone` and the others the bones after it, up
+/// to `limit` parts: 54 and 16 in first person, 64 and 8 in third. Geometry 0 uses the first pair.
+pub fn read_weapon(d: [u8]) -> Mesh fails { Bad } { read_mesh(d, 10, 54, 64)? }
+
+priv fn read_mesh(d: [u8], version: u32, first_base: i32, other_base: i32) -> Mesh fails { Bad } {
+    let at: u64 = 0
+    skip(d, mut at, 4, "the header")?
+    let found = take_u32(d, mut at, "the version")?
+    // Flags are skinned meshes of version 10 with the same layout.
+    if found != version && !(version == 11 && found == 10) { fail Bad { what: "mesh version $found, not $version", at: 4 } }
+    skip(d, mut at, 13, "the header")?
+    let count = take_u32(d, mut at, "the geometry count")?.to_u64()
+    if count == 0 || count > 1024 { fail Bad { what: "$count geometries", at } }
+    let details = Vec.with_capacity<u64>(count)
+    for _ in 0..count {
+        let n = take_u32(d, mut at, "a detail count")?.to_u64()
+        if n > 32 { fail Bad { what: "$n levels of detail", at } }
+        details.push(n)
+    }
+    let source = Source { place: -1, normal: -1, texture: -1, tangent: -1, weight: -1, bones: -1 }
+    let attributes = take_u32(d, mut at, "the vertex layout")?
+    if attributes > 64 { fail Bad { what: "$attributes vertex attributes", at } }
+    for _ in 0..attributes { read_attribute(d, mut at, mut source)? }
+    let kind = take_u32(d, mut at, "the triangle kind")?
+    if kind != 4 { fail Bad { what: "triangle kind $kind, not a list", at } }
+    let stride = take_u32(d, mut at, "the vertex size")?.to_u64()
+    let total = take_u32(d, mut at, "the vertex count")?.to_u64()
+    if source.place < 0 || source.bones < 0 { fail Bad { what: "vertices without a place or bones", at } }
+    if stride == 0 || stride > 256 { fail Bad { what: "vertices of $stride bytes", at } }
+    need(d, at, total * stride, "the vertices")?
+    let vertices = read_vertices(d, at, total, stride, source, at)?
+    at += total * stride
+    let index_count = take_u32(d, mut at, "the index count")?.to_u64()
+    need(d, at, index_count * 2, "the indices")?
+    let indices = Vec.with_capacity<u32>(index_count)
+    for i in 0..index_count { indices.push(std.bytes.load_u16_le(d, at + i * 2).to_u32()) }
+    at += index_count * 2
+    let weapon = version == 10
+    if weapon { skip(d, mut at, 4, "the index trailer")? }
+    let geometries = Vec.with_capacity<Geometry>(count)
+    let palettes: Vec<Vec<u32>> = []
+    for g in 0..count {
+        let list = Vec.with_capacity<Detail>(details[g])
+        for _ in 0..details[g] {
+            let low = Vec3 { x: take_f32(d, mut at, "the bounds")?, y: take_f32(d, mut at, "the bounds")?, z: take_f32(d, mut at, "the bounds")? }
+            let high = Vec3 { x: take_f32(d, mut at, "the bounds")?, y: take_f32(d, mut at, "the bounds")?, z: take_f32(d, mut at, "the bounds")? }
+            let joints: Vec<Joint> = []
+            let starts: Vec<u32> = []
+            if weapon {
+                let base = if g == 0 { first_base } else { other_base }
+                let limit: u64 = if g == 0 { 16 } else { 8 }
+                let parts = take_u32(d, mut at, "the part count")?.to_u64()
+                if parts > 256 { fail Bad { what: "$parts parts", at } }
+                for p in 0..parts {
+                    joints.push(Joint { bone: base + (if p < limit { p } else { 0 }).to_i32(), bind: identity() })
+                }
+            } else { read_joints(d, mut at, mut joints, mut starts)? }
+            palettes.push(starts.clone())
+            list.push(Detail { low, high, joints: move joints, draws: [] })
+        }
+        geometries.push(Geometry { details: move list })
+    }
+    let mesh = Mesh { vertices: move vertices, indices: move indices, geometries: move geometries }
+    let done = Vec.filled(total, false)
+    let n: u64 = 0
+    for g in 0..count {
+        for k in 0..details[g] {
+            let draws = take_u32(d, mut at, "a material count")?.to_u64()
+            if draws > 256 { fail Bad { what: "$draws materials", at } }
+            for m in 0..draws {
+                let draw = read_draw(d, mut at, weapon)?
+                let start = if m < palettes[n].len() { palettes[n][m] } else { 0u32 }
+                mesh.join(draw, start, mesh.geometries[g].details[k].joints.len(), mut done, at)?
+                mesh.geometries[g].details[k].draws.push(move draw)
+            }
+            n += 1
+        }
+    }
+    if at != d.len() { fail Bad { what: "${d.len() - at} bytes after the last material", at } }
+    mesh
+}
+
+priv fn read_attribute(d: [u8], mut at: u64, mut s: Source) fails { Bad } {
+    let stream = take_u16(d, mut at, "the vertex layout")?
+    let offset = take_u16(d, mut at, "the vertex layout")?.to_i64()
+    let _ = take_u16(d, mut at, "the vertex layout")?
+    let what = take_u16(d, mut at, "the vertex layout")?
+    if stream != 0 { return }
+    if what == 0 { s.place = offset }
+    else if what == 1 { s.weight = offset }
+    else if what == 2 { s.bones = offset }
+    else if what == 3 { s.normal = offset }
+    else if what == 5 { s.texture = offset }
+    else if what == 6 { s.tangent = offset }
+}
+
+priv fn read_vertices(d: [u8], from: u64, total: u64, stride: u64, s: Source, at: u64) -> Vec<f32> fails { Bad } {
+    let ends = [s.place + 12, s.normal + 12, s.texture + 8, s.tangent + 12, s.weight + 4, s.bones + 4]
+    for i in 0..6u64 { if ends[i] > stride.to_i64() { fail Bad { what: "vertices smaller than their layout", at } } }
+    let out = Vec.with_capacity<f32>(total * VERTEX)
+    for i in 0..total {
+        let v = from + i * stride
+        push_floats(d, v, s.place, 3, 0.0, mut out)
+        push_floats(d, v, s.normal, 3, 0.0, mut out)
+        push_floats(d, v, s.texture, 2, 0.0, mut out)
+        push_floats(d, v, s.tangent, 3, 0.0, mut out)
+        // A weapon's vertex follows one part completely.
+        push_floats(d, v, s.weight, 1, 1.0, mut out)
+        let b = v + s.bones.to_u64()
+        out.push(d[b].to_f32())
+        out.push(if s.weight >= 0 { d[b + 1].to_f32() } else { d[b].to_f32() })
+    }
+    out
+}
+
+priv fn push_floats(d: [u8], v: u64, offset: i64, count: u64, none: f32, mut out: Vec<f32>) {
+    for i in 0..count {
+        out.push(if offset < 0 { none } else { std.f32.from_bits(std.bytes.load_u32_le(d, v + offset.to_u64() + i * 4)) })
+    }
+}
+
+priv fn read_joints(d: [u8], mut at: u64, mut joints: Vec<Joint>, mut starts: Vec<u32>) fails { Bad } {
+    let palettes = take_u32(d, mut at, "the bone lists")?
+    if palettes > 256 { fail Bad { what: "$palettes bone lists", at } }
+    for _ in 0..palettes {
+        starts.push(joints.len().to_u32())
+        let n = take_u32(d, mut at, "a bone list")?
+        if n > 1024 { fail Bad { what: "$n bones in one list", at } }
+        for _ in 0..n {
+            let bone = take_u32(d, mut at, "a bone list")?
+            if bone > 1023 { fail Bad { what: "bone number $bone", at } }
+            let m = identity()
+            for c in 0..16u64 { m.m[c] = take_f32(d, mut at, "a bone list")? }
+            joints.push(Joint { bone: bone.to_i32(), bind: m })
+        }
+        // A material without bones stands still with the soldier.
+        if n == 0 { joints.push(Joint { bone: -1, bind: identity() }) }
+    }
+}
+
+priv fn read_draw(d: [u8], mut at: u64, weapon: bool) -> Draw fails { Bad } {
+    let kind: u32 = 0
+    if weapon { kind = take_u32(d, mut at, "a material")? }
+    let effect = take_name(d, mut at, "a material")?
+    let technique = take_name(d, mut at, "a material")?
+    let n = take_u32(d, mut at, "a material")?
+    if n > 16 { fail Bad { what: "$n textures", at } }
+    let textures: Vec<str> = []
+    for _ in 0..n { textures.push(take_name(d, mut at, "a texture name")?) }
+    let first_vertex = take_u32(d, mut at, "a material")?
+    let first_index = take_u32(d, mut at, "a material")?
+    let index_count = take_u32(d, mut at, "a material")?
+    let vertex_count = take_u32(d, mut at, "a material")?
+    skip(d, mut at, 8, "a material")?
+    let t = technique.contains("Alpha") || technique.contains("alpha")
+    let alpha = if kind == 1 { Alpha.Blend } else if kind == 2 || (!weapon && t) { Alpha.Test } else { Alpha.Solid }
+    Draw {
+        first_index
+        index_count
+        first_vertex
+        vertex_count
+        textures: move textures
+        effect: move effect
+        technique: move technique
+        alpha
+        two_sided: alpha == Alpha.Blend
+    }
+}
+
+/// Turns a draw's own vertex and bone numbers into numbers for the whole mesh.
+priv fn Mesh.join(mut mesh: Mesh, draw: Draw, start: u32, joints: u64, mut done: Vec<bool>, at: u64) fails { Bad } {
+    let first = draw.first_index.to_u64()
+    let count = draw.index_count.to_u64()
+    let base = draw.first_vertex.to_u64()
+    let total = mesh.vertices.len() / VERTEX
+    if first + count > mesh.indices.len() || base + draw.vertex_count.to_u64() > total {
+        fail Bad { what: "a material past the end of the mesh", at }
+    }
+    for i in first..first + count {
+        let v = mesh.indices[i].to_u64()
+        if v >= draw.vertex_count.to_u64() { fail Bad { what: "an index past its material", at } }
+        mesh.indices[i] = (v + base).to_u32()
+    }
+    for v in base..base + draw.vertex_count.to_u64() {
+        if done[v] { continue }
+        done[v] = true
+        for c in 12..14u64 {
+            let j = mesh.vertices[v * VERTEX + c] + start.to_f32()
+            // Only bones that count are checked: files leave rubbish in the unused second number.
+            let used = if c == 12 { mesh.vertices[v * VERTEX + 11] > 0.0 } else { mesh.vertices[v * VERTEX + 11] < 1.0 }
+            if j >= joints.to_f32() {
+                if used { fail Bad { what: "a vertex on bone list entry ${j.to_u32()} of $joints", at } }
+                j = start.to_f32()
+            }
+            mesh.vertices[v * VERTEX + c] = j
+        }
+    }
+}

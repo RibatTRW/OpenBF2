@@ -1,0 +1,43 @@
+namespace soldiers
+
+/// One .ske file: the bones in parent-first order with their resting places.
+pub struct Skeleton {
+    pub names: Vec<str>
+    /// -1 for a bone with no parent.
+    pub parent: Vec<i32>
+    pub rest: Vec<Mat4>
+}
+
+pub fn read_skeleton(d: [u8]) -> Skeleton fails { Bad } {
+    let at: u64 = 0
+    let version = take_u32(d, mut at, "the version")?
+    if version != 2 { fail Bad { what: "skeleton version $version, not 2", at: 0 } }
+    let count = take_u32(d, mut at, "the bone count")?.to_u64()
+    if count == 0 || count > 1024 { fail Bad { what: "$count bones", at } }
+    let names = Vec.with_capacity<str>(count)
+    let parent = Vec.with_capacity<i32>(count)
+    let rest = Vec.with_capacity<Mat4>(count)
+    for i in 0..count {
+        let n = take_u16(d, mut at, "a bone's name")?.to_u64()
+        need(d, at, n, "a bone's name")?
+        let name = plain_name(std.text.from_utf8_lossy(d[at..at + n]).trim_end())
+        at += n
+        let up = take_u16(d, mut at, "a bone's parent")?
+        if up != 65535 && up.to_u64() >= i { fail Bad { what: "bone $i has parent $up", at } }
+        let v: [f32; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        for c in 0..7u64 {
+            let x = take_f32(d, mut at, "a bone's place")?
+            v[c] = if std.f32.abs(x) < 0.001f32 { 0.0f32 } else { x }
+        }
+        if name.contains("mesh") { rest.push(identity()) } else {
+            let q = Quat { x: v[0], y: v[1], z: v[2], w: v[3] }
+            if q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w < 0.5 { fail Bad { what: "bone $i has no rotation", at } }
+            rest.push(q.to_mat(Vec3 { x: v[4], y: v[5], z: v[6] }))
+        }
+        names.push(move name)
+        parent.push(if up == 65535 { -1 } else { up.to_i32() })
+    }
+    Skeleton { names: move names, parent: move parent, rest: move rest }
+}
+
+pub fn Skeleton.count(s: Skeleton) -> u64 { s.parent.len() }

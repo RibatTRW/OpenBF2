@@ -1,0 +1,227 @@
+namespace soldiers
+
+/// The bridge's flags for a soldier, in the order the contract lists them.
+pub const FIRING: u16 = 1
+pub const CROUCHING: u16 = 2
+pub const LYING: u16 = 4
+pub const RELOADING: u16 = 8
+pub const SPRINTING: u16 = 16
+pub const IN_AIR: u16 = 32
+
+/// What the server says about one soldier.
+@derive(Copy)
+pub struct Report {
+    pub place: Vec3
+    /// Yaw, pitch and roll in degrees.
+    pub turn: Vec3
+    pub health: f32
+    pub flags: u16
+}
+
+/// The scripts one body with one weapon needs. First person and third person each have their own.
+pub struct Set {
+    pub skeleton: Skeleton
+    pub body: Moves
+    pub item: Moves
+}
+
+/// One moving body: a soldier as others see him, or the player's own arms.
+pub struct Soldier {
+    body: Mover
+    item: Mover
+    pub pose: Pose
+    dice: Dice
+    first_person: bool
+    now: Report
+    /// Direction and speed over the ground, from the last two reports.
+    way: Vec3
+    speed: f32
+    turning: f32
+    seen: bool
+    dead: bool
+    /// Seconds until a dead soldier lies still.
+    falling: f32
+    until_shot: f32
+    pub zoomed: bool
+    /// Seconds between shots, from the weapon's own rate of fire.
+    pub shot_time: f32
+    /// Weapons whose firing animation runs on for as long as they fire.
+    pub fires_on: bool
+}
+
+const FALL: f32 = 0.7
+const LYING_DEAD: str = "objects/soldiers/common/animations/3p/3p_reviveonback.baf"
+
+pub fn new_soldier(s: Set, first_person: bool, seed: u32) -> Soldier {
+    Soldier {
+        body: new_mover(s.body)
+        item: new_mover(s.item)
+        pose: new_pose(s.skeleton)
+        dice: Dice { seed }
+        first_person
+        now: Report { place: ZERO, turn: ZERO, health: 1.0, flags: 0 }
+        way: ZERO
+        speed: 0.0
+        turning: 0.0
+        seen: false
+        dead: false
+        falling: 0.0
+        until_shot: 0.0
+        zoomed: false
+        shot_time: 0.08
+        fires_on: false
+    }
+}
+
+/// Another weapon in the hands: its scripts start from the beginning.
+pub fn Soldier.take_weapon(mut s: Soldier, item: Moves) { s.item = new_mover(item) }
+
+/// Takes a report `dt` seconds after the one before it. The bridge sends no speed, so it comes
+/// from the change of place.
+pub fn Soldier.report(mut s: Soldier, r: Report, dt: f32) {
+    if s.seen && dt > 0.0 {
+        let x = (r.place.x - s.now.place.x) / dt
+        let z = (r.place.z - s.now.place.z) / dt
+        let speed = std.f32.sqrt(x * x + z * z)
+        let turned = r.turn.x - s.now.turn.x
+        if turned > 180.0 { turned = turned - 360.0 }
+        if turned < -180.0 { turned = turned + 360.0 }
+        // Faster than any soldier runs means he was put somewhere else.
+        if speed > 40.0 {
+            speed = 0.0
+            turned = 0.0
+        }
+        s.speed = speed
+        s.turning = turned / dt
+        s.way = ZERO
+        if speed > 0.0001f32 {
+            let yaw = r.turn.x * 0.017453292f32
+            let sine = std.f32.sin(yaw)
+            let cosine = std.f32.cos(yaw)
+            s.way = Vec3 { x: (x * cosine - z * sine) / speed, y: 0.0, z: (x * sine + z * cosine) / speed }
+        }
+    }
+    s.seen = true
+    s.drive(r)
+}
+
+/// Takes a report whose direction and speed are known, such as a made-up one. `way` is a unit
+/// direction in the soldier's own frame: x right, z ahead.
+pub fn Soldier.report_moving(mut s: Soldier, r: Report, way: Vec3, speed: f32, turning: f32) {
+    s.way = way
+    s.speed = speed
+    s.turning = turning
+    s.seen = true
+    s.drive(r)
+}
+
+priv fn Soldier.drive(mut s: Soldier, r: Report) {
+    if (r.flags & RELOADING) != 0 && (s.now.flags & RELOADING) == 0 { s.item.once(RELOAD) }
+    if (r.flags & FIRING) != 0 && (s.now.flags & FIRING) == 0 { s.until_shot = 0.0 }
+    s.now = r
+}
+
+/// Moves the soldier on by `dt` seconds and works out his bones, as Soldier::updateAnimation does.
+pub fn Soldier.step(mut s: Soldier, set: Set, lib: Library, dt: f32) {
+    let alive = s.now.health > 0.0
+    if !alive && !s.dead {
+        s.dead = true
+        s.body.reset()
+        s.falling = FALL
+        let _ = s.body.play(set.body, lib, mut s.dice, "face_dead", true)
+    }
+    if alive && s.dead {
+        s.dead = false
+        s.body.reset()
+        s.item.reset()
+        s.pose.local = set.skeleton.rest.clone()
+    }
+    if alive { s.act(set, lib, dt) } else { s.fall(lib, dt) }
+    s.body.step(set.body, lib, mut s.dice, dt)
+    s.body.apply(set.body, lib, mut s.pose, false)
+    let weight = s.body.weight
+    if alive {
+        s.item.apply(set.item, lib, mut s.pose, false)
+        weight = s.item.weight
+    }
+    // The engine keeps one fade for the whole skeleton, so the last system applied sets it.
+    if !s.first_person {
+        s.body.apply(set.body, lib, mut s.pose, true)
+        weight = s.body.weight
+    }
+    s.pose.settle(set.skeleton, lib.anims, weight)
+    s.place_bones(set, alive)
+}
+
+/// The engine hands a dead soldier's bones to its ragdoll, which needs the world's collisions. Here
+/// he sinks into the pose the revive animation starts from, which lies on its back on the ground.
+priv fn Soldier.fall(mut s: Soldier, lib: Library, dt: f32) {
+    if s.first_person { return }
+    let lying = lib.find(LYING_DEAD) ?? { return }
+    // Taking this share of what is left in every step ends exactly when the time is up.
+    let share: f32 = if s.falling > dt { dt / s.falling } else { 1.0 }
+    s.falling = if s.falling > dt { s.falling - dt } else { 0.0 }
+    s.pose.add(lib.anims, Stage { weight: 1.0, a: lying.to_i32(), time_a: 0.0, blend: 0.0, factor: share, b: -1, time_b: 0.0 })
+}
+
+priv fn Soldier.act(mut s: Soldier, set: Set, lib: Library, dt: f32) {
+    let flags = s.now.flags
+    let stance = if (flags & LYING) != 0 { PRONE } else if (flags & CROUCHING) != 0 { CROUCH } else { STAND }
+    let way = s.way
+    let speed = s.speed
+    if s.first_person {
+        // The arms have one walk for every stance, so slow stances are sped up to match it.
+        if stance != STAND {
+            speed = speed * (if stance == CROUCH { 1.7f32 } else { 3.0f32 })
+            if speed > 3.9f32 { speed = 3.9f32 }
+        }
+        if (flags & SPRINTING) != 0 {
+            speed = 7.0
+            way = Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+        }
+    }
+    let look = Vec3 { x: 0.0, y: s.turning * 0.01f32, z: 0.0 }
+    s.body.set_movement(dt, way, speed, look)
+    s.body.set_pose(set.body, lib, mut s.dice, stance)
+    if (flags & FIRING) != 0 {
+        if s.fires_on { s.item.hold(FIRE) } else {
+            s.until_shot = s.until_shot - dt
+            if s.until_shot <= 0.0 {
+                s.item.once(FIRE)
+                s.until_shot = s.until_shot + s.shot_time
+                if s.until_shot < 0.0 { s.until_shot = 0.0 }
+            }
+        }
+    } else { s.item.release(FIRE) }
+    if s.zoomed { s.item.hold(ZOOM) } else { s.item.release(ZOOM) }
+    s.body.lead(mut s.item, set.item, lib, mut s.dice, true)
+    s.item.follow_steps(s.body)
+    s.item.step(set.item, lib, mut s.dice, dt)
+}
+
+/// Soldier::updateThirdPersonAnimations and updateFirstPersonAnimations. Third person bones come
+/// out around the soldier's own place, which is one metre above his feet; first person bones come
+/// out around the camera, which looks along z.
+priv fn Soldier.place_bones(mut s: Soldier, set: Set, alive: bool) {
+    if s.first_person {
+        s.pose.place(set.skeleton, .Some(rigid_inverse(set.skeleton.rest[0])), [])
+        return
+    }
+    let root = identity()
+    root.m[13] = -1.0
+    let pitch = if s.now.turn.y < -70.0 { -70.0f32 } else if s.now.turn.y > 70.0 { 70.0f32 } else { s.now.turn.y }
+    // Lying down and dead, the spine does not follow the aim.
+    if (s.now.flags & LYING) != 0 || !alive { pitch = 0.0 }
+    let bend = turn_x(pitch * 0.25f32)
+    let turns = [
+        Turn { bone: 11, turn: bend },
+        Turn { bone: 12, turn: bend },
+        Turn { bone: 13, turn: bend },
+        Turn { bone: 47, turn: bend },
+        Turn { bone: 74, turn: turn_x(pitch * -0.25f32) },
+    ]
+    s.pose.place(set.skeleton, .Some(root), turns)
+}
+
+/// Whether the weapon and kit are drawn: a dead soldier has dropped them.
+pub fn Soldier.armed(s: Soldier) -> bool { !s.dead }

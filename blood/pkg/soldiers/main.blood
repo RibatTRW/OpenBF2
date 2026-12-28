@@ -1,0 +1,40 @@
+namespace soldiers
+
+/// The check command. See check.md for what each part needs.
+pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Bad, std.sys.IoError } {
+    let args = std.os.args()
+    try { run(args)? } catch {
+        Bad { what, at } => {
+            std.sys.Stdio.write_out("stopped: $what (byte $at)\n")?
+            fail Bad { what, at }
+        }
+        _ => ?
+    }
+}
+
+priv fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Bad, std.sys.IoError } {
+    if args.len() == 4 && args[0] == "replay" {
+        let m = replay(args[1], read_words("", args[2])?, read_file("", args[3])?)?
+        std.sys.Stdio.write_out("${m.poses} poses, ${m.numbers} numbers, ${m.unequal} not bit-equal, largest difference ${m.worst} (pose ${m.worst_pose})\n")?
+        return
+    }
+    if args.len() == 3 && args[0] == "open" {
+        let o = open_all(args[1], read_words("", args[2])?)?
+        for i in 0..o.refused.len() { std.sys.Stdio.write_out("refused ${o.refused[i]}\n")? }
+        for i in 0..o.missing.len() { std.sys.Stdio.write_out("not in the game: ${o.missing[i]}\n")? }
+        std.sys.Stdio.write_out("opened ${o.meshes} skinned meshes, ${o.weapons} weapons, ${o.skeletons} skeletons, ${o.scripts} scripts, ${o.animations} animations; ${o.draws} draws, ${o.vertices} vertices; ${o.refused.len()} refused, ${o.missing.len()} missing\n")?
+        if o.refused.len() > 0 { fail Bad { what: "${o.refused.len()} files refused", at: 0 } }
+        return
+    }
+    if args.len() == 11 && (args[0] == "picture" || args[0] == "chase" || args[0] == "arms") {
+        let cast = Cast { body: args[3].clone(), kit: args[4].clone(), kit_number: number(args[5]).to_u64(), weapon: args[6].clone(), script: args[7].clone() }
+        let seconds = number(args[9])
+        let turn = number(args[10])
+        let c = if args[0] == "arms" { arms(args[1], cast, args[8], seconds, 1280, 960)? }
+            else if args[0] == "chase" { picture(args[1], cast, args[8], seconds, turn, true, 800, 600)? }
+            else { picture(args[1], cast, args[8], seconds, turn, false, 800, 1000)? }
+        std.sys.Fs.write(args[2], c.ppm())?
+        return
+    }
+    std.sys.Stdio.write_out("picture|chase|arms <data> <out.ppm> <body> <kit> <kit number> <weapon> <script> <pose> <seconds> <turn>\nopen <data> <list>\nreplay <data> <calls> <recorded>\n")?
+}

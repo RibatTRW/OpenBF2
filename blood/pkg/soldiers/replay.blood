@@ -1,0 +1,145 @@
+namespace soldiers
+
+/// What a replay found against the numbers the C++ client's code wrote for the same calls.
+@derive(Copy)
+pub struct Match {
+    pub poses: u64
+    pub numbers: u64
+    /// Numbers whose bits are not the same.
+    pub unequal: u64
+    /// The largest difference in any matrix cell: metres for places, no unit for turns.
+    pub worst: f32
+    pub worst_pose: u64
+}
+
+pub fn read_file(root: str, path: str) -> Vec<u8> needs { std.sys.Fs } fails { Bad } {
+    let full = "$root/${plain_name(path)}"
+    try { std.sys.Fs.read(full)? } catch { std.sys.IoError { .. } => fail Bad { what: "cannot read $path", at: 0 } }
+}
+
+pub fn read_words(root: str, path: str) -> str needs { std.sys.Fs } fails { Bad } {
+    std.text.from_utf8_lossy(read_file(root, path)?)
+}
+
+/// Loads the animations a script names that the library does not hold yet, then the script.
+pub fn load_moves(mut lib: Library, root: str, path: str) -> Moves needs { std.sys.Fs } fails { Bad } {
+    let text = read_words(root, path)?
+    let wanted = animations_in(text)
+    for i in 0..wanted.len() {
+        if lib.has(wanted[i]) { continue }
+        let d = read_file(root, wanted[i]) ?? []
+        // The game goes on without an animation it cannot find; `missing` then names it.
+        if d.len() == 0 { continue }
+        lib.add(wanted[i], read_animation(d)?)
+    }
+    lib.read_moves(text)
+}
+
+priv fn real(w: Vec<str>, i: u64) -> f32 { if i < w.len() { number(w[i]) } else { 0.0 } }
+priv fn whole(w: Vec<str>, i: u64) -> i32 { real(w, i).to_i32() }
+
+/// Replays a list of animation calls and compares every bone matrix with `recorded`, which holds
+/// the C++ matrices one after another as 32-bit floats. The calls are described in check.md.
+pub fn replay(root: str, script: str, recorded: [u8]) -> Match needs { std.sys.Fs } fails { Bad } {
+    let r = Match { poses: 0, numbers: 0, unequal: 0, worst: 0.0, worst_pose: 0 }
+    let lib = new_library()
+    let own: Vec<Animation> = []
+    let ske = Skeleton { names: [], parent: [], rest: [] }
+    let pose = new_pose(ske)
+    let sets: Vec<Moves> = []
+    let movers: Vec<Mover> = []
+    let dice = Dice { seed: 1 }
+    let weight: f32 = 1.0
+    let from_moves = false
+    for line in script.lines() {
+        let w = words(line)
+        if w.len() == 0 { continue }
+        let k = w[0].clone()
+        let i = if w.len() > 1 && k != "ske" && k != "system" && k != "holders" && k != "anim" { whole(w, 1).to_u64() } else { 0 }
+        if k == "ske" {
+            ske = read_skeleton(read_file(root, w[1])?)?
+            pose = new_pose(ske)
+        }
+        else if k == "holders" { lib.read_holders(read_words(root, w[1])?) }
+        else if k == "anim" {
+            let a = read_animation(read_file(root, w[1])?)?
+            a.looping = whole(w, 2) != 0
+            a.base_bone = whole(w, 3)
+            if real(w, 4) > 0.0 { a.set_length(real(w, 4)) }
+            own.push(move a)
+        }
+        else if k == "system" { sets.push(load_moves(mut lib, root, w[1])?) }
+        else if k == "ready" {
+            for s in 0..sets.len() {
+                sets[s].settle_lengths(lib)
+                movers.push(new_mover(sets[s]))
+            }
+        }
+        else if k == "rest" { pose.local = ske.rest.clone() }
+        else if k == "stage" {
+            from_moves = false
+            pose.add(own, Stage {
+                weight: real(w, 1)
+                a: whole(w, 2)
+                time_a: real(w, 3)
+                blend: real(w, 4)
+                factor: real(w, 5)
+                b: whole(w, 6)
+                time_b: real(w, 7)
+            })
+        }
+        else if k == "settle" { weight = real(w, 1) }
+        else if k == "step" { movers[i].step(sets[i], lib, mut dice, real(w, 2)) }
+        else if k == "pose" { movers[i].set_pose(sets[i], lib, mut dice, whole(w, 2).to_u32()) }
+        else if k == "once" { movers[i].once(whole(w, 2).to_u32()) }
+        else if k == "hold" { movers[i].hold(whole(w, 2).to_u32()) }
+        else if k == "release" { movers[i].release(whole(w, 2).to_u32()) }
+        else if k == "move" {
+            movers[i].set_movement(real(w, 2), Vec3 { x: real(w, 3), y: real(w, 4), z: real(w, 5) }, real(w, 6), Vec3 { x: real(w, 7), y: real(w, 8), z: real(w, 9) })
+        }
+        else if k == "lead" {
+            let j = whole(w, 2).to_u64()
+            let item = std.mem.replace(mut movers[j], new_mover(sets[j]))
+            movers[i].lead(mut item, sets[j], lib, mut dice, whole(w, 3) != 0)
+            movers[j] = move item
+        }
+        else if k == "sync" {
+            let other = movers[whole(w, 2).to_u64()].clone()
+            movers[i].follow_steps(other)
+        }
+        else if k == "play" { let _ = movers[i].play(sets[i], lib, mut dice, w[2], whole(w, 3) != 0) }
+        else if k == "apply" {
+            from_moves = true
+            weight = movers[i].weight
+            movers[i].apply(sets[i], lib, mut pose, whole(w, 2) != 0)
+        }
+        else if k == "out" {
+            pose.settle(ske, if from_moves { lib.anims } else { own }, weight)
+            pose.place(ske, .None, [])
+            r.compare(pose.world, recorded)?
+        }
+        else { fail Bad { what: "unknown call $k", at: 0 } }
+    }
+    r
+}
+
+priv fn Match.compare(mut r: Match, world: Vec<Mat4>, recorded: [u8]) fails { Bad } {
+    for bone in 0..world.len() {
+        for c in 0..16u64 {
+            let at = r.numbers * 4
+            let bits = take_u32(recorded, mut at, "the recorded matrices")?
+            let theirs = std.f32.from_bits(bits)
+            r.numbers += 1
+            if world[bone].m[c].to_bits() == bits { continue }
+            // Zero and minus zero are the same place.
+            if world[bone].m[c] == theirs { continue }
+            r.unequal += 1
+            let d = std.f32.abs(world[bone].m[c] - theirs)
+            if !(d <= r.worst) {
+                r.worst = d
+                r.worst_pose = r.poses
+            }
+        }
+    }
+    r.poses += 1
+}
