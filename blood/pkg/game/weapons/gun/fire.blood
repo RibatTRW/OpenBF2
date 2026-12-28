@@ -90,7 +90,7 @@ priv fn has_place_for_rope(mut w: game.World, id: game.weapons.GunId, soldier: g
     let .Some(p) = player_of(w, id) else { return false }
     if shooter(w, p).soldier != shooter(w, p).vehicle { return false }
     if game.weapons.fire.is_there(w, id) && c.pose != .Stand && game.weapons.fire.rope_blocked(w, rope, soldier) { return false }
-    if game.weapons.fire.below(w, at) is .Some(o) && is_target(w, o) { return false }
+    if game.weapons.fire.below(w, at) is .Some(o) && game.objects.class_of(w, o) == .TriggerableTarget { return false }
     let radius = game.weapons.fire.rope_radius(w, rope)
     for o in game.weapons.fire.near(w, at, radius) {
         if game.objects.class_of(w, o) != .Zipline { continue }
@@ -106,7 +106,7 @@ priv fn has_place_for_rope(mut w: game.World, id: game.weapons.GunId, soldier: g
 /// Tells the other parts about the shot: how it turns the projectiles, pushes the weapon, looks and sounds.
 priv fn after_shot(mut w: game.World, id: game.weapons.GunId, asked: i32, shots: i32) {
     let i = game.weapons.at(w, id)
-    let f = w.weapons.guns[i].fire
+    let f = w.weapons.guns[i].fire.clone()
     let shot = Shot {
         count: shots, sequence: f.sequence.to_i32(), later: asked > game.weapons.fire.PULL
         start: f.from, end: f.to
@@ -120,12 +120,14 @@ priv fn after_shot(mut w: game.World, id: game.weapons.GunId, asked: i32, shots:
     // A launch delay already showed the weapon firing when it began.
     let shown = asked != game.weapons.fire.LAUNCH_WAIT
     if state == game.weapons.fire.FIRED {
-        w.weapons.guns[i].heat += w.weapons.guns[i].arm.template.heat_per_shot
-        if w.weapons.guns[i].heat > 1.0 && !w.weapons.guns[i].arm.template.heat_of_primary {
-            w.weapons.guns[i].heat = w.weapons.guns[i].arm.template.overheated
+        let heat = w.weapons.guns[i].heat + w.weapons.guns[i].arm.template.heat_per_shot
+        w.weapons.guns[i].heat = heat
+        if heat > 1.0 && !w.weapons.guns[i].arm.template.heat_of_primary {
+            heat = w.weapons.guns[i].arm.template.overheated
+            w.weapons.guns[i].heat = heat
             sound_fire_stop(mut w, id, false)
         }
-        set_heat(mut w, id, w.weapons.guns[i].heat)
+        set_heat(mut w, id, heat)
         tell_each(mut w, id, shot, f)
     }
     if state > game.weapons.fire.START_WAIT && w.weapons.guns[i].has_ammo { game.weapons.post_fire(mut w, id, shots) }
