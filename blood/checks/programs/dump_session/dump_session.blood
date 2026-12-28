@@ -1,0 +1,32 @@
+/// Prints what a recorded session said on each server tick, one line per fact, so that two runs of the
+/// C++ server can be compared: tickets and the player's health, each soldier and vehicle, each event.
+namespace dump_session
+
+priv fn bits(x: f32) -> u32 { std.f32.to_bits(x) }
+
+priv fn print_session(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, bridge.Damaged } {
+    let r = bridge.read_recording(std.sys.Fs.read(path)?)?
+    let at = bridge.first_message()
+    let tables = bridge.no_tables()
+    while bridge.next(r, mut at)? is .Some(m) {
+        if bridge.kind_of(m.message)? != bridge.STATE {
+            bridge.read_table(m.message, mut tables)?
+            for e in bridge.take_events(mut tables) {
+                std.sys.Stdio.write_out("V ${e.tick} ${e.what} ${e.team} ${e.victim_team} ${e.killer} ${e.victim}\n")?
+            }
+            continue
+        }
+        let s = bridge.read_state(m.message)?
+        let alive: u8 = if s.own.alive { 1 } else { 0 }
+        std.sys.Stdio.write_out("T ${s.tick} ${s.tickets[0]} ${s.tickets[1]}\n")?
+        std.sys.Stdio.write_out("P ${s.tick} $alive ${bits(s.own.health)}\n")?
+        for e in s.entities {
+            std.sys.Stdio.write_out("E ${s.tick} ${e.id} ${e.kind} ${e.team} ${bits(e.position.x)} ${bits(e.position.y)} ${bits(e.position.z)} ${bits(e.health)}\n")?
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, bridge.Damaged } {
+    let args = std.os.args()
+    if args.len() == 1 { print_session(args[0])? }
+}

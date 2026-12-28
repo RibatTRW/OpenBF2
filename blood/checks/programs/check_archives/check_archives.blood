@@ -1,0 +1,166 @@
+namespace check_archives
+
+fn hex_digit(v: u8) -> u8 {
+    if v < 10 { '0' + v } else { ('a' + v) - 10 }
+}
+
+fn sha256_hex(data: [u8]) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(data)
+    let digest = h.finish()
+    let out = std.bytes.Bytes.with_capacity(64)
+    for i in 0..32u64 {
+        let b = digest[i]
+        out.push_byte(hex_digit(b >> 4))
+        out.push_byte(hex_digit(b & 15))
+    }
+    out.to_str_ascii() ?? ""
+}
+
+fn put(mut out: Vec<u8>, s: str) {
+    let src = std.bytes.of_str(s)
+    for i in 0..src.len() { out.push(src[i]) }
+}
+
+fn mounted(root: str) -> archives.Archives needs { std.sys.Fs } fails { archives.Error } {
+    let a = archives.open(root)?
+    archives.mount_level(mut a, "Levels/gaza_2", true)?
+    a
+}
+
+fn loose_size(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let n = std.sys.Fs.size(fd) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    .Some(n)
+}
+
+/// "source TAB size TAB crc" of what Archives.read would take for the path.
+fn winner(a: archives.Archives, path: str) -> str needs { std.sys.Fs } {
+    let p = archives.norm_path(path)
+    if archives.find_entry(a, p) is .Some(hit) {
+        let zip_path = a.mounts[hit.0].zip.path.clone()
+        let id = a.mounts[hit.0].zip.index.lookup(hit.1) ?? 0
+        let e = a.mounts[hit.0].zip.entries[id]
+        let crc = std.bytes.Bytes.with_capacity(8)
+        for i in 0..8u32 {
+            let nibble = ((e.crc >> (28 - 4 * i)) & 15).to_u8()
+            crc.push_byte(hex_digit(nibble))
+        }
+        let out = zip_path
+        out.push("\t")
+        out.push("${e.size}")
+        out.push("\t")
+        out.push(crc.to_str_ascii() ?? "")
+        return out
+    }
+    let found = archives.loose_resolve(a.root, p)
+    let file = match found {
+        .Some(f) => f,
+        .None => return "MISSING\t0\t-",
+    }
+    let size = loose_size(file.clone()) ?? 0
+    "loose:${file}\t${size}\t-"
+}
+
+fn save(path: str, out: Vec<u8>) needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.Fs.write(path, out) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("cannot write the output"),
+    }
+}
+
+fn run_list(root: str, out_path: str) needs { std.sys.Fs, std.sys.Stdio } fails { archives.Error } {
+    let a = mounted(root)?
+    let files = a.list_files()
+    let out: Vec<u8> = Vec.new()
+    for i in 0..files.len() {
+        put(mut out, files[i])
+        out.push('\n')
+    }
+    std.sys.Stdio.eprintln("mounts=${a.mounts.len()}")
+    save(out_path, out)
+}
+
+fn run_read(root: str, list_path: str, out_path: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { archives.Error } {
+    let a = mounted(root)?
+    let listed = std.sys.Fs.read(list_path) catch {
+        std.sys.IoError { .. } => fail archives.Error.Io { path: list_path.clone() },
+    }
+    let text = std.text.from_utf8_lossy(listed)
+    let out: Vec<u8> = Vec.new()
+    let ns = 0u64
+    let timed = 0u64
+    for line in text.lines() {
+        if line.len() < 3 { continue }
+        let full = line.starts_with("1")
+        let path = line[2 .. line.len()].clone()
+        let line_out = path.clone()
+        line_out.push("\t")
+        if !full {
+            line_out.push(winner(a, path))
+            line_out.push("\t-\n")
+            put(mut out, line_out)
+            continue
+        }
+        let ok = true
+        let timer = std.time.Timer.start()
+        let data = a.read(path.clone()) catch {
+            e => {
+                ok = false
+                std.sys.Stdio.eprintln("${path}: ${e}")
+                let none: Vec<u8> = Vec.new()
+                none
+            }
+        }
+        ns = ns + timer.elapsed_ns()
+        timed = timed + 1
+        if !ok {
+            line_out.push("MISSING\t0\t-\t-\n")
+            put(mut out, line_out)
+            continue
+        }
+        let found = winner(a, path)
+        let fields = found.split("\t")
+        let source = fields[0].clone()
+        let crc = fields[2].clone()
+        line_out.push(source)
+        line_out.push("\t")
+        line_out.push("${data.len()}")
+        line_out.push("\t")
+        line_out.push(crc)
+        line_out.push("\t")
+        line_out.push(sha256_hex(data))
+        line_out.push("\n")
+        put(mut out, line_out)
+    }
+    save(out_path, out)
+    std.sys.Stdio.write_out("ns=${ns} timed=${timed}\n") catch {
+        std.sys.IoError { .. } => (),
+    }
+}
+
+fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { archives.Error } {
+    if args.len() == 3 && args[0] == "list" {
+        run_list(args[1].clone(), args[2].clone())?
+        return 0
+    }
+    if args.len() == 4 && args[0] == "read" {
+        run_read(args[1].clone(), args[2].clone(), args[3].clone())?
+        return 0
+    }
+    std.sys.Stdio.eprintln("usage: list ROOT OUT | read ROOT LIST OUT")
+    2
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    dispatch(std.os.args()) catch {
+        e => {
+            std.sys.Stdio.eprintln("error: ${e}")
+            1
+        }
+    }
+}
