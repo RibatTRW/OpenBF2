@@ -1,5 +1,5 @@
-/// A soldier's body: its motion (SoldierPhysicsNode.cpp) and how contacts push it back
-/// (SoldierResponse.cpp, ResponsePhysicsManager.cpp). Only single-precision client arithmetic is kept.
+/// A soldier's body: its motion (SoldierPhysicsNode.cpp) and how one contact pushes it back
+/// (SoldierResponse.cpp). `nearby.blood` finds what it touches. Only single-precision client arithmetic is kept.
 namespace walk
 
 /// What a surface does to a soldier who touches it.
@@ -11,13 +11,13 @@ namespace walk
     barbed: bool
 }
 
-/// The ground below a point. A `height` far below everything stands for "no ground here".
+/// The ground below a point.
 @derive(Copy) pub struct Ground { height: f32, normal: V3, material: i64 }
 
-/// One placed object. `layer` indexes `World.layers`; `reach` is the radius of its mesh's first layer,
-/// which the engine uses to find objects near a soldier.
+/// One placed object. `layer` indexes `World.layers` and is none when nothing in its mesh stops a soldier;
+/// `reach` is the radius of its mesh's first layer, which the engine uses to find objects near a soldier.
 pub struct Solid {
-    layer: u64
+    layer: Option<u64>
     placed: Placed
     reach: f32
     /// Set on a ladder: touching it can mount the soldier.
@@ -28,9 +28,24 @@ pub struct World {
     layers: Vec<Layer>
     solids: Vec<Solid>
     materials: Vec<Material>
+    land: Land
     gravity: f32
-    /// Height of the water surface; far below everything means none.
+    /// Height of the sea; far below everything means none.
     water: f32
+    grid: Grid
+    /// Where the camera was last drawn from, and its far distance divided by its field of view. Other players'
+    /// soldiers far from the camera are not stopped by anything.
+    camera: V3
+    view: f32
+}
+
+/// A world without objects or materials. Add solids with `place_solid`, and call `level_loaded` after the last.
+pub fn new_world(move land: Land, gravity: f32, water: f32) -> World {
+    let half = 0.5 * land.length
+    World {
+        layers: [], solids: [], materials: [], land: land, gravity: gravity, water: water
+        grid: new_grid(half), camera: v3_zero(), view: 1000.0
+    }
 }
 
 @derive(Copy, Eq) pub enum Pose {
@@ -235,6 +250,15 @@ priv fn touch(world: World, mut b: Body, speed: V3, normal: V3, depth: f32, own:
     b.resistance = (its.resistance + mine.resistance) * 0.5
 }
 
+/// How high a soldier reaches above the feet.
+priv fn pose_height(pose: Pose) -> f32 {
+    match pose {
+        .Stand => STAND_HEIGHT
+        .Prone => PRONE_HEIGHT
+        .Crouch | .Swim => CROUCH_HEIGHT
+    }
+}
+
 /// Spheres that stand for a pose: how many, and how far apart.
 pub fn pose_spheres(pose: Pose) -> (u64, f32) {
     match pose {
@@ -245,13 +269,13 @@ pub fn pose_spheres(pose: Pose) -> (u64, f32) {
 }
 
 /// The five foot points against the ground, and at full size the water. Returns the deepest one.
-priv fn meet_ground(world: World, ground: (f32, f32) -> Ground, mut b: Body, size: f32) -> f32 {
+priv fn meet_ground(world: World, mut b: Body, size: f32) -> f32 {
     let here = translation(b.at)
     let deepest: f32 = 0.0
     let lowest: f32 = std.f32.MAX
     for i in 0u64..5 {
         let p = add(rotate(b.at, scale(FEET[i], size)), here)
-        let g = ground(p.x, p.z)
+        let g = ground_at(world.land, p.x, p.z)
         let depth = p.y - g.height
         if !(0.0 < depth) {
             if depth <= deepest { deepest = depth }
@@ -266,7 +290,7 @@ priv fn meet_ground(world: World, ground: (f32, f32) -> Ground, mut b: Body, siz
         if lowest > p.y { lowest = p.y }
     }
     if size < 1.0 { return deepest }
-    let above = lowest - world.water
+    let above = lowest - water_at(world.land, world.water, here.x, here.z)
     if above >= 0.0 {
         b.under_water = 0.0
         b.floating = false
@@ -293,7 +317,7 @@ priv fn meet_ground(world: World, ground: (f32, f32) -> Ground, mut b: Body, siz
 
 /// The pose's spheres, swept from the last tick's place to this one, against one object.
 /// Returns the deepest touch, zero or less.
-priv fn meet_solid(world: World, solid: Solid, pose: Pose, mut b: Body, size: f32, by_normal: bool) -> f32 {
+priv fn meet_solid(world: World, layer: Layer, placed: Placed, pose: Pose, mut b: Body, size: f32, by_normal: bool) -> f32 {
     let now = translation(b.at)
     let travel = sub(now, b.before)
     let base = sub(now, travel)
@@ -304,7 +328,7 @@ priv fn meet_solid(world: World, solid: Solid, pose: Pose, mut b: Body, size: f3
     let hits: Vec<Hit> = []
     for i in 0..count {
         let centre = v3(base.x, base.y + i.to_f32() * gap + lift, base.z)
-        sphere_hits(world.layers[solid.layer], solid.placed, sub(centre, ahead), add(travel, ahead), RADIUS * size, mut hits)
+        sphere_hits(layer, placed, sub(centre, ahead), add(travel, ahead), RADIUS * size, mut hits)
     }
     let deepest: f32 = 0.0
     if hits.len() == 0 { return deepest }
@@ -332,75 +356,6 @@ priv fn meet_solid(world: World, solid: Solid, pose: Pose, mut b: Body, size: f3
         }
     }
     deepest
-}
-
-/// The objects near enough to touch this tick, in placement order.
-pub fn solids_in_reach(world: World, b: Body, dt: f32) -> Vec<u64> {
-    let out: Vec<u64> = []
-    let here = translation(b.at)
-    for i in 0..world.solids.len() {
-        let s = world.solids[i]
-        let layer = world.layers[s.layer]
-        let there = translation(s.placed.to_world)
-        let reach = CAPSULE_REACH + layer.radius - std.f32.sqrt(len2_zyx(b.drift)) * dt
-        let away = sub(here, there)
-        if !(len2_zyx(away) <= reach * reach) { continue }
-        if !(layer.radius <= CAPSULE_REACH) && !in_box(layer, s.placed, away) { continue }
-        out.push(i)
-    }
-    out
-}
-
-priv fn in_box(layer: Layer, placed: Placed, away: V3) -> bool {
-    let p = rotate(placed.to_object, away)
-    let r = CAPSULE_REACH
-    p.x >= layer.box_min.x - r && layer.box_max.x + r >= p.x
-        && p.y >= layer.box_min.y - r && layer.box_max.y + r >= p.y
-        && p.z >= layer.box_min.z - r && r + layer.box_max.z >= p.z
-}
-
-/// Finds this tick's contacts. `near` is `solids_in_reach`'s answer.
-pub fn find_contacts(world: World, ground: (f32, f32) -> Ground, near: [u64], pose: Pose, mut b: Body) {
-    for i in near { let _ = meet_solid(world, world.solids[i], pose, mut b, 1.0, true) }
-    let _ = meet_ground(world, ground, mut b, 1.0)
-}
-
-/// Moves the body out of what it touches, in up to eight rounds. The speed into the surface goes at the start
-/// of the next tick, so until then `speed` still holds it.
-/// A body that still touches something after the last round goes back to where the tick began, at rest.
-pub fn settle(world: World, ground: (f32, f32) -> Ground, pose: Pose, mut b: Body) {
-    let lost = b.slow_by
-    let bounce = b.elasticity
-    leave(mut b)
-    let touches = b.touches
-    let slide = b.slide
-    let here = translation(b.at)
-    let near: Vec<u64> = []
-    for i in 0..world.solids.len() {
-        let s = world.solids[i]
-        let reach = s.reach + CAPSULE_REACH
-        if len2_zyx(sub(here, translation(s.placed.to_world))) < reach * reach { near.push(i) }
-    }
-    let settled = for round in 0..ROUNDS {
-        b.touches = 0
-        b.slide = v3_zero()
-        for i in near { let _ = meet_solid(world, world.solids[i], pose, mut b, SHRINK, round < NORMAL_ROUNDS) }
-        let _ = meet_ground(world, ground, mut b, SHRINK)
-        if b.touches == 0 { break true }
-        leave(mut b)
-    } else { false }
-    if settled {
-        if len2_xyz(lost) > 0.0 { b.extra = snap3(add(b.extra, scale(lost, bounce + 1.0)), SNAP) }
-        b.touches = touches
-        b.slide = slide
-        return
-    }
-    stop(mut b, world.gravity)
-    b.grounded = true
-    b.feet = v3(0.0, 1.0, 0.0)
-    b.at = with_translation(b.at, b.before)
-    b.touches = 1
-    b.slide = v3_zero()
 }
 
 priv fn leave(mut b: Body) {
@@ -448,39 +403,4 @@ pub fn rub(mut b: Body, gravity: f32) {
     b.surface_speed = v3_zero()
     b.touches = 0
     b.slide = v3_zero()
-}
-
-/// Whether the wanted pose fits among the objects in `near`. Only growing is tested; lying down always fits.
-pub fn pose_fits(world: World, near: [u64], pose: Pose, wanted: Pose, b: Body) -> bool {
-    if pose == .Swim { return false }
-    let height = match wanted {
-        .Stand => STAND_HEIGHT
-        .Crouch => if pose == .Stand { return true } else { CROUCH_HEIGHT }
-        .Prone | .Swim => { return wanted == .Prone }
-    }
-    let foot = translation(b.at)
-    foot.y -= PIVOT
-    let up = v3(0.0, foot.y + (height - RADIUS) - foot.y, 0.0)
-    let hits: Vec<Hit> = []
-    for i in near {
-        let s = world.solids[i]
-        if sphere_hits(world.layers[s.layer], s.placed, foot, up, RADIUS * 0.94999999, mut hits) { return false }
-    }
-    true
-}
-
-/// Whether a soldier in `pose` could stand at `place` without touching any object.
-pub fn room_at(world: World, pose: Pose, place: V3) -> bool {
-    let (count, gap) = pose_spheres(pose)
-    let lift = RADIUS - PIVOT
-    let hits: Vec<Hit> = []
-    for s in world.solids {
-        let reach = s.reach + CAPSULE_REACH
-        if !(len2_zyx(sub(place, translation(s.placed.to_world))) < reach * reach) { continue }
-        for i in 0..count {
-            let centre = v3(place.x, place.y + i.to_f32() * gap + lift, place.z)
-            if sphere_hits(world.layers[s.layer], s.placed, centre, v3_zero(), RADIUS, mut hits) { return false }
-        }
-    }
-    true
 }

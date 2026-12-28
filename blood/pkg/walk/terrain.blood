@@ -1,7 +1,8 @@
-/// Height, slope and surface of one square heightmap, after Heightmap.cpp's single-precision path.
+/// Height, slope and surface of the ground, after HeightmapCluster.cpp and Heightmap.cpp's single-precision path.
 namespace walk
 
-/// `size` samples each way, centred on the world's origin. Samples are 16 bits wide.
+/// One square height map of `size` samples each way, centred on its own middle. Without `surfaces` it is all
+/// surface 0.
 pub struct Field {
     size: u64
     step: f32
@@ -10,23 +11,90 @@ pub struct Field {
     surfaces: Vec<u8>
 }
 
-/// The engine never stores a sample above this one.
+/// A level's height maps side by side, `across` each way and each `length` metres square. The middle one's
+/// centre is the world's origin. A place without a map has flat ground at height zero.
+pub struct Land { length: f32, across: i64, fields: Vec<Option<Field>> }
+
+/// The engine never stores a wide sample above this one.
 const TOP: u16 = 0xFF00
 
-pub fn read_field(size: u64, step: f32, rise: f32, heights: [u8], surfaces: [u8]) -> Field fails { BadMesh } {
+/// Reads the samples of a height map file: `bits` is 8 or 16.
+pub fn read_field(size: u64, step: f32, rise: f32, bits: u64, heights: [u8], surfaces: [u8]) -> Field fails { BadMesh } {
     let count = size * size
-    if heights.len() != count * 2 { fail BadMesh { why: "height data has the wrong size", at: heights.len() } }
-    if surfaces.len() != count { fail BadMesh { why: "surface data has the wrong size", at: surfaces.len() } }
+    if heights.len() * 8 != count * bits { fail BadMesh { why: "height data has the wrong size", at: heights.len() } }
+    if surfaces.len() != count && surfaces.len() != 0 {
+        fail BadMesh { why: "surface data has the wrong size", at: surfaces.len() }
+    }
     let out: Vec<u16> = Vec.with_capacity(count)
     for i in 0..count {
+        if bits == 8 {
+            out.push(heights[i].to_u16())
+            continue
+        }
         let v = heights[2 * i].to_u16() + heights[2 * i + 1].to_u16() * 256
         out.push(if v > TOP { TOP } else { v })
     }
     Field { size: size, step: step, rise: rise, heights: out, surfaces: surfaces.to_vec() }
 }
 
-/// The ground at (x, z). Outside the map it is flat at height zero, as in the engine.
-pub fn ground_at(f: Field, x: f32, z: f32) -> Ground {
+/// Room for `across` times `across` height maps; `across` is odd.
+pub fn new_land(length: f32, across: i64) -> Land {
+    let fields: Vec<Option<Field>> = []
+    for _ in 0..across * across { fields.push(.None) }
+    Land { length: length, across: across, fields: fields }
+}
+
+/// Lays a height map `east` and `north` squares away from the middle one.
+pub fn lay(mut land: Land, move field: Field, east: i64, north: i64) {
+    land.fields[slot_of(land, east, north)] = .Some(field)
+}
+
+priv fn slot_of(land: Land, east: i64, north: i64) -> u64 {
+    let half = land.across / 2
+    ((north + half) * land.across + east + half).to_u64()
+}
+
+/// Which square a coordinate falls in. The engine counts whole squares off one by one, and rounds each time.
+priv fn square_of(land: Land, v: f32) -> i64 {
+    let half = 0.5 * land.length
+    let left = v
+    let n = 0
+    if v >= 0.0 {
+        while left >= half {
+            left -= land.length
+            n += 1
+        }
+    } else {
+        while -half > left {
+            left += land.length
+            n -= 1
+        }
+    }
+    n
+}
+
+/// Whether (x, z) is on the land at all. The outer edge itself is not.
+priv fn on_land(land: Land, x: f32, z: f32) -> bool {
+    let bound = land.across.to_f32() * (0.5 * land.length)
+    -bound < x && x < bound && -bound < z && z < bound
+}
+
+/// The height of the water at (x, z) when the sea is `sea` high. Off the land it is zero.
+pub fn water_at(land: Land, sea: f32, x: f32, z: f32) -> f32 { if on_land(land, x, z) { sea } else { 0.0 } }
+
+/// The ground at (x, z).
+pub fn ground_at(land: Land, x: f32, z: f32) -> Ground {
+    if on_land(land, x, z) {
+        let east = square_of(land, x)
+        let north = square_of(land, z)
+        if land.fields[slot_of(land, east, north)] is .Some(f) {
+            return ground_of(f, x - east.to_f32() * land.length, z - north.to_f32() * land.length)
+        }
+    }
+    Ground { height: 0.0, normal: v3(0.0, 1.0, 0.0), material: 0 }
+}
+
+priv fn ground_of(f: Field, x: f32, z: f32) -> Ground {
     let half = f.size / 2
     let inv = 1.0 / f.step
     let gx = x * inv
@@ -62,5 +130,6 @@ pub fn ground_at(f: Field, x: f32, z: f32) -> Ground {
     let n = if near { v3(-(dx * s), 1.0, -(dz * s)) } else { v3(dx * s, 1.0, dz * s) }
     let nn = n.y * n.y + n.x * n.x + n.z * n.z
     if abs(nn - 1.0) >= FLT_EPSILON { n = scale(n, 1.0 / std.f32.sqrt(nn)) }
-    Ground { height: height * f.rise, normal: n, material: f.surfaces[at].to_i64() }
+    let material = if f.surfaces.is_empty() { 0 } else { f.surfaces[at].to_i64() }
+    Ground { height: height * f.rise, normal: n, material: material }
 }

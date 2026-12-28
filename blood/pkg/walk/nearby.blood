@@ -1,0 +1,187 @@
+/// What a soldier touches: the objects and soldiers around, and getting out of them, after
+/// ResponsePhysicsManager.cpp, SoldierResponse.cpp and Object.cpp. `who` is a soldier's number in `all`.
+namespace walk
+
+/// Material both sides of a touch between two soldiers have.
+const SOLDIERS_TOUCH: i64 = 47
+
+/// Adds an object that stays where it is. The order of the calls is the order of the level's file.
+pub fn place_solid(mut world: World, move solid: Solid) {
+    file_still(mut world.grid, .Solid(world.solids.len()), translation(solid.placed.to_world), solid.reach)
+    world.solids.push(solid)
+}
+
+/// Call once when every object of the level is placed.
+pub fn level_loaded(mut world: World) { balance(mut world.grid) }
+
+/// The objects whose bounding spheres reach into the one at `at`, in the engine's order.
+priv fn things_at(world: World, all: [Soldier], at: V3, radius: f32) -> Vec<Thing> {
+    things_near(world.grid, at, radius, |t| match t {
+        .Solid(i) => translation(world.solids[i].placed.to_world)
+        .Soldier(i) => translation(all[i].body.at)
+    })
+}
+
+/// The objects and soldiers near enough to touch this tick. A pair of soldiers is looked at once.
+priv fn things_in_reach(world: World, all: [Soldier], who: u64, dt: f32) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    let s = all[who]
+    let b = s.body
+    let here = translation(b.at)
+    let sweep = scale(b.speed, dt)
+    let half = scale(sweep, 0.5)
+    let length = std.f32.sqrt(len2_zyx(sweep))
+    if length > 50.0 { length = 50.0 }
+    let radius = if s.wanted_pose != s.pose { CAPSULE_REACH + 1.0 } else { CAPSULE_REACH }
+    for thing in things_at(world, all, sub(here, half), length + radius) {
+        match thing {
+            .Solid(i) => {
+                let solid = world.solids[i]
+                let .Some(l) = solid.layer else { continue }
+                let layer = world.layers[l]
+                let there = translation(solid.placed.to_world)
+                let reach = CAPSULE_REACH + layer.radius - std.f32.sqrt(len2_zyx(b.drift)) * dt
+                let away = sub(here, there)
+                if !(len2_zyx(away) <= reach * reach) { continue }
+                if !(layer.radius <= CAPSULE_REACH) && !in_box(layer, solid.placed, away) { continue }
+            }
+            .Soldier(i) => {
+                if i == who || all[i].checked { continue }
+                let other = all[i].body
+                let reach = CAPSULE_REACH + CAPSULE_REACH - std.f32.sqrt(len2_zyx(sub(b.drift, other.drift))) * dt
+                if !(len2_zyx(sub(here, translation(other.at))) <= reach * reach) { continue }
+            }
+        }
+        out.push(thing)
+    }
+    out
+}
+
+priv fn in_box(layer: Layer, placed: Placed, away: V3) -> bool {
+    let p = rotate(placed.to_object, away)
+    let r = CAPSULE_REACH
+    p.x >= layer.box_min.x - r && layer.box_max.x + r >= p.x
+        && p.y >= layer.box_min.y - r && layer.box_max.y + r >= p.y
+        && p.z >= layer.box_min.z - r && r + layer.box_max.z >= p.z
+}
+
+/// Pushes two soldiers apart who stand in each other. `size` is the share of their width that counts.
+priv fn meet_soldier(world: World, mut all: Vec<Soldier>, first: u64, second: u64, size: f32) {
+    let a = translation(all[first].body.at)
+    let b = translation(all[second].body.at)
+    let a_low = a.y - PIVOT
+    let a_high = a.y + pose_height(all[first].pose) - PIVOT
+    let b_low = b.y - PIVOT
+    let b_high = b.y + pose_height(all[second].pose) - PIVOT
+    if a_low > b_high || b_low > a_high { return }
+    let apart = v3(b.x - a.x, 0.0, b.z - a.z)
+    let width = RADIUS * size * 2.0
+    let sq = apart.x * apart.x + apart.z * apart.z
+    if sq > width * width { return }
+    let away = std.f32.sqrt(sq)
+    let normal = if away >= 0.0099999998 { v3(apart.x / away, 0.0, apart.z / away) } else { v3(0.0, 0.0, 1.0) }
+    let depth = width - away
+    let back = v3(-normal.x, -normal.y, -normal.z)
+    touch(world, mut all[first].body, v3_zero(), normal, depth, SOLDIERS_TOUCH, SOLDIERS_TOUCH)
+    touch(world, mut all[second].body, v3_zero(), back, depth, SOLDIERS_TOUCH, SOLDIERS_TOUCH)
+}
+
+/// Meets one thing and returns how deep the soldier is in it, zero or less; of another soldier always zero.
+priv fn meet(world: World, mut all: Vec<Soldier>, who: u64, thing: Thing, size: f32, by_normal: bool) -> f32 {
+    match thing {
+        .Solid(i) => {
+            let solid = world.solids[i]
+            let .Some(l) = solid.layer else { return 0.0 }
+            meet_solid(world, world.layers[l], solid.placed, all[who].pose, mut all[who].body, size, by_normal)
+        }
+        .Soldier(i) => {
+            if i != who { meet_soldier(world, mut all, who, i, size) }
+            0.0
+        }
+    }
+}
+
+/// Finds this tick's contacts, and changes the pose when the wanted one fits.
+pub fn find_contacts(world: World, mut all: Vec<Soldier>, who: u64, dt: f32) {
+    all[who].checked = true
+    let near = things_in_reach(world, all, who, dt)
+    if all[who].wanted_pose != all[who].pose && pose_fits(world, near, all[who]) { change_pose(mut all[who]) }
+    for thing in near { let _ = meet(world, mut all, who, thing, 1.0, true) }
+    let _ = meet_ground(world, mut all[who].body, 1.0)
+}
+
+/// Moves the body out of what it touches, in up to eight rounds. The speed into the surface goes at the start
+/// of the next tick, so until then `speed` still holds it.
+/// A body that still touches something after the last round goes back to where the tick began, at rest.
+/// A soldier that follows the network is moved out once and left there.
+pub fn settle(world: World, mut all: Vec<Soldier>, who: u64) {
+    let lost = all[who].body.slow_by
+    let bounce = all[who].body.elasticity
+    leave(mut all[who].body)
+    if all[who].follows { return }
+    let touches = all[who].body.touches
+    let slide = all[who].body.slide
+    let near = things_at(world, all, translation(all[who].body.at), CAPSULE_REACH)
+    let settled = for round in 0..ROUNDS {
+        all[who].body.touches = 0
+        all[who].body.slide = v3_zero()
+        for thing in near { let _ = meet(world, mut all, who, thing, SHRINK, round < NORMAL_ROUNDS) }
+        let _ = meet_ground(world, mut all[who].body, SHRINK)
+        if all[who].body.touches == 0 { break true }
+        leave(mut all[who].body)
+    } else { false }
+    all[who].body.touches = touches
+    all[who].body.slide = slide
+    if settled {
+        if len2_xyz(lost) > 0.0 {
+            all[who].body.extra = snap3(add(all[who].body.extra, scale(lost, bounce + 1.0)), SNAP)
+        }
+        return
+    }
+    stop(mut all[who].body, world.gravity)
+    all[who].body.grounded = true
+    all[who].body.feet = v3(0.0, 1.0, 0.0)
+    all[who].body.at = with_translation(all[who].body.at, all[who].body.before)
+    all[who].body.touches = 1
+    all[who].body.slide = v3_zero()
+}
+
+/// Whether the wanted pose fits among the objects in `near`. Only growing is tested; lying down always fits,
+/// and other soldiers never hinder it.
+priv fn pose_fits(world: World, near: [Thing], s: Soldier) -> bool {
+    if near.is_empty() { return true }
+    if s.pose == .Swim { return false }
+    let height = match s.wanted_pose {
+        .Stand => STAND_HEIGHT
+        .Crouch => if s.pose == .Stand { return true } else { CROUCH_HEIGHT }
+        .Prone | .Swim => { return s.wanted_pose == .Prone }
+    }
+    let foot = translation(s.body.at)
+    foot.y -= PIVOT
+    let up = v3(0.0, foot.y + (height - RADIUS) - foot.y, 0.0)
+    let hits: Vec<Hit> = []
+    for thing in near {
+        let .Solid(i) = thing else { continue }
+        let solid = world.solids[i]
+        let .Some(l) = solid.layer else { continue }
+        if sphere_hits(world.layers[l], solid.placed, foot, up, RADIUS * 0.94999999, mut hits) { return false }
+    }
+    true
+}
+
+/// Whether a soldier in `pose` could stand at `place` without touching any object.
+pub fn room_at(world: World, all: [Soldier], pose: Pose, place: V3) -> bool {
+    let (count, gap) = pose_spheres(pose)
+    let lift = RADIUS - PIVOT
+    let hits: Vec<Hit> = []
+    for thing in things_at(world, all, place, CAPSULE_REACH) {
+        let .Solid(i) = thing else { continue }
+        let solid = world.solids[i]
+        let .Some(l) = solid.layer else { continue }
+        for k in 0..count {
+            let centre = v3(place.x, place.y + k.to_f32() * gap + lift, place.z)
+            if sphere_hits(world.layers[l], solid.placed, centre, v3_zero(), RADIUS, mut hits) { return false }
+        }
+    }
+    true
+}

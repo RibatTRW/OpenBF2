@@ -1,0 +1,343 @@
+/// The engine's object grid, after BinTreeCuller.cpp, QuadTreeCuller.cpp and ObjectManager.cpp: which objects
+/// are near a point, in the order the engine meets them. The order matters, because a soldier takes the grip
+/// of the surface touched last and is pushed out of one object before the next is looked at.
+///
+/// Objects that never move are in a tree of spheres that is balanced once, when the level has loaded. Whatever
+/// moves, and whatever is placed later, is in a tree of squares.
+namespace walk
+
+/// What the grid holds: a number of `World.solids` or of a soldier.
+@derive(Copy, Eq) pub enum Thing {
+    Solid(u64),
+    Soldier(u64),
+}
+
+const NONE: u64 = 0xFFFFFFFF
+
+/// A sphere around one object, or around the two spheres below it.
+@derive(Copy) priv struct Ball {
+    at: V3
+    radius: f32
+    up: u64
+    left: u64
+    right: u64
+    /// The objects at and below this sphere, modulo 65536 as the engine counts them.
+    weight: u16
+    thing: Thing
+}
+
+priv struct Balls { all: Vec<Ball>, root: u64 }
+
+/// Somewhere an object that moves is filed: where it was then, and the squares that hold it.
+priv struct Filed { thing: Thing, at: V3, radius: f32, squares: Vec<u64> }
+
+/// The squares of a tree in rows, so the four parts of square `i` are `4 * i + 1` to `4 * i + 4`.
+priv struct Squares {
+    x: Vec<f32>
+    z: Vec<f32>
+    radius: Vec<f32>
+    /// The objects at and below each square.
+    count: Vec<u64>
+    /// Numbers of `filed`, the newest last.
+    held: Vec<Vec<u64>>
+    filed: Vec<Option<Filed>>
+}
+
+pub struct Grid {
+    still: Balls
+    moving: Squares
+    /// Set once the level has loaded; objects placed afterwards count as moving.
+    balanced: bool
+    /// The soldiers that moved since they were filed last, in the order they first did.
+    moved: Vec<u64>
+}
+
+/// A grid for a map whose middle square reaches `half` metres each way. Objects outside it are found too.
+pub fn new_grid(half: f32) -> Grid {
+    let across = half + half
+    let corner = std.f32.sqrt(across * across + across * across) * 0.5
+    let middle = across * 0.5
+    let width = (if middle < 1000.0 { middle } else { 1000.0 }) + corner + 2.0
+    let g = Grid {
+        still: Balls { all: [], root: NONE }
+        moving: Squares { x: [0.0], z: [0.0], radius: [width], count: [0], held: [[]], filed: [] }
+        balanced: false
+        moved: []
+    }
+    // The engine's smallest square is the first one no wider than this.
+    let least: f32 = 32.0
+    let part = std.f32.sqrt(width * width * 0.5) * 0.5
+    let first = 0u64
+    let n = 1u64
+    while !(least >= width) {
+        width *= 0.5
+        for i in first..first + n {
+            let x = g.moving.x[i]
+            let z = g.moving.z[i]
+            for (sx, sz) in [(-part, -part), (part, -part), (part, part), (-part, part)] {
+                g.moving.x.push(x + sx)
+                g.moving.z.push(z + sz)
+                g.moving.radius.push(width)
+                g.moving.count.push(0)
+                g.moving.held.push([])
+            }
+        }
+        first += n
+        n *= 4
+        part *= 0.5
+    }
+    g.moving.radius[0] = g.moving.radius[0] * 100.0
+    g
+}
+
+/// Files an object that stays where it is.
+pub fn file_still(mut g: Grid, thing: Thing, at: V3, radius: f32) {
+    if g.balanced {
+        file_moving(mut g, thing, at, radius)
+        return
+    }
+    g.still.all.push(Ball { at: at, radius: radius, up: NONE, left: NONE, right: NONE, weight: 1, thing: thing })
+    let new = g.still.all.len() - 1
+    if g.still.root == NONE { g.still.root = new } else { insert(mut g.still, g.still.root, new) }
+}
+
+/// Call once when every object of the level is placed.
+pub fn balance(mut g: Grid) {
+    if g.balanced { return }
+    g.balanced = true
+    if g.still.root == NONE { return }
+    let _ = weigh(mut g.still, g.still.root)
+    even_out(mut g.still, g.still.root)
+}
+
+priv fn apart(a: V3, b: V3) -> f32 {
+    let d = sub(a, b)
+    d.x * d.x + d.y * d.y + d.z * d.z
+}
+
+/// Fits a sphere around the two below it. Returns whether it changed.
+priv fn refit(mut t: Balls, i: u64) -> bool {
+    let now = t.all[i]
+    let left = t.all[now.left]
+    let right = t.all[now.right]
+    let delta = sub(right.at, left.at)
+    let sq = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z
+    let more = right.radius - left.radius
+    let at = left.at
+    let radius = left.radius
+    if more * more <= sq {
+        if sq >= 0.000000000000014210855 {
+            let away = std.f32.sqrt(sq)
+            at = scale(add(add(left.at, right.at), scale(delta, more / away)), 0.5)
+            radius = (away + right.radius + left.radius) * 0.5
+        } else {
+            radius = if left.radius <= right.radius { right.radius } else { left.radius }
+        }
+    } else if more >= 0.0 {
+        at = right.at
+        radius = right.radius
+    }
+    t.all[i].at = at
+    t.all[i].radius = radius
+    radius != now.radius || abs(now.at.x - at.x) > FLT_EPSILON || abs(now.at.y - at.y) > FLT_EPSILON
+        || abs(now.at.z - at.z) > FLT_EPSILON
+}
+
+priv fn refit_up(mut t: Balls, i: u64) {
+    let at = i
+    while at != NONE && refit(mut t, at) { at = t.all[at].up }
+}
+
+priv fn hang(mut t: Balls, i: u64, up: u64, old: u64) {
+    t.all[i].up = up
+    if up == NONE { t.root = i } else if t.all[up].left == old { t.all[up].left = i } else { t.all[up].right = i }
+}
+
+/// Puts the sphere `new`, with all below it, beside the nearest sphere under `from`.
+priv fn insert(mut t: Balls, from: u64, new: u64) {
+    let i = from
+    while t.all[i].left != NONE {
+        let b = t.all[i]
+        let to_left = apart(t.all[new].at, t.all[b.left].at)
+        let to_right = apart(t.all[new].at, t.all[b.right].at)
+        i = if to_right <= to_left { b.right } else { b.left }
+    }
+    let old = t.all[i]
+    t.all.push(Ball { at: v3_zero(), radius: -1.0, up: NONE, left: i, right: new, weight: 0, thing: old.thing })
+    let both = t.all.len() - 1
+    hang(mut t, both, old.up, i)
+    t.all[i].up = both
+    t.all[new].up = both
+    refit_up(mut t, both)
+}
+
+/// Takes a sphere out with all below it; its neighbour moves up.
+priv fn remove(mut t: Balls, i: u64) {
+    let up = t.all[i].up
+    if up == NONE {
+        t.root = NONE
+        return
+    }
+    let other = if t.all[up].left == i { t.all[up].right } else { t.all[up].left }
+    let above = t.all[up].up
+    hang(mut t, other, above, up)
+    t.all[i].up = NONE
+    refit_up(mut t, above)
+}
+
+priv fn weigh(mut t: Balls, i: u64) -> u16 {
+    let b = t.all[i]
+    let w: u16 = if b.left == NONE { 1 } else { weigh(mut t, b.left).wrapping_add(weigh(mut t, b.right)) }
+    t.all[i].weight = w
+    w
+}
+
+priv fn weigh_up(mut t: Balls, i: u64) {
+    let at = i
+    while at != NONE {
+        let b = t.all[at]
+        t.all[at].weight = t.all[b.left].weight.wrapping_add(t.all[b.right].weight)
+        at = b.up
+    }
+}
+
+/// Moves whole branches across until neither side is heavier by more than the engine allows.
+priv fn even_out(mut t: Balls, from: u64) {
+    let i = from
+    while t.all[i].left != NONE {
+        let tries = 0u64
+        while true {
+            let left = t.all[i].left
+            let right = t.all[i].right
+            let done = tries
+            tries += 1
+            if done > t.all[i].weight.to_u64() { break }
+            let l = t.all[left].weight
+            let r = t.all[right].weight
+            if (r & (l ^ 0xFFFF)) > l {
+                remove(mut t, left)
+                insert(mut t, right, left)
+                weigh_up(mut t, t.all[left].up)
+                i = right
+            } else if ((r ^ 0xFFFF) & l) > r {
+                remove(mut t, right)
+                insert(mut t, left, right)
+                weigh_up(mut t, t.all[right].up)
+                i = left
+            } else { break }
+        }
+        even_out(mut t, t.all[i].left)
+        i = t.all[i].right
+    }
+}
+
+/// Notes that a soldier may have moved. The order of these notes is the order of filing, which the engine keeps.
+pub fn note_moved(mut g: Grid, who: u64) { if !g.moved.contains(who) { g.moved.push(who) } }
+
+/// Files an object that can move, or files it again once it is a third of a metre from where it was.
+pub fn file_moving(mut g: Grid, thing: Thing, at: V3, radius: f32) {
+    let spot = NONE
+    for i in 0..g.moving.filed.len() {
+        if g.moving.filed[i] is .Some(f) && f.thing == thing {
+            if apart(f.at, at) < 0.1 { return }
+            spot = i
+        }
+    }
+    if spot != NONE { drop_filed(mut g.moving, spot) }
+    // The engine loses an object at a height of exactly nought until it moves on.
+    if at.y == 0.0 { return }
+    if spot == NONE {
+        g.moving.filed.push(.None)
+        spot = g.moving.filed.len() - 1
+    }
+    let size = if radius <= 0.0 { 1.0 } else { radius }
+    let squares: Vec<u64> = []
+    let _ = file_under(mut g.moving, 0, spot, at, size, mut squares)
+    g.moving.filed[spot] = .Some(Filed { thing: thing, at: at, radius: size, squares: move squares })
+}
+
+/// Takes out an object that has gone.
+pub fn unfile_moving(mut g: Grid, thing: Thing) {
+    for i in 0..g.moving.filed.len() {
+        if g.moving.filed[i] is .Some(f) && f.thing == thing { drop_filed(mut g.moving, i) }
+    }
+}
+
+priv fn drop_filed(mut s: Squares, spot: u64) {
+    let squares: Vec<u64> = if s.filed[spot] is .Some(f) { f.squares.clone() } else { [] }
+    for square in squares {
+        let keep: Vec<u64> = []
+        for f in s.held[square] { if f != spot { keep.push(f) } }
+        s.held[square] = move keep
+        let i = square
+        while true {
+            s.count[i] = s.count[i] - 1
+            if i == 0 { break }
+            i = (i - 1) / 4
+        }
+    }
+    s.filed[spot] = .None
+}
+
+priv fn square_near(s: Squares, i: u64, at: V3, radius: f32) -> bool {
+    let reach = radius + s.radius[i]
+    let x = at.x - s.x[i]
+    let z = at.z - s.z[i]
+    !(x * x + z * z > reach * reach)
+}
+
+priv fn file_under(mut s: Squares, i: u64, spot: u64, at: V3, radius: f32, mut squares: Vec<u64>) -> u64 {
+    if !square_near(s, i, at, radius) { return 0 }
+    let n = 0u64
+    if 4 * i + 1 < s.x.len() && radius < s.radius[i] {
+        for part in 1u64..5 { n += file_under(mut s, 4 * i + part, spot, at, radius, mut squares) }
+    }
+    if n == 0 && (i == 0 || 4 * i + 1 >= s.x.len() || !(radius < s.radius[i])) {
+        s.held[i].push(spot)
+        squares.push(i)
+        n = 1
+    }
+    s.count[i] = s.count[i] + n
+    n
+}
+
+/// Everything whose own sphere touches the sphere at `at`. `place` tells where a thing is now, which for
+/// something that moves can be a little away from where it was filed.
+pub fn things_near(g: Grid, at: V3, radius: f32, place: (Thing) -> V3) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    if g.still.root != NONE { balls_near(g.still, g.still.root, at, radius, mut out) }
+    let seen: Vec<u64> = []
+    squares_near(g.moving, 0, at, radius, place, mut seen, mut out)
+    out
+}
+
+priv fn balls_near(t: Balls, i: u64, at: V3, radius: f32, mut out: Vec<Thing>) {
+    let b = t.all[i]
+    let reach = radius + b.radius
+    if apart(at, b.at) > reach * reach { return }
+    if b.left == NONE {
+        out.push(b.thing)
+        return
+    }
+    balls_near(t, b.left, at, radius, mut out)
+    balls_near(t, b.right, at, radius, mut out)
+}
+
+priv fn squares_near(s: Squares, i: u64, at: V3, radius: f32, place: (Thing) -> V3, mut seen: Vec<u64>, mut out: Vec<Thing>) {
+    if !square_near(s, i, at, radius) { return }
+    let k = s.held[i].len()
+    while k > 0 {
+        k -= 1
+        let spot = s.held[i][k]
+        if seen.contains(spot) { continue }
+        seen.push(spot)
+        if s.filed[spot] is .Some(f) {
+            let reach = radius + f.radius
+            if apart(at, place(f.thing)) < reach * reach { out.push(f.thing) }
+        }
+    }
+    if 4 * i + 1 >= s.x.len() { return }
+    for part in 1u64..5 {
+        if s.count[4 * i + part] > 0 { squares_near(s, 4 * i + part, at, radius, place, mut seen, mut out) }
+    }
+}

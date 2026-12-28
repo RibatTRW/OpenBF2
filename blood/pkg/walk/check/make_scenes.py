@@ -1,20 +1,27 @@
 """Writes the walk check's scenes from the game's own files into a folder outside the repository.
 
-usage: make_scenes.py <game folder> <output folder> [number of random walks]
+usage: make_scenes.py <game folder> <output folder> [random walks [falls [meetings]]]
 Each scene is a real place on gaza_2 with every placed object near it, and input typed below. Random walks
-start beside any object, or anywhere on the map, and press anything; the same number gives the same walks.
-Angles are degrees, positions metres. Keys: 1 jump, 2 sprint, 4 crouch, 8 prone.
+start beside any object, anywhere on the map or at the edges of its height maps, and press anything. Falls
+start high in the air with a weapon in the hands. Meetings are two soldiers walking into each other: in every
+second one the other soldier only follows recorded places, as everybody else's does on a client. The same
+numbers give the same scenes. Angles are degrees, positions metres. Keys: 1 jump, 2 sprint, 4 crouch, 8 prone.
 """
 import math, os, random, struct, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gaza import Game
 
-SIZE, STEP, RISE, SEA = 513, 2.0, 0.0025, 17.5
+SEA = 17.5
+# The level's nine height maps in the order it loads them:
+# (file, surface file or None, samples a side, metres between them, metres per unit, bits, place east, place north)
+MAPS = [('heightmapprimary', 'heightmapprimary', 513, 2.0, 0.0025, 16, 0, 0)] + [
+    ('heightmapsecondary_' + name, None, 257, 4.0, 0.64, 8, x, z) for name, x, z in (
+        ('l1u1', -1, -1), ('u1', 0, -1), ('r1u1', 1, -1), ('l1', -1, 0), ('r1', 1, 0),
+        ('l1d1', -1, 1), ('d1', 0, 1), ('r1d1', 1, 1))]
+TILE = 1024.0
 REACH, FAR_REACH = 60.0, 110.0
 JUMP, SPRINT, CROUCH, PRONE = 1, 2, 4, 8
-# Random walks start at most this far from the middle of the map, so none leaves the central heightmap
-# (512 m), the only one either side reads here. Past its edge the engine then has no water, and Blood has.
 INSIDE = 380.0
 
 # name: (x, z, height of the feet or None for the ground, yaw, [(ticks, forward, strafe, look x, look y, keys)])
@@ -39,11 +46,16 @@ SCENES = {
 }
 
 
-def height_at(heights, x, z):
-    gx, gz = x / STEP + SIZE // 2, z / STEP + SIZE // 2
+def height_at(maps, x, z):
+    """The ground's height, close enough to start a scene on; nought outside the nine maps."""
+    east, north = math.floor(x / TILE + 0.5), math.floor(z / TILE + 0.5)
+    if (east, north) not in maps:
+        return 0.0
+    heights, size, step, rise = maps[east, north]
+    gx, gz = (x - east * TILE) / step + size // 2, (z - north * TILE) / step + size // 2
     ix, iz = int(gx), int(gz)
     fx, fz = gx - ix, gz - iz
-    h = lambda i, j: min(heights[i + j * SIZE], 0xFF00) * RISE
+    h = lambda i, j: min(heights[min(i, size - 1) + min(j, size - 1) * size], 0xFF00) * rise
     if fx + fz < 1:
         return h(ix, iz) + fx * (h(ix + 1, iz) - h(ix, iz)) + fz * (h(ix, iz + 1) - h(ix, iz))
     far = h(ix + 1, iz + 1)
@@ -62,49 +74,104 @@ def matrix(at, turn):
     return [v for row in m for v in row + [0.0]] + list(at) + [1.0]
 
 
-def random_walk(rnd, solids, heights):
-    x, z, floor = rnd.uniform(-INSIDE, INSIDE), rnd.uniform(-INSIDE, INSIDE), 0.0
-    if rnd.random() < 0.85:
-        _, at, _ = rnd.choice(solids)
-        x, z, floor = at[0] + rnd.uniform(-8, 8), at[2] + rnd.uniform(-8, 8), at[1]
-    x, z = max(-INSIDE, min(INSIDE, x)), max(-INSIDE, min(INSIDE, z))
-    # Some walks begin with a fall of up to eight metres.
-    feet = max(height_at(heights, x, z), floor) + rnd.choice([0, 0, 1, 3, 8]) * rnd.random()
-    runs, left = [], 600
+def pressing(rnd, left):
+    runs = []
     while left > 0:
         keys = rnd.choice([0, 0, 0, SPRINT, SPRINT, JUMP, JUMP | SPRINT, CROUCH, PRONE, JUMP | CROUCH])
         ticks = min(left, rnd.randint(1, 6) if keys & (JUMP | PRONE) else rnd.randint(2, 60))
         left -= ticks
         runs.append((ticks, rnd.choice([1, 1, 1, 1, 0.5, -1, 0]), rnd.choice([0, 0, 0, 1, -1, 0.4]),
                      rnd.choice([0, 0, 0, 0.7, -0.7, 2.5]), rnd.choice([0, 0, 0.2, -0.2]), keys))
-    return x, z, feet, rnd.uniform(-180, 180), runs
+    return runs
 
 
-def main(data, out, walks='0'):
+def random_walk(rnd, number, solids, maps):
+    x, z, floor = rnd.uniform(-INSIDE, INSIDE), rnd.uniform(-INSIDE, INSIDE), 0.0
+    if rnd.random() < 0.85:
+        _, at, _ = rnd.choice(solids)
+        x, z, floor = at[0] + rnd.uniform(-8, 8), at[2] + rnd.uniform(-8, 8), at[1]
+    x, z = max(-INSIDE, min(INSIDE, x)), max(-INSIDE, min(INSIDE, z))
+    # Every fifth walk crosses a seam between two height maps, every twentieth the outer edge of all nine.
+    if number % 5 == 0:
+        seam = 1.5 * TILE if number % 20 == 0 else 0.5 * TILE
+        x, z, floor = rnd.choice([seam, -seam]) + rnd.uniform(-6, 6), rnd.uniform(-700, 700), 0.0
+        if rnd.random() < 0.5:
+            x, z = z, x
+    # Some walks begin with a fall of up to eight metres.
+    feet = max(height_at(maps, x, z), floor) + rnd.choice([0, 0, 1, 3, 8]) * rnd.random()
+    return x, z, feet, rnd.uniform(-180, 180), pressing(rnd, 600)
+
+
+def fall(rnd, solids, maps):
+    _, at, _ = rnd.choice(solids)
+    x, z = at[0] + rnd.uniform(-6, 6), at[2] + rnd.uniform(-6, 6)
+    feet = max(height_at(maps, x, z), at[1]) + rnd.uniform(12, 90)
+    return x, z, feet, rnd.uniform(-180, 180), pressing(rnd, 400)
+
+
+def meeting(rnd, solids, maps, ghost):
+    """The player's scene and the other soldier's lines, whose paths cross after a second or two."""
+    _, at, _ = rnd.choice(solids)
+    x, z, yaw = at[0] + rnd.uniform(-12, 12), at[2] + rnd.uniform(-12, 12), rnd.uniform(-180, 180)
+    away, turn = rnd.uniform(1.0, 7.0), math.radians(yaw)
+    x2 = x + math.sin(turn) * away + rnd.uniform(-0.3, 0.3)
+    z2 = z + math.cos(turn) * away + rnd.uniform(-0.3, 0.3)
+    lines = ['other %r %.6f %r %r' % (x2, height_at(maps, x2, z2) + 1.02, z2, yaw + 180)]
+    runs = [(rnd.randint(60, 150), 1, 0, 0, 0, rnd.choice([0, SPRINT, CROUCH]))] + pressing(rnd, 300)
+    if ghost:
+        speed = rnd.choice([0.0, 1.5, 3.9, 7.0])
+        for tick in range(sum(r[0] for r in runs)):
+            # Two seconds towards the player's start and past it, two seconds back.
+            back, second = tick // 60 % 2, tick % 60 / 30.0
+            along = away - speed * (2.0 - second if back else second)
+            px, pz = x + math.sin(turn) * along, z + math.cos(turn) * along
+            way = speed if back else -speed
+            lines.append('track %r %.6f %r %r 0 %r' % (px, height_at(maps, px, pz) + 1.02, pz,
+                                                      math.sin(turn) * way, math.cos(turn) * way))
+    else:
+        lines += ['run %d %g %g %g %g %d' % r
+                  for r in [(rnd.randint(60, 150), 1, 0, 0, 0, rnd.choice([0, SPRINT]))] + pressing(rnd, 400)]
+    return (x, z, height_at(maps, x, z), yaw, runs), lines
+
+
+def main(data, out, walks='0', falls='0', meetings='0'):
     game = Game(data)
     os.makedirs(os.path.join(out, 'meshes'), exist_ok=True)
-    raw = game.level.read('heightmapprimary.raw')
-    heights = struct.unpack('<%dH' % (SIZE * SIZE), raw)
-    for name, body in (('heights.raw', raw), ('surfaces.mat', game.level.read('heightmapprimary.mat'))):
-        with open(os.path.join(out, name), 'wb') as f:
-            f.write(body)
+    maps, ground = {}, []
+    for file, surfaces, size, step, rise, bits, east, north in MAPS:
+        raw = game.level.read(file + '.raw')
+        maps[east, north] = (struct.unpack('<%d%s' % (size * size, 'H' if bits == 16 else 'B'), raw), size, step, rise)
+        paths = [os.path.join(out, file + '.raw'), '-']
+        with open(paths[0], 'wb') as f:
+            f.write(raw)
+        if surfaces:
+            paths[1] = os.path.join(out, surfaces + '.mat')
+            with open(paths[1], 'wb') as f:
+                f.write(game.level.read(surfaces + '.mat'))
+        ground.append('field %s %s %d %r %r %d %d %d' % (*paths, size, step, rise, bits, east, north))
     materials = game.materials()
-    placed = [p for p in game.placed() if game.templates[p[0]]['mesh']]
-    scenes = {name: scene + (REACH, placed) for name, scene in SCENES.items()}
-    # engine.cpp has no ladders, so the random walks leave them out on both sides.
-    solids = [p for p in placed if game.templates[p[0]]['kind'] != 'ladder']
+    # No ladders: engine.cpp has none, and an object only one side holds changes the order of the others.
+    solids = [p for p in game.placed() if game.templates[p[0]]['mesh'] and game.templates[p[0]]['kind'] != 'ladder']
+    scenes = {name: (scene, REACH, []) for name, scene in SCENES.items()}
     rnd = random.Random(1)
-    for i in range(int(walks)):
-        scenes['random%02d' % (i + 1)] = random_walk(rnd, solids, heights) + (FAR_REACH, solids)
-    for name, (x, z, feet, yaw, runs, reach, objects) in scenes.items():
-        lines = ['field %s/heights.raw %s/surfaces.mat %d %r %r' % (out, out, SIZE, STEP, RISE), 'water %r' % SEA]
+    for i in range(1, int(walks) + 1):
+        scenes['random%03d' % i] = (random_walk(rnd, i, solids, maps), FAR_REACH, [])
+    rnd = random.Random(2)
+    for i in range(1, int(falls) + 1):
+        scenes['fall%02d' % i] = (fall(rnd, solids, maps), FAR_REACH, ['armed'])
+    rnd = random.Random(3)
+    for i in range(1, int(meetings) + 1):
+        scene, lines = meeting(rnd, solids, maps, i % 2 == 0)
+        scenes['meeting%02d' % i] = (scene, FAR_REACH, lines)
+    for name, ((x, z, feet, yaw, runs), reach, more) in scenes.items():
+        lines = ground + ['water %r' % SEA]
         for number, m in sorted(materials.items()):
             lines.append('material %d %r %r %r %d'
                          % (number, m['friction'], m['elasticity'], m['resistance'], m['barbed']))
         # The heights of a soldier's eyes standing, crouched, prone and swimming, from the soldier template.
         lines += ['eye 0 0.47', 'eye 1 -0.05', 'eye 2 -0.63', 'eye 3 0.3']
         meshes, near = {}, []
-        for template, at, turn in objects:
+        for template, at, turn in solids:
             t = game.templates[template]
             if math.hypot(at[0] - x, at[2] - z) > reach:
                 continue
@@ -113,11 +180,10 @@ def main(data, out, walks='0'):
                 surfaces = [t['materials'].get(i, 0) for i in range(max(t['materials'], default=-1) + 1)]
                 meshes[t['mesh']] = len(meshes)
                 lines.append(' '.join(['mesh', path] + [str(s) for s in surfaces]))
-            near.append('solid %d %d %s' % (meshes[t['mesh']], t['kind'] == 'ladder',
-                                            ' '.join('%.9g' % v for v in matrix(at, turn))))
-        y = (height_at(heights, x, z) if feet is None else feet) + 1.02
+            near.append('solid %d 0 %s' % (meshes[t['mesh']], ' '.join('%.9g' % v for v in matrix(at, turn))))
+        y = (height_at(maps, x, z) if feet is None else feet) + 1.02
         lines += near + ['start %r %.6f %r %r' % (x, y, z, yaw)]
-        lines += ['run %d %g %g %g %g %d' % r for r in runs]
+        lines += ['run %d %g %g %g %g %d' % r for r in runs] + more
         with open(os.path.join(out, name + '.scene'), 'w') as f:
             f.write('\n'.join(lines) + '\n')
         if name in SCENES:
@@ -125,4 +191,4 @@ def main(data, out, walks='0'):
 
 
 if __name__ == '__main__':
-    main(*sys.argv[1:4])
+    main(*sys.argv[1:6])

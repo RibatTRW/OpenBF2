@@ -2,10 +2,11 @@
 // form `walk replay` prints. The scene format is documented in ../scene.blood.
 //
 // Real engine code: Soldier, SoldierPhysicsNode, SoldierResponsePhysics, ResponsePhysicsManager,
-// CollisionMeshTemplate, HeightmapCluster, Heightmap, MaterialManager, BasicPhysicsSystem, Camera.
-// Stand-ins, all below: the object grid looks through every placed object in placement order, the rules
-// of the game are a client's that never answers, the soldier has no player, sound or animation. The
-// parts of the engine left out altogether are null pointers in absent.cpp.
+// CollisionMeshTemplate, HeightmapCluster, Heightmap, MaterialManager, BasicPhysicsSystem, Camera,
+// ObjectManager with its BinTreeCuller and QuadTreeCuller, PhysicsNodeManager.
+// Stand-ins, all below: the rules of the game are a client's that never answers, the soldier has no player,
+// sound or animation, and a held item does nothing. The parts of the engine left out altogether are null
+// pointers in absent.cpp.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -41,6 +42,7 @@
 #include "IO/File/FileManager.h"
 #include "IO/Input/PlayerInput.h"
 #include "IO/Network/NetworkStats.h"
+#include "IO/Network/NetworkableBase.h"
 #include "IO/Stream/IStream.h"
 #include "Physics/BasicPhysicsSystem.h"
 #include "Physics/CollisionMesh.h"
@@ -99,7 +101,8 @@ typedef object_detail::LayoutAccess L;
 namespace {
 
 const float TICK = 1.0f / 30.0f;
-const unsigned int ROOT = 0x01000000u, HAS_RESPONSE = 0x100u, INVERSE_STALE = 0x10000000u, RADIUS_STALE = 0x20000000u;
+const unsigned int ROOT = 0x01000000u, HAS_RESPONSE = 0x100u, IN_GRID = 0x400u, MOVES = 8u,
+    INVERSE_STALE = 0x10000000u, RADIUS_STALE = 0x20000000u, VISUAL_RADIUS_STALE = 0x00040000u;
 
 [[noreturn]] void unexpected(const char* what)
 {
@@ -204,30 +207,24 @@ class Classes : public ClassManager
 class Objects : public ObjectManager
 {
 public:
-    std::vector<IObject*> placed;
-    // The grid's own test of one object, QuadTreeCuller::getPosAndRadiusObjects.
-    void getObjectsFromGrid(const Vec3& centre, float radius, std::vector<IObject*>& out, ObjectPredicator*) override
+    Vec3 camera;
+    // The engine asks its renderer. The camera only decides which remote soldiers are near enough to collide.
+    void getCameraInfo(Mat4* transform, float* farPlane, float* viewDistance) override
     {
-        out.resize(0);
-        for (size_t i = 0; i < placed.size(); ++i)
+        if (transform)
         {
-            const Vec3& p = placed[i]->getAbsolutePosition();
-            const float x = centre.x - p.x, y = centre.y - p.y, z = centre.z - p.z;
-            const float reach = radius + placed[i]->getPhysicBoundingRadius();
-            if (x * x + y * y + z * z < reach * reach) out.push_back(placed[i]);
+            *transform = Mat4::getIdentity();
+            transform->m[12] = camera.x; transform->m[13] = camera.y; transform->m[14] = camera.z;
         }
-    }
-    void getObjectsFromGrid(const Vec3&, const Vec3&, std::vector<IObject*>& out, ObjectPredicator*,
-                            bool, int, bool) override
-    {
-        out = placed;
+        if (farPlane) *farPlane = 1000.0f;
+        if (viewDistance) *viewDistance = 1000.0f;
     }
 };
 
 class Rules : public GameLogic
 {
 public:
-    Rules() { m_isServer = false; m_gameStatus = 1; }
+    Rules() { m_isServer = false; m_gameStatus = 1; m_isLevelLoaded = true; }
     void addRef() override {}
     int getRef() override { return 1; }
     int release() override { return 1; }
@@ -304,14 +301,65 @@ public:
 
 struct Run { int ticks; float forward, strafe, lookX, lookY; int keys; };
 
+// Where the network puts somebody else's soldier in one tick.
+struct Track { Vec3 at, speed; };
+
+struct Walker
+{
+    Vec3 start;
+    float yaw;
+    bool armed;
+    std::vector<Run> runs;
+    std::vector<Track> track;
+
+    Soldier* soldier;
+    SoldierPhysicsNode* node;
+    SoldierResponsePhysics* response;
+    size_t run;
+    int ran;
+    bool sprintHeld;
+};
+
 struct Scene
 {
-    std::vector<Run> runs;
+    std::vector<Walker> walkers;    // the player's own soldier first
     std::vector<CollisionMeshTemplate*> meshes;
     SoldierKind* kind;
     Objects* objects;
-    Vec3 start;
-    float yaw;
+};
+
+// A soldier that only repeats what the network said, as every other player's is on a client.
+class Ghost : public io::NetworkableBase
+{
+public:
+    Ghost() { m_ghostActive = true; m_isInNetwork = false; }
+    void addRef() override {}
+    int getRef() override { return 1; }
+    int release() override { return 1; }
+    void* queryInterface(unsigned int) const override { return 0; }
+    bool init(void*) override { return true; }
+    void updateStateMask(unsigned int*) override {}
+    bool getNetUpdate(io::BitStream&, io::BaseLineData*, unsigned int, int) override { unexpected("a net update"); }
+    void setNetUpdate(io::BitStream&, float, bool, io::BaseLineData*, int) override { unexpected("a net update"); }
+};
+
+// A soldier falls freely only with an item in the hands; the item is put away and taken out again.
+class Item : public Object
+{
+public:
+    explicit Item(ObjectTemplate* kind) : Object(kind) {}
+    void* queryInterface(unsigned int iid) const override
+    {
+        // The engine calls the interfaces of an item without asking whether it has them.
+        static void* calls[256];
+        static void** object = calls;
+        for (int i = 0; i < 256; ++i) calls[i] = reinterpret_cast<void*>(&nothing);
+        const bool weapon = iid == IID_IItemObject || iid == IID_IWeaponObject;
+        return weapon ? static_cast<void*>(&object) : Object::queryInterface(iid);
+    }
+private:
+    // The same answer to everything: no recoil, no zoom, nothing done.
+    static int nothing() { return 0; }
 };
 
 CollisionMeshTemplate* meshFrom(const std::string& path, const std::vector<int>& surfaces)
@@ -350,8 +398,7 @@ void place(Scene& scene, int mesh, const float* numbers)
 {
     static SimpleObjectTemplate* const kind = new SimpleObjectTemplate();
     Object* object = new Object(kind);
-    L::flags(object) |= ROOT | HAS_RESPONSE | INVERSE_STALE | RADIUS_STALE;
-    // Written directly: the setter would file the object in the grid this program replaces.
+    L::flags(object) |= ROOT | HAS_RESPONSE | IN_GRID | INVERSE_STALE | RADIUS_STALE | VISUAL_RADIUS_STALE;
     std::memcpy(object->m_absoluteTransformation.m, numbers, 64);
     L::collisionMesh(object) = new CollisionMesh(scene.meshes[mesh]);
     StaticPhysicsNode* node = new StaticPhysicsNode();
@@ -360,7 +407,7 @@ void place(Scene& scene, int mesh, const float* numbers)
     StaticResponsePhysics* response = new StaticResponsePhysics();
     response->setObject(object);
     L::responsePhysics(object) = response;
-    scene.objects->placed.push_back(object);
+    scene.objects->addObjectToGrid(object);
 }
 
 void readScene(const std::string& path, Scene& scene)
@@ -376,18 +423,16 @@ void readScene(const std::string& path, Scene& scene)
         if (!(words >> what) || what == "#") continue;
         if (what == "field")
         {
-            std::string raw, mat; int size; float step, rise;
-            words >> raw >> mat >> size >> step >> rise;
-            cluster->setClusterSize(1);
-            cluster->setHeightmapSize(static_cast<int>((size - 1) * step));
-            cluster->addHeightmap("Heightmap", 0, 0);
-            Heightmap* map = static_cast<Heightmap*>(cluster->getPrimaryHeightmap());
+            std::string raw, mat; int size, bits, sectorX, sectorZ; float step, rise;
+            words >> raw >> mat >> size >> step >> rise >> bits >> sectorX >> sectorZ;
+            cluster->addHeightmap("Heightmap", sectorX, sectorZ);
+            Heightmap* map = static_cast<Heightmap*>(cluster->m_activeHeightmap);
             const Vec3 scale = {step, rise, step};
             map->setSize(size, size);
             map->setScale(scale);
-            map->setBitResolution(16);
+            map->setBitResolution(bits);
             map->setMaterialScale(1);
-            map->loadMaterialData(mat);
+            if (mat != "-") map->loadMaterialData(mat);
             map->loadHeightData(raw);
         }
         else if (what == "water") { float y; words >> y; cluster->setSeaWaterLevel(y); }
@@ -420,11 +465,22 @@ void readScene(const std::string& path, Scene& scene)
             // The engine asks a ladder's own class for its climbing data, which a scene does not hold.
             if (!ladder) place(scene, mesh, m);
         }
-        else if (what == "start") words >> scene.start.x >> scene.start.y >> scene.start.z >> scene.yaw;
+        else if (what == "start" || what == "other")
+        {
+            Walker w = Walker();
+            words >> w.start.x >> w.start.y >> w.start.z >> w.yaw;
+            scene.walkers.push_back(w);
+        }
+        else if (what == "armed") scene.walkers.back().armed = true;
         else if (what == "run")
         {
             Run r; words >> r.ticks >> r.forward >> r.strafe >> r.lookX >> r.lookY >> r.keys;
-            scene.runs.push_back(r);
+            scene.walkers.back().runs.push_back(r);
+        }
+        else if (what == "track")
+        {
+            Track t; words >> t.at.x >> t.at.y >> t.at.z >> t.speed.x >> t.speed.y >> t.speed.z;
+            scene.walkers.back().track.push_back(t);
         }
         else { std::fprintf(stderr, "engine: unknown word %s\n", what.c_str()); std::exit(2); }
         if (words.fail() && !words.eof())
@@ -435,10 +491,10 @@ void readScene(const std::string& path, Scene& scene)
     }
 }
 
-Soldier* makeSoldier(const Scene& scene)
+void makeSoldier(const Scene& scene, Walker& walker, bool own)
 {
     Soldier* soldier = new Soldier(scene.kind);
-    L::flags(soldier) |= ROOT | HAS_RESPONSE | RADIUS_STALE;
+    L::flags(soldier) |= ROOT | HAS_RESPONSE | IN_GRID | MOVES | RADIUS_STALE | VISUAL_RADIUS_STALE;
 
     CollisionMeshTemplate* capsule = new CollisionMeshTemplate();
     capsule->load(0, 0, false);
@@ -459,10 +515,10 @@ Soldier* makeSoldier(const Scene& scene)
     soldier->setComponent(IID_IArmorGLComp, armor);
 
     Mat4 at = Mat4::getIdentity();
-    setRotateYDeg(at, scene.yaw);
-    at.m[12] = scene.start.x; at.m[13] = scene.start.y; at.m[14] = scene.start.z;
+    setRotateYDeg(at, walker.yaw);
+    at.m[12] = walker.start.x; at.m[13] = walker.start.y; at.m[14] = walker.start.z;
     soldier->setAbsoluteTransformation(at);
-    soldier->m_facingDegrees = scene.yaw;
+    soldier->m_facingDegrees = walker.yaw;
 
     Camera* camera = new Camera(new CameraTemplate());
     (*soldier->getOwnCameras())[0] = camera;
@@ -474,8 +530,19 @@ Soldier* makeSoldier(const Scene& scene)
     soldier->m_sprintState.setConstants(scene.kind->getSprintDissipationTime(),
         scene.kind->getSprintRecoverTime(), scene.kind->getSprintLimit());
     soldier->m_sprintState.reset();
+    if (walker.armed)
+    {
+        if (soldier->m_itemObjects.size() < 2) soldier->m_itemObjects.resize(2);
+        soldier->m_itemObjects[1] = new Item(new SimpleObjectTemplate());
+        soldier->m_activeItemIndex = 1;
+    }
+    if (!walker.track.empty()) soldier->m_networkable = new Ghost();
     node->setPrevTransformation(soldier->getAbsoluteTransformation());
-    return soldier;
+    node->setHasSeparatePhysicsUpdate(own);
+    if (!own) physicsNodeManager->addPhysicsNode(node);
+    responsePhysicsManager->addObject(soldier);
+    scene.objects->addObjectToGrid(soldier);
+    walker.soldier = soldier; walker.node = node; walker.response = response;
 }
 
 void press(io::PlayerInput& input, io::PlayerInputMap key, float value)
@@ -484,43 +551,74 @@ void press(io::PlayerInput& input, io::PlayerInputMap key, float value)
     input.setInputIsMapped(key, true);
 }
 
-void replay(const Scene& scene, Soldier* soldier)
+// The keys of the walker's next tick; without any left it stands still.
+void steer(Walker& walker)
 {
-    SoldierPhysicsNode* node = static_cast<SoldierPhysicsNode*>(L::physicsNode(soldier));
-    SoldierResponsePhysics* response = static_cast<SoldierResponsePhysics*>(L::responsePhysics(soldier));
-    bool sprintHeld = false;
-    int tick = 0;
-    for (size_t i = 0; i < scene.runs.size(); ++i)
+    Run r = Run();
+    if (walker.run < walker.runs.size())
     {
-        const Run& r = scene.runs[i];
-        io::PlayerInput input;
-        std::memset(&input, 0, sizeof input);
-        press(input, io::PIThrottle, r.forward);
-        press(input, io::PIYaw, r.strafe);
-        press(input, io::PIMouseLookX, r.lookX);
-        press(input, io::PIMouseLookY, r.lookY);
-        press(input, io::PIAction, r.keys & 1 ? 1.0f : 0.0f);
-        press(input, io::PICrouch, r.keys & 4 ? 1.0f : 0.0f);
-        press(input, io::PILie, r.keys & 8 ? 1.0f : 0.0f);
-        for (int t = 0; t < r.ticks; ++t)
-        {
-            // A player's sprint key: message 42 when it goes down, 41 while it stays down.
-            const bool sprint = (r.keys & 2) && r.forward > 0.0f;
-            if (sprint)
-                soldier->handleMessage(static_cast<TemplateMessage>(sprintHeld ? 41 : 42), 0, false);
-            sprintHeld = sprint;
-            soldier->handlePlayerInput(0, input, TICK, 0);
-            soldier->handleUpdate(TICK, 0);
-            physicsNodeManager->update(TICK, 0, node);
-            responsePhysicsManager->update(TICK, soldier);
-            responsePhysicsManager->postFrameUpdate();
-            node->setPrevTransformation(soldier->getAbsoluteTransformation());
-            soldier->handleFrameUpdate(TICK);
-            const Vec3& p = soldier->getAbsolutePosition();
-            const Vec3& v = node->getPositionalSpeed();
-            std::printf("%d %.9g %.9g %.9g %.9g %.9g %.9g %.9g %d %d\n", ++tick, p.x, p.y, p.z,
-                        v.x, v.y, v.z, soldier->m_facingDegrees, soldier->m_pose, response->m_byteFA ? 1 : 0);
-        }
+        r = walker.runs[walker.run];
+        if (++walker.ran == r.ticks) { ++walker.run; walker.ran = 0; }
+    }
+    io::PlayerInput input;
+    std::memset(&input, 0, sizeof input);
+    press(input, io::PIThrottle, r.forward);
+    press(input, io::PIYaw, r.strafe);
+    press(input, io::PIMouseLookX, r.lookX);
+    press(input, io::PIMouseLookY, r.lookY);
+    press(input, io::PIAction, r.keys & 1 ? 1.0f : 0.0f);
+    press(input, io::PICrouch, r.keys & 4 ? 1.0f : 0.0f);
+    press(input, io::PILie, r.keys & 8 ? 1.0f : 0.0f);
+    // A player's sprint key: message 42 when it goes down, 41 while it stays down.
+    const bool sprint = (r.keys & 2) && r.forward > 0.0f;
+    if (sprint)
+        walker.soldier->handleMessage(static_cast<TemplateMessage>(walker.sprintHeld ? 41 : 42), 0, false);
+    walker.sprintHeld = sprint;
+    walker.soldier->handlePlayerInput(0, input, TICK, 0);
+}
+
+void print(const Walker& walker)
+{
+    const Vec3& p = walker.soldier->getAbsolutePosition();
+    const Vec3& v = walker.node->getPositionalSpeed();
+    std::printf(" %.9g %.9g %.9g %.9g %.9g %.9g %.9g %d %d", p.x, p.y, p.z, v.x, v.y, v.z,
+                walker.soldier->m_facingDegrees, walker.soldier->m_pose, walker.response->m_byteFA ? 1 : 0);
+}
+
+// One tick in the order of a client's: everybody's input and update, movement, the network's word on the
+// others, the collisions of the others, and last the player's own.
+void replay(Scene& scene)
+{
+    std::vector<Walker>& all = scene.walkers;
+    int ticks = 0;
+    for (size_t i = 0; i < all[0].runs.size(); ++i) ticks += all[0].runs[i].ticks;
+    for (int tick = 1; tick <= ticks; ++tick)
+    {
+        scene.objects->camera = all[0].soldier->getAbsolutePosition();
+        for (size_t i = 1; i < all.size(); ++i)
+            if (all[i].track.empty()) steer(all[i]);
+        steer(all[0]);
+        for (size_t i = 0; i < all.size(); ++i) all[i].soldier->handleUpdate(TICK, 0);
+        physicsNodeManager->update(TICK, 0, all[0].node);
+        if (all.size() > 1) physicsNodeManager->update(TICK, 0, 0);
+        for (size_t i = 1; i < all.size(); ++i)
+            if (!all[i].track.empty())
+            {
+                const Track& t = all[i].track[tick <= static_cast<int>(all[i].track.size()) ? tick - 1 : all[i].track.size() - 1];
+                all[i].node->setAbsolutePosition(t.at);
+                all[i].node->setPositionalSpeed(t.speed);
+            }
+        objectManager->updateObjectsInGrid();
+        responsePhysicsManager->reset();
+        responsePhysicsManager->update(TICK, 0);
+        objectManager->updateObjectsInGrid();
+        responsePhysicsManager->reset();
+        responsePhysicsManager->update(TICK, all[0].soldier);
+        responsePhysicsManager->postFrameUpdate();
+        for (size_t i = 0; i < all.size(); ++i) all[i].soldier->handleFrameUpdate(TICK);
+        std::printf("%d", tick);
+        for (size_t i = 0; i < all.size(); ++i) print(all[i]);
+        std::printf("\n");
     }
 }
 
@@ -543,7 +641,10 @@ int main(int argc, char** argv)
     physicsNodeManager = new PhysicsNodeManager();
     basicPhysicsSystem = new BasicPhysicsSystem();
     playerManager = new PlayerManager();
-    heightmapCluster = new HeightmapCluster();
+    HeightmapCluster* cluster = new HeightmapCluster();
+    cluster->setClusterSize(3);
+    cluster->setHeightmapSize(1024);
+    heightmapCluster = cluster;
     gameLogic = new Rules();
     g_bfSound = new BfSoundNull();
     // The meshes that draw a collision mesh need the renderer.
@@ -554,8 +655,11 @@ int main(int argc, char** argv)
     Scene scene;
     scene.kind = new SoldierKind();
     scene.objects = objects;
+    const Vec2 low = {-512.0f, -512.0f}, high = {512.0f, 512.0f};
+    objects->initGrid(low, high, 0, Vec3());
     readScene(argv[1], scene);
-    replay(scene, makeSoldier(scene));
+    for (size_t i = 0; i < scene.walkers.size(); ++i) makeSoldier(scene, scene.walkers[i], i == 0);
+    replay(scene);
     std::fflush(stdout);
     std::_Exit(0);
 }

@@ -1,5 +1,6 @@
 /// A soldier under a player's control: looking, walking, sprinting, changing pose, jumping and falling,
-/// after Soldier.cpp and SprintState in PlayerControlObject.cpp. One `step` is one server tick.
+/// after Soldier.cpp and SprintState in PlayerControlObject.cpp. One `step` is one tick of a client, for the
+/// player's own soldier and everybody else's.
 namespace walk
 
 /// What a player holds down for one tick. Axes run from -1 to 1; `look_*` are raw mouse axes.
@@ -12,6 +13,13 @@ namespace walk
     sprint: bool
     crouch: bool
     prone: bool
+}
+
+/// What moves a soldier in one tick: a player's keys, or on a client the place and speed the network gives for
+/// somebody else's soldier.
+@derive(Copy) pub enum Word {
+    Keys(Input),
+    Place(V3, V3),
 }
 
 /// The numbers a soldier's template sets.
@@ -67,6 +75,10 @@ pub struct Soldier {
     armed: bool
     /// Set while the soldier holds a ladder.
     climb: Option<Climb>
+    /// Set by a `Word.Place`: the network decides where this soldier is, so contacts do not settle it.
+    follows: bool
+    /// Whether this pass over the soldiers has looked for this one's contacts.
+    checked: bool
 }
 
 const CRAWL: u64 = 0
@@ -106,7 +118,7 @@ pub fn new_soldier(move kind: Kind, at: V3, yaw: f32) -> Soldier {
         no_prone: 0.0, no_jump: 0.0, getting_down: 0.0, getting_up: 0.0, no_recover: 0.0
         prone_held: false, crouch_held: false, swimming: false, falling: false
         stamina: 1.0, sprinting: false, wants_sprint: false, sprint_held: false, armed: true
-        climb: .None
+        climb: .None, follows: false, checked: false
     }
 }
 
@@ -224,7 +236,8 @@ priv fn jump(mut s: Soldier, ahead: V3, side: V3) {
 }
 
 priv fn can_go_prone(world: World, s: Soldier) -> bool {
-    world.water <= RADIUS + s.body.at.m[13] - 1.1 && s.no_prone <= 0.0 && s.getting_up <= 0.0
+    let here = translation(s.body.at)
+    water_at(world.land, world.water, here.x, here.z) <= RADIUS + here.y - 1.1 && s.no_prone <= 0.0 && s.getting_up <= 0.0
 }
 
 priv fn get_up_timers(mut s: Soldier) {
@@ -286,6 +299,10 @@ priv fn look(mut s: Soldier, input: Input, forward: f32) {
 }
 
 priv fn use_input(world: World, mut s: Soldier, input: Input, dt: f32) {
+    // Once a sprint has ended, the key has to be let go before it starts another.
+    let sprint = input.sprint && input.forward > 0.0
+    s.wants_sprint = sprint && (!s.sprint_held || s.sprinting)
+    s.sprint_held = sprint
     if s.air_block > 0.0 {
         s.air_block -= dt
         if s.air_block <= 0.0 { s.air_block = -1.0 }
@@ -372,32 +389,74 @@ priv fn update_self(world: World, mut s: Soldier, dt: f32) {
 
 priv fn count_down(t: f32, dt: f32) -> f32 { if t > 0.0 { t - dt } else { t } }
 
-/// One tick: input, stamina, motion, contacts. `ground` answers for the terrain at (x, z).
-pub fn step(world: World, ground: (f32, f32) -> Ground, mut s: Soldier, input: Input, dt: f32) {
-    // Once a sprint has ended, the key has to be let go before it starts another.
-    let sprint = input.sprint && input.forward > 0.0
-    s.wants_sprint = sprint && (!s.sprint_held || s.sprinting)
-    s.sprint_held = sprint
-    if s.climb is .Some(c) {
-        climb_ladder(world, ground, mut s, c, input, dt)
-        return
+/// Files the soldiers that moved where they are now.
+priv fn refile(mut world: World, all: [Soldier]) {
+    let moved: Vec<u64> = world.grid.moved.clone()
+    world.grid.moved = []
+    for who in moved { file_moving(mut world.grid, .Soldier(who), translation(all[who].body.at), CAPSULE_REACH) }
+}
+
+/// Whether somebody else's soldier is so far from the camera that a client lets it pass through everything.
+priv fn too_far(world: World, s: Soldier) -> bool {
+    let sq = 25.0 * 25.0
+    let reach = 0.059999999 * world.view
+    if reach * reach > sq { sq = reach * reach }
+    len2_zyx(sub(translation(s.body.at), world.camera)) > sq
+}
+
+/// One tick of a client. `all[0]` is the player's own soldier and `words` tells what moves each one. Input and
+/// motion of everybody come first, then the contacts of the others, and the player's own last.
+pub fn step(mut world: World, mut all: Vec<Soldier>, words: [Word], dt: f32) {
+    let n = all.len()
+    for i in 1..n + 1 {
+        // The player's own keys come after everybody else's.
+        let who = i % n
+        if words[who] is .Keys(input) {
+            all[who].follows = false
+            if all[who].climb is .None { use_input(world, mut all[who], input, dt) }
+            note_moved(mut world.grid, who)
+        }
     }
-    use_input(world, mut s, input, dt)
-    update_self(world, mut s, dt)
-    move_body(mut s.body, world.gravity, dt)
-    let near = solids_in_reach(world, s.body, dt)
-    if s.wanted_pose != s.pose && pose_fits(world, near, s.pose, s.wanted_pose, s.body) { change_pose(mut s) }
-    if !mount_ladder(world, ground, near, mut s) {
-        find_contacts(world, ground, near, s.pose, mut s.body)
-        settle(world, ground, s.pose, mut s.body)
-        rub(mut s.body, world.gravity)
+    for who in 0..n {
+        if all[who].climb is .None { update_self(world, mut all[who], dt) }
+        note_moved(mut world.grid, who)
     }
-    s.body.before = translation(s.body.at)
-    s.no_prone = count_down(s.no_prone, dt)
-    s.no_jump = count_down(s.no_jump, dt)
-    s.getting_down = count_down(s.getting_down, dt)
-    s.getting_up = count_down(s.getting_up, dt)
-    s.no_recover = count_down(s.no_recover, dt)
+    for who in 0..n { if all[who].climb is .None { move_body(mut all[who].body, world.gravity, dt) } }
+    for who in 1..n {
+        if words[who] is .Place(at, speed) {
+            all[who].follows = true
+            all[who].body.at = with_translation(all[who].body.at, at)
+            set_speed(mut all[who].body, speed)
+        }
+    }
+    refile(mut world, all)
+    for who in 0..n { all[who].checked = false }
+    for who in 1..n { if !too_far(world, all[who]) { find_contacts(world, mut all, who, dt) } }
+    for who in 1..n {
+        if all[who].checked {
+            settle(world, mut all, who)
+            rub(mut all[who].body, world.gravity)
+            note_moved(mut world.grid, who)
+        }
+    }
+    refile(mut world, all)
+    for who in 0..n { all[who].checked = false }
+    if all[0].climb is .Some(c) && words[0] is .Keys(input) {
+        climb_ladder(world, mut all, c, input, dt)
+    } else if !mount_ladder(world, mut all, dt) {
+        find_contacts(world, mut all, 0, dt)
+        settle(world, mut all, 0)
+        rub(mut all[0].body, world.gravity)
+    }
+    note_moved(mut world.grid, 0)
+    for who in 0..n {
+        all[who].body.before = translation(all[who].body.at)
+        all[who].no_prone = count_down(all[who].no_prone, dt)
+        all[who].no_jump = count_down(all[who].no_jump, dt)
+        all[who].getting_down = count_down(all[who].getting_down, dt)
+        all[who].getting_up = count_down(all[who].getting_up, dt)
+        all[who].no_recover = count_down(all[who].no_recover, dt)
+    }
 }
 
 /// Looking around on a ladder turns only the eyes.
