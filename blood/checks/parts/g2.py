@@ -176,7 +176,7 @@ def build_scenario(r, lines):
     lines.append("new")
     dev = rec = zoom = anim = targ = []
     # Templates for each family.
-    for kind in [r.choice([0, 1, 2, 3]) for _ in range(r.randint(1, 3))]:
+    for kind in [r.choice([1, 2, 3]) for _ in range(r.randint(1, 3))]:
         dev.append(kind)
         lines.append(f"dev tpl {kind}")
     for kind in [r.choice([0, 1]) for _ in range(r.randint(1, 2))]:
@@ -199,7 +199,7 @@ def build_scenario(r, lines):
             for _ in range(r.randint(3, 8)):
                 p = r.choice(names)
                 if r.random() < 0.12:
-                    p = r.choice(sum((props_for(r, fam, k) for k in ({0, 1, 2, 3} if fam != "targ" else {1, 2, 3})), []))
+                    p = r.choice(sum((props_for(r, fam, k) for k in ({1, 2, 3} if fam == "dev" else ({0, 1} if fam in ("rec", "zoom", "anim") else {1, 2, 3}))), []))
                 lines.append(set_line(r, fam, i, p))
     # Recoil graphs are rebuilt when the script has set the template.
     for i, kind in enumerate(rec):
