@@ -1,0 +1,904 @@
+/// Full-screen quad and grid submission for the FSQuadDrawer effect passes, following
+/// Code/BF2/GeomMisc/FSQuadDrawer.cpp: settings and cached glow taps, per-dimension constant
+/// tables, hemi quad vertex/index buffers, pass-constant uploads and draw entry points.
+namespace menu.draw
+
+pub const FS_PASS_COUNT: u32 = 64
+pub const FS_VIEWPORT_W: f32 = 640.0
+pub const FS_VIEWPORT_H: f32 = 480.0
+
+@derive(Copy, Show)
+pub struct FsSettings {
+    weights: [f32; 18]
+    high_pass_gate: f32
+    blur_strength: f32
+}
+
+@derive(Copy, Show)
+pub struct FsDrawRecord {
+    base_vertex: u32
+    vertex_count: u32
+    start_index: u32
+    primitive_count: u32
+}
+
+fn fs_record_zero() -> FsDrawRecord {
+    FsDrawRecord { base_vertex: 0, vertex_count: 0, start_index: 0, primitive_count: 0 }
+}
+
+@derive(Copy, Show)
+pub struct FsQuadVertex {
+    x: f32
+    y: f32
+    z: f32
+    w: f32
+    u: f32
+    v: f32
+}
+
+pub struct FsDimensionValue {
+    half_texel: [f32; 2]
+    zero_one0: [f32; 2]
+    inverse_size: [f32; 2]
+    zero_one1: [f32; 2]
+    records: [FsDrawRecord; 2]
+    scale_down2x2: Vec<f32>
+    scale_down4x4: Vec<f32>
+    scale_down4x4_linear: Vec<f32>
+    horizontal_taps: Vec<f32>
+    vertical_taps: Vec<f32>
+    gaussian5x5_offsets: Vec<f32>
+    gaussian5x5_weights: Vec<f32>
+    gaussian15h_offsets: Vec<f32>
+    gaussian15h_weights: Vec<f32>
+    gaussian15v_offsets: Vec<f32>
+    gaussian15v_weights: Vec<f32>
+    poisson13: Vec<f32>
+    glow_h_offsets: Vec<f32>
+    glow_v_offsets: Vec<f32>
+    glow_h_weights: Vec<f32>
+    glow_v_weights: Vec<f32>
+    bloom_h_offsets: Vec<f32>
+    bloom_v_offsets: Vec<f32>
+}
+
+fn fs_zeros(n: u64) -> Vec<f32> {
+    let v: Vec<f32> = []
+    let i = 0u64
+    while i < n { v.push(0.0); i += 1 }
+    v
+}
+
+fn fs_dimension_value_zero() -> FsDimensionValue {
+    FsDimensionValue {
+        half_texel: [0.0, 0.0]
+        zero_one0: [0.0, 0.0]
+        inverse_size: [0.0, 0.0]
+        zero_one1: [0.0, 0.0]
+        records: [fs_record_zero(), fs_record_zero()]
+        scale_down2x2: fs_zeros(16)
+        scale_down4x4: fs_zeros(64)
+        scale_down4x4_linear: fs_zeros(16)
+        horizontal_taps: fs_zeros(16)
+        vertical_taps: fs_zeros(16)
+        gaussian5x5_offsets: fs_zeros(52)
+        gaussian5x5_weights: fs_zeros(13)
+        gaussian15h_offsets: fs_zeros(60)
+        gaussian15h_weights: fs_zeros(15)
+        gaussian15v_offsets: fs_zeros(60)
+        gaussian15v_weights: fs_zeros(15)
+        poisson13: fs_zeros(48)
+        glow_h_offsets: fs_zeros(5)
+        glow_v_offsets: fs_zeros(5)
+        glow_h_weights: fs_zeros(5)
+        glow_v_weights: fs_zeros(5)
+        bloom_h_offsets: fs_zeros(5)
+        bloom_v_offsets: fs_zeros(5)
+    }
+}
+
+pub struct FsCacheEntry {
+    key: u32
+    value: FsDimensionValue
+}
+
+pub struct FsDrawOp {
+    kind: u8
+    pass: u32
+    width: u32
+    height: u32
+    grid: u32
+    base_vertex: u32
+    vertex_count: u32
+    start_index: u32
+    primitive_count: u32
+    source_id: i32
+    dest_id: i32
+    select_backbuffer: bool
+    push_state: bool
+    custom_matrix_id: i32
+    vertices: Vec<FsQuadVertex>
+    indices: Vec<u16>
+}
+
+pub struct FsQuadDrawer {
+    settings: FsSettings
+    cache: Vec<FsCacheEntry>
+    vertex_cursor: u32
+    index_cursor: u32
+    vertices: Vec<FsQuadVertex>
+    indices: Vec<u16>
+    events: Vec<ParamEvent>
+    ops: Vec<FsDrawOp>
+}
+
+fn fs_default_settings() -> FsSettings {
+    FsSettings {
+        weights: [
+            0.05, 0.20, 0.50, 0.90, 1.00, 0.90, 0.50, 0.20, 0.05,
+            0.05, 0.20, 0.50, 0.90, 1.00, 0.90, 0.50, 0.20, 0.05,
+        ]
+        high_pass_gate: 0.75
+        blur_strength: 0.0
+    }
+}
+
+pub fn FsQuadDrawer.new() -> FsQuadDrawer {
+    let vs: Vec<FsQuadVertex> = []
+    let i = 0u32
+    let zero = FsQuadVertex { x: 0.0, y: 0.0, z: 0.0, w: 0.0, u: 0.0, v: 0.0 }
+    while i < 514 { vs.push(zero); i += 1 }
+    let ix: Vec<u16> = []
+    let j = 0u32
+    while j < 1536 { ix.push(0); j += 1 }
+    FsQuadDrawer {
+        settings: fs_default_settings()
+        cache: []
+        vertex_cursor: 0
+        index_cursor: 0
+        vertices: vs
+        indices: ix
+        events: []
+        ops: []
+    }
+}
+
+pub fn FsQuadDrawer.get_settings(d: FsQuadDrawer) -> FsSettings { d.settings }
+pub fn FsQuadDrawer.get_vertex_cursor(d: FsQuadDrawer) -> u32 { d.vertex_cursor }
+pub fn FsQuadDrawer.get_index_cursor(d: FsQuadDrawer) -> u32 { d.index_cursor }
+
+/// Replaces the settings block, then rebuilds every cached value's glow taps from the new weights.
+pub fn set_fs_settings(mut d: FsQuadDrawer, settings: FsSettings) {
+    d.settings = settings
+    FsQuadDrawer.refresh_cached_glow_taps(mut d)
+}
+
+pub fn set_fs_blur_strength(mut d: FsQuadDrawer, strength: f32) {
+    let s = d.settings
+    s.blur_strength = strength
+    set_fs_settings(mut d, s)
+}
+
+/// Rebuilds the glow taps of every cached dimension value from the current weights.
+fn FsQuadDrawer.refresh_cached_glow_taps(mut d: FsQuadDrawer) {
+    let i = 0u64
+    while i < d.cache.len() {
+        let inv_w = d.cache[i].value.inverse_size[0].to_f64()
+        let inv_h = d.cache[i].value.inverse_size[1].to_f64()
+        let w = d.settings.weights
+        let ho = fs_zeros(5)
+        let hw = fs_zeros(5)
+        let vo = fs_zeros(5)
+        let vw = fs_zeros(5)
+        build_glow_taps(w, 0u64, inv_w, mut ho, mut hw)
+        build_glow_taps(w, 9u64, inv_h, mut vo, mut vw)
+        d.cache[i].value.glow_h_offsets = ho
+        d.cache[i].value.glow_h_weights = hw
+        d.cache[i].value.glow_v_offsets = vo
+        d.cache[i].value.glow_v_weights = vw
+        i += 1
+    }
+}
+
+fn build_glow_taps(weights: [f32; 18], base: u64, texel: f64, mut offsets: Vec<f32>, mut sums: Vec<f32>) {
+    let pair_base: [f64; 4] = [0.0, 2.0, 4.0, 6.0]
+    let i = 0u64
+    while i < 4 {
+        let first = weights[base + 2u64 * i].to_f64()
+        let second = weights[base + 2u64 * i + 1u64].to_f64()
+        let sum = second + first
+        sums[i] = sum.to_f32()
+        offsets[i] = ((second / sum + pair_base[i] - 4.0) * texel).to_f32()
+        i += 1
+    }
+    let last = weights[base + 8u64].to_f64()
+    sums[4] = weights[base + 8u64]
+    offsets[4] = ((0.0 / last + 8.0 - 4.0) * texel).to_f32()
+}
+
+/// The shipped float spill and [-10, 10] clamp around the binary64 exponential.
+fn gaussian_exp(radius_squared: f64) -> f64 {
+    let exponent: f32 = (radius_squared * -0.5).to_f32()
+    if exponent >= 10.0 { exponent = 10.0 }
+    if !(exponent >= -10.0) { exponent = -10.0 }
+    std.f64.exp(exponent.to_f64())
+}
+
+fn float_from_bits(bits: u32) -> f32 { std.f32.from_bits(bits) }
+
+fn build_scale_down2x2(value: FsDimensionValue) -> FsDimensionValue {
+    let v = value
+    let inv_w = v.inverse_size[0].to_f64()
+    let inv_h = v.inverse_size[1].to_f64()
+    let x = -1i32
+    let i = 0u64
+    while x < 1 {
+        let column = ((x.to_f64()) * inv_w).to_f32()
+        let row_a = (inv_h * -1.0).to_f32()
+        let row_b = (inv_h * 0.0).to_f32()
+        v.scale_down2x2[i * 4u64] = column
+        v.scale_down2x2[i * 4u64 + 1u64] = row_a
+        v.scale_down2x2[i * 4u64 + 2u64] = 0.0
+        v.scale_down2x2[i * 4u64 + 3u64] = 0.0
+        v.scale_down2x2[(i + 1u64) * 4u64] = column
+        v.scale_down2x2[(i + 1u64) * 4u64 + 1u64] = row_b
+        v.scale_down2x2[(i + 1u64) * 4u64 + 2u64] = 0.0
+        v.scale_down2x2[(i + 1u64) * 4u64 + 3u64] = 0.0
+        x += 1
+        i += 2
+    }
+    v
+}
+
+fn build_scale_down4x4(value: FsDimensionValue) -> FsDimensionValue {
+    let v = value
+    let inv_w = v.inverse_size[0].to_f64()
+    let inv_h = v.inverse_size[1].to_f64()
+    let rows: [f64; 4] = [-2.0, -1.0, 0.0, 1.0]
+    let x = -2i32
+    let i = 0u64
+    while x < 2 {
+        let r = 0u64
+        while r < 4 {
+            v.scale_down4x4[i * 4u64] = (x.to_f64() * inv_w).to_f32()
+            v.scale_down4x4[i * 4u64 + 1u64] = (if r == 3 { inv_h } else { inv_h * rows[r] }).to_f32()
+            v.scale_down4x4[i * 4u64 + 2u64] = 0.0
+            v.scale_down4x4[i * 4u64 + 3u64] = 0.0
+            i += 1
+            r += 1
+        }
+        x += 1
+    }
+    v
+}
+
+fn build_scale_down4x4_linear(value: FsDimensionValue) -> FsDimensionValue {
+    let v = value
+    let inv_w = v.inverse_size[0].to_f64()
+    let inv_h = v.inverse_size[1].to_f64()
+    let sample = 0u64
+    let x = -2i32
+    while x < 2 {
+        let y = -2i32
+        while y < 2 {
+            v.scale_down4x4_linear[sample * 4u64] = (2.0 * x.to_f64() * v.inverse_size[0].to_f64() + v.half_texel[0].to_f64()).to_f32()
+            v.scale_down4x4_linear[sample * 4u64 + 1u64] = (2.0 * y.to_f64() * v.inverse_size[1].to_f64() + v.half_texel[1].to_f64()).to_f32()
+            v.scale_down4x4_linear[sample * 4u64 + 2u64] = 0.0
+            v.scale_down4x4_linear[sample * 4u64 + 3u64] = 0.0
+            sample += 1
+            y += 2
+        }
+        x += 2
+    }
+    let i = 0u64
+    while i < 4 {
+        v.horizontal_taps[i * 4u64 + 1u64] = 0.0
+        v.horizontal_taps[i * 4u64 + 2u64] = 0.0
+        v.horizontal_taps[i * 4u64 + 3u64] = 0.0
+        v.vertical_taps[i * 4u64] = 0.0
+        v.vertical_taps[i * 4u64 + 2u64] = 0.0
+        v.vertical_taps[i * 4u64 + 3u64] = 0.0
+        i += 1
+    }
+    v.horizontal_taps[0] = (inv_w * -1.0).to_f32()
+    v.horizontal_taps[4] = (inv_w * 0.0).to_f32()
+    v.horizontal_taps[8] = v.inverse_size[0]
+    v.horizontal_taps[12] = (inv_w + inv_w).to_f32()
+    v.vertical_taps[1] = (inv_h * -1.0).to_f32()
+    v.vertical_taps[5] = (inv_h * 0.0).to_f32()
+    v.vertical_taps[9] = v.inverse_size[1]
+    v.vertical_taps[13] = (inv_h + inv_h).to_f32()
+    v
+}
+
+fn build_poisson13(value: FsDimensionValue) -> FsDimensionValue {
+    let v = value
+    let inv_w = v.inverse_size[0].to_f64()
+    let inv_h = v.inverse_size[1].to_f64()
+    let bits: [[u32; 2]; 12] = [
+        [0xBEA70542, 0xBECFC654], [0xBF5713AD, 0xBD96B11C], [0xBF32276B, 0x3EEA0DDC],
+        [0xBE5039AC, 0x3F1EE73E], [0x3F765BEA, 0xBE47A9A0], [0x3EF265F1, 0xBEF5C5F8],
+        [0x3F04FB12, 0x3F445B8E], [0x3E3DE97D, 0xBF64A3C6], [0x3F01E6FF, 0x3D83F141],
+        [0x3F657BC8, 0x3ED32DB2], [0xBEA4D552, 0xBF6EBFDB], [0xBF4AA39C, 0xBF190386],
+    ]
+    let i = 0u64
+    while i < 12 {
+        v.poisson13[i * 4u64] = (inv_w * float_from_bits(bits[i][0]).to_f64()).to_f32()
+        v.poisson13[i * 4u64 + 1u64] = (inv_h * float_from_bits(bits[i][1]).to_f64()).to_f32()
+        v.poisson13[i * 4u64 + 2u64] = 0.0
+        v.poisson13[i * 4u64 + 3u64] = 0.0
+        i += 1
+    }
+    v
+}
+
+fn build_bloom_offsets(value: FsDimensionValue) -> FsDimensionValue {
+    let v = value
+    let inv_w = v.inverse_size[0].to_f64()
+    let inv_h = v.inverse_size[1].to_f64()
+    let bloom: [f64; 5] = [-3.5, -1.5, 0.0, 1.5, 3.5]
+    let i = 0u64
+    while i < 5 {
+        v.bloom_h_offsets[i] = (inv_w * bloom[i]).to_f32()
+        v.bloom_v_offsets[i] = (inv_h * bloom[i]).to_f32()
+        i += 1
+    }
+    v
+}
+
+fn build_gaussian5x5(value: FsDimensionValue) -> FsDimensionValue {
+    let v = value
+    let inv_w = v.inverse_size[0].to_f64()
+    let inv_h = v.inverse_size[1].to_f64()
+    let sum: f32 = 0.0
+    let tap = 0u64
+    let x = -2i32
+    while x <= 2 {
+        let y = -2i32
+        while y <= 2 {
+            let ax = if x < 0 { -x } else { x }
+            let ay = if y < 0 { -y } else { y }
+            if ax + ay <= 2 {
+                v.gaussian5x5_offsets[tap * 4u64] = (x.to_f64() * inv_w).to_f32()
+                v.gaussian5x5_offsets[tap * 4u64 + 1u64] = (y.to_f64() * inv_h).to_f32()
+                v.gaussian5x5_offsets[tap * 4u64 + 2u64] = 0.0
+                v.gaussian5x5_offsets[tap * 4u64 + 3u64] = 0.0
+                let radius_sq = (y.to_f64() * y.to_f64()) + (x.to_f64() * x.to_f64())
+                let weight = gaussian_exp(radius_sq) * (1.0 / std.f64.sqrt(6.2831854820251465))
+                v.gaussian5x5_weights[tap] = weight.to_f32()
+                sum = (weight + sum.to_f64()).to_f32()
+                tap += 1
+            }
+            y += 1
+        }
+        x += 1
+    }
+    let scale = 1.0 / sum.to_f64()
+    let i = 0u64
+    while i < 13 {
+        v.gaussian5x5_weights[i] = (scale * v.gaussian5x5_weights[i].to_f64()).to_f32()
+        i += 1
+    }
+    v
+}
+
+fn build_gaussian15_horizontal(value: FsDimensionValue) -> FsDimensionValue {
+    let v = value
+    let inv_w = v.inverse_size[0].to_f64()
+    let factor = (1.0 / std.f64.sqrt(6.2831854820251465)).to_f32()
+    let sum: f32 = 0.0
+    let i = -7i32
+    let idx = 0u64
+    while i <= 7 {
+        v.gaussian15h_offsets[idx * 4u64] = (i.to_f64() * inv_w).to_f32()
+        v.gaussian15h_offsets[idx * 4u64 + 1u64] = 0.0
+        v.gaussian15h_offsets[idx * 4u64 + 2u64] = 0.0
+        v.gaussian15h_offsets[idx * 4u64 + 3u64] = 0.0
+        let weight = gaussian_exp(i.to_f64() * i.to_f64()) * factor.to_f64()
+        v.gaussian15h_weights[idx] = weight.to_f32()
+        sum = (weight + sum.to_f64()).to_f32()
+        i += 1
+        idx += 1
+    }
+    let scale = 1.0 / sum.to_f64()
+    let j = 0u64
+    while j < 15 {
+        v.gaussian15h_weights[j] = (scale * v.gaussian15h_weights[j].to_f64()).to_f32()
+        j += 1
+    }
+    v
+}
+
+fn build_gaussian15_vertical(value: FsDimensionValue) -> FsDimensionValue {
+    let v = value
+    let inv_h = v.inverse_size[1].to_f64()
+    let factor = (1.0 / std.f64.sqrt(6.2831854820251465)).to_f32()
+    let sum: f32 = 0.0
+    let i = -7i32
+    let idx = 0u64
+    while i <= 7 {
+        v.gaussian15v_offsets[idx * 4u64] = 0.0
+        v.gaussian15v_offsets[idx * 4u64 + 1u64] = (i.to_f64() * inv_h).to_f32()
+        v.gaussian15v_offsets[idx * 4u64 + 2u64] = 0.0
+        v.gaussian15v_offsets[idx * 4u64 + 3u64] = 0.0
+        let weight = gaussian_exp(i.to_f64() * i.to_f64()) * factor.to_f64()
+        v.gaussian15v_weights[idx] = weight.to_f32()
+        sum = (weight + sum.to_f64()).to_f32()
+        i += 1
+        idx += 1
+    }
+    let scale = 1.0 / sum.to_f64()
+    let j = 0u64
+    while j < 15 {
+        v.gaussian15v_weights[j] = (scale * v.gaussian15v_weights[j].to_f64()).to_f32()
+        j += 1
+    }
+    v
+}
+
+fn fs_insert_dimension_value(settings: FsSettings, width: u16, height: u16) -> FsDimensionValue {
+    let v = fs_dimension_value_zero()
+    v.inverse_size[0] = (1.0 / width.to_f64()).to_f32()
+    v.inverse_size[1] = (1.0 / height.to_f64()).to_f32()
+    v.half_texel[0] = (0.5 / width.to_f64()).to_f32()
+    v.half_texel[1] = (0.5 / height.to_f64()).to_f32()
+    v.zero_one0[0] = 0.0
+    v.zero_one0[1] = 1.0
+    v.zero_one1[0] = 0.0
+    v.zero_one1[1] = 1.0
+    v = build_scale_down2x2(v)
+    v = build_scale_down4x4(v)
+    v = build_scale_down4x4_linear(v)
+    v = build_gaussian5x5(v)
+    v = build_gaussian15_horizontal(v)
+    v = build_gaussian15_vertical(v)
+    v = build_poisson13(v)
+    v = build_bloom_offsets(v)
+    let ho = fs_zeros(5); let hw = fs_zeros(5)
+    let vo = fs_zeros(5); let vw = fs_zeros(5)
+    let inv_w = v.inverse_size[0].to_f64()
+    let inv_h = v.inverse_size[1].to_f64()
+    build_glow_taps(settings.weights, 0u64, inv_w, mut ho, mut hw)
+    build_glow_taps(settings.weights, 9u64, inv_h, mut vo, mut vw)
+    v.glow_h_offsets = ho
+    v.glow_h_weights = hw
+    v.glow_v_offsets = vo
+    v.glow_v_weights = vw
+    v
+}
+
+fn FsQuadDrawer.find_dimension(d: FsQuadDrawer, key: u32) -> i64 {
+    let i = 0u64
+    while i < d.cache.len() {
+        if d.cache[i].key == key { return i.to_i64() }
+        i += 1
+    }
+    -1
+}
+
+fn FsQuadDrawer.dimension_index(mut d: FsQuadDrawer, width: u16, height: u16) -> u64 {
+    let key = width.to_u32() | (height.to_u32() << 16)
+    let found = FsQuadDrawer.find_dimension(d, key)
+    if found >= 0 { return found.to_u64() }
+    let value = fs_insert_dimension_value(d.settings, width, height)
+    d.cache.push(FsCacheEntry { key, value })
+    d.cache.len() - 1u64
+}
+
+fn FsQuadDrawer.ensure_hemi_quad(mut d: FsQuadDrawer, width: u16, height: u16, grid: u32) -> FsDrawRecord {
+    let key = width.to_u32() | (height.to_u32() << 16)
+    let found = FsQuadDrawer.find_dimension(d, key)
+    if found >= 0 && d.cache[found.to_u64()].value.records[grid.to_u64()].primitive_count != 0 {
+        return d.cache[found.to_u64()].value.records[grid.to_u64()]
+    }
+    let idx = d.dimension_index(width, height)
+    let rec = build_hemi_quad(mut d, idx, width, height, grid)
+    d.cache[idx].value.records[grid.to_u64()] = rec
+    rec
+}
+
+fn build_hemi_quad(mut d: FsQuadDrawer, cache_idx: u64, width: u16, height: u16, grid: u32) -> FsDrawRecord {
+    let columns: u32 = if grid == 0 { 1 } else { 10 }
+    let rows: u32 = if grid == 0 { 1 } else { 10 }
+    let side = columns + 1u32
+    let base_vertex = d.vertex_cursor
+    let vertex_count = (rows + 1u32) * side
+    let start_index = d.index_cursor
+    let primitive_count = rows * columns * 2u32
+    let index_count = primitive_count * 3u32
+    let half_u = (0.5 / width.to_f64()).to_f32()
+    let half_v = (0.5 / height.to_f64()).to_f32()
+    let r = 0u32
+    while r <= rows {
+        let v = r.to_f64() / rows.to_f64()
+        let y = (-(v + v - 1.0)).to_f32()
+        let c = 0u32
+        while c <= columns {
+            let u = c.to_f64() / columns.to_f64()
+            let at = (base_vertex + r * side + c).to_u64()
+            d.vertices[at] = FsQuadVertex {
+                x: (u + u - 1.0).to_f32()
+                y
+                z: 0.0
+                w: 1.0
+                u: (u + half_u.to_f64()).to_f32()
+                v: (v + half_v.to_f64()).to_f32()
+            }
+            c += 1
+        }
+        r += 1
+    }
+    let row_base = 1u32
+    let out = start_index
+    let rr = 0u32
+    while rr < rows {
+        let next = row_base
+        let cc = 0u32
+        while cc < columns {
+            d.indices[out.to_u64()] = (next - 1u32).to_u16()
+            d.indices[out.to_u64() + 1u64] = next.to_u16()
+            d.indices[out.to_u64() + 2u64] = (side + next - 1u32).to_u16()
+            d.indices[out.to_u64() + 3u64] = (side + next - 1u32).to_u16()
+            d.indices[out.to_u64() + 4u64] = next.to_u16()
+            d.indices[out.to_u64() + 5u64] = (side + next).to_u16()
+            out += 6u32
+            next += 1u32
+            cc += 1
+        }
+        row_base += side
+        rr += 1
+    }
+    d.index_cursor += index_count
+    d.vertex_cursor += vertex_count
+    FsDrawRecord { base_vertex, vertex_count, start_index, primitive_count }
+}
+
+fn mat4_inverse(source: [f32; 16]) -> [f32; 16] {
+    let a = source
+    let p: [f64; 12] = [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+    let o: [f32; 16] = [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+    p[0] = (a[15] * a[10]).to_f64()
+    p[1] = (a[11] * a[14]).to_f64()
+    p[2] = (a[6] * a[15]).to_f64()
+    p[3] = (a[7] * a[14]).to_f64()
+    p[4] = (a[6] * a[11]).to_f64()
+    p[5] = (a[7] * a[10]).to_f64()
+    p[6] = (a[2] * a[15]).to_f64()
+    p[7] = (a[3] * a[14]).to_f64()
+    p[8] = (a[2] * a[11]).to_f64()
+    p[9] = (a[3] * a[10]).to_f64()
+    p[10] = (a[2] * a[7]).to_f64()
+    p[11] = (a[3] * a[6]).to_f64()
+    o[0] = inv_cofactor(a[13].to_f64(), p[4], a[9].to_f64(), p[3], a[5].to_f64(), p[0], a[13].to_f64(), p[5], a[9].to_f64(), p[2], a[5].to_f64(), p[1])
+    o[1] = inv_cofactor(a[13].to_f64(), p[9], a[9].to_f64(), p[6], a[1].to_f64(), p[1], a[13].to_f64(), p[8], a[9].to_f64(), p[7], a[1].to_f64(), p[0])
+    o[2] = inv_cofactor(a[13].to_f64(), p[10], a[5].to_f64(), p[7], a[1].to_f64(), p[2], a[13].to_f64(), p[11], a[5].to_f64(), p[6], a[1].to_f64(), p[3])
+    o[3] = inv_cofactor(p[11], a[9].to_f64(), a[5].to_f64(), p[8], a[1].to_f64(), p[5], p[10], a[9].to_f64(), a[5].to_f64(), p[9], a[1].to_f64(), p[4])
+    o[4] = inv_cofactor(a[12].to_f64(), p[5], a[8].to_f64(), p[2], a[4].to_f64(), p[1], a[12].to_f64(), p[4], a[8].to_f64(), p[3], a[4].to_f64(), p[0])
+    o[5] = inv_cofactor(a[12].to_f64(), p[8], a[0].to_f64(), p[0], a[8].to_f64(), p[7], a[12].to_f64(), p[9], a[0].to_f64(), p[1], a[8].to_f64(), p[6])
+    o[6] = inv_cofactor(a[12].to_f64(), p[11], a[0].to_f64(), p[3], a[4].to_f64(), p[6], a[12].to_f64(), p[10], a[0].to_f64(), p[2], a[4].to_f64(), p[7])
+    o[7] = inv_cofactor(a[0].to_f64(), p[4], a[8].to_f64(), p[10], a[4].to_f64(), p[9], a[0].to_f64(), p[5], a[8].to_f64(), p[11], a[4].to_f64(), p[8])
+    p[0] = (a[8] * a[13]).to_f64()
+    p[1] = (a[12] * a[9]).to_f64()
+    p[2] = (a[4] * a[13]).to_f64()
+    p[3] = (a[12] * a[5]).to_f64()
+    p[4] = (a[4] * a[9]).to_f64()
+    p[5] = (a[8] * a[5]).to_f64()
+    p[6] = (a[0] * a[13]).to_f64()
+    p[7] = (a[12] * a[1]).to_f64()
+    p[8] = (a[0] * a[9]).to_f64()
+    p[9] = (a[8] * a[1]).to_f64()
+    p[10] = (a[5] * a[0]).to_f64()
+    p[11] = (a[4] * a[1]).to_f64()
+    o[8] = inv_cofactor(p[3], a[11].to_f64(), a[7].to_f64(), p[0], p[4], a[15].to_f64(), a[7].to_f64(), p[1], p[2], a[11].to_f64(), p[5], a[15].to_f64())
+    o[9] = inv_cofactor(a[3].to_f64(), p[1], p[6], a[11].to_f64(), p[9], a[15].to_f64(), p[7], a[11].to_f64(), a[3].to_f64(), p[0], p[8], a[15].to_f64())
+    o[10] = inv_cofactor(p[7], a[7].to_f64(), a[3].to_f64(), p[2], p[10], a[15].to_f64(), a[3].to_f64(), p[3], p[6], a[7].to_f64(), p[11], a[15].to_f64())
+    o[11] = inv_cofactor(a[3].to_f64(), p[5], p[8], a[7].to_f64(), p[11], a[11].to_f64(), a[3].to_f64(), p[4], p[9], a[7].to_f64(), p[10], a[11].to_f64())
+    o[12] = inv_cofactor(p[5], a[14].to_f64(), a[6].to_f64(), p[1], p[2], a[10].to_f64(), p[4], a[14].to_f64(), a[6].to_f64(), p[0], p[3], a[10].to_f64())
+    o[13] = inv_cofactor(p[8], a[14].to_f64(), a[2].to_f64(), p[0], p[7], a[10].to_f64(), p[9], a[14].to_f64(), a[2].to_f64(), p[1], p[6], a[10].to_f64())
+    o[14] = inv_cofactor(a[2].to_f64(), p[3], p[6], a[6].to_f64(), p[11], a[14].to_f64(), p[7], a[6].to_f64(), a[2].to_f64(), p[2], p[10], a[14].to_f64())
+    o[15] = inv_cofactor(a[2].to_f64(), p[4], p[9], a[6].to_f64(), p[10], a[10].to_f64(), a[2].to_f64(), p[5], p[8], a[6].to_f64(), p[11], a[10].to_f64())
+    let det: f32 = (a[4] * o[1]) + (a[0] * o[0])
+    det = det + (a[8] * o[2])
+    det = det + (a[12] * o[3])
+    let inv: f32 = 1.0 / det
+    let i = 0u64
+    while i < 16 {
+        o[i] = inv * o[i]
+        i += 1
+    }
+    o
+}
+
+// Each product and sum rounds to binary32, matching bf2x87's client-float staging.
+fn inv_cofactor(a0: f64, b0: f64, a1: f64, b1: f64, a2: f64, b2: f64, a3: f64, b3: f64, a4: f64, b4: f64, a5: f64, b5: f64) -> f32 {
+    let m0 = (a0.to_f32() * b0.to_f32())
+    let m1 = (a1.to_f32() * b1.to_f32())
+    let m2 = (a2.to_f32() * b2.to_f32())
+    let first = (m0 + m1) + m2
+    let n0 = (a3.to_f32() * b3.to_f32())
+    let n1 = (a4.to_f32() * b4.to_f32())
+    let n2 = (a5.to_f32() * b5.to_f32())
+    let second = (n0 + n1) + n2
+    first - second
+}
+
+const PASS_CONSTANT_CASE: [u8; 42] = [
+    0x00, 0x13, 0x13, 0x13, 0x13, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x07, 0x13,
+    0x13, 0x13, 0x13, 0x13, 0x08, 0x13, 0x09, 0x13, 0x13, 0x0A, 0x0B, 0x0B, 0x0C, 0x0D,
+    0x13, 0x0D, 0x13, 0x13, 0x13, 0x0E, 0x13, 0x0F, 0x0F, 0x10, 0x10, 0x0C, 0x11, 0x12,
+]
+
+pub fn fs_pass_constant_case(pass: u32) -> u8 {
+    if pass < 2 || pass - 2 >= 42 { return 0x13 }
+    PASS_CONSTANT_CASE[(pass - 2).to_u64()]
+}
+
+fn push_event(mut d: FsQuadDrawer, e: ParamEvent) { d.events.push(e) }
+
+fn push_slice4_cache(mut d: FsQuadDrawer, idx: u64, name: u8, sel: u8, count: u64) {
+    let e = param_event_blank(name, 0)
+    e.kind = 0
+    e.n = (count * 4u64).to_u32()
+    let i = 0u64
+    while i < count * 4u64 && i < 64 {
+        let k = i
+        e.vals[k] = if sel == 1 { d.cache[idx].value.scale_down2x2[k] }
+            else if sel == 2 { d.cache[idx].value.scale_down4x4[k] }
+            else if sel == 3 { d.cache[idx].value.scale_down4x4_linear[k] }
+            else if sel == 4 { d.cache[idx].value.horizontal_taps[k] }
+            else if sel == 5 { d.cache[idx].value.vertical_taps[k] }
+            else if sel == 6 { d.cache[idx].value.gaussian5x5_offsets[k] }
+            else if sel == 7 { d.cache[idx].value.gaussian15h_offsets[k] }
+            else if sel == 8 { d.cache[idx].value.gaussian15v_offsets[k] }
+            else { d.cache[idx].value.poisson13[k] }
+        i += 1
+    }
+    d.events.push(e)
+}
+
+fn push_floats_cache(mut d: FsQuadDrawer, idx: u64, name: u8, sel: u8, count: u64) {
+    let e = param_event_blank(name, 0)
+    e.kind = 0
+    e.n = count.to_u32()
+    let i = 0u64
+    while i < count && i < 64 {
+        let k = i
+        e.vals[k] = if sel == 1 { d.cache[idx].value.gaussian5x5_weights[k] }
+            else if sel == 2 { d.cache[idx].value.gaussian15h_weights[k] }
+            else if sel == 3 { d.cache[idx].value.gaussian15v_weights[k] }
+            else if sel == 4 { d.cache[idx].value.glow_h_weights[k] }
+            else if sel == 5 { d.cache[idx].value.glow_v_weights[k] }
+            else if sel == 6 { d.cache[idx].value.bloom_h_offsets[k] }
+            else { d.cache[idx].value.bloom_v_offsets[k] }
+        i += 1
+    }
+    d.events.push(e)
+}
+
+fn push_floats_cache5(mut d: FsQuadDrawer, idx: u64, name: u8, sel: u8) {
+    let e = param_event_blank(name, 0)
+    e.kind = 0
+    e.n = 5
+    let i = 0u64
+    while i < 5 {
+        let k = i
+        e.vals[k] = if sel == 4 { d.cache[idx].value.glow_h_weights[k] }
+            else if sel == 5 { d.cache[idx].value.glow_v_weights[k] }
+            else if sel == 6 { d.cache[idx].value.glow_h_offsets[k] }
+            else { d.cache[idx].value.glow_v_offsets[k] }
+        i += 1
+    }
+    d.events.push(e)
+}
+
+fn push_float(mut d: FsQuadDrawer, name: u8, value: f32) {
+    let e = param_event_blank(name, 1)
+    e.set_float(value)
+    d.events.push(e)
+}
+
+fn push_ptr(mut d: FsQuadDrawer, name: u8, id: i32) {
+    let e = param_event_blank(name, 4)
+    e.set_ptr(id)
+    d.events.push(e)
+}
+
+fn FsQuadDrawer.upload_pass_constants(mut d: FsQuadDrawer, pass: u32, value_idx: u64) {
+    let index = fs_pass_constant_case(pass)
+    if index == 0x13 { return }
+    if index == 0x00 {
+        let inv = mat4_inverse([0.5, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 0.0, 100.0, 1.0, 0.0625, 0.125, 2.0, 0.0])
+        let e = param_event_blank(P_CONVERTPOSTO8BITMAT, 0)
+        e.set_matrix(inv)
+        d.events.push(e)
+    } else if index == 0x01 {
+        push_slice4_cache(mut d, value_idx, P_SCALEDOWN2X2, 1, 4)
+    } else if index == 0x02 {
+        push_slice4_cache(mut d, value_idx, P_SCALEDOWN4X4, 2, 16)
+    } else if index == 0x03 {
+        push_slice4_cache(mut d, value_idx, P_SCALEDOWN4X4LINEAR, 3, 4)
+    } else if index == 0x09 || index == 0x04 {
+        if index == 0x09 { push_float(mut d, P_BLURSTRENGTH, d.settings.blur_strength) }
+        push_slice4_cache(mut d, value_idx, P_GAUSSIAN5X5OFFSETS, 6, 13)
+        push_floats_cache(mut d, value_idx, P_GAUSSIAN5X5WEIGHTS, 1, 13)
+    } else if index == 0x05 {
+        push_slice4_cache(mut d, value_idx, P_GAUSSIAN15HOFFSETS, 7, 15)
+        push_floats_cache(mut d, value_idx, P_GAUSSIAN15HWEIGHTS, 2, 15)
+    } else if index == 0x06 {
+        push_slice4_cache(mut d, value_idx, P_GAUSSIAN15VOFFSETS, 8, 15)
+        push_floats_cache(mut d, value_idx, P_GAUSSIAN15VWEIGHTS, 3, 15)
+    } else if index == 0x07 {
+        push_slice4_cache(mut d, value_idx, P_POISSON13, 9, 12)
+    } else if index == 0x08 {
+        let e = param_event_blank(P_BLURSTRENGTH, 0)
+        e.n = 1
+        e.vals[0] = d.settings.blur_strength
+        d.events.push(e)
+    } else if index == 0x0A {
+        push_floats_cache5(mut d, value_idx, P_GLOWHORIZOFFSETS, 6)
+        push_floats_cache5(mut d, value_idx, P_GLOWHORIZWEIGHTS, 4)
+    } else if index == 0x0B {
+        push_floats_cache5(mut d, value_idx, P_GLOWVERTOFFSETS, 7)
+        push_floats_cache5(mut d, value_idx, P_GLOWVERTWEIGHTS, 5)
+    } else if index == 0x0D || index == 0x0C {
+        if index == 0x0D { push_float(mut d, P_BLURSTRENGTH, d.settings.blur_strength) }
+        push_float(mut d, P_HIGHPASSGATE, d.settings.high_pass_gate)
+    } else if index == 0x0E {
+        push_floats_cache(mut d, value_idx, P_BLOOMHORIZOFFSETS, 6, 5)
+    } else if index == 0x10 || index == 0x0F {
+        if index == 0x10 { push_float(mut d, P_BLURSTRENGTH, d.settings.blur_strength) }
+        push_floats_cache(mut d, value_idx, P_BLOOMVERTOFFSETS, 7, 5)
+    } else if index == 0x11 {
+        push_slice4_cache(mut d, value_idx, P_SCALEDOWN4X4LINEAR, 4, 4)
+    } else if index == 0x12 {
+        push_slice4_cache(mut d, value_idx, P_SCALEDOWN4X4LINEAR, 5, 4)
+    }
+}
+
+fn FsQuadDrawer.snapshot_record(mut d: FsQuadDrawer, rec: FsDrawRecord) -> Vec<FsQuadVertex> {
+    let out: Vec<FsQuadVertex> = []
+    let i = 0u32
+    while i < rec.vertex_count {
+        out.push(d.vertices[(rec.base_vertex + i).to_u64()])
+        i += 1
+    }
+    out
+}
+
+fn FsQuadDrawer.snapshot_indices(mut d: FsQuadDrawer, rec: FsDrawRecord) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let n = rec.primitive_count * 3u32
+    let i = 0u32
+    while i < n {
+        out.push(d.indices[(rec.start_index + i).to_u64()])
+        i += 1
+    }
+    out
+}
+
+/// Records the pass through the effect's textured quad; skipped when the effect has fewer passes.
+pub fn fs_draw_texture_pass(
+    mut d: FsQuadDrawer,
+    pass: u32,
+    source_id: i32,
+    dest_id: i32,
+    source_w: u16,
+    source_h: u16,
+    push_state: bool,
+    grid: u32,
+) {
+    if FS_PASS_COUNT <= pass { return }
+    let value_idx = d.dimension_index(source_w, source_h)
+    let rec = d.ensure_hemi_quad(source_w, source_h, grid)
+    push_ptr(mut d, P_TEXLAYER0, source_id)
+    d.upload_pass_constants(pass, value_idx)
+    let verts = d.snapshot_record(rec)
+    let idxs = d.snapshot_indices(rec)
+    d.ops.push(FsDrawOp {
+        kind: 0
+        pass
+        width: source_w.to_u32()
+        height: source_h.to_u32()
+        grid
+        base_vertex: rec.base_vertex
+        vertex_count: rec.vertex_count
+        start_index: rec.start_index
+        primitive_count: rec.primitive_count
+        source_id
+        dest_id
+        select_backbuffer: false
+        push_state
+        custom_matrix_id: 0
+        vertices: verts
+        indices: idxs
+    })
+}
+
+pub fn fs_draw_hemi_map(mut d: FsQuadDrawer, source_id: i32, dest_id: i32, source_w: u16, source_h: u16) {
+    fs_draw_texture_pass(mut d, 17, source_id, dest_id, source_w, source_h, true, 0)
+}
+
+/// Draws a pass at the given dimensions into the current render target or the back buffer.
+pub fn fs_draw_source_pass(
+    mut d: FsQuadDrawer,
+    width: u16,
+    height: u16,
+    pass: u32,
+    source_id: i32,
+    select_backbuffer: bool,
+    push_state: bool,
+    grid: u32,
+    custom_matrix_id: i32,
+) {
+    let value_idx = d.dimension_index(width, height)
+    let rec = d.ensure_hemi_quad(width, height, grid)
+    if custom_matrix_id != 0 { push_ptr(mut d, P_CUSTOMMTX, custom_matrix_id) }
+    push_ptr(mut d, P_TEXLAYER0, source_id)
+    d.upload_pass_constants(pass, value_idx)
+    let verts = d.snapshot_record(rec)
+    let idxs = d.snapshot_indices(rec)
+    d.ops.push(FsDrawOp {
+        kind: 1
+        pass
+        width: width.to_u32()
+        height: height.to_u32()
+        grid
+        base_vertex: rec.base_vertex
+        vertex_count: rec.vertex_count
+        start_index: rec.start_index
+        primitive_count: rec.primitive_count
+        source_id
+        dest_id: -1
+        select_backbuffer
+        push_state
+        custom_matrix_id
+        vertices: verts
+        indices: idxs
+    })
+}
+
+pub fn fs_draw_quad(mut d: FsQuadDrawer, width: u16, height: u16, grid: u32) {
+    let rec = d.ensure_hemi_quad(width, height, grid)
+    let verts = d.snapshot_record(rec)
+    let idxs = d.snapshot_indices(rec)
+    d.ops.push(FsDrawOp {
+        kind: 2
+        pass: 0
+        width: width.to_u32()
+        height: height.to_u32()
+        grid
+        base_vertex: rec.base_vertex
+        vertex_count: rec.vertex_count
+        start_index: rec.start_index
+        primitive_count: rec.primitive_count
+        source_id: 0
+        dest_id: -1
+        select_backbuffer: false
+        push_state: false
+        custom_matrix_id: 0
+        vertices: verts
+        indices: idxs
+    })
+}
+
+pub fn fs_draw_viewport_quad(mut d: FsQuadDrawer, grid: u32) {
+    let width = FS_VIEWPORT_W.to_i32().to_u16()
+    let height = FS_VIEWPORT_H.to_i32().to_u16()
+    fs_draw_quad(mut d, width, height, grid)
+}
+
+pub fn fs_blit_to_back_buffer(mut d: FsQuadDrawer, source_id: i32, source_w: u16, source_h: u16) {
+    fs_draw_source_pass(mut d, source_w, source_h, 0, source_id, true, true, 0, 0)
+}
+
+pub fn fs_capture_tinnitus(mut d: FsQuadDrawer, source_id: i32, dest_id: i32, source_w: u16, source_h: u16) {
+    fs_draw_texture_pass(mut d, 9, source_id, dest_id, source_w, source_h, true, 1)
+}
+
+pub fn texture_reciprocal_size(width: u16, height: u16) -> [f32; 2] {
+    [1.0 / width.to_f32(), 1.0 / height.to_f32()]
+}
+
+pub fn texture_half_texel_size(width: u16, height: u16) -> [f32; 2] {
+    [0.5 / width.to_f32(), 0.5 / height.to_f32()]
+}

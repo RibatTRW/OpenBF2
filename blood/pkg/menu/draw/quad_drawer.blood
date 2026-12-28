@@ -1,0 +1,520 @@
+/// Batches menu quads, clips them to a rectangle and flushes on state changes, following
+/// Code/BF2/GeomMisc/MenuRend/QuadDrawer.cpp. GPU calls are recorded as DrawBatch entries.
+namespace menu.draw
+
+const QD_CAPACITY: u32 = 0x6000
+
+/// The last values uploaded to the menu shader parameters (0..13 in the shipped array).
+@derive(Copy, Show)
+pub struct ParamRecord {
+    tex0: i32
+    tex1: i32
+    pass_index: u32
+    alpha_blend: bool
+    src_blend: i32
+    dst_blend: i32
+    alpha_test: bool
+    alpha_func: i32
+    alpha_ref: i32
+    zmode: bool
+    zfunc: i32
+    zwrite: bool
+    world: [f32; 16]
+    view: [f32; 16]
+    proj: [f32; 16]
+}
+
+fn param_record_zero() -> ParamRecord {
+    let z: [f32; 16] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    ParamRecord {
+        tex0: 0, tex1: 0, pass_index: 0,
+        alpha_blend: false, src_blend: 0, dst_blend: 0,
+        alpha_test: false, alpha_func: 0, alpha_ref: 0,
+        zmode: false, zfunc: 0, zwrite: false,
+        world: z, view: z, proj: z,
+    }
+}
+
+/// Engine blend enum to D3DBLEND; unknown values map to one (2).
+pub fn map_blend_enum(v: u32) -> i32 {
+    match v {
+        1 => 1,
+        3 => 3,
+        4 => 4,
+        5 => 9,
+        6 => 10,
+        7 => 5,
+        8 => 6,
+        9 => 7,
+        10 => 8,
+        11 => 11,
+        _ => 2,
+    }
+}
+
+/// Engine compare enum to D3DCMP; 5 and 6 are swapped, unknown values map to always (8).
+pub fn map_cmp_enum(v: u32) -> i32 {
+    match v {
+        1 => 1,
+        2 => 2,
+        3 => 3,
+        4 => 4,
+        5 => 6,
+        6 => 5,
+        7 => 7,
+        _ => 8,
+    }
+}
+
+pub struct QuadDrawer {
+    suspended: bool
+    enabled: bool
+    capture_mode: bool
+    base_pos: u32
+    vertex_count: u32
+    vertices: Vec<QuadVertex>
+    cached_present: bool
+    cached_engine: i32
+    cached2_present: bool
+    cached2_engine: i32
+    cached_blend: u8
+    cached_dw08: u32
+    cached_dw0c: u32
+    cached_dw10: u32
+    cached_dw14: u32
+    cached_byte18: u8
+    half_texel_u1: f32
+    half_texel_u2: f32
+    half_texel_v1: f32
+    half_texel_v2: f32
+    batches: Vec<DrawBatch>
+    last_upload: ParamRecord
+    events: Vec<ParamEvent>
+}
+
+pub fn QuadDrawer.new() -> QuadDrawer {
+    let v: Vec<QuadVertex> = []
+    let i = 0u32
+    while i < QD_CAPACITY {
+        v.push(quad_vertex_zero())
+        i += 1
+    }
+    QuadDrawer {
+        suspended: false
+        enabled: true
+        capture_mode: false
+        base_pos: 0
+        vertex_count: 0
+        vertices: v
+        cached_present: false
+        cached_engine: 0
+        cached2_present: false
+        cached2_engine: 0
+        cached_blend: 1
+        cached_dw08: 7
+        cached_dw0c: 8
+        cached_dw10: 0xFFFFFFFF
+        cached_dw14: 0xFFFFFFFF
+        cached_byte18: 0
+        half_texel_u1: 0.0
+        half_texel_u2: 0.0
+        half_texel_v1: 0.0
+        half_texel_v2: 0.0
+        batches: []
+        last_upload: param_record_zero(),
+        events: [],
+    }
+}
+
+pub fn QuadDrawer.get_vertex_count(q: QuadDrawer) -> u32 { q.vertex_count }
+pub fn QuadDrawer.get_base_pos(q: QuadDrawer) -> u32 { q.base_pos }
+pub fn QuadDrawer.get_cached_blend(q: QuadDrawer) -> u8 { q.cached_blend }
+
+/// Records the request state key and recomputes the four half-texel offsets from the page sizes.
+fn QuadDrawer.cache_state(mut q: QuadDrawer, tex: TexRef, tex2: TexRef) {
+    q.cached_present = tex.present
+    q.cached_engine = tex.engine_id
+    q.cached2_present = tex2.present
+    q.cached2_engine = tex2.engine_id
+    if tex.present {
+        q.half_texel_u1 = 0.5 / tex.page_w.to_f32()
+        q.half_texel_v1 = 0.5 / tex.page_h.to_f32()
+        if tex2.present {
+            q.half_texel_u2 = 0.5 / tex2.page_w.to_f32()
+            q.half_texel_v2 = 0.5 / tex2.page_h.to_f32()
+        } else {
+            q.half_texel_u2 = 0.0
+            q.half_texel_v2 = 0.0
+        }
+    } else {
+        q.half_texel_u1 = 0.0
+        q.half_texel_v1 = 0.0
+    }
+}
+
+fn make_upload_params(q: QuadDrawer, prev: ParamRecord) -> ParamRecord {
+    let p = prev
+    if q.cached_present {
+        p.tex0 = q.cached_engine
+        if q.cached2_present {
+            p.tex1 = q.cached2_engine
+            p.pass_index = 2
+        } else {
+            p.pass_index = 1
+        }
+    } else {
+        p.tex0 = 0
+        p.pass_index = 0
+    }
+    p.alpha_blend = q.cached_blend != 0
+    if p.alpha_blend {
+        p.src_blend = map_blend_enum(q.cached_dw08)
+        p.dst_blend = map_blend_enum(q.cached_dw0c)
+    }
+    if q.cached_dw10 != 0xFFFFFFFFu32 {
+        p.alpha_test = true
+        p.alpha_func = map_cmp_enum(q.cached_dw10)
+        p.alpha_ref = q.cached_byte18.to_i32()
+    }
+    if q.cached_dw14 == 0xFFFFFFFFu32 {
+        p.zfunc = 8
+        p.zwrite = false
+    } else {
+        p.zmode = true
+        p.zfunc = map_cmp_enum(q.cached_dw14)
+        p.zwrite = true
+    }
+    p.world = [2.0, 0.125, 0.0, 0.25, 0.0, 3.0, 0.0, 0.5, 0.0, 0.0, 4.0, 0.75, 0.0, 0.0, 0.0, 1.0]
+    p.view = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    p.proj = [0.5, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0, 0.0, 0.0, 100.0, 1.0, 0.0625, 0.125, 2.0, 0.0]
+    p
+}
+
+fn QuadDrawer.upload_state_params(mut q: QuadDrawer) {
+    let p = make_upload_params(q, q.last_upload)
+    q.last_upload = p
+    let e = param_event_blank(P_TEXLAYER0, 4)
+    e.set_ptr(p.tex0)
+    q.events.push(e)
+    if q.cached_present {
+        if q.cached2_present {
+            let e1 = param_event_blank(P_TEXLAYER1, 4)
+            e1.set_ptr(p.tex1)
+            q.events.push(e1)
+        }
+    }
+    let e = param_event_blank(P_ALPHABLEND, 3)
+    e.set_bool(p.alpha_blend)
+    q.events.push(e)
+    if p.alpha_blend {
+        let e = param_event_blank(P_SRCBLEND, 2)
+        e.set_int(p.src_blend)
+        q.events.push(e)
+        let e = param_event_blank(P_DESTBLEND, 2)
+        e.set_int(p.dst_blend)
+        q.events.push(e)
+    }
+    if q.cached_dw10 != 0xFFFFFFFFu32 {
+        let e = param_event_blank(P_ALPHATEST, 3)
+        e.set_bool(true)
+        q.events.push(e)
+        let e = param_event_blank(P_ALPHAFUNC, 2)
+        e.set_int(p.alpha_func)
+        q.events.push(e)
+        let e = param_event_blank(P_ALPHAREF, 2)
+        e.set_int(p.alpha_ref)
+        q.events.push(e)
+    }
+    if q.cached_dw14 == 0xFFFFFFFFu32 {
+        let e = param_event_blank(P_ZFUNC, 2)
+        e.set_int(8)
+        q.events.push(e)
+        let e = param_event_blank(P_ZWRITEENABLE, 3)
+        e.set_bool(false)
+        q.events.push(e)
+    } else {
+        let e = param_event_blank(P_ZMODE, 3)
+        e.set_bool(true)
+        q.events.push(e)
+        let e = param_event_blank(P_ZFUNC, 2)
+        e.set_int(p.zfunc)
+        q.events.push(e)
+        let e = param_event_blank(P_ZWRITEENABLE, 3)
+        e.set_bool(true)
+        q.events.push(e)
+    }
+    let e = param_event_blank(P_MATWORLD, 0)
+    e.set_matrix(p.world)
+    q.events.push(e)
+    let e = param_event_blank(P_MATVIEW, 0)
+    e.set_matrix(p.view)
+    q.events.push(e)
+    let e = param_event_blank(P_MATPROJ, 0)
+    e.set_matrix(p.proj)
+    q.events.push(e)
+}
+
+/// Clears the cached texture pointers, resets most of the state key and uploads; blend, dw14, U2
+/// and V2 keep their old values and the upload carries that mixed state.
+pub fn QuadDrawer.reset_state(mut q: QuadDrawer) {
+    q.cached_present = false
+    q.cached_engine = 0
+    q.cached2_present = false
+    q.cached2_engine = 0
+    q.vertex_count = 0
+    q.cached_dw08 = 7
+    q.cached_dw0c = 8
+    q.cached_dw10 = 0xFFFFFFFF
+    q.cached_byte18 = 0
+    q.half_texel_u1 = 0.0
+    q.half_texel_v1 = 0.0
+    q.upload_state_params()
+}
+
+pub fn QuadDrawer.begin_frame(mut q: QuadDrawer) {
+    q.base_pos = 0
+}
+
+pub fn QuadDrawer.end_frame(q: QuadDrawer) {
+}
+
+pub fn QuadDrawer.handle_ec_core_event(mut q: QuadDrawer, category: i32, id: u32, active: u8) {
+    if category == 5 && id == 15 {
+        q.enabled = active != 0
+        if active == 0 { q.suspended = true }
+    }
+}
+
+pub fn QuadDrawer.on_device_lost(mut q: QuadDrawer) { q.suspended = true }
+
+pub fn QuadDrawer.on_device_reset(mut q: QuadDrawer) {
+    q.base_pos = 0
+    q.suspended = false
+}
+
+/// Uploads and records the queued vertices, then advances the ring cursor. Disabled or suspended
+/// drawers drop their batch; counts of 0x6000 or more are not drawn, and only a larger count clears.
+pub fn QuadDrawer.flush(mut q: QuadDrawer) {
+    if q.suspended || !q.enabled {
+        q.vertex_count = 0
+        return
+    }
+    let count = q.vertex_count
+    if count == 0 || count >= QD_CAPACITY {
+        if count > QD_CAPACITY { q.vertex_count = 0 }
+        return
+    }
+    if count + q.base_pos >= QD_CAPACITY { q.base_pos = 0 }
+    q.upload_state_params()
+    let copied: Vec<QuadVertex> = []
+    let i = 0u32
+    while i < count {
+        copied.push(q.vertices[i.to_u64()])
+        i += 1
+    }
+    let tex_engine = if q.cached_present { q.cached_engine } else { 0 }
+    let tex2_engine = if q.cached2_present { q.cached2_engine } else { 0 }
+    let pass = q.last_upload.pass_index
+    q.batches.push(DrawBatch {
+        base_pos: q.base_pos
+        vertex_count: count
+        pass_index: pass
+        tex_engine
+        tex2_engine
+        alpha_blend: q.last_upload.alpha_blend
+        src_blend: q.last_upload.src_blend
+        dst_blend: q.last_upload.dst_blend
+        alpha_test: q.last_upload.alpha_test
+        alpha_func: q.last_upload.alpha_func
+        alpha_ref: q.last_upload.alpha_ref
+        zmode: q.last_upload.zmode
+        zfunc: q.last_upload.zfunc
+        zwrite: q.last_upload.zwrite
+        vertices: copied
+    })
+    q.base_pos += count
+    q.vertex_count = 0
+}
+
+fn clip_lerp_vertex(prev: [f32; 8], cur: [f32; 8], t: f32) -> [f32; 8] {
+    let out: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let i = 0u64
+    while i < 7 {
+        out[i] = (cur[i] - prev[i]) * t + prev[i]
+        i += 1
+    }
+    out
+}
+
+/// Appends a clipped polygon fan; second-layer UVs project into the clip rect through tex2.
+fn QuadDrawer.submit_clipped(mut q: QuadDrawer, tex2: TexRef, req: QuadRequest, u0: f32, v0: f32, u1: f32, v1: f32) {
+    let clip_x0 = req.clip_x
+    let clip_y0 = req.clip_y
+    let clip_x1 = req.clip_x + req.clip_w
+    let clip_y1 = req.clip_y + req.clip_h
+    let c = req.corners
+    let src: Vec<[f32; 8]> = []
+    let uvs: Vec<[f32; 2]> = []
+    src.push([c[0].x, c[0].y, c[0].z, c[0].r, c[0].g, c[0].b, c[0].a, 1.0])
+    src.push([c[1].x, c[1].y, c[1].z, c[1].r, c[1].g, c[1].b, c[1].a, 1.0])
+    src.push([c[2].x, c[2].y, c[2].z, c[2].r, c[2].g, c[2].b, c[2].a, 1.0])
+    src.push([c[3].x, c[3].y, c[3].z, c[3].r, c[3].g, c[3].b, c[3].a, 1.0])
+    uvs.push([u0, v0])
+    uvs.push([u1, v0])
+    uvs.push([u1, v1])
+    uvs.push([u0, v1])
+    let pass = 0u32
+    while pass < 4 && src.len() > 0 {
+        let axis = if pass == 0 || pass == 2 { 0u64 } else { 1u64 }
+        let is_min = pass < 2
+        let bound = if pass == 0 { clip_x0 } else if pass == 1 { clip_y0 } else if pass == 2 { clip_x1 } else { clip_y1 }
+        let count = src.len()
+        let dst: Vec<[f32; 8]> = []
+        let dst_uv: Vec<[f32; 2]> = []
+        let i = 0u64
+        while i < count {
+            let cur = src[i]
+            let prev = src[(i + count - 1u64) % count]
+            let uv_c = uvs[i]
+            let uv_p = uvs[(i + count - 1u64) % count]
+            let cur_in = if is_min { cur[axis] >= bound } else { cur[axis] <= bound }
+            let prev_in = if is_min { prev[axis] >= bound } else { prev[axis] <= bound }
+            if cur_in != prev_in {
+                let t = (bound - prev[axis]) / (cur[axis] - prev[axis])
+                dst.push(clip_lerp_vertex(prev, cur, t))
+                dst_uv.push([(uv_c[0] - uv_p[0]) * t + uv_p[0], (uv_c[1] - uv_p[1]) * t + uv_p[1]])
+            }
+            if cur_in {
+                dst.push(cur)
+                dst_uv.push(uv_c)
+            }
+            i += 1
+        }
+        src = dst
+        uvs = dst_uv
+        pass += 1
+    }
+    let count = src.len()
+    if count < 3 { return }
+    let fan: Vec<[f32; 11]> = []
+    let i = 0u64
+    while i < count {
+        let s = src[i]
+        fan.push([s[0], s[1], s[2], s[3], s[4], s[5], s[6], uvs[i][0], uvs[i][1], 0.0, 0.0])
+        i += 1
+    }
+    if tex2.present {
+        let j = 0u64
+        while j < count {
+            let f = fan[j]
+            fan[j][9] = tex2.u_offset + tex2.uv_width * ((f[0] - req.clip_x) / req.clip_w)
+            fan[j][10] = tex2.v_offset + tex2.uv_height * ((f[1] - req.clip_y) / req.clip_h)
+            j += 1
+        }
+    }
+    let k = 0u64
+    while k + 2 < count {
+        let tri0 = fan[0]
+        let tri1 = fan[k + 1]
+        let tri2 = fan[k + 2]
+        let t: [[f32; 11]; 3] = [tri0, tri1, tri2]
+        let m = 0u64
+        while m < 3 {
+            let at = q.vertex_count.to_u64()
+            q.vertices[at] = QuadVertex {
+                x: t[m][0], y: t[m][1], z: t[m][2],
+                r: t[m][3], g: t[m][4], b: t[m][5], a: t[m][6],
+                u1: t[m][7], v1: t[m][8], u2: t[m][9], v2: t[m][10],
+            }
+            q.vertex_count += 1
+            m += 1
+        }
+        k += 1
+    }
+}
+
+/// Submits a quad: shifts corners by the half pixel, flushes on a state or capacity change, then
+/// appends either two triangles or the clipped fan. Unclipped secondary UVs keep stale values.
+pub fn quad_drawer_submit(
+    mut q: QuadDrawer,
+    tex: TexRef,
+    tex2: TexRef,
+    mut req: QuadRequest,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+) {
+    let ci = 0u64
+    while ci < 4 {
+        req.corners[ci].x = req.corners[ci].x - 0.5
+        req.corners[ci].y = req.corners[ci].y - 0.5
+        ci += 1
+    }
+    if !q.capture_mode {
+        let tex_changed = if q.cached_present {
+            !tex.present || tex.engine_id != q.cached_engine
+        } else {
+            tex.present
+        }
+        let tex2_changed = if tex2.present && q.cached2_present {
+            tex2.engine_id != q.cached2_engine
+        } else {
+            tex2.present != q.cached2_present
+        }
+        if tex_changed || tex2_changed
+            || req.blend_byte != q.cached_blend
+            || req.state_dw08 != q.cached_dw08
+            || req.state_dw0c != q.cached_dw0c
+            || req.state_dw10 != q.cached_dw10
+            || req.state_byte18 != q.cached_byte18
+            || req.state_dw14 != q.cached_dw14
+            || q.vertex_count + 6 >= QD_CAPACITY
+        {
+            q.flush()
+            q.cache_state(tex, tex2)
+        }
+    } else {
+        q.cache_state(tex, tex2)
+    }
+    if !req.has_clip {
+        let c0 = req.corners[0]
+        let c1 = req.corners[1]
+        let c2 = req.corners[2]
+        let c3 = req.corners[3]
+        let v = q.vertex_count.to_u64()
+        let a = q.vertices[v]
+        a.x = c3.x; a.y = c3.y; a.z = c3.z
+        a.r = c3.r; a.g = c3.g; a.b = c3.b; a.a = c3.a
+        a.u1 = u0; a.v1 = v1
+        q.vertices[v] = a
+        let b = q.vertices[v + 1u64]
+        b.x = c0.x; b.y = c0.y; b.z = c0.z
+        b.r = c0.r; b.g = c0.g; b.b = c0.b; b.a = c0.a
+        b.u1 = u0; b.v1 = v0
+        q.vertices[v + 1u64] = b
+        let c = q.vertices[v + 2u64]
+        c.x = c1.x; c.y = c1.y; c.z = c1.z
+        c.r = c1.r; c.g = c1.g; c.b = c1.b; c.a = c1.a
+        c.u1 = u1; c.v1 = v0
+        q.vertices[v + 2u64] = c
+        let d = q.vertices[v + 3u64]
+        d.x = c.x; d.y = c.y; d.z = c.z
+        d.r = c.r; d.g = c.g; d.b = c.b; d.a = c.a
+        d.u1 = c.u1; d.v1 = c.v1
+        q.vertices[v + 3u64] = d
+        let e = q.vertices[v + 4u64]
+        e.x = c2.x; e.y = c2.y; e.z = c2.z
+        e.r = c2.r; e.g = c2.g; e.b = c2.b; e.a = c2.a
+        e.u1 = u1; e.v1 = v1
+        q.vertices[v + 4u64] = e
+        let f = q.vertices[v + 5u64]
+        f.x = a.x; f.y = a.y; f.z = a.z
+        f.r = a.r; f.g = a.g; f.b = a.b; f.a = a.a
+        f.u1 = a.u1; f.v1 = a.v1
+        q.vertices[v + 5u64] = f
+        q.vertex_count += 6
+        return
+    }
+    q.submit_clipped(tex2, req, u0, v0, u1, v1)
+}

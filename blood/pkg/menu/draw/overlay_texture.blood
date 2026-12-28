@@ -1,0 +1,208 @@
+/// Viewport overlay texture: normalized rect, dirty flags, six-vertex rebuild and overlay draw,
+/// following Code/BF2/GeomMisc/OverlayTexture.cpp. The viewport comes from the fixed stub view.
+namespace menu.draw
+
+@derive(Copy, Show)
+pub struct OverlayVertex {
+    x: f32
+    y: f32
+    z: f32
+    w: f32
+    colour: u32
+    u: f32
+    v: f32
+}
+
+pub struct OverlayTexture {
+    rect_x: f32
+    rect_y: f32
+    rect_w: f32
+    rect_h: f32
+    unknown_1c: u32
+    alpha: f32
+    texture_present: bool
+    texture_id: i32
+    texture_name: str
+    alpha_dirty: bool
+    size_dirty: bool
+    position_dirty: bool
+    dirty_57: bool
+    texture_dirty: bool
+    cached_x: u32
+    cached_y: u32
+    cached_w: u32
+    cached_h: u32
+    vertices: Vec<OverlayVertex>
+    events: Vec<ParamEvent>
+    draws: u32
+}
+
+fn ov_vertex_zero() -> OverlayVertex {
+    OverlayVertex { x: 0.0, y: 0.0, z: 0.0, w: 0.0, colour: 0, u: 0.0, v: 0.0 }
+}
+
+pub fn OverlayTexture.new() -> OverlayTexture {
+    let vs: Vec<OverlayVertex> = []
+    let i = 0u32
+    while i < 6 { vs.push(ov_vertex_zero()); i += 1 }
+    let t = OverlayTexture {
+        rect_x: 0.0
+        rect_y: 0.0
+        rect_w: 1.0
+        rect_h: 1.0
+        unknown_1c: 2
+        alpha: 0.5
+        texture_present: false
+        texture_id: 0
+        texture_name: ""
+        alpha_dirty: true
+        size_dirty: true
+        position_dirty: true
+        dirty_57: true
+        texture_dirty: true
+        cached_x: 0
+        cached_y: 0
+        cached_w: 0
+        cached_h: 0
+        vertices: vs
+        events: []
+        draws: 0
+    }
+    OverlayTexture.rebuild(mut t, false)
+    t
+}
+
+pub fn OverlayTexture.get_size(t: OverlayTexture) -> [f32; 2] { [t.rect_w, t.rect_h] }
+pub fn OverlayTexture.get_position(t: OverlayTexture) -> [f32; 2] { [t.rect_x, t.rect_y] }
+pub fn OverlayTexture.get_alpha(t: OverlayTexture) -> f32 { t.alpha }
+pub fn OverlayTexture.get_texture(t: OverlayTexture) -> str { t.texture_name.clone() }
+pub fn OverlayTexture.get_draws(t: OverlayTexture) -> u32 { t.draws }
+
+/// Rebuilds the six overlay vertices when forced, dirty or the viewport changed.
+pub fn OverlayTexture.rebuild(mut t: OverlayTexture, force: bool) -> bool {
+    let width = FS_VIEWPORT_W.to_i32().to_u32()
+    let height = FS_VIEWPORT_H.to_i32().to_u32()
+    let left = 0u32
+    let top = 0u32
+    if !force && !t.size_dirty && !t.position_dirty
+        && left == t.cached_x && top == t.cached_y && width == t.cached_w && height == t.cached_h
+    {
+        return true
+    }
+    t.cached_x = left
+    t.cached_y = top
+    t.cached_w = width
+    t.cached_h = height
+    t.size_dirty = false
+    t.position_dirty = false
+    let inverse_width = 1.0 / width.to_f32()
+    let clip_scale_x = inverse_width + inverse_width
+    let inverse_height = 1.0 / height.to_f32()
+    let clip_scale_y = inverse_height + inverse_height
+    let edge_right = (left + width).to_f32()
+    let edge_left = left.to_f32()
+    let x0 = ((1.0 - t.rect_x) * edge_left + edge_right * t.rect_x) * clip_scale_x - 1.0
+    let edge_bottom = (top + height).to_f32()
+    let edge_top = top.to_f32()
+    let y0 = -(((1.0 - t.rect_y) * edge_top + edge_bottom * t.rect_y) * clip_scale_y - 1.0)
+    let right = t.rect_w + t.rect_x
+    let x1 = ((1.0 - right) * edge_left + right * edge_right) * clip_scale_x - 1.0
+    let bottom = t.rect_h + t.rect_y
+    let y1 = -(((1.0 - bottom) * edge_top + bottom * edge_bottom) * clip_scale_y - 1.0)
+    let c = t.vertices[0]
+    c.x = x0; c.y = y0; c.z = 0.0; c.w = 1.0
+    t.vertices[0] = c
+    let c = t.vertices[1]
+    c.x = x1; c.y = y0; c.z = 0.0; c.w = 1.0
+    t.vertices[1] = c
+    let c = t.vertices[2]
+    c.x = x1; c.y = y1; c.z = 0.0; c.w = 1.0
+    t.vertices[2] = c
+    let c = t.vertices[3]
+    c.x = x1; c.y = y1; c.z = 0.0; c.w = 1.0
+    t.vertices[3] = c
+    let c = t.vertices[4]
+    c.x = x0; c.y = y1; c.z = 0.0; c.w = 1.0
+    t.vertices[4] = c
+    let c = t.vertices[5]
+    c.x = x0; c.y = y0; c.z = 0.0; c.w = 1.0
+    t.vertices[5] = c
+    t.vertices[0].u = 0.0; t.vertices[0].v = 0.0
+    t.vertices[1].u = 1.0; t.vertices[1].v = 0.0
+    t.vertices[2].u = 1.0; t.vertices[2].v = 1.0
+    t.vertices[3].u = 1.0; t.vertices[3].v = 1.0
+    t.vertices[4].u = 0.0; t.vertices[4].v = 1.0
+    t.vertices[5].u = 0.0; t.vertices[5].v = 0.0
+    true
+}
+
+/// Marks size dirty only when the absolute change sum exceeds the float epsilon (NaN marks it).
+pub fn OverlayTexture.set_size(mut t: OverlayTexture, size_x: f32, size_y: f32) {
+    let epsilon: f32 = 1.1920929e-07
+    if !(std.f32.abs(t.rect_h - size_y) + std.f32.abs(t.rect_w - size_x) <= epsilon) {
+        t.size_dirty = true
+        t.rect_h = size_y
+        t.rect_w = size_x
+    }
+}
+
+pub fn OverlayTexture.set_position(mut t: OverlayTexture, pos_x: f32, pos_y: f32) {
+    let epsilon: f32 = 1.1920929e-07
+    if !(std.f32.abs(t.rect_y - pos_y) + std.f32.abs(t.rect_x - pos_x) <= epsilon) {
+        t.position_dirty = true
+        t.rect_y = pos_y
+        t.rect_x = pos_x
+    }
+}
+
+pub fn OverlayTexture.set_alpha(mut t: OverlayTexture, alpha: f32) {
+    if t.alpha != alpha {
+        t.alpha_dirty = true
+        t.alpha = alpha
+    }
+}
+
+pub fn OverlayTexture.set_word1c(mut t: OverlayTexture, value: u32) {
+    if t.unknown_1c != value {
+        t.dirty_57 = true
+        t.unknown_1c = value
+    }
+}
+
+/// Loads a new texture name through the deterministic table; the same name changes nothing.
+pub fn OverlayTexture.set_texture(mut t: OverlayTexture, mut tab: TextureTable, name: str) {
+    if t.texture_name != name {
+        t.texture_name = name.clone()
+        t.texture_dirty = true
+        let loaded_id = TextureTable.get_or_default(mut tab, name, 16, 16)
+        t.texture_present = true
+        t.texture_id = loaded_id
+    }
+}
+
+/// Draws the overlay with its alpha setting, rebuilding the buffer inside the pass.
+pub fn OverlayTexture.draw(mut t: OverlayTexture) {
+    OverlayTexture.rebuild(mut t, false)
+    let e = param_event_blank(P_TEXLAYER0, 4)
+    e.set_ptr(if t.texture_present { t.texture_id } else { 0 })
+    t.events.push(e)
+    let b = param_event_blank(P_BLENDALPHA, 0)
+    b.kind = 0
+    b.n = 4
+    b.vals[0] = 0.0
+    b.vals[1] = 0.0
+    b.vals[2] = 0.0
+    b.vals[3] = t.alpha
+    t.events.push(b)
+    t.draws += 1
+}
+
+pub fn OverlayTexture.on_device_lost(t: OverlayTexture) {
+}
+
+pub fn OverlayTexture.on_device_reset(mut t: OverlayTexture) {
+    OverlayTexture.rebuild(mut t, true)
+}
+
+pub fn OverlayTexture.on_device_destroy(t: OverlayTexture) {
+}

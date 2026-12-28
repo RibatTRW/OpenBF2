@@ -1,0 +1,352 @@
+/// Ref-counted menu texture, atlas/loader lookup, transformed quad drawing and CPU canvas editing,
+/// following Code/BF2/GeomMisc/MenuRend/MemeTexture.cpp. The GPU object is the engine texture id in
+/// TexRef/TextureTable; everything observable without a device (dimensions, UVs, pixels) is kept here.
+namespace menu.draw
+
+pub struct MemeTexture {
+    has_engine: bool
+    engine_id: i32
+    name: str
+    byte65: u8
+    byte66: u8
+    uv_width_copy: f32
+    uv_height_copy: f32
+    pixel_width: i32
+    pixel_height: i32
+    page_width: i32
+    page_height: i32
+    u_offset: f32
+    v_offset: f32
+    uv_width: f32
+    uv_height: f32
+    pixels: Vec<u8>
+    canvas: Vec<u8>
+    saved_alpha: Vec<u8>
+}
+
+/// Constructor defaults: m_byte65 = 1, m_byte66 = 0; texture and cached sizes start empty.
+pub fn MemeTexture.new() -> MemeTexture {
+    MemeTexture {
+        has_engine: false
+        engine_id: 0
+        name: ""
+        byte65: 1
+        byte66: 0
+        uv_width_copy: 0.0
+        uv_height_copy: 0.0
+        pixel_width: 0
+        pixel_height: 0
+        page_width: 0
+        page_height: 0
+        u_offset: 0.0
+        v_offset: 0.0
+        uv_width: 0.0
+        uv_height: 0.0
+        pixels: []
+        canvas: []
+        saved_alpha: []
+    }
+}
+
+pub fn MemeTexture.tex_ref(t: MemeTexture) -> TexRef {
+    TexRef {
+        present: t.has_engine
+        engine_id: t.engine_id
+        page_w: t.page_width
+        page_h: t.page_height
+        u_offset: t.u_offset
+        v_offset: t.v_offset
+        uv_width: t.uv_width
+        uv_height: t.uv_height
+    }
+}
+
+pub fn MemeTexture.get_name(t: MemeTexture) -> str { t.name.clone() }
+pub fn MemeTexture.get_byte66(t: MemeTexture) -> u8 { t.byte66 }
+pub fn MemeTexture.get_uv_width_copy(t: MemeTexture) -> f32 { t.uv_width_copy }
+pub fn MemeTexture.get_uv_height_copy(t: MemeTexture) -> f32 { t.uv_height_copy }
+pub fn MemeTexture.get_pixel_width(t: MemeTexture) -> i32 { t.pixel_width }
+pub fn MemeTexture.get_pixel_height(t: MemeTexture) -> i32 { t.pixel_height }
+pub fn MemeTexture.get_page_width(t: MemeTexture) -> i32 { t.page_width }
+pub fn MemeTexture.get_page_height(t: MemeTexture) -> i32 { t.page_height }
+pub fn MemeTexture.get_u_offset(t: MemeTexture) -> f32 { t.u_offset }
+pub fn MemeTexture.get_v_offset(t: MemeTexture) -> f32 { t.v_offset }
+pub fn MemeTexture.get_uv_width(t: MemeTexture) -> f32 { t.uv_width }
+pub fn MemeTexture.get_uv_height(t: MemeTexture) -> f32 { t.uv_height }
+
+pub fn MemeTexture.set_byte66(mut t: MemeTexture, v: u8) -> u8 {
+    t.byte66 = v
+    v
+}
+
+/// Empty names change nothing. Otherwise try the prefixed atlas key (extension stripped + ".dds"),
+/// and on a miss take the loaded texture's dimensions and reset the UVs to the whole texture.
+pub fn MemeTexture.set_texture(mut t: MemeTexture, mut tab: TextureTable, name: str, prefix: str) {
+    if name.len() == 0 { return }
+    t.name = name.clone()
+    let full = prefix.clone()
+    full.push_str(name)
+    let key = path_strip_extension(full.clone())
+    key.push_str(".dds")
+    let rec = TextureTable.find_atlas(tab, key)
+    if rec.engine_id != 0 {
+        t.has_engine = true
+        t.engine_id = rec.engine_id
+        t.u_offset = rec.u_offset
+        t.v_offset = rec.v_offset
+        t.uv_width = rec.width
+        t.uv_height = rec.height
+        t.page_width = rec.page_w
+        t.page_height = rec.page_h
+        t.uv_height_copy = t.uv_height
+        t.pixel_width = (t.page_width.to_f64() * t.uv_width.to_f64()).to_i32()
+        t.uv_width_copy = t.uv_width
+        t.pixel_height = (t.page_height.to_f64() * t.uv_height.to_f64()).to_i32()
+        return
+    }
+    let loaded = TextureTable.get_or_default(mut tab, full, 16, 16)
+    t.has_engine = true
+    t.engine_id = loaded.engine_id
+    t.pixel_width = loaded.width
+    t.page_width = loaded.width
+    t.pixel_height = loaded.height
+    t.page_height = loaded.height
+    t.v_offset = 0.0
+    t.u_offset = 0.0
+    t.uv_height = 1.0
+    t.uv_width = 1.0
+    t.uv_width_copy = 1.0
+    t.uv_height_copy = 1.0
+}
+
+/// Creates a zero-filled render texture and sets its dimensions. UV offsets and extents stay as they were.
+pub fn MemeTexture.create_texture(mut t: MemeTexture, mut tab: TextureTable, w: u32, h: u32) {
+    let id = tab.next_id
+    tab.next_id += 1
+    t.has_engine = true
+    t.engine_id = id
+    t.pixel_width = w.to_i32()
+    t.page_width = w.to_i32()
+    t.pixel_height = h.to_i32()
+    t.page_height = h.to_i32()
+    t.uv_width_copy = 1.0
+    t.uv_height_copy = 1.0
+    t.pixels = []
+    let n = w.to_u64() * h.to_u64() * 4u64
+    let i = 0u64
+    while i < n { t.pixels.push(0); i += 1 }
+}
+
+/// Drops the wrapped texture reference; the cached dimensions remain.
+pub fn MemeTexture.release_texture(mut t: MemeTexture) {
+    if !t.has_engine { return }
+    t.has_engine = false
+    t.engine_id = 0
+}
+
+/// Submits a quad with UVs mapped through this texture's offset and extent; always true.
+pub fn MemeTexture.draw_uv(
+    t: MemeTexture,
+    mut qd: QuadDrawer,
+    req: QuadRequest,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+) -> bool {
+    let mapped_v1 = (v1 * t.uv_height) + t.v_offset
+    let mapped_u1 = (u1 * t.uv_width) + t.u_offset
+    let mapped_v0 = (v0 * t.uv_height) + t.v_offset
+    let mapped_u0 = (u0 * t.uv_width) + t.u_offset
+    quad_drawer_submit(mut qd, t.tex_ref(), tex_ref_none(), req, mapped_u0, mapped_v0, mapped_u1, mapped_v1)
+    true
+}
+
+/// Submits a quad on `other` with this texture's offset and the other's copy extents; a null `other`
+/// submits with no texture and zero UVs.
+pub fn MemeTexture.draw_other(
+    t: MemeTexture,
+    mut qd: QuadDrawer,
+    has_other: bool,
+    other: TexRef,
+    other_uv_width_copy: f32,
+    other_uv_height_copy: f32,
+    req: QuadRequest,
+) -> bool {
+    if has_other {
+        quad_drawer_submit(
+            mut qd, other, tex_ref_none(), req,
+            t.u_offset, t.v_offset,
+            other_uv_width_copy + t.u_offset,
+            other_uv_height_copy + t.v_offset,
+        )
+    } else {
+        quad_drawer_submit(mut qd, tex_ref_none(), tex_ref_none(), req, 0.0, 0.0, 0.0, 0.0)
+    }
+    true
+}
+
+/// Plots normalized point pairs with even-odd toggles into the page-sized canvas. The horizontal step
+/// is computed before the empty-span check, preserving division behaviour.
+pub fn MemeTexture.plot_outline(mut t: MemeTexture, points: Vec<f32>) {
+    let n = points.len()
+    if n < 4 || t.canvas.len() == 0 { return }
+    let count = t.page_width * t.page_height
+    let w = t.page_width.to_f32()
+    let h = t.page_height.to_f32()
+    let prev_x = points[0]
+    let prev_y = points[1]
+    let cur = 2u64
+    while cur + 1 < n {
+        let x0f = prev_x
+        let y0f = prev_y
+        prev_x = points[cur]
+        prev_y = points[cur + 1]
+        let x_top = (w.to_f64() * x0f.to_f64()).to_f32()
+        let x_bottom = (w.to_f64() * prev_x.to_f64()).to_f32()
+        let y_top = (h.to_f64() * y0f.to_f64()).to_f32().to_i32()
+        let y_bottom = (h.to_f64() * prev_y.to_f64()).to_f32().to_i32()
+        if y_bottom < y_top {
+            let ty = y_top; y_top = y_bottom; y_bottom = ty
+            let tx = x_top; x_top = x_bottom; x_bottom = tx
+        }
+        let rows = y_bottom - y_top
+        let dx = (x_bottom - x_top) / (y_bottom - y_top).to_f32()
+        if y_top < y_bottom {
+            let row_base = t.page_width * y_top
+            let x = x_top
+            while true {
+                let at = row_base + x.to_i32()
+                row_base += t.page_width
+                x = x + dx
+                rows -= 1
+                if at >= 0 && at < count {
+                    let old = t.canvas[at.to_u64()]
+                    t.canvas[at.to_u64()] = if old != 0 { 0 } else { 1 }
+                }
+                if rows == 0 { break }
+            }
+        }
+        cur += 2
+    }
+}
+
+/// Fills an outlined canvas using even-odd scanlines; the last column is deliberately skipped.
+pub fn MemeTexture.fill_canvas(mut t: MemeTexture, color: u8) {
+    if t.page_height <= 0 || t.canvas.len() == 0 { return }
+    let row_base = 0i32
+    let rows_left = t.page_height
+    while rows_left != 0 {
+        let inside = false
+        let col = 0i32
+        while col < t.page_width - 1 {
+            let at = (row_base + col).to_u64()
+            if at < t.canvas.len() && t.canvas[at] != 0 {
+                if !inside {
+                    inside = true
+                    t.canvas[at] = color
+                } else {
+                    inside = false
+                }
+            } else if inside && at < t.canvas.len() {
+                t.canvas[at] = color
+            }
+            col += 1
+        }
+        rows_left -= 1
+        row_base += t.page_width
+    }
+}
+
+/// Clears the canvas at the texture's dimensions and captures the original alpha on first use.
+pub fn MemeTexture.begin_shape(mut t: MemeTexture, clear_value: u8) {
+    if !t.has_engine { return }
+    let n = t.page_width * t.page_height
+    if n <= 0 { return }
+    let un = n.to_u64()
+    if t.canvas.len() == 0 {
+        let i = 0u64
+        while i < un { t.canvas.push(clear_value); i += 1 }
+    } else {
+        let i = 0u64
+        while i < un { t.canvas[i] = clear_value; i += 1 }
+    }
+    if t.saved_alpha.len() == 0 {
+        let i = 0u64
+        while i < un {
+            let at = (4u64 * i + 3u64)
+            let a: u8 = if at < t.pixels.len() { t.pixels[at] } else { 0 }
+            t.saved_alpha.push(a)
+            i += 1
+        }
+    }
+}
+
+priv fn read_u32_le(bytes: Vec<u8>, at: u64) -> u32 {
+    let b0 = bytes[at].to_u32()
+    let b1 = bytes[at + 1u64].to_u32()
+    let b2 = bytes[at + 2u64].to_u32()
+    let b3 = bytes[at + 3u64].to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+priv fn write_u32_le(mut bytes: Vec<u8>, at: u64, value: u32) {
+    bytes[at] = (value & 255u32).to_u8()
+    bytes[at + 1u64] = ((value >> 8) & 255u32).to_u8()
+    bytes[at + 2u64] = ((value >> 16) & 255u32).to_u8()
+    bytes[at + 3u64] = ((value >> 24) & 255u32).to_u8()
+}
+
+/// Combines canvas pixels and saved alpha by the operation flags. The shipped walk starts at n - 2,
+/// leaving the last pixel unchanged, and the native fix omits its step at index -1.
+pub fn MemeTexture.apply_canvas(mut t: MemeTexture, mode: i32) {
+    if !t.has_engine { return }
+    let n = t.page_width * t.page_height
+    if n < 2 { return }
+    let low = mode & 7
+    let op = mode.to_u32() & 0xF00u32
+    if op < 0x100u32 || op > 0x700u32 { return }
+    if low != 2 && low != 3 && op != 0x500u32 && op != 0x600u32 { return }
+    let k = n.to_i64() - 2
+    while k >= 0 {
+        let uk = k.to_u64()
+        let at = 4u64 * uk
+        let src_byte: u32 = if low == 2 { t.canvas[uk].to_u32() }
+            else if low == 3 { t.saved_alpha[uk].to_u32() }
+            else { 0u32 }
+        let px = read_u32_le(t.pixels, at)
+        let next: u32 = if op == 0x100u32 {
+            (px & 0xFFFFFFu32) | (src_byte << 24)
+        } else if op == 0x200u32 {
+            let acc0 = (src_byte * ((px >> 8) & 0xFFFF0000u32)) ^ px
+            let acc1 = (acc0 & 0xFFFFFFu32) ^ (src_byte * ((px >> 8) & 0x00FF0000u32))
+            acc1
+        } else if op == 0x300u32 {
+            px & !(src_byte << 24)
+        } else if op == 0x400u32 {
+            px | (src_byte << 24)
+        } else if op == 0x500u32 {
+            px & 0x00FFFFFFu32
+        } else if op == 0x600u32 {
+            px | 0xFF000000u32
+        } else {
+            let a = (px >> 24) & 255u32
+            let term = (src_byte * (255u32 - a)) << 16
+            let inner = px ^ ((src_byte * (0xFFFFFFFFu32 - a)) << 16)
+            term ^ (inner & 0xFFFFFFu32)
+        }
+        write_u32_le(mut t.pixels, at, next)
+        k -= 1
+    }
+}
+
+/// Device loss releases the default-pool resource while keeping the wrapper; reset recreates it.
+pub fn MemeTexture.on_device_lost(mut t: MemeTexture) {
+    if !t.has_engine { return }
+    t.byte65 = 0
+}
+
+pub fn MemeTexture.on_device_reset(mut t: MemeTexture) {
+    if !t.has_engine { return }
+    t.byte65 = 1
+}

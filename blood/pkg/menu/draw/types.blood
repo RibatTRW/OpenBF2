@@ -1,0 +1,254 @@
+/// Shared value types for the menu drawing layer: colours, quad corners, requests and vertices
+/// following Code/BF2/GeomMisc/MenuRend/QuadDrawer.cpp and MemeTexture.cpp.
+namespace menu.draw
+
+@derive(Copy, Show)
+pub struct Vec2f {
+    x: f32
+    y: f32
+}
+
+@derive(Copy, Show)
+pub struct QuadCorner {
+    x: f32
+    y: f32
+    z: f32
+    r: f32
+    g: f32
+    b: f32
+    a: f32
+}
+
+/// The request block submit reads: clipping rect, cached-state key and four corners.
+/// `has_clip` stands for a null clipRect pointer; the clipping values are then unread.
+@derive(Copy, Show)
+pub struct QuadRequest {
+    has_clip: bool
+    clip_x: f32
+    clip_y: f32
+    clip_w: f32
+    clip_h: f32
+    blend_byte: u8
+    state_dw08: u32
+    state_dw0c: u32
+    state_dw10: u32
+    state_dw14: u32
+    state_byte18: u8
+    corners: [QuadCorner; 4]
+}
+
+pub fn quad_request_empty() -> QuadRequest {
+    let c = QuadCorner { x: 0.0, y: 0.0, z: 0.0, r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    QuadRequest {
+        has_clip: false
+        clip_x: 0.0
+        clip_y: 0.0
+        clip_w: 0.0
+        clip_h: 0.0
+        blend_byte: 1
+        state_dw08: 7
+        state_dw0c: 8
+        state_dw10: 0xFFFFFFFF
+        state_dw14: 0xFFFFFFFF
+        state_byte18: 0
+        corners: [c, c, c, c]
+    }
+}
+
+/// One batched vertex: position, colour and both texture-coordinate layers.
+@derive(Copy, Show)
+pub struct QuadVertex {
+    x: f32
+    y: f32
+    z: f32
+    r: f32
+    g: f32
+    b: f32
+    a: f32
+    u1: f32
+    v1: f32
+    u2: f32
+    v2: f32
+}
+
+pub fn quad_vertex_zero() -> QuadVertex {
+    QuadVertex {
+        x: 0.0, y: 0.0, z: 0.0,
+        r: 0.0, g: 0.0, b: 0.0, a: 0.0,
+        u1: 0.0, v1: 0.0, u2: 0.0, v2: 0.0,
+    }
+}
+
+/// The wrapped texture fields the batcher compares by identity and reads for size.
+@derive(Copy, Show)
+pub struct TexRef {
+    present: bool
+    engine_id: i32
+    page_w: i32
+    page_h: i32
+    u_offset: f32
+    v_offset: f32
+    uv_width: f32
+    uv_height: f32
+}
+
+pub fn tex_ref_none() -> TexRef {
+    TexRef { present: false, engine_id: 0, page_w: 0, page_h: 0, u_offset: 0.0, v_offset: 0.0, uv_width: 0.0, uv_height: 0.0 }
+}
+
+/// A flushed draw batch: the vertices copied out of the shared buffer and the state passed to the shader.
+pub struct DrawBatch {
+    base_pos: u32
+    vertex_count: u32
+    pass_index: u32
+    tex_engine: i32
+    tex2_engine: i32
+    alpha_blend: bool
+    src_blend: i32
+    dst_blend: i32
+    alpha_test: bool
+    alpha_func: i32
+    alpha_ref: i32
+    zmode: bool
+    zfunc: i32
+    zwrite: bool
+    vertices: Vec<QuadVertex>
+}
+
+/// An atlas record as the texture lookup sees it.
+pub struct AtlasEntry {
+    key: str
+    engine_id: i32
+    page_w: i32
+    page_h: i32
+    u_offset: f32
+    v_offset: f32
+    width: f32
+    height: f32
+}
+
+pub struct LoadedTex {
+    name: str
+    engine_id: i32
+    width: i32
+    height: i32
+}
+
+/// Deterministic stand-in for the engine's texture manager and atlas cache: the same names,
+/// dimensions and atlas records the C++ oracle's stubs hold.
+pub struct TextureTable {
+    loaded: Vec<LoadedTex>
+    atlas: Vec<AtlasEntry>
+    next_id: i32
+}
+
+pub fn TextureTable.new() -> TextureTable {
+    TextureTable { loaded: [], atlas: [], next_id: 1 }
+}
+
+/// Registers a name the by-name loader will answer for; ids follow registration order.
+pub fn TextureTable.register_loaded(mut tab: TextureTable, name: str, width: i32, height: i32) {
+    let i = 0u64
+    while i < tab.loaded.len() {
+        if tab.loaded[i].name == name { return }
+        i += 1
+    }
+    let id = tab.next_id
+    tab.next_id += 1
+    tab.loaded.push(LoadedTex { name: name.clone(), engine_id: id, width, height })
+}
+
+/// Registers an atlas record for `key` on a page texture named `page`; returns the page's id.
+pub fn TextureTable.register_atlas(
+    mut tab: TextureTable,
+    key: str,
+    page: str,
+    page_w: i32,
+    page_h: i32,
+    u_offset: f32,
+    v_offset: f32,
+    width: f32,
+    height: f32,
+) -> i32 {
+    let page_id = TextureTable.ensure_loaded(mut tab, page, page_w, page_h)
+    tab.atlas.push(AtlasEntry {
+        key: key.clone()
+        engine_id: page_id
+        page_w
+        page_h
+        u_offset
+        v_offset
+        width
+        height
+    })
+    page_id
+}
+
+fn TextureTable.ensure_loaded(mut tab: TextureTable, name: str, width: i32, height: i32) -> i32 {
+    let i = 0u64
+    while i < tab.loaded.len() {
+        if tab.loaded[i].name == name { return tab.loaded[i].engine_id }
+        i += 1
+    }
+    let id = tab.next_id
+    tab.next_id += 1
+    tab.loaded.push(LoadedTex { name: name.clone(), engine_id: id, width, height })
+    id
+}
+
+pub fn TextureTable.find_loaded_index(tab: TextureTable, name: str) -> i64 {
+    let i = 0u64
+    while i < tab.loaded.len() {
+        if tab.loaded[i].name == name { return i.to_i64() }
+        i += 1
+    }
+    -1
+}
+
+pub fn TextureTable.find_loaded_id(tab: TextureTable, name: str) -> i32 {
+    let i = TextureTable.find_loaded_index(tab, name)
+    if i < 0 { return 0 }
+    tab.loaded[i.to_u64()].engine_id
+}
+
+pub fn TextureTable.find_atlas_index(tab: TextureTable, key: str) -> i64 {
+    let i = 0u64
+    while i < tab.atlas.len() {
+        if tab.atlas[i].key == key { return i.to_i64() }
+        i += 1
+    }
+    -1
+}
+
+/// Adds the page lookup on demand, as the loader does for an unregistered name.
+pub fn TextureTable.get_or_default(mut tab: TextureTable, name: str, width: i32, height: i32) -> i32 {
+    let found = TextureTable.find_loaded_index(tab, name)
+    if found >= 0 { return tab.loaded[found.to_u64()].engine_id }
+    let id = tab.next_id
+    tab.next_id += 1
+    tab.loaded.push(LoadedTex { name: name.clone(), engine_id: id, width, height })
+    id
+}
+
+/// Mirrors RendDX9/TextureManager.cpp pathStripExtension: '\' becomes '/', then the last '.' and
+/// everything after it are dropped.
+pub fn path_strip_extension(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    let n = input.len()
+    let i = 0u64
+    while i < n {
+        let b = input.byte(i)
+        out.push_byte(if b == 92 { 47 } else { b })
+        i += 1
+    }
+    let normalized = out.to_str_ascii() ?? ""
+    let n2 = normalized.len()
+    let last_dot = -1i64
+    let j = 0u64
+    while j < n2 {
+        if normalized.byte(j) == 46 { last_dot = j.to_i64() }
+        j += 1
+    }
+    if last_dot >= 0 { return normalized[0..last_dot.to_u64()] }
+    normalized
+}
