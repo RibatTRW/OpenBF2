@@ -1,0 +1,1300 @@
+/// The functions the game offers the menus for profiles, statistics, settings and lists.
+/// Follows Code/BF2/External/gameswf/SwiffPlayer/SwiffPlayer.cpp lines 4497-7077.
+namespace flash.natives.game
+
+fn out_of(answer: flash.script.Data, n: u64) -> flash.script.Data { flash.script.data_at(answer, n) }
+
+fn host<H: Storable>(mut m: flash.script.Machine<H>, what: str, args: Vec<flash.script.Data>) -> flash.script.Data {
+    flash.script.ask(mut m, what, args)
+}
+
+fn f32n(x: f64) -> f64 {
+    let v: f32 = x.to_f32()
+    v.to_f64()
+}
+
+fn lower_ascii(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 65 && c <= 90 { out.push(s[i .. i + 1].lower()) } else { out.push(s[i .. i + 1]) }
+    }
+    out
+}
+
+fn words_value<H: Storable>(mut m: flash.script.Machine<H>, wide: str) -> flash.script.Value {
+    .Object(flash.script.new_words(mut m, wide))
+}
+
+fn localise_key<H: Storable>(mut m: flash.script.Machine<H>, key: str) -> str {
+    let ans = host(mut m, "ISwiffHost.getLocalizedString", [.Text(key.clone())])
+    flash.script.data_text(out_of(ans, 1))
+}
+
+fn profile_id<H: Storable>(mut m: flash.script.Machine<H>) -> i32 {
+    let ans = host(mut m, "IProfileManager.getProfileId", [])
+    if flash.script.data_flag(out_of(ans, 0)) { flash.script.data_whole(out_of(ans, 1)).to_i32() } else { 0 }
+}
+
+fn selected_player<H: Storable>(mut m: flash.script.Machine<H>) -> i64 {
+    flash.script.data_whole(host(mut m, "ISwiffHost.getSelectedPlayerId", []))
+}
+
+fn fill_stats<H: Storable>(mut m: flash.script.Machine<H>) -> Option<flash.script.Data> {
+    let id = selected_player(mut m)
+    let ans = host(mut m, "ISwiffHost.getPlayerStatsRecord", [.Whole(id)])
+    if flash.script.data_flag(out_of(ans, 0)) { .Some(out_of(ans, 1)) } else { .None }
+}
+
+fn localise_locale_key<H: Storable>(mut m: flash.script.Machine<H>, key: str) -> str {
+    let ans = host(mut m, "ISwiffHost.getLocalizedString", [.Text(key.clone())])
+    flash.script.data_text(out_of(ans, 1))
+}
+
+fn save_profile_if_current<H: Storable>(mut m: flash.script.Machine<H>) {
+    let cur = host(mut m, "ILocalProfileManager.getCurrentProfile", [])
+    if cur is .Nothing { return }
+    let _ = host(mut m, "ILocalProfileManager.saveCurrentProfile", [])
+}
+
+fn map_strings<H: Storable>(mut m: flash.script.Machine<H>, map_id: i32) -> Option<(str, str)> {
+    let info = host(mut m, "ISwiffHost.getModInfo", [])
+    if info is .Nothing { return .None }
+    let map = host(mut m, "IModInfo.getMapFromGameSpyId", [.Whole(map_id.to_i64())])
+    if map is .Nothing { return .None }
+    .Some((flash.script.data_text(out_of(map, 0)), flash.script.data_text(out_of(map, 1))))
+}
+
+fn parse_whole(s: str) -> i32 {
+    let v = std.num.parse_f64(s) ?? 0.0
+    flash.script.whole(v)
+}
+
+fn messagehandler_get_last_type<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "ISwiffHost.popLastMessage", [.Flag(false)])
+    let rec = out_of(ans, 1)
+    result = .Number(flash.script.data_whole(out_of(rec, 0)).to_f64())
+}
+
+fn messagehandler_get_last_text<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "ISwiffHost.popLastMessage", [.Flag(false)])
+    let rec = out_of(ans, 1)
+    result = .Text(flash.script.data_text(out_of(rec, 2)))
+}
+
+fn messagehandler_get_last_code<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "ISwiffHost.popLastMessage", [.Flag(false)])
+    let rec = out_of(ans, 1)
+    result = .Number(flash.script.data_whole(out_of(rec, 1)).to_f64())
+}
+
+fn messagehandler_remove_last<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = host(mut m, "ISwiffHost.removeLastMessage", [])
+}
+
+fn messagehandler_clear<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = host(mut m, "ISwiffHost.clearMessages", [])
+}
+
+fn messagehandler_enable<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let enabled = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "ISwiffHost.setMessagesEnabled", [.Flag(enabled)])
+}
+
+fn messagehandler_raise<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let text = flash.script.arg_text(m, call, 0)
+    let kind = flash.script.arg_whole(m, call, 1)
+    let code = flash.script.arg_whole(m, call, 2)
+    let _ = host(mut m, "ISwiffHost.postMessage", [.List([.Whole(kind.to_i64()), .Whole(code.to_i64()), .Text(text)])])
+}
+
+fn messagehandler_get_punkbuster_message<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "ISwiffHost.getServerMod", [])
+    result = .Text(flash.script.data_text(ans))
+}
+
+fn profile_get_current_rank_id<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let id = selected_player(mut m)
+    let ans = host(mut m, "ISwiffHost.getPlayerStatsRecord", [.Whole(id)])
+    let fields = out_of(ans, 1)
+    result = .Number(flash.script.data_whole(out_of(fields, 19)).to_f64())
+}
+
+fn profile_create_online_account<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = host(mut m, "ISwiffHost.getCursor", [.Whole(1)])
+    let _ = host(mut m, "ISwiffHost.setBusy", [.Whole(1)])
+    let done = false
+    let nick = flash.script.arg_text(m, call, 0)
+    let email = flash.script.arg_text(m, call, 1)
+    let password = flash.script.arg_text(m, call, 2)
+    let confirm = flash.script.arg_text(m, call, 3)
+    let remember = flash.script.arg_flag(m, call, 4)
+    let first_name = flash.script.arg_text(m, call, 5)
+    let last_name = flash.script.arg_text(m, call, 6)
+    let birth_year = flash.script.arg_whole(m, call, 7)
+    let birth_month = flash.script.arg_whole(m, call, 8)
+    let birth_day = flash.script.arg_whole(m, call, 9)
+    let raw_country = flash.script.arg_text(m, call, 10)
+    let sex = flash.script.arg_whole(m, call, 11)
+    let country = if raw_country == "none" { "US" } else { raw_country }
+    let disc = host(mut m, "ISwiffHost.checkDisc", [])
+    if !flash.script.data_flag(disc) {
+        let _ = host(mut m, "ISwiffHost.reportNoDisc", [])
+    } else if password != confirm {
+        let _ = host(mut m, "ISwiffHost.postMessage", [.List([.Whole(1), .Whole(0), .Text("password does not match")])])
+    } else {
+        let made = host(mut m, "IProfileManager.createOnlineAccount", [.Text(nick.clone()), .Text(email.clone()), .Text(password.clone()), .Text(country.clone())])
+        if flash.script.data_flag(made) {
+            let prof = host(mut m, "ILocalProfileManager.createProfile", [.Text(nick.clone()), .Text(nick.clone())])
+            if flash.script.data_flag(prof) {
+                let _ = host(mut m, "ILocalProfileManager.setEmail", [.Text(email.clone())])
+                let _ = host(mut m, "ILocalProfileManager.setGamespyNick", [.Text(nick.clone())])
+                let _ = host(mut m, "ILocalProfileManager.setPassword", [.Text(if remember { password } else { "" }), .Flag(false)])
+                let _ = host(mut m, "ILocalProfileManager.saveCurrentProfile", [])
+                let info = flash.script.Data.List([.Whole(0), .Text(""), .Text(""), .Text(email.clone()), .Text(first_name), .Text(last_name), .Text(country.clone()), .Whole(sex.to_i64()), .Whole(birth_year.to_i64()), .Whole(birth_month.to_i64()), .Whole(birth_day.to_i64())])
+                let _ = host(mut m, "IProfileManager.setProfileInformation", [info])
+                done = true
+            }
+        }
+    }
+    result = .Flag(done)
+    let _ = host(mut m, "ISwiffHost.getCursor", [.Whole(0)])
+    let _ = host(mut m, "ISwiffHost.clearBusy", [])
+}
+
+fn profile_get_active_player<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let online = host(mut m, "IProfileManager.isLoggedIn", [])
+    if flash.script.data_flag(online) {
+        let ans = host(mut m, "IProfileManager.getUniqueNick", [])
+        result = .Text(flash.script.data_text(out_of(ans, 1)))
+    } else {
+        let ans = host(mut m, "ILocalProfileManager.getNick", [])
+        result = .Text(flash.script.data_text(ans))
+    }
+}
+
+fn profile_get_stat_player_name<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let online = host(mut m, "IProfileManager.isLoggedIn", [])
+    if flash.script.data_flag(online) {
+        let name = host(mut m, "ISwiffHost.getSelectedPlayerName", [])
+        result = .Text(flash.script.data_text(name))
+    } else {
+        let _ = host(mut m, "ISwiffHost.handleProfileTransition", [.Text("connection to profile server lost")])
+        result = .Text("")
+    }
+}
+
+fn profile_set_stat_player<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let online = host(mut m, "IProfileManager.isLoggedIn", [])
+    if flash.script.data_flag(online) {
+        if call.args.len() < 1 { return }
+        let id = flash.script.arg_whole(m, call, 0)
+        let _ = host(mut m, "ISwiffHost.setSelectedPlayerId", [.Whole(id.to_i64())])
+    } else {
+        let _ = host(mut m, "ISwiffHost.handleProfileTransition", [.Text("connection to profile server lost")])
+    }
+}
+
+fn profile_set_active_player<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let online = host(mut m, "IProfileManager.isLoggedIn", [])
+    let ok = false
+    if flash.script.data_flag(online) {
+        let nick = if call.args.len() >= 1 { flash.script.arg_text(m, call, 0) } else { "" }
+        let chosen = host(mut m, "IProfileManager.selectProfile", [.Text(nick.clone())])
+        if flash.script.data_flag(chosen) {
+            let cur = host(mut m, "ILocalProfileManager.getCurrentProfile", [])
+            let _ = cur
+            let _ = host(mut m, "ILocalProfileManager.saveCurrentProfile", [])
+            ok = true
+        }
+    } else {
+        let _ = host(mut m, "ISwiffHost.handleProfileTransition", [.Text("connection to profile server lost")])
+    }
+    result = .Flag(ok)
+}
+
+fn profile_get_num_times_logged_in<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "ILocalProfileManager.getNumTimesLoggedIn", [])
+    result = .Number(flash.script.data_whole(ans).to_f64())
+}
+
+fn profile_get_num_ranks<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "ISwiffHost.getRankCount", [])
+    result = .Number(flash.script.data_whole(ans).to_f64())
+}
+
+fn profile_is_my_profile<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let online = host(mut m, "IProfileManager.isLoggedIn", [])
+    let mine = false
+    if flash.script.data_flag(online) {
+        let id = if call.args.len() >= 1 { flash.script.arg_whole(m, call, 0) } else { 0 }
+        let i: i64 = 0
+        while true {
+            let cur = host(mut m, "IProfileManager.getCurrentProfile", [])
+            if cur is .Nothing { break }
+            let profiles = out_of(cur, 2)
+            if i >= flash.script.data_len(profiles).to_i64() { break }
+            let row = out_of(profiles, i.to_u64())
+            if flash.script.data_whole(out_of(row, 0)).to_i32() == id { mine = true; break }
+            i += 1
+        }
+    } else {
+        let _ = host(mut m, "ISwiffHost.handleProfileTransition", [.Text("connection to profile server lost")])
+    }
+    result = .Flag(mine)
+}
+
+fn profile_get_equipment_name<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let name = if call.args.len() >= 1 { flash.script.arg_text(m, call, 0) } else { "" }
+    let teams = host(mut m, "IMenuTeamManager.getTeamCount", [])
+    let n = flash.script.data_whole(teams)
+    let want = lower_ascii(name)
+    let t: i64 = 0
+    while t < n {
+        let team = host(mut m, "IMenuTeamManager.getTeam", [.Whole(t)])
+        if !(team is .Nothing) {
+            let kits = out_of(team, 4)
+            let k: u64 = 0
+            while k < flash.script.data_len(kits) {
+                let kit = out_of(kits, k)
+                let eq = out_of(kit, 5)
+                let e: u64 = 0
+                while e < flash.script.data_len(eq) {
+                    let rec = out_of(eq, e)
+                    if lower_ascii(flash.script.data_text(out_of(rec, 1))) == want {
+                        let tmpl = flash.script.data_text(out_of(rec, 1))
+                        let display = flash.script.data_text(out_of(rec, 2))
+                        let key = if display.len() != 0 { display } else { tmpl }
+                        let wide = localise_locale_key(mut m, key)
+                        result = words_value(mut m, wide)
+                        return
+                    }
+                    e += 1
+                }
+                k += 1
+            }
+        }
+        t += 1
+    }
+    result = words_value(mut m, "")
+}
+
+fn profile_get_equipment_description<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let name = if call.args.len() >= 1 { flash.script.arg_text(m, call, 0) } else { "" }
+    let teams = host(mut m, "IMenuTeamManager.getTeamCount", [])
+    let n = flash.script.data_whole(teams)
+    let want = lower_ascii(name)
+    let t: i64 = 0
+    while t < n {
+        let team = host(mut m, "IMenuTeamManager.getTeam", [.Whole(t)])
+        if !(team is .Nothing) {
+            let kits = out_of(team, 4)
+            let k: u64 = 0
+            while k < flash.script.data_len(kits) {
+                let kit = out_of(kits, k)
+                let eq = out_of(kit, 5)
+                let e: u64 = 0
+                while e < flash.script.data_len(eq) {
+                    let rec = out_of(eq, e)
+                    if lower_ascii(flash.script.data_text(out_of(rec, 1))) == want {
+                        let desc = flash.script.data_text(out_of(rec, 3))
+                        let wide = localise_locale_key(mut m, desc)
+                        result = words_value(mut m, wide)
+                        return
+                    }
+                    e += 1
+                }
+                k += 1
+            }
+        }
+        t += 1
+    }
+    result = words_value(mut m, "")
+}
+
+fn profile_set_selected_equipment<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    m.game.selected_equipment = flash.script.arg_text(m, call, 0)
+}
+
+fn profile_set_selected_unlock_equipment<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    m.game.selected_unlock_equipment = flash.script.arg_text(m, call, 0)
+}
+
+fn multiplay_get_browser<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "ISwiffHost.getServerListKind", [])
+    result = .Text(flash.script.data_text(ans))
+}
+
+fn general_set_equipment_index<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    m.game.equipment_index = flash.script.arg_whole(m, call, 0)
+}
+
+fn playerstats_get_num_unlockable_items<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = fill_unlock(mut m)
+    result = .Number(flash.script.data_whole(out_of(rec, 2)).to_f64())
+}
+
+fn playerstats_get_rank_notification<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let pid = profile_id(mut m)
+    let ans = host(mut m, "ISwiffHost.getRankInfo", [.Whole(pid.to_i64())])
+    let mut_result: i32 = 0
+    if flash.script.data_flag(out_of(ans, 0)) {
+        let info = out_of(ans, 1)
+        let promoted = flash.script.data_whole(out_of(info, 3))
+        let demoted = flash.script.data_whole(out_of(info, 4))
+        if demoted < 1 { if promoted >= 1 { mut_result = 1 } } else { mut_result = 2 }
+    }
+    result = .Number(mut_result.to_f64())
+}
+
+fn playerstats_get_favourite_name<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let fetched = fill_stats(mut m)
+    if fetched is .None { result = .Number(0.0); return }
+    let rec = fetched ?? .Nothing
+    let kind = if call.args.len() >= 1 { flash.script.arg_whole(m, call, 0) } else { -1 }
+    let text = " "
+    let have = true
+    if kind == 0 {
+        let i = flash.script.data_whole(out_of(rec, 50)).to_i32()
+        if i >= 0 && i < 7 { text = localise_locale_key(mut m, kit_key(i)) }
+    } else if kind == 1 {
+        let i = flash.script.data_whole(out_of(rec, 52)).to_i32()
+        if i >= 0 && i < 7 { text = localise_locale_key(mut m, vehicle_key(i)) }
+    } else if kind == 2 {
+        let i = flash.script.data_whole(out_of(rec, 54)).to_i32()
+        if i >= 0 && i < 13 { text = localise_locale_key(mut m, weapon_key(i)) }
+    } else if kind == 3 {
+        let i = flash.script.data_whole(out_of(rec, 56)).to_i32()
+        if i != -1 {
+            let ms = map_strings(mut m, i)
+            if ms is .Some(pair) { let (_, map_name) = pair; text = localise_locale_key(mut m, map_name) }
+            else { text = localise_locale_key(mut m, "Unknown Map") }
+        }
+    } else { have = false }
+    result = words_value(mut m, if have { text } else { "" })
+}
+
+fn playerstats_get_favourite_id<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let fetched = fill_stats(mut m)
+    if fetched is .None { result = .Number(0.0); return }
+    let rec = fetched ?? .Nothing
+    let kind = if call.args.len() >= 1 { flash.script.arg_whole(m, call, 0) } else { -1 }
+    let out = ""
+    if kind >= 0 && kind <= 2 {
+        let i = if kind == 0 { flash.script.data_whole(out_of(rec, 50)).to_i32() }
+            else if kind == 1 { flash.script.data_whole(out_of(rec, 52)).to_i32() }
+            else { flash.script.data_whole(out_of(rec, 54)).to_i32() }
+        out = "$i"
+    } else if kind == 3 {
+        let i = flash.script.data_whole(out_of(rec, 56)).to_i32()
+        let ms = map_strings(mut m, i)
+        if ms is .Some(pair) { let (key, _) = pair; out = key }
+    }
+    result = .Text(out)
+}
+
+fn playerstats_get_favourite_time<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let fetched = fill_stats(mut m)
+    if fetched is .None { result = .Number(0.0); return }
+    let rec = fetched ?? .Nothing
+    let kind = if call.args.len() >= 1 { flash.script.arg_whole(m, call, 0) } else { -1 }
+    let out = ""
+    if kind >= 0 && kind < 4 {
+        let idx = 51 + kind.to_u64() * 2
+        out = flash.script.data_text(out_of(rec, idx))
+    }
+    result = .Text(out)
+}
+
+fn playerstats_select_first_unlock<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let rec = fill_unlock(mut m)
+    let items = out_of(rec, 4)
+    let n = flash.script.data_len(items)
+    if n != 0 {
+        let first_id = flash.script.data_whole(out_of(out_of(items, 0), 0)).to_i32()
+        let obj = host(mut m, "ISwiffHost.getPlayerUnlockInfo", [])
+        if !(obj is .Nothing) {
+            let ans = host(mut m, "IPlayerUnlockInfo.getItems", [])
+            let list = out_of(ans, 1)
+            let i: u64 = 0
+            while i < flash.script.data_len(list) {
+                let item = out_of(list, i)
+                if flash.script.data_whole(out_of(item, 0)).to_i32() == first_id {
+                    m.game.selected_unlock = flash.script.data_text(out_of(item, 2))
+                    break
+                }
+                i += 1
+            }
+        }
+    } else {
+        m.game.selected_unlock = ""
+    }
+}
+
+fn playerstats_select_unlock<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    m.game.selected_unlock = flash.script.arg_text(m, call, 0)
+}
+
+fn playerstats_unlock<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let unlock_id = flash.script.arg_whole(m, call, 0)
+    let pid = profile_id(mut m)
+    let obj = host(mut m, "ISwiffHost.getPlayerUnlocks", [])
+    let _ = obj
+    let ok = host(mut m, "IPlayerUnlocks.setUnlocks", [.Whole(pid.to_i64()), .Whole(unlock_id.to_i64())])
+    let _ = host(mut m, "ISwiffHost.clearLastFetchId", [])
+    result = .Flag(flash.script.data_flag(ok))
+}
+
+fn playerstats_clear_rank_notification<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let pid = profile_id(mut m)
+    let _ = host(mut m, "ISwiffHost.clearRankNotification", [.Whole(pid.to_i64())])
+}
+
+fn fill_unlock<H: Storable>(mut m: flash.script.Machine<H>) -> flash.script.Data {
+    let pid = profile_id(mut m)
+    let ans = host(mut m, "ISwiffHost.getUnlocks", [.Whole(pid.to_i64())])
+    if flash.script.data_flag(out_of(ans, 0)) { out_of(ans, 1) }
+    else { .List([.Whole(0), .Whole(0), .Whole(0), .Whole(0), .List([])]) }
+}
+
+fn kit_key(i: i32) -> str {
+    let keys = ["BFHQ_antitank", "BFHQ_assault", "BFHQ_engineer", "BFHQ_medic", "BFHQ_specops", "BFHQ_support", "BFHQ_sniper"]
+    keys[i.to_u64()].clone()
+}
+
+fn vehicle_key(i: i32) -> str {
+    let keys = ["BFHQ_armor", "BFHQ_aviator", "BFHQ_airdefence", "BFHQ_helicopter", "BFHQ_transport", "BFHQ_artillery", "BFHQ_grounddefense"]
+    keys[i.to_u64()].clone()
+}
+
+fn weapon_key(i: i32) -> str {
+    let keys = ["BFHQ_assaultrifles", "BFHQ_grenadelauncher", "BFHQ_carbines", "BFHQ_lightmachineguns", "BFHQ_sniperrifles",
+        "BFHQ_pistols", "BFHQ_ataa", "BFHQ_submachineguns", "BFHQ_shotguns", "BFHQ_knife", "BFHQ_defibrillator",
+        "BFHQ_explosives", "BFHQ_handgrenade"]
+    keys[i.to_u64()].clone()
+}
+
+fn generalsettings_set_bot_skill<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = f32n(flash.script.arg_number(m, call, 0))
+}
+
+fn generalsettings_set_use_bots<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let flag = flash.script.arg_flag(m, call, 0)
+    let old = m.game.use_bots
+    m.game.use_bots = flag
+    if old != flag {
+        let _ = host(mut m, "ISwiffHost.clearServerEntries", [])
+    }
+}
+
+fn generalsettings_set_max_bots_include_humans<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.arg_flag(m, call, 0)
+}
+
+fn generalsettings_set_auto_ready<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setAutoReady", [.Flag(value)])
+}
+
+fn generalsettings_get_auto_ready<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getAutoReady", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn generalsettings_get_sort_key<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getSortKey", [])
+    result = .Text(flash.script.data_text(ans))
+}
+
+fn generalsettings_set_sort_key<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let text = flash.script.arg_text(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setSortKey", [.Text(text)])
+}
+
+fn generalsettings_get_sort_order<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getSortOrder", [])
+    result = .Number(flash.script.data_whole(ans).to_f64())
+}
+
+fn generalsettings_set_sort_order<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_whole(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setSortOrder", [.Whole(value.to_i64())])
+}
+
+fn generalsettings_get_num_rounds_played<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getNumRoundsPlayed", [])
+    result = .Number(flash.script.data_whole(ans).to_f64())
+}
+
+fn generalsettings_set_num_rounds_played<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_whole(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setNumRoundsPlayed", [.Whole(value.to_i64())])
+}
+
+fn generalsettings_get_server_filter<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getServerFilter", [])
+    result = .Text(flash.script.data_text(ans))
+}
+
+fn generalsettings_set_server_filter<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let text = flash.script.arg_text(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setServerFilter", [.Text(text)])
+}
+
+fn generalsettings_get_hud_transparency<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getHUDTransparency", [])
+    let value = f32n(flash.script.data_number(ans))
+    result = .Number(1.0 - value * 0.003921568859368563)
+}
+
+fn generalsettings_set_hud_transparency<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = f32n(255.0 - flash.script.arg_number(m, call, 0) * 255.0)
+    let _ = host(mut m, "IGeneralSettings.setHUDTransparency", [.Number(value)])
+}
+
+fn generalsettings_get_crosshair_color<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getCrosshairColor", [])
+    let red = flash.script.data_whole(out_of(ans, 0)).to_i32()
+    let green = flash.script.data_whole(out_of(ans, 1)).to_i32()
+    let blue = flash.script.data_whole(out_of(ans, 2)).to_i32()
+    let alpha = flash.script.data_whole(out_of(ans, 3)).to_i32()
+    let packed: u32 = ((alpha.to_u32() & 255) << 24) | ((red.to_u32() & 255) << 16) | ((green.to_u32() & 255) << 8) | (blue.to_u32() & 255)
+    result = .Number(packed.to_i32().to_f64())
+}
+
+fn generalsettings_set_crosshair_color<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let red = flash.script.arg_whole(m, call, 0)
+    let green = flash.script.arg_whole(m, call, 1)
+    let blue = flash.script.arg_whole(m, call, 2)
+    let alpha = flash.script.arg_whole(m, call, 3)
+    let _ = host(mut m, "IGeneralSettings.setCrosshairColor", [.Whole(red.to_i64()), .Whole(green.to_i64()), .Whole(blue.to_i64()), .Whole(alpha.to_i64())])
+}
+
+fn generalsettings_get_buddytag_color<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getBuddytagColor", [])
+    let red = flash.script.data_whole(out_of(ans, 0)).to_i32()
+    let green = flash.script.data_whole(out_of(ans, 1)).to_i32()
+    let blue = flash.script.data_whole(out_of(ans, 2)).to_i32()
+    let packed: i32 = ((red & 255) << 16) | ((green & 255) << 8) | (blue & 255)
+    result = .Number(packed.to_f64())
+}
+
+fn generalsettings_get_squadtag_color<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getSquadtagColor", [])
+    let red = flash.script.data_whole(out_of(ans, 0)).to_i32()
+    let green = flash.script.data_whole(out_of(ans, 1)).to_i32()
+    let blue = flash.script.data_whole(out_of(ans, 2)).to_i32()
+    let packed: i32 = ((red & 255) << 16) | ((green & 255) << 8) | (blue & 255)
+    result = .Number(packed.to_f64())
+}
+
+fn generalsettings_set_buddytag_color<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let red = flash.script.arg_whole(m, call, 0)
+    let green = flash.script.arg_whole(m, call, 1)
+    let blue = flash.script.arg_whole(m, call, 2)
+    let _ = host(mut m, "IGeneralSettings.setBuddytagColor", [.Whole(red.to_i64()), .Whole(green.to_i64()), .Whole(blue.to_i64())])
+}
+
+fn generalsettings_set_squadtag_color<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let red = flash.script.arg_whole(m, call, 0)
+    let green = flash.script.arg_whole(m, call, 1)
+    let blue = flash.script.arg_whole(m, call, 2)
+    let _ = host(mut m, "IGeneralSettings.setSquadtagColor", [.Whole(red.to_i64()), .Whole(green.to_i64()), .Whole(blue.to_i64())])
+}
+
+fn generalsettings_get_minimap_rotate<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getMinimapRotate", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn generalsettings_set_minimap_rotate<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setMinimapRotate", [.Flag(value)])
+}
+
+fn generalsettings_get_minimap_transparency<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getMinimapTransparency", [])
+    let value = f32n(flash.script.data_number(ans))
+    result = .Number(1.0 - value * 0.003921568859368563)
+}
+
+fn generalsettings_set_minimap_transparency<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = f32n(255.0 - flash.script.arg_number(m, call, 0) * 255.0)
+    let _ = host(mut m, "IGeneralSettings.setMinimapTransparency", [.Number(value)])
+}
+
+fn generalsettings_get_view_intro_movie<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getViewIntroMovie", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn generalsettings_set_view_intro_movie<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setViewIntroMovie", [.Flag(value)])
+}
+
+fn generalsettings_get_out_of_voting<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getOutOfVoting", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn generalsettings_set_out_of_voting<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setOutOfVoting", [.Flag(value)])
+}
+
+fn generalsettings_get_bftv_save_directory<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getBFTVSaveDirectory", [])
+    result = .Text(flash.script.data_text(ans))
+}
+
+fn generalsettings_set_bftv_save_directory<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let text = flash.script.arg_text(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setBFTVSaveDirectory", [.Text(text)])
+}
+
+fn generalsettings_set_played_vo_help<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let text = flash.script.arg_text(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setPlayedVOHelp", [.Text(text)])
+}
+
+fn generalsettings_check_played_vo_help<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let text = flash.script.arg_text(m, call, 0)
+    let ans = host(mut m, "IGeneralSettings.checkPlayedVOHelp", [.Text(text)])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn generalsettings_get_confirm_quit<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getConfirmQuit", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn generalsettings_set_confirm_quit<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setConfirmQuit", [.Flag(value)])
+}
+
+fn generalsettings_get_map_icon_transparency<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getMapIconAlphaTransparency", [])
+    let value = f32n(flash.script.data_number(ans))
+    result = .Number(1.0 - value * 0.003921568859368563)
+}
+
+fn generalsettings_set_map_icon_transparency<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = f32n(255.0 - flash.script.arg_number(m, call, 0) * 255.0)
+    let _ = host(mut m, "IGeneralSettings.setMapIconAlphaTransparency", [.Number(value)])
+}
+
+fn generalsettings_get_use_bots<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getUseBots", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn generalsettings_get_max_bots<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getMaxBots", [])
+    result = .Number(flash.script.data_whole(ans).to_f64())
+}
+
+fn generalsettings_set_max_bots<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_whole(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setMaxBots", [.Whole(value.to_i64())])
+}
+
+fn generalsettings_get_max_bots_include_humans<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getMaxBotsIncludeHumans", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn generalsettings_get_bot_skill<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getBotSkill", [])
+    result = .Number(f32n(flash.script.data_number(ans)))
+}
+
+fn generalsettings_get_allow_punk_buster<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getAllowPunkBuster", [])
+    let _ = ans
+    result = .Flag(false)
+    let _ = flash.script.disable_control(mut m, flash.script.target(m), "punkbuster")
+}
+
+fn generalsettings_set_allow_punk_buster<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setAllowPunkBuster", [.Flag(value)])
+}
+
+fn generalsettings_get_item_selection_reverse_items<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getItemSelectionReverseItems", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn generalsettings_set_item_selection_reverse_items<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setItemSelectionReverseItems", [.Flag(value)])
+}
+
+fn generalsettings_get_auto_reload<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getAutoReload", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn generalsettings_set_auto_reload<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setAutoReload", [.Flag(value)])
+}
+
+fn generalsettings_get_coop_bot_ratio<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getCoopBotRatio", [])
+    result = .Number(f32n(flash.script.data_number(ans)))
+}
+
+fn generalsettings_get_coop_bot_count<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getCoopBotCount", [])
+    result = .Number(flash.script.data_whole(ans).to_f64())
+}
+
+fn generalsettings_set_coop_bot_count<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_whole(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setCoopBotCount", [.Whole(value.to_i64())])
+}
+
+fn generalsettings_get_connection_type<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getConnectionType", [])
+    result = .Number(flash.script.data_whole(ans).to_f64())
+}
+
+fn generalsettings_set_connection_type<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_whole(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setConnectionType", [.Whole(value.to_i64())])
+}
+
+fn generalsettings_set_coop_bot_ratio<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = f32n(flash.script.arg_number(m, call, 0))
+    let _ = host(mut m, "IGeneralSettings.setCoopBotRatio", [.Number(value)])
+}
+
+fn generalsettings_remove_server<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let id = flash.script.arg_text(m, call, 0)
+    let address: str = ""
+    let port: i32 = 0
+    let parts = id.split(" ")
+    let real: Vec<str> = []
+    for p in parts { if p.len() != 0 { real.push(p.clone()) } }
+    if real.len() >= 1 { address = real[0].clone() }
+    if real.len() >= 2 { port = parse_whole(real[1]) }
+    let fav = host(mut m, "IGeneralSettings.findFavouriteServer", [.Text(address.clone()), .Whole(port.to_i64())])
+    if !(fav is .Nothing) {
+        let _ = host(mut m, "IGeneralSettings.removeFavouriteServer", [.Text(address.clone()), .Whole(port.to_i64())])
+    } else {
+        let hist = host(mut m, "IGeneralSettings.findServerHistory", [.Text(address.clone()), .Whole(port.to_i64())])
+        if !(hist is .Nothing) {
+            let _ = host(mut m, "IGeneralSettings.removeServerHistory", [.Text(address.clone()), .Whole(port.to_i64())])
+        }
+    }
+}
+
+fn control_select<H: Storable>(mut m: flash.script.Machine<H>) {
+    let ans = host(mut m, "IControlSettings.getActiveControlMapName", [])
+    m.game.saved_control_map = flash.script.data_text(ans)
+    let _ = host(mut m, "IControlSettings.selectControlMap", [.Text(m.game.edited_control_map.clone())])
+}
+
+fn control_restore<H: Storable>(mut m: flash.script.Machine<H>) {
+    if m.game.saved_control_map.len() != 0 {
+        let _ = host(mut m, "IControlSettings.selectControlMap", [.Text(m.game.saved_control_map.clone())])
+    }
+    m.game.saved_control_map = ""
+}
+
+fn controlsettings_get_mouse_sensitivity<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    control_select(mut m)
+    let ans = host(mut m, "IControlSettings.getMouseSensitivity", [])
+    result = .Number(f32n(flash.script.data_number(ans)))
+    control_restore(mut m)
+}
+
+fn controlsettings_set_mouse_sensitivity<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    control_select(mut m)
+    let value = f32n(flash.script.arg_number(m, call, 0))
+    let _ = host(mut m, "IControlSettings.setMouseSensitivity", [.Number(value)])
+    control_restore(mut m)
+}
+
+fn controlsettings_get_mouse_sensitivity_multiplier<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    control_select(mut m)
+    let ans = host(mut m, "IControlSettings.getSlot48", [])
+    result = .Number(f32n(flash.script.data_number(ans)))
+    control_restore(mut m)
+}
+
+fn controlsettings_set_mouse_sensitivity_multiplier<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    control_select(mut m)
+    let value = f32n(flash.script.arg_number(m, call, 0))
+    let _ = host(mut m, "IControlSettings.setSlot4C", [.Number(value)])
+    control_restore(mut m)
+}
+
+fn controlsettings_get_mouse_smoothing<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    control_select(mut m)
+    let ans = host(mut m, "IControlSettings.getSlot50", [])
+    result = .Number(f32n(flash.script.data_number(ans)))
+    control_restore(mut m)
+}
+
+fn controlsettings_set_mouse_smoothing<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    control_select(mut m)
+    let value = f32n(flash.script.arg_number(m, call, 0))
+    let _ = host(mut m, "IControlSettings.setSlot54", [.Number(value)])
+    control_restore(mut m)
+}
+
+fn controlsettings_get_mouse_yaw_factor<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    control_select(mut m)
+    let ans = host(mut m, "IControlSettings.getYawFactor", [])
+    result = .Number(f32n(flash.script.data_number(ans)))
+    control_restore(mut m)
+}
+
+fn controlsettings_set_mouse_yaw_factor<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    control_select(mut m)
+    let value = f32n(flash.script.arg_number(m, call, 0))
+    let _ = host(mut m, "IControlSettings.setYawFactor", [.Number(value)])
+    control_restore(mut m)
+}
+
+fn controlsettings_get_mouse_pitch_factor<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    control_select(mut m)
+    let ans = host(mut m, "IControlSettings.getPitchFactor", [])
+    result = .Number(f32n(flash.script.data_number(ans)))
+    control_restore(mut m)
+}
+
+fn controlsettings_set_mouse_pitch_factor<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    control_select(mut m)
+    let value = f32n(flash.script.arg_number(m, call, 0))
+    let _ = host(mut m, "IControlSettings.setPitchFactor", [.Number(value)])
+    control_restore(mut m)
+}
+
+fn controlsettings_get_keyboard_sensitivity<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    control_select(mut m)
+    let ans = host(mut m, "IControlSettings.getKeyboardSensitivity", [])
+    result = .Number(f32n(flash.script.data_number(ans)))
+    control_restore(mut m)
+}
+
+fn controlsettings_set_keyboard_sensitivity<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    control_select(mut m)
+    let value = f32n(flash.script.arg_number(m, call, 0))
+    let _ = host(mut m, "IControlSettings.setKeyboardSensitivity", [.Number(value)])
+    control_restore(mut m)
+}
+
+fn controlsettings_get_invert_mouse<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    control_select(mut m)
+    let ans = host(mut m, "IControlSettings.getInvertMouse", [])
+    result = .Flag(flash.script.data_flag(ans))
+    control_restore(mut m)
+}
+
+fn controlsettings_set_invert_mouse<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    control_select(mut m)
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "IControlSettings.setInvertMouse", [.Flag(value)])
+    control_restore(mut m)
+}
+
+fn controlsettings_set_active_control_map<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let index = flash.script.arg_whole(m, call, 0)
+    let names = ["_InfantryPlayerInputControlMap", "_LandPlayerInputControlMap", "_AirPlayerInputControlMap",
+        "_HelicopterPlayerInputControlMap", "_SeaPlayerInputControlMap", "_defaultGameControlMap", "_defaultPlayerInputControlMap"]
+    if index >= 0 && index < 7 { m.game.edited_control_map = names[index.to_u64()].clone() }
+    else { m.game.edited_control_map = "" }
+}
+
+fn controlsettings_get_active_control_map<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IControlSettings.getActiveControlMapName", [])
+    result = .Text(flash.script.data_text(ans))
+}
+
+fn controlsettings_reset_default<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = host(mut m, "IControlSettings.setDefaults", [])
+    save_profile_if_current(mut m)
+}
+
+fn controlsettings_get_mapped_string<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let input = flash.script.arg_whole(m, call, 0)
+    let alternate = flash.script.arg_flag(m, call, 1)
+    let second = flash.script.arg_flag(m, call, 2)
+    if input == -1 {
+        result = words_value(mut m, "")
+        return
+    }
+    control_select(mut m)
+    let game_input = m.game.edited_control_map == "_defaultGameControlMap"
+    let ans = host(mut m, "IControlSettings.getBindingDescription", [.Nothing, .Whole(input.to_i64()), .Flag(alternate), .Flag(second), .Flag(game_input)])
+    let key = flash.script.data_text(out_of(ans, 1))
+    let text = flash.script.data_text(out_of(ans, 2))
+    let wide = ""
+    if key.len() != 0 {
+        if lower_ascii(key) == "controller_none" { wide = "" }
+        else { wide = localise_locale_key(mut m, key) }
+    } else { wide = text }
+    result = words_value(mut m, wide)
+    control_restore(mut m)
+}
+
+fn audiosettings_get_voip_enabled<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getVoipEnabled", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn audiosettings_set_voip_enabled<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "IAudioSettings.setVoipEnabled", [.Flag(value)])
+}
+
+fn audiosettings_get_voip_playback_volume<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getVoipPlaybackVolume", [])
+    result = .Number(f32n(flash.script.data_number(ans)))
+}
+
+fn audiosettings_set_voip_playback_volume<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = f32n(flash.script.arg_number(m, call, 0))
+    let _ = host(mut m, "IAudioSettings.setVoipPlaybackVolume", [.Number(value)])
+}
+
+fn audiosettings_get_voip_capture_volume<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getVoipCaptureVolume", [])
+    result = .Number(f32n(flash.script.data_number(ans)))
+}
+
+fn audiosettings_set_voip_capture_volume<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = f32n(flash.script.arg_number(m, call, 0))
+    let _ = host(mut m, "IAudioSettings.setVoipCaptureVolume", [.Number(value)])
+}
+
+fn audiosettings_get_voip_capture_threshold<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getVoipCaptureThreshold", [])
+    result = .Number(f32n(flash.script.data_number(ans)))
+}
+
+fn audiosettings_set_voip_capture_threshold<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = f32n(flash.script.arg_number(m, call, 0))
+    let _ = host(mut m, "IAudioSettings.setVoipCaptureThreshold", [.Number(value)])
+}
+
+fn audiosettings_get_voip_boost_enabled<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getVoipBoostEnabled", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn audiosettings_set_voip_boost_enabled<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "IAudioSettings.setVoipBoostEnabled", [.Flag(value)])
+}
+
+fn audiosettings_get_effects_volume<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getEffectsVolume", [])
+    result = .Number(f32n(flash.script.data_number(ans)))
+}
+
+fn audiosettings_set_effects_volume<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = f32n(flash.script.arg_number(m, call, 0))
+    let _ = host(mut m, "IAudioSettings.setEffectsVolume", [.Number(value)])
+}
+
+fn audiosettings_get_music_volume<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getMusicVolume", [])
+    result = .Number(f32n(flash.script.data_number(ans)))
+}
+
+fn audiosettings_set_music_volume<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = f32n(flash.script.arg_number(m, call, 0))
+    let _ = host(mut m, "IAudioSettings.setMusicVolume", [.Number(value)])
+}
+
+fn audiosettings_get_voice_over_volume<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getHelpVoiceVolume", [])
+    result = .Number(f32n(flash.script.data_number(ans)))
+}
+
+fn audiosettings_set_voice_over_volume<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = f32n(flash.script.arg_number(m, call, 0))
+    let _ = host(mut m, "IAudioSettings.setHelpVoiceVolume", [.Number(value)])
+}
+
+fn audiosettings_get_english_only_voices<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getEnglishOnlyVoices", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn audiosettings_set_english_only_voices<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "IAudioSettings.setEnglishOnlyVoices", [.Flag(value)])
+}
+
+fn audiosettings_get_enable_eax<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getEnableEAX", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn audiosettings_set_enable_eax<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "IAudioSettings.setEnableEAX", [.Flag(value)])
+}
+
+fn audiosettings_can_apply<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.hasChanges", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn audiosettings_has_eax<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.hasEax", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn audiosettings_has_zenith_board<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.hasZenithBoard", [])
+    result = .Flag(flash.script.data_flag(ans))
+}
+
+fn audiosettings_is_in_critical_state<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getStatus", [])
+    result = .Flag(flash.script.data_whole(ans) == 1)
+}
+
+fn audiosettings_get_provider<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getProvider", [])
+    result = .Text(flash.script.data_text(ans))
+}
+
+fn audiosettings_get_sound_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getSoundQuality", [])
+    result = .Text(flash.script.data_text(ans))
+}
+
+fn audiosettings_set_provider<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let text = flash.script.arg_text(m, call, 0)
+    let _ = host(mut m, "IAudioSettings.setProvider", [.Text(text)])
+}
+
+fn audiosettings_set_sound_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let text = flash.script.arg_text(m, call, 0)
+    let _ = host(mut m, "IAudioSettings.setSoundQuality", [.Text(text)])
+}
+
+fn audiosettings_get_selected_provider<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getProvider", [])
+    let value = flash.script.data_text(ans)
+    let key = "AUDIOSETTINGS_$value"
+    let wide = localise_locale_key(mut m, key)
+    result = words_value(mut m, wide)
+}
+
+fn audiosettings_get_selected_sound_quality<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IAudioSettings.getSoundQuality", [])
+    let value = flash.script.data_text(ans)
+    let key = "AUDIOSETTINGS_$value"
+    let wide = localise_locale_key(mut m, key)
+    result = words_value(mut m, wide)
+}
+
+fn audiosettings_get_number_of_voices<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text("Remove Me")
+}
+
+fn audiosettings_get_sound_detail<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text("Remove Me")
+}
+
+fn audiosettings_get_selected_num_voices<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text("Remove Me")
+}
+
+fn audiosettings_get_selected_sound_detail<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text("Remove Me")
+}
+
+fn audiosettings_set_number_of_voices<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+
+}
+
+fn audiosettings_set_sound_detail<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+
+}
+
+fn audiosettings_get_selected_leaderboard_category<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text("Scores")
+}
+
+fn audiosettings_cancel<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = host(mut m, "IAudioSettings.revertChanges", [])
+}
+
+fn audio_apply_tail<H: Storable>(mut m: flash.script.Machine<H>, mut result: flash.script.Value) {
+    let changes = host(mut m, "IAudioSettings.hasChanges", [])
+    if !flash.script.data_flag(changes) { result = .Flag(true); return }
+    let applied = host(mut m, "IAudioSettings.apply", [.Flag(true)])
+    let ok = flash.script.data_flag(applied)
+    let _ = host(mut m, "ILocalProfileManager.saveCurrentProfile", [])
+    if ok { let _ = host(mut m, "ILocalProfileManager.saveVoiceSettings", []) }
+    result = .Flag(ok)
+}
+
+fn audiosettings_apply<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    audio_apply_tail(mut m, mut result)
+}
+
+fn audiosettings_reset<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = host(mut m, "IAudioSettings.setDefaults", [])
+    audio_apply_tail(mut m, mut result)
+}
+
+pub fn offer_all<H: Storable>(mut m: flash.script.Machine<H>) {
+    flash.script.offer(mut m, "MessageHandler", "getLastType", messagehandler_get_last_type)
+    flash.script.offer(mut m, "MessageHandler", "getLastText", messagehandler_get_last_text)
+    flash.script.offer(mut m, "MessageHandler", "getLastCode", messagehandler_get_last_code)
+    flash.script.offer(mut m, "MessageHandler", "removeLast", messagehandler_remove_last)
+    flash.script.offer(mut m, "MessageHandler", "clear", messagehandler_clear)
+    flash.script.offer(mut m, "MessageHandler", "enableMessageHandler", messagehandler_enable)
+    flash.script.offer(mut m, "MessageHandler", "raiseMessage", messagehandler_raise)
+    flash.script.offer(mut m, "MessageHandler", "getPunkBusterMessage", messagehandler_get_punkbuster_message)
+    flash.script.offer(mut m, "bf2.Profile", "getCurrentRankId", profile_get_current_rank_id)
+    flash.script.offer(mut m, "bf2.Profile", "createOnlineAccount", profile_create_online_account)
+    flash.script.offer(mut m, "bf2.Profile", "getActivePlayer", profile_get_active_player)
+    flash.script.offer(mut m, "bf2.Profile", "getStatPlayerName", profile_get_stat_player_name)
+    flash.script.offer(mut m, "bf2.Profile", "setStatPlayer", profile_set_stat_player)
+    flash.script.offer(mut m, "bf2.Profile", "setActivePlayer", profile_set_active_player)
+    flash.script.offer(mut m, "bf2.Profile", "getNumTimesLoggedIn", profile_get_num_times_logged_in)
+    flash.script.offer(mut m, "bf2.Profile", "getNumRanks", profile_get_num_ranks)
+    flash.script.offer(mut m, "bf2.Profile", "isMyProfile", profile_is_my_profile)
+    flash.script.offer(mut m, "bf2.Profile", "getEquipmentName", profile_get_equipment_name)
+    flash.script.offer(mut m, "bf2.Profile", "getEquipmentDescription", profile_get_equipment_description)
+    flash.script.offer(mut m, "bf2.Profile", "setSelectedEquipment", profile_set_selected_equipment)
+    flash.script.offer(mut m, "bf2.Profile", "setSelectedUnlockEquipment", profile_set_selected_unlock_equipment)
+    flash.script.offer(mut m, "bf2.Multiplay", "getBrowser", multiplay_get_browser)
+    flash.script.offer(mut m, "General", "setEquipmentIndex", general_set_equipment_index)
+    flash.script.offer(mut m, "General", "getListEntries", general_get_list_entries)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getNumUnlockableItems", playerstats_get_num_unlockable_items)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getRankNotification", playerstats_get_rank_notification)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getFavouriteName", playerstats_get_favourite_name)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getFavouriteId", playerstats_get_favourite_id)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getFavouriteTime", playerstats_get_favourite_time)
+    flash.script.offer(mut m, "bf2.PlayerStats", "selectFirstUnlock", playerstats_select_first_unlock)
+    flash.script.offer(mut m, "bf2.PlayerStats", "selectUnlock", playerstats_select_unlock)
+    flash.script.offer(mut m, "bf2.PlayerStats", "unlock", playerstats_unlock)
+    flash.script.offer(mut m, "bf2.PlayerStats", "clearRankNotification", playerstats_clear_rank_notification)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setBotSkill", generalsettings_set_bot_skill)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setUseBots", generalsettings_set_use_bots)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setMaxBotsIncludeHumans", generalsettings_set_max_bots_include_humans)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setAutoReady", generalsettings_set_auto_ready)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getAutoReady", generalsettings_get_auto_ready)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getSortKey", generalsettings_get_sort_key)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setSortKey", generalsettings_set_sort_key)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getSortOrder", generalsettings_get_sort_order)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setSortOrder", generalsettings_set_sort_order)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getNumRoundsPlayed", generalsettings_get_num_rounds_played)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setNumRoundsPlayed", generalsettings_set_num_rounds_played)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getServerFilter", generalsettings_get_server_filter)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setServerFilter", generalsettings_set_server_filter)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getHUDTransparency", generalsettings_get_hud_transparency)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setHUDTransparency", generalsettings_set_hud_transparency)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getCrosshairColor", generalsettings_get_crosshair_color)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setCrosshairColor", generalsettings_set_crosshair_color)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getBuddytagColor", generalsettings_get_buddytag_color)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getSquadtagColor", generalsettings_get_squadtag_color)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setBuddytagColor", generalsettings_set_buddytag_color)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setSquadtagColor", generalsettings_set_squadtag_color)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getMinimapRotate", generalsettings_get_minimap_rotate)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setMinimapRotate", generalsettings_set_minimap_rotate)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getMinimapTransparency", generalsettings_get_minimap_transparency)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setMinimapTransparency", generalsettings_set_minimap_transparency)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getViewIntroMovie", generalsettings_get_view_intro_movie)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setViewIntroMovie", generalsettings_set_view_intro_movie)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getOutOfVoting", generalsettings_get_out_of_voting)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setOutOfVoting", generalsettings_set_out_of_voting)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getBFTVSaveDirectory", generalsettings_get_bftv_save_directory)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setBFTVSaveDirectory", generalsettings_set_bftv_save_directory)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setPlayedVOHelp", generalsettings_set_played_vo_help)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "checkPlayedVOHelp", generalsettings_check_played_vo_help)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getConfirmQuit", generalsettings_get_confirm_quit)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setConfirmQuit", generalsettings_set_confirm_quit)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getMapIconTransparency", generalsettings_get_map_icon_transparency)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setMapIconTransparency", generalsettings_set_map_icon_transparency)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getUseBots", generalsettings_get_use_bots)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getMaxBots", generalsettings_get_max_bots)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setMaxBots", generalsettings_set_max_bots)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getMaxBotsIncludeHumans", generalsettings_get_max_bots_include_humans)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getBotSkill", generalsettings_get_bot_skill)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getAllowPunkBuster", generalsettings_get_allow_punk_buster)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setAllowPunkBuster", generalsettings_set_allow_punk_buster)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getItemSelectionReverseItems", generalsettings_get_item_selection_reverse_items)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setItemSelectionReverseItems", generalsettings_set_item_selection_reverse_items)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getAutoReload", generalsettings_get_auto_reload)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setAutoReload", generalsettings_set_auto_reload)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getCoopBotRatio", generalsettings_get_coop_bot_ratio)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getCoopBotCount", generalsettings_get_coop_bot_count)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setCoopBotCount", generalsettings_set_coop_bot_count)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "getConnectionType", generalsettings_get_connection_type)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setConnectionType", generalsettings_set_connection_type)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "setCoopBotRatio", generalsettings_set_coop_bot_ratio)
+    flash.script.offer(mut m, "bf2.GeneralSettings", "removeServer", generalsettings_remove_server)
+    flash.script.offer(mut m, "bf2.ControlSettings", "getMouseSensitivity", controlsettings_get_mouse_sensitivity)
+    flash.script.offer(mut m, "bf2.ControlSettings", "setMouseSensitivity", controlsettings_set_mouse_sensitivity)
+    flash.script.offer(mut m, "bf2.ControlSettings", "getMouseSensitivityMultiplier", controlsettings_get_mouse_sensitivity_multiplier)
+    flash.script.offer(mut m, "bf2.ControlSettings", "setMouseSensitivityMultiplier", controlsettings_set_mouse_sensitivity_multiplier)
+    flash.script.offer(mut m, "bf2.ControlSettings", "getMouseSmoothing", controlsettings_get_mouse_smoothing)
+    flash.script.offer(mut m, "bf2.ControlSettings", "setMouseSmoothing", controlsettings_set_mouse_smoothing)
+    flash.script.offer(mut m, "bf2.ControlSettings", "getMouseYAWFactor", controlsettings_get_mouse_yaw_factor)
+    flash.script.offer(mut m, "bf2.ControlSettings", "setMouseYAWFactor", controlsettings_set_mouse_yaw_factor)
+    flash.script.offer(mut m, "bf2.ControlSettings", "getMousePITCHFactor", controlsettings_get_mouse_pitch_factor)
+    flash.script.offer(mut m, "bf2.ControlSettings", "setMousePITCHFactor", controlsettings_set_mouse_pitch_factor)
+    flash.script.offer(mut m, "bf2.ControlSettings", "getKeyboardSensitivity", controlsettings_get_keyboard_sensitivity)
+    flash.script.offer(mut m, "bf2.ControlSettings", "setKeyboardSensitivity", controlsettings_set_keyboard_sensitivity)
+    flash.script.offer(mut m, "bf2.ControlSettings", "getInvertMouse", controlsettings_get_invert_mouse)
+    flash.script.offer(mut m, "bf2.ControlSettings", "setInvertMouse", controlsettings_set_invert_mouse)
+    flash.script.offer(mut m, "bf2.ControlSettings", "setActiveControlMap", controlsettings_set_active_control_map)
+    flash.script.offer(mut m, "bf2.ControlSettings", "getActiveControlMap", controlsettings_get_active_control_map)
+    flash.script.offer(mut m, "bf2.ControlSettings", "resetDefault", controlsettings_reset_default)
+    flash.script.offer(mut m, "bf2.ControlSettings", "getMappedString", controlsettings_get_mapped_string)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getVoipEnabled", audiosettings_get_voip_enabled)
+    flash.script.offer(mut m, "bf2.AudioSettings", "setVoipEnabled", audiosettings_set_voip_enabled)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getVoipPlaybackVolume", audiosettings_get_voip_playback_volume)
+    flash.script.offer(mut m, "bf2.AudioSettings", "setVoipPlaybackVolume", audiosettings_set_voip_playback_volume)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getVoipCaptureVolume", audiosettings_get_voip_capture_volume)
+    flash.script.offer(mut m, "bf2.AudioSettings", "setVoipCaptureVolume", audiosettings_set_voip_capture_volume)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getVoipCaptureThreshold", audiosettings_get_voip_capture_threshold)
+    flash.script.offer(mut m, "bf2.AudioSettings", "setVoipCaptureThreshold", audiosettings_set_voip_capture_threshold)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getVoipBoostEnabled", audiosettings_get_voip_boost_enabled)
+    flash.script.offer(mut m, "bf2.AudioSettings", "setVoipBoostEnabled", audiosettings_set_voip_boost_enabled)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getEffectsVolume", audiosettings_get_effects_volume)
+    flash.script.offer(mut m, "bf2.AudioSettings", "setEffectsVolume", audiosettings_set_effects_volume)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getMusicVolume", audiosettings_get_music_volume)
+    flash.script.offer(mut m, "bf2.AudioSettings", "setMusicVolume", audiosettings_set_music_volume)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getVoiceOverVolume", audiosettings_get_voice_over_volume)
+    flash.script.offer(mut m, "bf2.AudioSettings", "setVoiceOverVolume", audiosettings_set_voice_over_volume)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getEnglishOnlyVoices", audiosettings_get_english_only_voices)
+    flash.script.offer(mut m, "bf2.AudioSettings", "setEnglishOnlyVoices", audiosettings_set_english_only_voices)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getEnableEAX", audiosettings_get_enable_eax)
+    flash.script.offer(mut m, "bf2.AudioSettings", "setEnableEAX", audiosettings_set_enable_eax)
+    flash.script.offer(mut m, "bf2.AudioSettings", "canApply", audiosettings_can_apply)
+    flash.script.offer(mut m, "bf2.AudioSettings", "hasEax", audiosettings_has_eax)
+    flash.script.offer(mut m, "bf2.AudioSettings", "hasZenithBoard", audiosettings_has_zenith_board)
+    flash.script.offer(mut m, "bf2.AudioSettings", "isInCriticalState", audiosettings_is_in_critical_state)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getProvider", audiosettings_get_provider)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getSoundQuality", audiosettings_get_sound_quality)
+    flash.script.offer(mut m, "bf2.AudioSettings", "setProvider", audiosettings_set_provider)
+    flash.script.offer(mut m, "bf2.AudioSettings", "setSoundQuality", audiosettings_set_sound_quality)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getSelectedProvider", audiosettings_get_selected_provider)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getSelectedSoundQuality", audiosettings_get_selected_sound_quality)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getNumberOfVoices", audiosettings_get_number_of_voices)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getSoundDetail", audiosettings_get_sound_detail)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getSelectedNumVoices", audiosettings_get_selected_num_voices)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getSelectedSoundDetail", audiosettings_get_selected_sound_detail)
+    flash.script.offer(mut m, "bf2.AudioSettings", "setNumberOfVoices", audiosettings_set_number_of_voices)
+    flash.script.offer(mut m, "bf2.AudioSettings", "setSoundDetail", audiosettings_set_sound_detail)
+    flash.script.offer(mut m, "bf2.AudioSettings", "getSelectedLeaderboardCategoryId", audiosettings_get_selected_leaderboard_category)
+    flash.script.offer(mut m, "bf2.AudioSettings", "cancel", audiosettings_cancel)
+    flash.script.offer(mut m, "bf2.AudioSettings", "apply", audiosettings_apply)
+    flash.script.offer(mut m, "bf2.AudioSettings", "reset", audiosettings_reset)
+}
