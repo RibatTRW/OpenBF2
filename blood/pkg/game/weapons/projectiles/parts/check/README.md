@@ -40,3 +40,23 @@ stand in for the object, physics and material managers and for `gameLogic`.
 sides with zero differing lines. Perturbing one body at a time in the Blood implementation (and
 restoring it afterwards) made the matching scenario differ, so each compared arm is sensitive to
 the component it covers.
+
+`run.sh` builds the harness in `$WORK` (or a temporary directory), runs every script in
+`scenarios/` through both sides and fails on the first differing line. It expects `$BLOOD` to name
+the Blood tool and `Code/BF2` to sit beside `blood/` in the worktree; on the remote runner call it
+as `msi-run p2 -- bash blood/pkg/game/weapons/projectiles/parts/check/run.sh`.
+
+Damaged-copy checks: changing one line at a time in `collision.blood`, `detonation.blood`,
+`follow.blood`, `seek.blood`, `ricochet.blood` and `penetrate.blood` made the matching scenario
+differ for `default_type`, `default_hit`, `sticky_update`, `sticky_stick`, `sticky_absolute`,
+`sticky_reset`, `sticky_hit`, `replenish_hit`, `resurrect_hit`, `detonation_update`,
+`detonation_activate`, `detonation_set_target`, `detonation_time_left`, `detonation_done`,
+`detonation_set_done`, `detonate_apply`, `default_follow_update`, `default_follow_target`,
+`default_follow_activate`, `predestined_update`, `predestined_target`, `predestined_activate`,
+`fixed_update`, `fixed_set_target`, `closest_update`, `ricochet_apply` and `penetrate_apply`.
+
+Two written bodies are not exercised by these scenarios: `closest_set_target` (the C++ side needs
+a real `TargetObject` and its networkable to enter `lockVehicle`) and `detonation_has_update` (the
+scene scripts call `updateComponent`, not the `hasUpdate` predicate). The template property reader
+and `makeScript` output for these components do not exist in the Blood tree yet, so they have no
+call here to compare.
