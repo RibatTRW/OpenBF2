@@ -159,9 +159,44 @@ pub fn parse_f32_atof(s: str) -> f32 {
     if neg { (-acc).to_f32() } else { acc.to_f32() }
 }
 
+/// formatStringDataFloat(value, buffer, 9) from Data.cpp: signed integer part
+/// followed by exactly nine truncated decimal digits.
 pub fn format_f32_text(v: f32) -> str {
-    // Short decimal text for float data read as a string (not used for integer edit paths).
-    "${v}"
+    let d = v.to_f64()
+    let neg = d < 0.0
+    let mag = if neg { -d } else { d }
+    let buf: Vec<u8> = []
+    if neg { buf.push(45) }
+    let whole = if d != d { 0.0 } else { mag.floor() }
+    let integral = if whole > 2147483647.0 { 0i32 } else { whole.to_i32() }
+    let remaining = integral
+    if remaining == 0 {
+        buf.push(48)
+    } else {
+        let rev: Vec<u8> = []
+        let r = remaining
+        while r != 0 {
+            rev.push((r % 10 + 48).to_u8())
+            r = r / 10
+        }
+        let i = rev.len()
+        while i > 0 {
+            i -= 1
+            buf.push(rev[i])
+        }
+    }
+    buf.push(46)
+    let frac = mag - whole
+    let count = 0i32
+    while count < 9 {
+        frac = frac * 10.0
+        let trunc = if frac < 0.0 { -((-frac).floor()) } else { frac.floor() }
+        let digit = trunc.to_i32()
+        buf.push((digit + 48).to_u8())
+        frac = frac - digit.to_f64()
+        count += 1
+    }
+    std.text.from_utf8_lossy(std.bytes.Bytes.from_vec(buf))
 }
 
 // ---------------------------------------------------------------------------
@@ -761,7 +796,7 @@ pub fn slider_update(mut lab: Lab, mut c: SliderCtl, bounds: Rect, st: NodeState
     }
     let enabled = !(decoded_state(st.target) < 1.0)
     c.state = update_node_state(c.state, lab.lock, delta, inside, enabled)
-    true
+    slider_update_self(mut lab, mut c, bounds, delta, st)
 }
 
 // ---------------------------------------------------------------------------

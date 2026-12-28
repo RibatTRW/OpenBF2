@@ -1028,6 +1028,7 @@ bool runOp(Lab& lab, Slot& slot, Slot& other, Rect& rect, NodeState& st, std::ve
             float delta = parseF32(toks[2]);
             return n->updateSelf(&lab.sys, &st, &rect, delta);
         }
+        if (op == "ensure") return n->ensureSelectionVisible(&lab.sys, &rect, &st);
         if (op == "e1" && has(3)) return n->onEvent1(&lab.sys, &rect, &st, parseI32(toks[2]), 0, 0);
         if (op == "e2" && has(3)) return n->onEvent2(&lab.sys, &rect, &st, parseI32(toks[2]), 0);
         if (op == "e3" && has(3)) return n->onEvent3(&lab.sys, &rect, &st, parseI32(toks[2]), 0);
