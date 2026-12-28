@@ -1,0 +1,168 @@
+/// The clip side installed into `flash.script`: maps ClipCall onto the player and `Host`.
+namespace flash.clips
+
+pub fn install(mut m: flash.script.Machine<Host>) {
+    flash.script.set_clip_side(mut m, clip_side)
+}
+
+fn relative_child(mut m: flash.script.Machine<Host>, clip: flash.script.ObjectId, name: str, mut answer: Option<flash.script.Value>) {
+    if name == "." || name == "this" {
+        answer = .Some(.Object(clip))
+        return
+    }
+    if name == "_root" || name == "_level0" {
+        answer = .Some(.Object(flash.script.root(m)))
+        return
+    }
+    let inst = clip_inst(m, clip)
+    if inst < 0 { return }
+    let id = inst.to_u64()
+    if name == ".." {
+        let parent = m.host.player.insts[id].parent
+        if parent < 0 {
+            answer = .None
+        } else {
+            let pclip = ensure_clip(mut m, parent.to_u64())
+            answer = .Some(.Object(pclip))
+        }
+        return
+    }
+    let list = display_list_of(m.host.player, id)
+    for e in list {
+        if e.is_ref && m.host.player.insts[e.inst_id].name == name {
+            let child = ensure_clip(mut m, e.inst_id)
+            answer = .Some(.Object(child))
+            return
+        }
+    }
+}
+
+fn start_drag_side(mut m: flash.script.Machine<Host>, clip_obj: flash.script.ObjectId, center: bool, bound: Vec<f64>) {
+    let inst = clip_inst(m, clip_obj)
+    if inst < 0 { return }
+    let id = inst.to_u64()
+    let st = drag_new()
+    st.character = inst
+    st.lock_center = center
+    if !center {
+        let wx = (m.host.mouse_x.to_f64() * 20.0).to_f32()
+        let wy = (m.host.mouse_y.to_f64() * 20.0).to_f32()
+        let wm = world_matrix(m.host.player, id)
+        let inv = flash.matrix_inverse(wm)
+        let p = flash.matrix_transform(inv, flash.point(wx, wy))
+        st.offset_x = p.x
+        st.offset_y = p.y
+    }
+    if bound.len() == 4 {
+        st.bounded = true
+        st.x0 = (bound[0] * 20.0).to_f32()
+        st.y0 = (bound[1] * 20.0).to_f32()
+        st.x1 = (bound[2] * 20.0).to_f32()
+        st.y1 = (bound[3] * 20.0).to_f32()
+    }
+    m.host.drag = st
+}
+
+pub fn clip_side(mut m: flash.script.Machine<Host>, clip: flash.script.ObjectId, call: flash.script.ClipCall, mut answer: Option<flash.script.Value>) {
+    let inst = clip_inst(m, clip)
+    match call {
+        .Get { name } => clip_get(mut m, clip, name, mut answer),
+        .Set { name, value } => clip_set(mut m, clip, name, value),
+        .Child { name } => relative_child(mut m, clip, name, mut answer),
+        .Enumerate { env: _ } => {},
+        .Frame => {
+            if inst >= 0 {
+                answer = .Some(.Number((current_frame_of(m.host.player, inst.to_u64()) + 1).to_f64()))
+            }
+        }
+        .GotoFrame { frame } => {
+            if inst >= 0 { goto_frame_queued(mut m, inst.to_u64(), frame) }
+        }
+        .ApplyFrame { frame } => {
+            if inst >= 0 { apply_goto_frame(mut m, inst.to_u64(), frame) }
+        }
+        .GotoLabel { label } => {
+            if inst >= 0 { let _ = goto_label_now(mut m, inst.to_u64(), label) }
+        }
+        .QueueLabel { label } => {
+            if inst >= 0 { queue_label(mut m, inst.to_u64(), label) }
+        }
+        .Play => {
+            if inst >= 0 { set_play_state(mut m, inst.to_u64(), true) }
+        }
+        .Stop => {
+            if inst >= 0 { set_play_state(mut m, inst.to_u64(), false) }
+        }
+        .CallFrame { frame } => {
+            if inst >= 0 { call_frame_actions(mut m, inst.to_u64(), frame) }
+        }
+        .Clone { name, new_name, depth } => {
+            if inst >= 0 {
+                let parent = inst.to_u64()
+                let found = find_child_instance(m.host.player, parent, name)
+                if found >= 0 {
+                    let ch = found.to_u64()
+                    let char_id = m.host.player.insts[ch].char_id
+                    let cx = m.host.player.insts[ch].cxform
+                    let mat = m.host.player.insts[ch].matrix
+                    let ratio = m.host.player.insts[ch].ratio
+                    let depth16 = ((depth.to_u64()) & 0xFFFF).to_u16()
+                    let made = add_display_object(mut m, parent, char_id, new_name, depth, cx, mat, ratio, 0)
+                    if made >= 0 {
+                        answer = .Some(.Object(ensure_clip(mut m, made.to_u64())))
+                    }
+                }
+            }
+        }
+        .Remove { name } => {
+            if inst >= 0 {
+                let parent = inst.to_u64()
+                let found = find_child_instance(m.host.player, parent, name)
+                if found >= 0 {
+                    let depth = m.host.player.insts[found.to_u64()].depth
+                    execute_remove(mut m, parent, depth)
+                }
+            }
+        }
+        .StartDrag { center, bound } => start_drag_side(mut m, clip, center, bound),
+        .StopDrag => { m.host.drag = drag_new() },
+        .Timer => {
+            answer = .Some(.Number(m.host.player.timer.to_f64()))
+        }
+        .Command { command, argument } => {
+            let _ = argument
+            // FSCommand is delivered to the host only where the host asked to hear it.
+            let req = "clip.command"
+            if command.len() >= 10 {
+                flash.script.log_line(mut m, "$req $command")
+            }
+        }
+        .Tint { rgb } => {
+            if inst >= 0 {
+                let id = inst.to_u64()
+                let cx = m.host.player.insts[id].cxform
+                cx.r_mul = 0.0
+                cx.g_mul = 0.0
+                cx.b_mul = 0.0
+                cx.r_add = ((rgb >> 16) & 0xFF).to_f32()
+                cx.g_add = ((rgb >> 8) & 0xFF).to_f32()
+                cx.b_add = (rgb & 0xFF).to_f32()
+                m.host.player.insts[id].cxform = cx
+                m.host.extras[id].accept_anim_moves = false
+            }
+        }
+        .Class { name, class } => {
+            m.host.classes.insert(name.clone(), class)
+        }
+    }
+}
+
+fn find_child_instance(p: flash.MoviePlayer, parent: u64, name: str) -> i64 {
+    let list = display_list_of(p, parent)
+    for e in list {
+        if e.is_ref && p.insts[e.inst_id].name == name {
+            return e.inst_id.to_i64()
+        }
+    }
+    -1
+}

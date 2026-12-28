@@ -1,0 +1,55 @@
+/// Clip events: dispatch by handler name, and the mouse pass that drives press/roll events.
+namespace flash.clips
+
+pub fn get_handler(m: flash.script.Machine<Host>, clip: flash.script.ObjectId, inst: u64, name: str) -> Option<flash.script.Value> {
+    match m.host.extras[inst].handlers.lookup(name) {
+        .Some(v) => return .Some(v.clone()),
+        .None => {},
+    }
+    let e = flash.script.environment_of(m, clip)
+    flash.script.variable(m, e, name)
+}
+
+/// Calls the clip's handler for `name` when one is set, as `character::on_event`.
+pub fn on_event(mut m: flash.script.Machine<Host>, inst: u64, name: str) {
+    if inst >= m.host.player.insts.len() { return }
+    if m.host.player.insts[inst].dead { return }
+    let clip = ensure_clip(mut m, inst)
+    match get_handler(m, clip, inst, name) {
+        .Some(v) => {
+            if v is .Function(_) || v is .Native(_) {
+                let _ = flash.script.call_function(mut m, v, clip, [])
+            }
+        }
+        .None => {},
+    }
+}
+
+/// `character::on_event` for a registered class's constructor (`onConstruct`).
+pub fn on_construct(mut m: flash.script.Machine<Host>, inst: u64) {
+    let clip = ensure_clip(mut m, inst)
+    let exported = m.host.player.insts[inst].char_id
+    if exported >= 0 {
+        match m.host.player.def.export_name_by_id.lookup(exported) {
+            .Some(sym) => {
+                match m.host.classes.lookup(sym) {
+                    .Some(fid) => {
+                        let class_val: flash.script.Value = flash.script.Value.Function(fid)
+                        let _ = flash.script.call_function(mut m, class_val, clip, [])
+                    }
+                    .None => {},
+                }
+            }
+            .None => {},
+        }
+    }
+    on_event(mut m, inst, "onConstruct")
+}
+
+/// The root mouse event pass; handlers without collision geometry run on the root.
+pub fn mouse_update(mut m: flash.script.Machine<Host>, x: i32, y: i32) {
+    m.host.mouse_x = x
+    m.host.mouse_y = y
+    let root = m.host.player.root_id
+    on_event(mut m, root, "onMouseMove")
+}

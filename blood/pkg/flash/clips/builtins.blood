@@ -1,0 +1,574 @@
+/// Sprite builtin methods: playback, attach/duplicate/remove, drag, mask and the drawing API.
+/// Follows `sprite_builtins_init` and its bodies in gameswf_impl.cpp lines 5450-6190.
+namespace flash.clips
+
+fn receiver_inst(m: flash.script.Machine<Host>, call: flash.script.Call) -> i64 {
+    let inst = clip_inst(m, call.this)
+    if inst >= 0 { return inst }
+    let t = flash.script.target(m)
+    clip_inst(m, t)
+}
+
+fn sprite_of(m: flash.script.Machine<Host>, call: flash.script.Call) -> i64 {
+    let inst = receiver_inst(m, call)
+    if inst >= 0 && is_sprite(m.host.player, inst.to_u64()) { inst } else { -1 }
+}
+
+pub fn b_play(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    let s = receiver_inst(m, call)
+    if s >= 0 { set_play_state(mut m, s.to_u64(), true) }
+}
+
+pub fn b_stop(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    let s = receiver_inst(m, call)
+    if s >= 0 { set_play_state(mut m, s.to_u64(), false) }
+}
+
+fn goto_from_arg(mut m: flash.script.Machine<Host>, inst: u64, v: flash.script.Value) {
+    if v is .Text(t) {
+        queue_label(mut m, inst, t)
+    } else if v is .Number(_) {
+        let target = flash.script.whole64(flash.script.number_of(m, v) - 1.0)
+        goto_frame_queued(mut m, inst, (target & 0xFFFF_FFFF).to_i32())
+    }
+}
+
+pub fn b_goto_and_play(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    let s = receiver_inst(m, call)
+    if s < 0 { return }
+    if call.args.len() < 1 { return }
+    let inst = s.to_u64()
+    goto_from_arg(mut m, inst, call.args[0])
+    set_play_state(mut m, inst, true)
+}
+
+pub fn b_goto_and_stop(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    let s = receiver_inst(m, call)
+    if s < 0 { return }
+    if call.args.len() < 1 { return }
+    let inst = s.to_u64()
+    goto_from_arg(mut m, inst, call.args[0])
+    set_play_state(mut m, inst, false)
+}
+
+pub fn b_next_frame(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    let s = receiver_inst(m, call)
+    if s < 0 { return }
+    let inst = s.to_u64()
+    let cur = current_frame_of(m.host.player, inst).to_u32()
+    let fc = frame_count_of(m.host.player, inst).to_u32()
+    if cur < fc { apply_goto_frame(mut m, inst, (cur + 1).to_i32()) }
+    set_play_state(mut m, inst, false)
+}
+
+pub fn b_get_next_highest_depth(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    let s = receiver_inst(m, call)
+    if s < 0 { return }
+    let inst = s.to_u64()
+    let d = m.host.extras[inst].next_highest_depth
+    m.host.extras[inst].next_highest_depth = d + 1
+    result = .Number(d.to_f64())
+}
+
+pub fn b_attach_movie(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    if call.args.len() < 3 { return }
+    let symbol = flash.script.arg_text(m, call, 0)
+    let name = flash.script.arg_text(m, call, 1)
+    let depth = flash.script.arg_whole(m, call, 2)
+    let s = sprite_of(m, call)
+    if s < 0 { return }
+    let parent = s.to_u64()
+    let char_id = match m.host.player.def.exports.lookup(symbol) {
+        .Some(id) => id,
+        .None => { result = .Undefined; return },
+    }
+    let ch = add_display_object(mut m, parent, char_id, name, depth,
+        flash.cxform_identity(), flash.matrix_identity(), 1.0, 0)
+    if ch < 0 { result = .Undefined; return }
+    let clip = ensure_clip(mut m, ch.to_u64())
+    result = .Object(clip)
+}
+
+pub fn b_create_empty_movie_clip(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    if call.args.len() != 2 { return }
+    let name = flash.script.arg_text(m, call, 0)
+    let depth = flash.script.arg_whole(m, call, 1)
+    let s = sprite_of(m, call)
+    if s < 0 { return }
+    let parent = s.to_u64()
+    // A one-frame empty sprite definition.
+    let playlists: Vec<Vec<flash.ExecuteTag>> = Vec.new()
+    playlists.push(Vec.new())
+    let spr_idx = m.host.player.def.sprites.len()
+    m.host.player.def.sprites.push(flash.SpriteDef {
+        frame_count: 1, playlists, labels: Map.new(),
+    })
+    let cid = create_runtime_sprite(mut m, parent, spr_idx, name, depth)
+    if cid < 0 { result = .Undefined; return }
+    let clip = ensure_clip(mut m, cid.to_u64())
+    result = .Object(clip)
+}
+
+pub fn b_duplicate_movie_clip(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    if call.args.len() < 2 { return }
+    let name = flash.script.arg_text(m, call, 0)
+    let raw_depth = flash.script.arg_whole(m, call, 1)
+    let depth_u32 = (raw_depth.to_u64() & 0xFFFF_FFFF) + 100
+    let depth: i32 = (depth_u32 & 0xFFFF).to_i32()
+    let s = sprite_of(m, call)
+    if s < 0 { return }
+    let inst = s.to_u64()
+    let root = m.host.player.root_id
+    let char_id = m.host.player.insts[inst].char_id
+    let cx = m.host.player.insts[inst].cxform
+    let mat = m.host.player.insts[inst].matrix
+    let ratio = m.host.player.insts[inst].ratio
+    let ch = add_display_object(mut m, root, char_id, name, depth, cx, mat, ratio, 0)
+    if ch < 0 { result = .Undefined; return }
+    let clip = ensure_clip(mut m, ch.to_u64())
+    result = .Object(clip)
+}
+
+pub fn b_remove_movie_clip(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    let s = receiver_inst(m, call)
+    if s < 0 { return }
+    let inst = s.to_u64()
+    let parent = m.host.player.insts[inst].parent
+    if parent >= 0 {
+        let depth = m.host.player.insts[inst].depth
+        execute_remove(mut m, parent.to_u64(), depth)
+    }
+}
+
+pub fn b_start_drag(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    let s = sprite_of(m, call)
+    if s < 0 { return }
+    let inst = s.to_u64()
+    let st = drag_new()
+    st.character = s
+    st.lock_center = if call.args.len() > 0 { flash.script.arg_flag(m, call, 0) } else { false }
+    if !st.lock_center {
+        let wx = (m.host.mouse_x.to_f64() * 20.0).to_f32()
+        let wy = (m.host.mouse_y.to_f64() * 20.0).to_f32()
+        let wm = world_matrix(m.host.player, inst)
+        let inv = flash.matrix_inverse(wm)
+        let local = flash.matrix_transform(inv, flash.point(0.0, 0.0))
+        // matrix_transform takes a point; apply inverse manually for translation.
+        let p = point_inverse(wm, wx, wy)
+        st.offset_x = p.x
+        st.offset_y = p.y
+    }
+    if call.args.len() == 5 {
+        st.bounded = true
+        let k: f32 = 20.0
+        st.x0 = (flash.script.arg_number(m, call, 1) * 20.0).to_f32()
+        st.y0 = (flash.script.arg_number(m, call, 2) * 20.0).to_f32()
+        st.x1 = (flash.script.arg_number(m, call, 3) * 20.0).to_f32()
+        st.y1 = (flash.script.arg_number(m, call, 4) * 20.0).to_f32()
+    }
+    m.host.drag = st
+}
+
+pub fn b_stop_drag(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    let s = receiver_inst(m, call)
+    if s < 0 { return }
+    if m.host.drag.character == s {
+        m.host.drag = drag_new()
+    }
+}
+
+pub fn b_set_mask(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    if call.args.len() == 0 { return }
+    let s = sprite_of(m, call)
+    if s < 0 { return }
+    let inst = s.to_u64()
+    let mask_val = call.args[0].clone()
+    let mask_inst: i64 = if mask_val is .Object(obj) {
+        clip_inst(m, obj)
+    } else {
+        -1
+    }
+    let old = m.host.extras[inst].mask
+    if old >= 0 {
+        m.host.extras[old.to_u64()].mask_only = false
+    }
+    m.host.extras[inst].mask = mask_inst
+    if mask_inst >= 0 {
+        m.host.extras[mask_inst.to_u64()].mask_only = true
+    }
+}
+
+/// The inverse-transformed point, matching `matrix::transform_by_inverse`.
+fn point_inverse(mtx: flash.Matrix, x: f32, y: f32) -> flash.Point {
+    let inv = flash.matrix_inverse(mtx)
+    flash.matrix_transform(inv, flash.point(x, y))
+}
+
+// --- drawing calls ---
+
+fn shape_index_of(mut m: flash.script.Machine<Host>, inst: u64) -> i64 {
+    let cached = m.host.extras[inst].canvas
+    if cached >= 0 { return cached }
+    // Resolve an existing child called _____defaultShape first.
+    let list = display_list_of(m.host.player, inst)
+    for e in list {
+        if e.is_ref && m.host.player.insts[e.inst_id].name == "_____defaultShape" {
+            if m.host.player.insts[e.inst_id].kind is .Shape { shape_idx: idx } {
+                m.host.extras[inst].canvas = idx.to_i64()
+                return idx.to_i64()
+            }
+        }
+    }
+    let idx = m.host.player.def.shapes.len()
+    m.host.player.def.shapes.push(flash.ShapeDef {
+        bound: flash.Rect { x_min: 1e10, x_max: -1e10, y_min: 1e10, y_max: -1e10 },
+        fill_styles: Vec.new(), line_styles: Vec.new(), paths: Vec.new(), cached_meshes: Vec.new(),
+    })
+    m.host.extras[inst].canvas = idx.to_i64()
+    let _ = add_runtime_shape(mut m, inst, idx, "_____defaultShape", 0)
+    idx.to_i64()
+}
+
+fn rgba_from_script(rgb: f64, alpha_pct: f64, has_alpha: bool) -> flash.Rgba {
+    let c = flash.script.whole(rgb)
+    let a: u8 = if has_alpha {
+        let scaled = (alpha_pct.to_f32() * 2.55).to_i64()
+        (scaled & 0xFF).to_u8()
+    } else { 255 }
+    flash.rgba(((c >> 16) & 0xFF).to_u8(), ((c >> 8) & 0xFF).to_u8(), (c & 0xFF).to_u8(), a)
+}
+
+fn canvas_pen(p: flash.Path) -> flash.Point {
+    if p.edges.len() > 0 {
+        let e = p.edges[p.edges.len() - 1]
+        flash.point(e.ax, e.ay)
+    } else {
+        flash.point(p.ax, p.ay)
+    }
+}
+
+fn new_canvas_path(mut m: flash.script.Machine<Host>, si: u64) {
+    let def = m.host.player.def.shapes[si]
+    let count = def.paths.len()
+    if count > 0 {
+        let cur = def.paths[count - 1]
+        let np = flash.Path {
+            fill0: cur.fill0, fill1: cur.fill1, line: cur.line,
+            ax: 0.0, ay: 0.0, edges: Vec.new(), new_shape: false,
+        }
+        let pen = canvas_pen(cur)
+        np.ax = pen.x
+        np.ay = pen.y
+        m.host.player.def.shapes[si].paths.push(np)
+    } else {
+        let marker = flash.path_new()
+        marker.new_shape = true
+        m.host.player.def.shapes[si].paths.push(marker)
+        let np = flash.path_new()
+        m.host.player.def.shapes[si].paths.push(np)
+    }
+}
+
+fn current_path_index(si: u64, m: flash.MoviePlayer) -> i64 {
+    let n = m.def.shapes[si].paths.len()
+    if n == 0 { -1 } else { (n - 1).to_i64() }
+}
+
+pub fn b_line_style(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    let s = sprite_of(m, call)
+    if s < 0 { return }
+    let si = shape_index_of(mut m, s.to_u64()).to_u64()
+    let idx: i32 = 1
+    if call.args.len() > 0 {
+        let raw = (flash.script.arg_number(m, call, 0).to_f32() * 20.0).to_i64()
+        let w: u16 = if raw == 0 { 20 } else { (raw & 0xFFFF).to_u16() }
+        let color = flash.rgba(0, 0, 0, 255)
+        if call.args.len() > 1 {
+            let rgb = flash.script.arg_number(m, call, 1)
+            let alpha = if call.args.len() > 2 { flash.script.arg_number(m, call, 2) } else { 100.0 }
+            color = rgba_from_script(rgb, alpha, call.args.len() > 2)
+        }
+        let styles = m.host.player.def.shapes[si].line_styles
+        styles.push(flash.LineStyle { width: w, color })
+        idx = styles.len().to_i32()
+        m.host.player.def.shapes[si].line_styles = styles
+    }
+    new_canvas_path(mut m, si)
+    let p = current_path_index(si, m.host.player)
+    if p >= 0 { m.host.player.def.shapes[si].paths[p.to_u64()].line = idx }
+}
+
+pub fn b_move_to(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    let s = sprite_of(m, call)
+    if s < 0 { return }
+    let si = shape_index_of(mut m, s.to_u64()).to_u64()
+    if call.args.len() != 2 { return }
+    let x = (flash.script.arg_number(m, call, 0) * 20.0).to_f32()
+    let y = (flash.script.arg_number(m, call, 1) * 20.0).to_f32()
+    let cur = current_path_index(si, m.host.player)
+    if cur >= 0 && m.host.player.def.shapes[si].paths[cur.to_u64()].edges.len() == 0 {
+        m.host.player.def.shapes[si].paths[cur.to_u64()].ax = x
+        m.host.player.def.shapes[si].paths[cur.to_u64()].ay = y
+        return
+    }
+    new_canvas_path(mut m, si)
+    let p = current_path_index(si, m.host.player)
+    // The shipped body stores only Y into the new path's X start.
+    if p >= 0 { m.host.player.def.shapes[si].paths[p.to_u64()].ax = y }
+}
+
+pub fn b_line_to(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    let s = sprite_of(m, call)
+    if s < 0 { return }
+    let si = shape_index_of(mut m, s.to_u64()).to_u64()
+    if call.args.len() != 2 { return }
+    let cur = current_path_index(si, m.host.player)
+    if cur < 0 { return }
+    let path = m.host.player.def.shapes[si].paths[cur.to_u64()]
+    let pen = canvas_pen(path)
+    let tx = (flash.script.arg_number(m, call, 0) * 20.0).to_f32()
+    let ty = (flash.script.arg_number(m, call, 1) * 20.0).to_f32()
+    let dx: f32 = (tx.to_f64() - pen.x.to_f64()).to_f32()
+    let dy: f32 = (ty.to_f64() - pen.y.to_f64()).to_f32()
+    let edge = flash.Edge {
+        cx: (dx.to_f64() * 0.5 + pen.x.to_f64()).to_f32(),
+        cy: (dy.to_f64() * 0.5 + pen.y.to_f64()).to_f32(),
+        ax: dx + pen.x,
+        ay: pen.y + dy,
+    }
+    m.host.player.def.shapes[si].paths[cur.to_u64()].edges.push(edge)
+    recompute_bound(mut m, si)
+}
+
+fn recompute_bound(mut m: flash.script.Machine<Host>, si: u64) {
+    let b = flash.Rect { x_min: 1e10, x_max: -1e10, y_min: 1e10, y_max: -1e10 }
+    let paths = m.host.player.def.shapes[si].paths
+    for p in paths {
+        if p.ax < b.x_min { b.x_min = p.ax }
+        if p.ax > b.x_max { b.x_max = p.ax }
+        if p.ay < b.y_min { b.y_min = p.ay }
+        if p.ay > b.y_max { b.y_max = p.ay }
+        for e in p.edges {
+            if e.ax < b.x_min { b.x_min = e.ax }
+            if e.ax > b.x_max { b.x_max = e.ax }
+            if e.ay < b.y_min { b.y_min = e.ay }
+            if e.ay > b.y_max { b.y_max = e.ay }
+        }
+    }
+    m.host.player.def.shapes[si].bound = b
+}
+
+pub fn b_end_fill(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    let s = sprite_of(m, call)
+    if s < 0 { return }
+    let si = shape_index_of(mut m, s.to_u64()).to_u64()
+    let cur = current_path_index(si, m.host.player)
+    if cur >= 0 {
+        let path = m.host.player.def.shapes[si].paths[cur.to_u64()]
+        if path.edges.len() > 0 {
+            let pen = canvas_pen(path)
+            let dx: f32 = (path.ax.to_f64() - pen.x.to_f64()).to_f32()
+            let dy: f32 = (path.ay.to_f64() - pen.y.to_f64()).to_f32()
+            if dx != 0.0 || dy != 0.0 {
+                let edge = flash.Edge {
+                    cx: (dx.to_f64() * 0.5 + pen.x.to_f64()).to_f32(),
+                    cy: (dy.to_f64() * 0.5 + pen.y.to_f64()).to_f32(),
+                    ax: dx + pen.x,
+                    ay: dy + pen.y,
+                }
+                m.host.player.def.shapes[si].paths[cur.to_u64()].edges.push(edge)
+            }
+        }
+    }
+    recompute_bound(mut m, si)
+}
+
+pub fn b_begin_fill(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    b_end_fill(mut m, call, mut result)
+    let s = sprite_of(m, call)
+    if s < 0 { return }
+    let si = shape_index_of(mut m, s.to_u64()).to_u64()
+    let idx: i32 = 0
+    if call.args.len() > 0 {
+        let rgb = flash.script.arg_number(m, call, 0)
+        let alpha = if call.args.len() > 1 { flash.script.arg_number(m, call, 1) } else { 100.0 }
+        let styles = m.host.player.def.shapes[si].fill_styles
+        styles.push(flash.fill_style_solid(rgba_from_script(rgb, alpha, call.args.len() > 1)))
+        idx = styles.len().to_i32()
+        m.host.player.def.shapes[si].fill_styles = styles
+    }
+    let marker = flash.path_new()
+    marker.new_shape = true
+    m.host.player.def.shapes[si].paths.push(marker)
+    let p = flash.path_new()
+    p.fill0 = idx
+    m.host.player.def.shapes[si].paths.push(p)
+}
+
+fn list_of(mut m: flash.script.Machine<Host>, obj: flash.script.ObjectId) -> Vec<flash.script.Value> {
+    let out: Vec<flash.script.Value> = Vec.new()
+    if flash.script.is_no_object(obj) { return out }
+    let len = match flash.script.get_member(mut m, obj, "length") {
+        .Some(.Number(n)) => n.to_i64(),
+        _ => 0,
+    }
+    let i: i64 = 0
+    while i < len {
+        let key = "$i"
+        match flash.script.get_member(mut m, obj, key) {
+            .Some(v) => out.push(v),
+            .None => out.push(.Undefined),
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn b_begin_gradient_fill(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    if call.args.len() != 5 { return }
+    let box_val = call.args[4].clone()
+    let box = if box_val is .Object(o) { o } else { return }
+    let mtype = match flash.script.get_member(mut m, box, "matrixType") {
+        .Some(v) => flash.script.text_of(m, v),
+        .None => return,
+    }
+    if mtype != "box" { return }
+    let x = match flash.script.get_member(mut m, box, "x") { .Some(v) => flash.script.number_of(m, v).to_f32(), _ => 0.0 }
+    let y = match flash.script.get_member(mut m, box, "y") { .Some(v) => flash.script.number_of(m, v).to_f32(), _ => 0.0 }
+    let width = match flash.script.get_member(mut m, box, "w") { .Some(v) => flash.script.number_of(m, v).to_f32(), _ => 0.0 }
+    let height = match flash.script.get_member(mut m, box, "h") { .Some(v) => flash.script.number_of(m, v).to_f32(), _ => 0.0 }
+    let rotation = match flash.script.get_member(mut m, box, "r") { .Some(v) => flash.script.number_of(m, v).to_f32(), _ => 0.0 }
+
+    let input = flash.matrix_identity()
+    input.m02 = (width * 0.5 + x) * 20.0
+    input.m12 = (height * 0.5 + y) * 20.0
+    input.m00 = 1.0f32 / (32768.0f32 / (width * 20.0))
+    input.m11 = 1.0f32 / (32768.0f32 / (height * 20.0))
+
+    let kind = flash.script.arg_text(m, call, 0)
+    let gradient = flash.matrix_identity()
+    let fkind: u8 = 0
+    if kind == "linear" {
+        gradient.m02 = 128.0
+        gradient.m12 = 0.0
+        gradient = matrix_set_scale_rotation(gradient, 1.0 / 128.0, 1.0 / 128.0, -rotation)
+        fkind = 0x10
+    } else if kind == "radial" {
+        gradient = flash.matrix_concat_translation(gradient, 32.0, 32.0)
+        gradient = flash.matrix_concat_scale(gradient, 1.0 / 512.0)
+        fkind = 0x12
+    }
+    let inverse = flash.matrix_inverse(input)
+    gradient = flash.matrix_concat(gradient, inverse)
+
+    let colors_obj = match call.args[1].clone() { .Object(o) => o, _ => flash.script.no_object() }
+    let alphas_obj = match call.args[2].clone() { .Object(o) => o, _ => flash.script.no_object() }
+    let ratios_obj = match call.args[3].clone() { .Object(o) => o, _ => flash.script.no_object() }
+    let colors = list_of(mut m, colors_obj)
+    let alphas = list_of(mut m, alphas_obj)
+    let ratios = list_of(mut m, ratios_obj)
+    let records: Vec<flash.GradientRecord> = Vec.new()
+    let n = colors.len()
+    for i in 0..n {
+        let rgb = flash.script.whole(flash.script.number_of(m, colors[i]))
+        let a = if i < alphas.len() { flash.script.number_of(m, alphas[i]) } else { 0.0 }
+        let ratio = if i < ratios.len() { flash.script.number_of(m, ratios[i]) } else { 0.0 }
+        let opacity: u8 = ((a.to_f32() * 2.56).to_i64() & 0xFF).to_u8()
+        records.push(flash.GradientRecord {
+            ratio: (ratio.to_i64() & 0xFF).to_u8(),
+            color: flash.rgba(((rgb >> 16) & 0xFF).to_u8(), ((rgb >> 8) & 0xFF).to_u8(), (rgb & 0xFF).to_u8(), opacity),
+        })
+    }
+    let s = sprite_of(m, call)
+    if s < 0 { return }
+    let si = shape_index_of(mut m, s.to_u64()).to_u64()
+    let fs = flash.fill_style_solid(flash.rgba(0, 0, 0, 0))
+    fs.kind = fkind
+    fs.gradient_matrix = gradient
+    fs.gradients = records
+    let styles = m.host.player.def.shapes[si].fill_styles
+    styles.push(fs)
+    let fill = styles.len().to_i32()
+    m.host.player.def.shapes[si].fill_styles = styles
+    let p0 = flash.path_new()
+    p0.new_shape = true
+    m.host.player.def.shapes[si].paths.push(p0)
+    let p1 = flash.path_new()
+    p1.fill0 = fill
+    m.host.player.def.shapes[si].paths.push(p1)
+}
+
+pub fn b_load_movie(mut m: flash.script.Machine<Host>, call: flash.script.Call, mut result: flash.script.Value) {
+    let s = sprite_of(m, call)
+    if s < 0 { return }
+    remove_all_children(mut m, s.to_u64())
+    if call.args.len() < 1 { return }
+    let url = flash.script.arg_text(m, call, 0)
+    match m.host.image_sizes.lookup(url) {
+        .Some(sz) => {
+            let (w, h) = sz
+            let spr_idx = m.host.player.def.sprites.len()
+            let playlists: Vec<Vec<flash.ExecuteTag>> = Vec.new()
+            playlists.push(Vec.new())
+            m.host.player.def.sprites.push(flash.SpriteDef { frame_count: 1, playlists, labels: Map.new() })
+            let d = m.host.extras[s.to_u64()].next_highest_depth
+            m.host.extras[s.to_u64()].next_highest_depth = d + 1
+            let img = create_runtime_sprite(mut m, s.to_u64(), spr_idx, "_____image", d)
+            if img >= 0 {
+                let sh_idx = m.host.player.def.shapes.len()
+                let p = flash.path_new()
+                let w20 = w.to_f32() * 20.0
+                let h20 = h.to_f32() * 20.0
+                p.edges.push(flash.Edge { cx: 0.0, cy: 0.0, ax: w20, ay: 0.0 })
+                p.edges.push(flash.Edge { cx: w20, cy: h20, ax: w20, ay: h20 })
+                p.edges.push(flash.Edge { cx: 0.0, cy: h20, ax: 0.0, ay: h20 })
+                p.edges.push(flash.Edge { cx: 0.0, cy: 0.0, ax: 0.0, ay: 0.0 })
+                let paths: Vec<flash.Path> = Vec.new()
+                let marker = flash.path_new()
+                marker.new_shape = true
+                paths.push(marker)
+                paths.push(p)
+                let fs = flash.fill_style_solid(flash.rgba(255, 255, 255, 255))
+                fs.kind = 0x40
+                fs.bitmap_char_id = 0
+                let bm = flash.matrix_identity()
+                bm.m00 = 0.05
+                bm.m11 = 0.05
+                fs.bitmap_matrix = bm
+                let fills: Vec<flash.FillStyle> = Vec.new()
+                fills.push(fs)
+                m.host.player.def.shapes.push(flash.ShapeDef {
+                    bound: flash.Rect { x_min: 0.0, x_max: w20, y_min: 0.0, y_max: h20 },
+                    fill_styles: fills, line_styles: Vec.new(), paths, cached_meshes: Vec.new(),
+                })
+                let _ = add_runtime_shape(mut m, img.to_u64(), sh_idx, "_____image_shape", 0)
+            }
+        }
+        .None => {},
+    }
+}
+
+pub fn builtin_value(mut m: flash.script.Machine<Host>, inst: u64, name: str) -> Option<flash.script.Value> {
+    let _ = inst
+    if name == "play" { return .Some(flash.script.native_value(mut m, "clip.play", b_play)) }
+    if name == "stop" { return .Some(flash.script.native_value(mut m, "clip.stop", b_stop)) }
+    if name == "gotoAndPlay" { return .Some(flash.script.native_value(mut m, "clip.gotoAndPlay", b_goto_and_play)) }
+    if name == "gotoAndStop" { return .Some(flash.script.native_value(mut m, "clip.gotoAndStop", b_goto_and_stop)) }
+    if name == "nextFrame" { return .Some(flash.script.native_value(mut m, "clip.nextFrame", b_next_frame)) }
+    if name == "loadMovie" { return .Some(flash.script.native_value(mut m, "clip.loadMovie", b_load_movie)) }
+    if name == "startDrag" { return .Some(flash.script.native_value(mut m, "clip.startDrag", b_start_drag)) }
+    if name == "stopDrag" { return .Some(flash.script.native_value(mut m, "clip.stopDrag", b_stop_drag)) }
+    if name == "duplicateMovieClip" { return .Some(flash.script.native_value(mut m, "clip.duplicateMovieClip", b_duplicate_movie_clip)) }
+    if name == "removeMovieClip" { return .Some(flash.script.native_value(mut m, "clip.removeMovieClip", b_remove_movie_clip)) }
+    if name == "attachMovie" { return .Some(flash.script.native_value(mut m, "clip.attachMovie", b_attach_movie)) }
+    if name == "setMask" { return .Some(flash.script.native_value(mut m, "clip.setMask", b_set_mask)) }
+    if name == "getNextHighestDepth" { return .Some(flash.script.native_value(mut m, "clip.getNextHighestDepth", b_get_next_highest_depth)) }
+    if name == "createEmptyMovieClip" { return .Some(flash.script.native_value(mut m, "clip.createEmptyMovieClip", b_create_empty_movie_clip)) }
+    if name == "lineTo" { return .Some(flash.script.native_value(mut m, "clip.lineTo", b_line_to)) }
+    if name == "moveTo" { return .Some(flash.script.native_value(mut m, "clip.moveTo", b_move_to)) }
+    if name == "beginFill" { return .Some(flash.script.native_value(mut m, "clip.beginFill", b_begin_fill)) }
+    if name == "beginGradientFill" { return .Some(flash.script.native_value(mut m, "clip.beginGradientFill", b_begin_gradient_fill)) }
+    if name == "endFill" { return .Some(flash.script.native_value(mut m, "clip.endFill", b_end_fill)) }
+    if name == "lineStyle" { return .Some(flash.script.native_value(mut m, "clip.lineStyle", b_line_style)) }
+    .None
+}

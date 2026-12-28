@@ -1,0 +1,352 @@
+/// The clip world behind `flash.script`: one `MoviePlayer`, one extra record per character, and the
+/// links from script clip objects to character instances. Follows `sprite_instance` in
+/// gameswf_impl.cpp.
+namespace flash.clips
+
+/// The script-side state a `flash.MoviePlayer` character does not carry.
+pub struct Extra {
+    pub accept_anim_moves: bool,
+    pub next_highest_depth: i32,
+    pub tab_index: i32,
+    /// The mask character's instance, or -1.
+    pub mask: i64,
+    pub mask_only: bool,
+    pub mouse_enabled: bool,
+    pub mouse_flags: i32,
+    pub prev_mouse_flags: i32,
+    pub first_mouse_frame: bool,
+    pub mouse_pressed: bool,
+    /// Numeric gotos waiting for advance, drained in order.
+    pub pending_goto: Vec<i32>,
+    /// Clip-event handlers attached to this character (`onLoad`, `onEnterFrame`, ...).
+    pub handlers: Map<str, flash.script.Value>,
+    /// The `_____defaultShape` drawing canvas child, or -1.
+    pub canvas: i64,
+    /// The character's persistent `arguments` Array.
+    pub arguments: flash.script.ObjectId,
+}
+
+pub fn extra_new() -> Extra {
+    Extra {
+        accept_anim_moves: true,
+        next_highest_depth: 1000,
+        tab_index: -1,
+        mask: -1,
+        mask_only: false,
+        mouse_enabled: false,
+        mouse_flags: 0,
+        prev_mouse_flags: 0,
+        first_mouse_frame: true,
+        mouse_pressed: false,
+        pending_goto: [],
+        handlers: Map.new(),
+        canvas: -1,
+        arguments: flash.script.no_object(),
+    }
+}
+
+/// One script clip object and the character instance it answers for.
+pub struct Bind {
+    pub obj: flash.script.ObjectId,
+    pub inst: u64,
+}
+
+/// The drag state of `character::m_drag_state`.
+pub struct Drag {
+    pub character: i64,
+    pub lock_center: bool,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub bounded: bool,
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+
+pub fn drag_new() -> Drag {
+    Drag {
+        character: -1,
+        lock_center: false,
+        offset_x: 0.0,
+        offset_y: 0.0,
+        bounded: false,
+        x0: 0.0,
+        y0: 0.0,
+        x1: 0.0,
+        y1: 0.0,
+    }
+}
+
+/// The game state carried by `flash.script.Machine<Host>`.
+pub struct Host {
+    pub player: flash.MoviePlayer,
+    pub extras: Vec<Extra>,
+    pub binds: Vec<Bind>,
+    /// Classes registered through `Object.registerClass`, by exported symbol.
+    pub classes: Map<str, flash.script.FunctionId>,
+    pub mouse_x: i32,
+    pub mouse_y: i32,
+    pub mouse_buttons: i32,
+    pub drag: Drag,
+    /// File dimensions handed to `loadMovie`, by URL; the host adds them.
+    pub image_sizes: Map<str, (i32, i32)>,
+}
+
+/// Builds a host around a parsed movie. The root character is instance 0.
+pub fn new_host(move def: flash.MovieDef) -> Host {
+    let player = flash.player_new(move def)
+    player.insts[0].name = "_root"
+    let extras: Vec<Extra> = Vec.new()
+    extras.push(extra_new())
+    Host {
+        player,
+        extras,
+        binds: [],
+        classes: Map.new(),
+        mouse_x: 0,
+        mouse_y: 0,
+        mouse_buttons: 0,
+        drag: drag_new(),
+        image_sizes: Map.new(),
+    }
+}
+
+pub fn bind_new(mut host: Host, obj: flash.script.ObjectId, inst: u64) {
+    host.binds.push(Bind { obj, inst })
+}
+
+pub fn inst_of(host: Host, obj: flash.script.ObjectId) -> i64 {
+    if flash.script.is_no_object(obj) { return -1 }
+    for b in host.binds {
+        if b.obj.at == obj.at && b.obj.made == obj.made { return b.inst.to_i64() }
+    }
+    -1
+}
+
+pub fn obj_of(host: Host, inst: u64) -> flash.script.ObjectId {
+    for b in host.binds {
+        if b.inst == inst { return b.obj }
+    }
+    flash.script.no_object()
+}
+
+/// The back link from a character to its script clip, made on first need.
+pub fn ensure_clip(mut m: flash.script.Machine<Host>, inst: u64) -> flash.script.ObjectId {
+    let existing = obj_of(m.host, inst)
+    if !flash.script.is_no_object(existing) { return existing }
+    let made = flash.script.new_clip(mut m)
+    m.host.binds.push(Bind { obj: made, inst })
+    made
+}
+
+/// The character behind a script clip, or -1.
+pub fn clip_inst(m: flash.script.Machine<Host>, clip: flash.script.ObjectId) -> i64 {
+    inst_of(m.host, clip)
+}
+
+pub fn extra_at(mut host: Host, inst: u64) -> Extra {
+    // Appending lazily keeps extras aligned if a character was made outside clips.
+    while host.extras.len() <= inst { host.extras.push(extra_new()) }
+    host.extras[inst].clone()
+}
+
+pub fn set_extra(mut host: Host, inst: u64, move e: Extra) {
+    while host.extras.len() <= inst { host.extras.push(extra_new()) }
+    host.extras[inst] = move e
+}
+
+/// True where the character is a sprite (or the root).
+pub fn is_sprite(p: flash.MoviePlayer, inst: u64) -> bool {
+    match p.insts[inst].kind {
+        .Sprite { rt_idx: _ } => true,
+        _ => false,
+    }
+}
+
+pub fn sprite_rt(p: flash.MoviePlayer, inst: u64) -> i64 {
+    match p.insts[inst].kind {
+        .Sprite { rt_idx } => rt_idx.to_i64(),
+        _ => -1,
+    }
+}
+
+/// The display list of a sprite character; empty for a non-sprite by returning a fresh list.
+pub fn display_list_of(p: flash.MoviePlayer, inst: u64) -> Vec<flash.DisplayEntry> {
+    let rt = sprite_rt(p, inst)
+    if rt < 0 { return Vec.new() }
+    p.sprite_states[rt.to_u64()].display_list.clone()
+}
+
+pub fn set_display_list(mut p: flash.MoviePlayer, inst: u64, list: Vec<flash.DisplayEntry>) {
+    let rt = sprite_rt(p, inst)
+    if rt >= 0 { p.sprite_states[rt.to_u64()].display_list = list.clone() }
+}
+
+pub fn world_matrix(p: flash.MoviePlayer, inst: u64) -> flash.Matrix {
+    let item = p.insts[inst]
+    if item.parent < 0 {
+        item.matrix
+    } else {
+        let pm = world_matrix(p, item.parent.to_u64())
+        flash.matrix_concat(pm, item.matrix)
+    }
+}
+
+pub fn world_cxform(p: flash.MoviePlayer, inst: u64) -> flash.Cxform {
+    let item = p.insts[inst]
+    if item.parent < 0 {
+        item.cxform
+    } else {
+        let pc = world_cxform(p, item.parent.to_u64())
+        flash.cxform_concat(pc, item.cxform)
+    }
+}
+
+/// Matrix helpers matching gameswf_types.cpp exactly.
+pub fn matrix_get_x_scale(m: flash.Matrix) -> f32 {
+    let scale = std.f32.sqrt(m.m00 * m.m00 + m.m01 * m.m01)
+    if matrix_det(m) < 0.0 { scale = -scale }
+    scale
+}
+
+pub fn matrix_get_y_scale(m: flash.Matrix) -> f32 {
+    std.f32.sqrt(m.m11 * m.m11 + m.m10 * m.m10)
+}
+
+pub fn matrix_det(m: flash.Matrix) -> f32 { m.m00 * m.m11 - m.m01 * m.m10 }
+
+pub fn matrix_get_rotation(m: flash.Matrix) -> f32 {
+    if matrix_det(m) < 0.0 {
+        std.f32.atan2(m.m10, -m.m00)
+    } else {
+        std.f32.atan2(m.m10, m.m00)
+    }
+}
+
+pub fn matrix_set_scale_rotation(m: flash.Matrix, xs: f32, ys: f32, angle: f32) -> flash.Matrix {
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    let out = m
+    out.m00 = xs * c
+    out.m01 = ys * -s
+    out.m10 = xs * s
+    out.m11 = ys * c
+    out
+}
+
+pub fn matrix_from_scale_rotation(m: flash.Matrix, xs: f32, ys: f32, angle: f32) -> flash.Matrix {
+    let out = m
+    out.m00 = xs * std.f32.cos(angle)
+    out.m01 = ys * -std.f32.sin(angle)
+    out.m10 = xs * std.f32.sin(angle)
+    out.m11 = ys * std.f32.cos(angle)
+    out
+}
+
+/// `rect::transform` then `enclose_transformed_rect`.
+pub fn rect_transform(m: flash.Matrix, r: flash.Rect) -> flash.Rect {
+    let p0 = flash.matrix_transform(m, flash.rect_corner(r, 0))
+    let p1 = flash.matrix_transform(m, flash.rect_corner(r, 1))
+    let p2 = flash.matrix_transform(m, flash.rect_corner(r, 2))
+    let p3 = flash.matrix_transform(m, flash.rect_corner(r, 3))
+    let out = flash.Rect { x_min: p0.x, x_max: p0.x, y_min: p0.y, y_max: p0.y }
+    if p1.x < out.x_min { out.x_min = p1.x }
+    if p1.x > out.x_max { out.x_max = p1.x }
+    if p1.y < out.y_min { out.y_min = p1.y }
+    if p1.y > out.y_max { out.y_max = p1.y }
+    if p2.x < out.x_min { out.x_min = p2.x }
+    if p2.x > out.x_max { out.x_max = p2.x }
+    if p2.y < out.y_min { out.y_min = p2.y }
+    if p2.y > out.y_max { out.y_max = p2.y }
+    if p3.x < out.x_min { out.x_min = p3.x }
+    if p3.x > out.x_max { out.x_max = p3.x }
+    if p3.y < out.y_min { out.y_min = p3.y }
+    if p3.y > out.y_max { out.y_max = p3.y }
+    out
+}
+
+pub fn rect_union(a: flash.Rect, b: flash.Rect) -> flash.Rect {
+    let out = a
+    if b.x_min < out.x_min { out.x_min = b.x_min }
+    if b.x_max > out.x_max { out.x_max = b.x_max }
+    if b.y_min < out.y_min { out.y_min = b.y_min }
+    if b.y_max > out.y_max { out.y_max = b.y_max }
+    out
+}
+
+/// `sprite_instance::get_bound_copy` for a character instance.
+pub fn char_bound(p: flash.MoviePlayer, inst: u64) -> flash.Rect {
+    let item = p.insts[inst]
+    match item.kind {
+        .Shape { shape_idx } => p.def.shapes[shape_idx].bound,
+        .Text { text_idx } => p.def.texts[text_idx].rect,
+        .EditText { edit_idx, .. } => p.def.edit_texts[edit_idx].rect,
+        .Button { button_idx, .. } => {
+            let out = flash.Rect { x_min: 0.0, x_max: 0.0, y_min: 0.0, y_max: 0.0 }
+            let recs = p.def.buttons[button_idx].records
+            for rec in recs {
+                let child = def_char_bound(p, rec.character_id)
+                let transformed = rect_transform(rec.matrix, child)
+                out = rect_union(out, transformed)
+            }
+            out
+        }
+        .Sprite { .. } => sprite_bound(p, inst),
+    }
+}
+
+pub fn def_char_bound(p: flash.MoviePlayer, char_id: i32) -> flash.Rect {
+    match p.def.chars.lookup(char_id) {
+        .Some(.Shape { idx }) => p.def.shapes[idx].bound,
+        .Some(.Text { idx }) => p.def.texts[idx].rect,
+        .Some(.EditText { idx }) => p.def.edit_texts[idx].rect,
+        .Some(.Button { idx }) => {
+            let out = flash.Rect { x_min: 0.0, x_max: 0.0, y_min: 0.0, y_max: 0.0 }
+            for rec in p.def.buttons[idx].records {
+                let child = def_char_bound(p, rec.character_id)
+                out = rect_union(out, rect_transform(rec.matrix, child))
+            }
+            out
+        }
+        _ => flash.Rect { x_min: 0.0, x_max: 0.0, y_min: 0.0, y_max: 0.0 },
+    }
+}
+
+pub fn sprite_bound(p: flash.MoviePlayer, inst: u64) -> flash.Rect {
+    let out = flash.Rect { x_min: 0.0, x_max: 0.0, y_min: 0.0, y_max: 0.0 }
+    let first = true
+    let list = display_list_of(p, inst)
+    for e in list {
+        if !e.is_ref { continue }
+        let child = p.insts[e.inst_id]
+        let mat = child.matrix
+        let raw = char_bound(p, e.inst_id)
+        let current = rect_transform(mat, raw)
+        if first {
+            out = current
+            first = false
+        } else {
+            out = rect_union(out, current)
+        }
+    }
+    out
+}
+
+pub fn clip_width(p: flash.MoviePlayer, inst: u64) -> f32 {
+    let b = char_bound(p, inst)
+    (b.x_max - b.x_min) * 0.05
+}
+
+pub fn clip_height(p: flash.MoviePlayer, inst: u64) -> f32 {
+    let b = char_bound(p, inst)
+    (b.y_max - b.y_min) * 0.05
+}
+
+/// `bf2x87::toIntTruncate(x * 20)` and its 16-bit store where the C++ uses one.
+pub fn whole_i64(x: f64) -> i64 {
+    if x >= 9223372036854775808.0 || x < -9223372036854775808.0 { return -9223372036854775808 }
+    x.to_i64()
+}
+
+pub fn whole_i32(x: f64) -> i32 { flash.script.whole(x) }

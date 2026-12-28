@@ -1,0 +1,383 @@
+/// The sprite's script members: standard display properties, children, environment and builtins.
+/// Follows `sprite_instance::get_member` and `set_member` in gameswf_impl.cpp.
+namespace flash.clips
+
+pub const M_INVALID: i32 = -1
+pub const M_X: i32 = 0
+pub const M_Y: i32 = 1
+pub const M_XSCALE: i32 = 2
+pub const M_YSCALE: i32 = 3
+pub const M_CURRENTFRAME: i32 = 4
+pub const M_TOTALFRAMES: i32 = 5
+pub const M_ALPHA: i32 = 6
+pub const M_VISIBLE: i32 = 7
+pub const M_WIDTH: i32 = 8
+pub const M_HEIGHT: i32 = 9
+pub const M_ROTATION: i32 = 10
+pub const M_TARGET: i32 = 11
+pub const M_FRAMESLOADED: i32 = 12
+pub const M_NAME: i32 = 13
+pub const M_DROPTARGET: i32 = 14
+pub const M_URL: i32 = 15
+pub const M_HIGHQUALITY: i32 = 16
+pub const M_FOCUSRECT: i32 = 17
+pub const M_SOUNDBUFTIME: i32 = 18
+pub const M_XMOUSE: i32 = 19
+pub const M_YMOUSE: i32 = 20
+pub const M_PARENT: i32 = 21
+
+/// Exact spelling as `sprite_standard_member` compares it.
+pub fn standard_member(name: str) -> i32 {
+    if name == "_x" { return M_X }
+    if name == "_y" { return M_Y }
+    if name == "_xscale" { return M_XSCALE }
+    if name == "_yscale" { return M_YSCALE }
+    if name == "_currentframe" { return M_CURRENTFRAME }
+    if name == "_totalframes" { return M_TOTALFRAMES }
+    if name == "_alpha" { return M_ALPHA }
+    if name == "_visible" { return M_VISIBLE }
+    if name == "_width" { return M_WIDTH }
+    if name == "_height" { return M_HEIGHT }
+    if name == "_rotation" { return M_ROTATION }
+    if name == "_target" { return M_TARGET }
+    if name == "_framesloaded" { return M_FRAMESLOADED }
+    if name == "_name" { return M_NAME }
+    if name == "_droptarget" { return M_DROPTARGET }
+    if name == "_url" { return M_URL }
+    if name == "_highquality" { return M_HIGHQUALITY }
+    if name == "_focusrect" { return M_FOCUSRECT }
+    if name == "_soundbuftime" { return M_SOUNDBUFTIME }
+    if name == "_xmouse" { return M_XMOUSE }
+    if name == "_ymouse" { return M_YMOUSE }
+    if name == "_parent" { return M_PARENT }
+    M_INVALID
+}
+
+fn mouse_sticky(name: str) -> bool {
+    if name == "onDragOut" { return true }
+    if name == "onDragOver" { return true }
+    if name == "onMouseDown" { return true }
+    if name == "onMouseMove" { return true }
+    if name == "onMouseUp" { return true }
+    if name == "onPress" { return true }
+    if name == "onDoublePress" { return true }
+    if name == "onRelease" { return true }
+    if name == "onReleaseOutside" { return true }
+    if name == "onRollOut" { return true }
+    if name == "onRollOver" { return true }
+    false
+}
+
+/// True where the name holds the handler-name shape: 'o','n', capital letter.
+fn looks_like_handler(name: str) -> bool {
+    if name.len() < 3 { return false }
+    if name.byte(0) != 111 || name.byte(1) != 110 { return false }
+    let c = name.byte(2)
+    c >= 65 && c <= 90
+}
+
+pub fn frame_count_of(p: flash.MoviePlayer, inst: u64) -> i32 {
+    let rt = sprite_rt(p, inst)
+    if rt < 0 { return p.def.root.frame_count.to_i32() }
+    let idx = p.sprite_states[rt.to_u64()].sprite_idx
+    if idx < 0 { p.def.root.frame_count.to_i32() } else { p.def.sprites[idx.to_u64()].frame_count.to_i32() }
+}
+
+pub fn current_frame_of(p: flash.MoviePlayer, inst: u64) -> i32 {
+    let rt = sprite_rt(p, inst)
+    if rt < 0 { return 0 }
+    p.sprite_states[rt.to_u64()].current_frame.to_i32()
+}
+
+fn std_f32(x: f32) -> f64 { x.to_f64() }
+
+/// A clip's own member lookup. The answer is only set where the C++ returns true.
+pub fn clip_get(mut m: flash.script.Machine<Host>, clip: flash.script.ObjectId, name: str, mut answer: Option<flash.script.Value>) {
+    let inst = clip_inst(m, clip)
+    if inst < 0 {
+        // Unknown clip object: answer from its variables only.
+        answer = flash.script.variable(m, flash.script.environment_of(m, clip), name)
+        return
+    }
+    let id = inst.to_u64()
+    if name == "prototype" {
+        answer = .Some(.Object(flash.script.no_object()))
+        return
+    }
+    if name == "super" {
+        answer = .Some(.Undefined)
+        return
+    }
+    let sm = standard_member(name)
+    if sm != M_INVALID {
+        answer = .Some(standard_get(mut m, id, sm))
+        return
+    }
+    if name == "tabIndex" {
+        let e = m.host.extras[id]
+        if e.tab_index < 0 { return }
+        answer = .Some(.Number(e.tab_index.to_f64()))
+        return
+    }
+    if name == "arguments" {
+        let a = m.host.extras[id].arguments
+        if flash.script.is_no_object(a) {
+            let made = flash.script.new_list(mut m)
+            m.host.extras[id].arguments = made
+            answer = .Some(.Object(made))
+        } else {
+            answer = .Some(.Object(a))
+        }
+        return
+    }
+    if name == "_global" {
+        answer = .Some(.Object(flash.script.global_object(m)))
+        return
+    }
+    if name == "_root" {
+        answer = .Some(.Object(flash.script.root(m)))
+        return
+    }
+    // A child's instance name, compared case-sensitively.
+    let list = display_list_of(m.host.player, id)
+    for ent in list {
+        if !ent.is_ref { continue }
+        if m.host.player.insts[ent.inst_id].name == name {
+            let child = ensure_clip(mut m, ent.inst_id)
+            answer = .Some(.Object(child))
+            return
+        }
+    }
+    // Edit text fields answer their text and variable name.
+    if m.host.player.insts[id].kind is .EditText { edit_idx: _, text: t, blink_time: _ } {
+        if name == "text" {
+            answer = .Some(.Text(t.clone()))
+            return
+        }
+    }
+    // Environment variables after child lookup.
+    let e = flash.script.environment_of(m, clip)
+    if flash.script.variable(m, e, name) is .Some(v) {
+        answer = .Some(v)
+        return
+    }
+    // Static builtins.
+    if builtin_value(mut m, id, name) is .Some(v) {
+        answer = .Some(v)
+        return
+    }
+}
+
+fn standard_get(mut m: flash.script.Machine<Host>, id: u64, sm: i32) -> flash.script.Value {
+    let p = m.host.player
+    let item = p.insts[id]
+    match sm {
+        M_X => { let k: f32 = 0.05; .Number(item.matrix.m02.to_f64() * k.to_f64()) },
+        M_Y => { let k: f32 = 0.05; .Number(item.matrix.m12.to_f64() * k.to_f64()) },
+        M_XSCALE => {
+            let mtx = item.matrix
+            let xs = matrix_get_x_scale(mtx)
+            .Number(xs.to_f64() * 100.0)
+        }
+        M_YSCALE => {
+            let mtx = item.matrix
+            let ys = matrix_get_y_scale(mtx)
+            .Number(ys.to_f64() * 100.0)
+        }
+        M_CURRENTFRAME => .Number((current_frame_of(p, id) + 1).to_f64()),
+        M_TOTALFRAMES => .Number(frame_count_of(p, id).to_f64()),
+        M_ALPHA => .Number(item.cxform.a_mul.to_f64() * 100.0),
+        M_VISIBLE => .Flag(item.visible),
+        M_WIDTH => {
+            let mtx = item.matrix
+            let w = clip_width(p, id)
+            let prod: f32 = w * mtx.m00
+            .Number(prod.to_f64())
+        }
+        M_HEIGHT => {
+            let mtx = item.matrix
+            let h = clip_height(p, id)
+            let prod: f32 = h * mtx.m11
+            .Number(prod.to_f64())
+        }
+        M_ROTATION => {
+            let mtx = item.matrix
+            let angle = matrix_get_rotation(mtx)
+            let k: f32 = 57.29578
+            .Number(angle.to_f64() * k.to_f64())
+        }
+        M_TARGET => .Text("/_root"),
+        M_FRAMESLOADED => .Number(frame_count_of(p, id).to_f64()),
+        M_NAME => .Text(item.name.clone()),
+        M_DROPTARGET => .Text("/_root"),
+        M_URL => .Text("gameswf"),
+        M_HIGHQUALITY => .Flag(true),
+        M_FOCUSRECT => .Flag(false),
+        M_SOUNDBUFTIME => .Number(0.0),
+        M_XMOUSE => .Number(mouse_local(mut m, id, true)),
+        M_YMOUSE => .Number(mouse_local(mut m, id, false)),
+        M_PARENT => {
+            if item.parent < 0 {
+                .Object(flash.script.no_object())
+            } else {
+                let parent_clip = ensure_clip(mut m, item.parent.to_u64())
+                .Object(parent_clip)
+            }
+        }
+        _ => .Undefined,
+    }
+}
+
+fn mouse_local(mut m: flash.script.Machine<Host>, id: u64, want_x: bool) -> f64 {
+    let p = m.host.player
+    let x = (m.host.mouse_x.to_f64() * 20.0).to_f32()
+    let y = (m.host.mouse_y.to_f64() * 20.0).to_f32()
+    let wm = world_matrix(p, id)
+    let inv = flash.matrix_inverse(wm)
+    let local = flash.matrix_transform(inv, flash.point(x, y))
+    let v = if want_x { local.x } else { local.y }
+    { let k: f32 = 0.05; v.to_f64() * k.to_f64() }
+}
+
+/// Assigns a member; follows the order in `sprite_instance::set_member`.
+pub fn clip_set(mut m: flash.script.Machine<Host>, clip: flash.script.ObjectId, name: str, value: flash.script.Value) {
+    let inst = clip_inst(m, clip)
+    if inst < 0 {
+        flash.script.set_variable(mut m, flash.script.environment_of(m, clip), name, value)
+        return
+    }
+    let id = inst.to_u64()
+
+    if !m.host.extras[id].mouse_enabled && looks_like_handler(name) && mouse_sticky(name) {
+        m.host.extras[id].mouse_enabled = true
+    }
+    if name == "maxFPS" {
+        let rt = sprite_rt(m.host.player, id)
+        let b = flash.script.flag_of(m, value)
+        if rt >= 0 { m.host.player.sprite_states[rt.to_u64()].force_frame_update = b }
+        return
+    }
+    let sm = standard_member(name)
+    if sm != M_INVALID {
+        standard_set(mut m, id, sm, value)
+        return
+    }
+    if name == "tabIndex" {
+        let n = flash.script.number_of(m, value)
+        let w = flash.script.whole64(n)
+        let low: i32 = (w & 0xFFFF_FFFF).to_i32()
+        m.host.extras[id].tab_index = low
+        return
+    }
+    let text_val = value is .Text(_) || value is .Number(_)
+    if text_val {
+        let text = flash.script.text_of(m, value)
+        let list = display_list_of(m.host.player, id)
+        let success = false
+        for ent in list {
+            if !ent.is_ref { continue }
+            let child = ent.inst_id
+            let cid = m.host.player.insts[child].char_id
+            if cid >= 0 {
+                if m.host.player.insts[child].kind is .EditText { edit_idx: ei, text: _, blink_time: _ } {
+                    let vn = m.host.player.def.edit_texts[ei].variable_name.clone()
+                    if vn == name {
+                        match m.host.player.insts[child].kind {
+                            .EditText { edit_idx, text: _, blink_time } => {
+                                m.host.player.insts[child].kind = flash.CharKind.EditText {
+                                    edit_idx, text: text.clone(), blink_time,
+                                }
+                            }
+                            _ => {},
+                        }
+                        success = true
+                    }
+                }
+            }
+        }
+        if success { return }
+    }
+    flash.script.set_variable(mut m, flash.script.environment_of(m, clip), name, value)
+}
+
+fn standard_set(mut m: flash.script.Machine<Host>, id: u64, sm: i32, value: flash.script.Value) {
+    let num = flash.script.number_of(m, value)
+    match sm {
+        M_X => {
+            let mtx = m.host.player.insts[id].matrix
+            mtx.m02 = (num * 20.0).to_f32()
+            m.host.player.insts[id].matrix = mtx
+            m.host.extras[id].accept_anim_moves = false
+        }
+        M_Y => {
+            let mtx = m.host.player.insts[id].matrix
+            mtx.m12 = (num * 20.0).to_f32()
+            m.host.player.insts[id].matrix = mtx
+            m.host.extras[id].accept_anim_moves = false
+        }
+        M_XSCALE => {
+            let mtx = m.host.player.insts[id].matrix
+            let xs = (num * 0.01).to_f32()
+            let ys = matrix_get_y_scale(mtx)
+            let rot = matrix_get_rotation(mtx)
+            let out = matrix_set_scale_rotation(mtx, xs, ys, rot)
+            m.host.player.insts[id].matrix = out
+            m.host.extras[id].accept_anim_moves = false
+        }
+        M_YSCALE => {
+            let mtx = m.host.player.insts[id].matrix
+            let xs = matrix_get_x_scale(mtx)
+            let ys = (num * 0.01).to_f32()
+            let rot = matrix_get_rotation(mtx)
+            let out = matrix_set_scale_rotation(mtx, xs, ys, rot)
+            m.host.player.insts[id].matrix = out
+            m.host.extras[id].accept_anim_moves = false
+        }
+        M_ALPHA => {
+            let cx = m.host.player.insts[id].cxform
+            cx.a_mul = (num * 0.01).to_f32()
+            m.host.player.insts[id].cxform = cx
+            m.host.extras[id].accept_anim_moves = false
+        }
+        M_VISIBLE => {
+            m.host.player.insts[id].visible = flash.script.flag_of(m, value)
+            m.host.extras[id].accept_anim_moves = false
+        }
+        M_WIDTH => {
+            let mtx = m.host.player.insts[id].matrix
+            let w = clip_width(m.host.player, id)
+            if num == 0.0 || w == 0.0 {
+                mtx.m00 = 0.0
+            } else {
+                let numerator = num.to_f32()
+                mtx.m00 = (numerator.to_f64() / w.to_f64()).to_f32()
+            }
+            m.host.player.insts[id].matrix = mtx
+            m.host.extras[id].accept_anim_moves = false
+        }
+        M_HEIGHT => {
+            let mtx = m.host.player.insts[id].matrix
+            let h = clip_height(m.host.player, id)
+            if num == 0.0 || h == 0.0 {
+                mtx.m11 = 0.0
+            } else {
+                let numerator = num.to_f32()
+                mtx.m11 = (numerator.to_f64() / h.to_f64()).to_f32()
+            }
+            m.host.player.insts[id].matrix = mtx
+            m.host.extras[id].accept_anim_moves = false
+        }
+        M_ROTATION => {
+            let mtx = m.host.player.insts[id].matrix
+            let xs = matrix_get_x_scale(mtx)
+            let ys = matrix_get_y_scale(mtx)
+            let deg: f32 = 0.017453292
+            let rot = (num * deg.to_f64()).to_f32()
+            let out = matrix_set_scale_rotation(mtx, xs, ys, rot)
+            m.host.player.insts[id].matrix = out
+            m.host.extras[id].accept_anim_moves = false
+        }
+        M_HIGHQUALITY | M_FOCUSRECT | M_SOUNDBUFTIME => {},
+        _ => {},
+    }
+}
