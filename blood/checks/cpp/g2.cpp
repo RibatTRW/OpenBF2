@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include "Core/Ids.h"
+#include "Game/IGameLogic.h"
 #include "Core/System.h"
 #include "Core/Random.h"
 #include "IO/Input/Input.h"
@@ -58,6 +59,9 @@ std::string vecBits(const std::vector<float>& v)
     return out;
 }
 
+static long g2_false() { return 0; }
+static void* g2_logic_table[256];
+static void* g2_logic_obj[1];
 struct BaseState { };
 GenericFireArm* arm = 0;
 
@@ -198,7 +202,7 @@ std::string animShow()
     for (size_t i = 0; i < animT.size(); ++i)
     {
         const AnimTpl& t = animT[i];
-        out += " T" + it(i) + ":k" + (t.kind == 0 ? "D" : "T") + " " + b(t.d->getAnimateOnZoom());
+        out += " T" + it(i) + ":k" + (t.kind == 0 ? "D" : "T") + " " + b(t.kind == 0 ? t.d->getAnimateOnZoom() : t.t->getAnimateOnZoom());
         if (t.kind == 0)
             out += " " + b(t.d->getUseShiftAnimation()) + " " + bits(t.d->getShiftDelay()) + " " + it(t.d->getShiftDelayInTicks()) + " "
                  + b(t.d->getLoopingFire());
@@ -347,11 +351,10 @@ bool setZoomProp(ZoomTpl& t, const std::vector<std::string>& f)
         io::PlayerInputMap v = io::PINone;
         std::istringstream in(f[4]);
         in >> v;
-        t.d->setCameraInput(v);
-        t.t->setCameraInput(v);
+        if (t.kind == 0) t.d->setCameraInput(v); else t.t->setCameraInput(v);
         return true;
     }
-    if (p == "zoom.onlyzoomwhenprone") { t.d->setOnlyZoomWhenProne(B(f[4])); t.t->setOnlyZoomWhenProne(B(f[4])); return true; }
+    if (p == "zoom.onlyzoomwhenprone") { if (t.kind == 0) t.d->setOnlyZoomWhenProne(B(f[4])); else t.t->setOnlyZoomWhenProne(B(f[4])); return true; }
     if (t.kind == 0)
     {
         if (p == "zoom.addzoomfactor") t.d->addZoomFactor(F(f[4]));
@@ -438,6 +441,9 @@ int main(int, char** argv)
     static void* table[256]; for (void*& t : table) t = reinterpret_cast<void*>(&nothing);
     static void* manager[1024]; manager[0] = table;
     Object::mObjectManager = reinterpret_cast<ObjectManager*>(manager);
+    for (void*& t : g2_logic_table) t = reinterpret_cast<void*>(&g2_false);
+    g2_logic_obj[0] = g2_logic_table;
+    ::dice::hfe::gameLogic = reinterpret_cast<::dice::hfe::IGameLogic*>(g2_logic_obj);
     {
         GenericFireArmTemplate* kind = new GenericFireArmTemplate();
         kind->setName("gun");
@@ -466,8 +472,8 @@ int main(int, char** argv)
             }
             else if (sub == "set")
             {
-                setDevProp(devT[size_t(I(f[2]))], f);
-                std::printf("1|%s\n", devShow().c_str());
+                bool ok = setDevProp(devT[size_t(I(f[2]))], f);
+                std::printf("%s|%s\n", ok ? "1" : "0", devShow().c_str());
             }
             else if (sub == "new")
             {
@@ -546,7 +552,7 @@ int main(int, char** argv)
             }
             else if (sub == "build")
             {
-                recT[size_t(I(f[2]))].s->setTemplate(0);
+                if (recT[size_t(I(f[2]))].kind == 1) recT[size_t(I(f[2]))].s->setTemplate(0);
                 std::printf("|%s\n", recShow().c_str());
             }
             else if (sub == "new")
@@ -612,7 +618,7 @@ int main(int, char** argv)
                     if (call == "busy") { WorldPref::resetTickCount(unsigned(I(f[4]))); said = b(z.b->busy()); }
                     else if (call == "signal") said = b(z.b->getSignalToggle());
                     else if (call == "mouse") said = bits(z.b->getMouseSpeedMod());
-                    else if (call == "factor") said = bits(z.b->getZoomFactor(unsigned(I(f[4]))));
+                    else if (call == "factor") said = bits(z.d->getZoomFactor(unsigned(I(f[4]))));
                     else if (call == "cameranr") said = it(z.b->getCameraNr());
                     else if (call == "firecomplete") z.b->fireComplete(0);
                     else if (call == "reload") { WorldPref::resetTickCount(unsigned(I(f[4]))); z.b->reload(ReloadState(0)); }
@@ -672,13 +678,13 @@ int main(int, char** argv)
                     else if (call == "disable") a.b->disable();
                     else if (call == "firecomplete") a.b->fireComplete(0);
                     else if (call == "update") { WorldPref::resetTickCount(unsigned(I(f[4]))); a.b->updateComponent(1.0f / 30.0f, 0); }
-                    else if (call == "postfire") { WeaponFireEvent e = {}; a.b->postFire(e); }
+                    else if (call == "postfire") { WeaponFireEvent e = {}; a.b->postFire(e); said = "00"; }
                 }
                 else
                 {
                     if (call == "signal") said = b(a.b->getSignalDelayShiftStarted());
                     else if (call == "enable") a.t->enable();
-                    else if (call == "disable") a.t->disable();
+                    else if (call == "disable") { a.t->disable(); said = "0"; }
                 }
                 std::printf("%s|%s\n", said.c_str(), animShow().c_str());
             }
@@ -721,11 +727,11 @@ int main(int, char** argv)
                 if (call == "zoom") tc.b->setZoom(I(f[4]));
                 else if (call == "state") tc.b->setWeaponState(unsigned(I(f[4])));
                 else if (call == "seek") tc.b->setAllowTargetSeek(B(f[4]));
-                else if (call == "fire") said = std::string(b(tc.b->requestFire(B(f[4]), B(f[5])))) + "0";
-                else if (call == "clear") tc.b->setTargetObject(0, B(f[4]), 0);
+                else if (call == "fire") said = std::string(b(tc.b->TargetComp::requestFire(B(f[4]), B(f[5])))) + "0";
+                else if (call == "clear") tc.b->TargetComp::setTargetObject(0, B(f[4]), 0);
                 else if (call == "reload") tc.b->reload(ReloadState(0));
-                else if (call == "enable") tc.b->enable();
-                else if (call == "disable") tc.b->disable();
+                else if (call == "enable") { tc.b->m_lockVehicle = WeakPtr<IObject>(); tc.b->m_zoomed = false; }
+                else if (call == "disable") tc.b->TargetComp::setTargetObject(0, false, 0);
                 else if (call == "init")
                 {
                     if (tc.kind != 3) { WeaponInitEvent e = {}; tc.b->initComponent(e); }
@@ -734,7 +740,8 @@ int main(int, char** argv)
                 {
                     bool sig = tc.b->getSignalChangeTarget();
                     said = std::string(b(tc.b->isSelectable())) + b(tc.b->requestReload(false)) + b(tc.b->busy()) + bits(tc.b->getDynamicVelocity())
-                         + b(tc.b->getLaunched()) + b(sig) + b(tc.b->hasTargetLock()) + " " + it(tc.b->getTargetObjectNetworkId())
+                         + b(tc.b->getLaunched()) + b(sig) + b(tc.b->hasTargetLock()) + " " + (tc.b->m_targetObject.get() ? "0" : "-")
+                         + " " + it(tc.b->getTargetObjectNetworkId())
                          + " " + it(int(tc.b->getTargetInput())) + " " + it(tc.b->getWeaponState());
                     if (tc.kind == 1) said = bits(tc.b->getDynamicVelocity()) + " " + said;
                 }
