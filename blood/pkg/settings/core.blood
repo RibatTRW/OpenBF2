@@ -99,6 +99,13 @@ pub fn parse_u16(token: str) -> u16 {
     if v < 0 { 0 } else if v > 65535 { 65535 } else { v.to_u16() }
 }
 
+pub fn parse_f32_opt(token: str) -> Option<f32> {
+    match std.num.parse_f64(token.trim()) {
+        .Some(v) => .Some(v.to_f32()),
+        .None => .None,
+    }
+}
+
 pub fn parse_f32(token: str) -> f32 {
     (std.num.parse_f64(token.trim()) ?? 0.0).to_f32()
 }
@@ -133,6 +140,7 @@ pub fn format_u64(value: u64) -> str {
 /// zeros dropped, fixed notation for exponents from -4 through 5).
 pub fn format_float(x: f32) -> str {
     if x != x { return "nan" }
+    if !std.f32.is_finite(x) { if x < 0.0 { return "-inf" } else { return "inf" } }
     let neg = x < 0.0
     let ax = if neg { -x } else { x }
     let whole = std.f32.trunc(ax)
@@ -145,17 +153,23 @@ pub fn format_float(x: f32) -> str {
         }
         return body
     }
-    // Six significant digits: scale ax to 100000..999999 and round.
+    // Six significant digits: scale ax to 100000..999999 and round to nearest, ties to even,
+    // as the client's stream does. A carry to 1000000 advances the exponent first.
     let v = ax
     let ex = 0i32
     while v >= 10.0 { v = v / 10.0; ex = ex + 1 }
     while v > 0.0 && v < 1.0 { v = v * 10.0; ex = ex - 1 }
     let scaled = v * 100000.0
-    let rounded = (scaled + 0.5).to_u64()
+    let base = std.f32.trunc(scaled).to_u64()
+    let frac = scaled - std.f32.trunc(scaled)
+    let rounded = base
+    if frac > 0.5 || (frac == 0.5 && base % 2 == 1) { rounded = rounded + 1 }
+    if rounded >= 1000000 {
+        rounded = 100000
+        ex = ex + 1
+    }
     let digits = format_u64(rounded)
-    // digits has six characters (or seven if rounding carried to 1000000).
     if ex >= 6 || ex < -4 {
-        // Scientific notation is not produced by the settings values written by the client.
         let body = scientific(digits, ex, neg)
         return body
     }

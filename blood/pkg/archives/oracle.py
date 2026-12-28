@@ -3,8 +3,10 @@
 FileManager::mountArchive, FileManager::findArchives / open / fileExists and GameLogic::load
 do (mount-key map sorted, oldest archive in the mount vector first, archives before loose
 files), reads every file with Python's zipfile or the filesystem, and decodes .dds/.tga
-headers and pixels. The order is transcribed from Code/BF2/IO/File/FileManager.cpp, not
-from the Blood package.
+headers and pixels. Loose lookups, listings and script reads cover the selected mod folder
+first and, when it is not the bf2 folder itself, the sibling bf2 folder second, matching the
+two ordered roots FileManager receives. The order is transcribed from
+Code/BF2/IO/File/FileManager.cpp, not from the Blood package.
 
 Subcommands:
   manifest MOD_ROOT EXPECTED_TSV TEXTURE_PATHS_TXT TEXTURE_EXPECTED_TSV SUMMARY_JSON
@@ -60,14 +62,37 @@ def loose_resolve(root: str, rel_lower: str):
     return cur
 
 
+def base_root(root: str):
+    norm = root.rstrip("/")
+    parent, leaf = os.path.split(norm)
+    if parent and lower_ascii(leaf) != "bf2":
+        return os.path.join(parent, "bf2")
+    return None
+
+
+def ordered_roots(root: str):
+    roots = [root]
+    base = base_root(root)
+    if base:
+        roots.append(base)
+    return roots
+
+
 class Mounts:
     def __init__(self, root: str):
         self.root = root
+        self.base = base_root(root)
         self.mounts = []  # (key, archive_abs_path, zipfile.ZipFile); append order is mount order
         self._index = {}
 
+    def loose_resolve(self, rel_lower: str):
+        found = loose_resolve(self.root, rel_lower)
+        if found is None and self.base:
+            found = loose_resolve(self.base, rel_lower)
+        return found
+
     def mount(self, archive_rel: str, mount_path: str):
-        actual = loose_resolve(self.root, norm_path(archive_rel))
+        actual = self.loose_resolve(norm_path(archive_rel))
         if actual is None:
             raise RuntimeError("archive missing: " + archive_rel)
         # FileManager::mountArchive refuses an archive already mounted at any mount point.
@@ -117,7 +142,7 @@ class Mounts:
             with zipfile.ZipFile(archive) as zf:
                 return zf.read(info)
         p = norm_path(game_path)
-        loose = loose_resolve(self.root, p)
+        loose = self.loose_resolve(p)
         if loose is None:
             raise FileNotFoundError(game_path)
         with open(loose, "rb") as f:
@@ -127,7 +152,7 @@ class Mounts:
         p = norm_path(game_path)
         if self.archive_lookup(p) is not None:
             return True
-        return loose_resolve(self.root, p) is not None
+        return self.loose_resolve(p) is not None
 
 
 def run_script(m: Mounts, script_path: str):
@@ -135,7 +160,7 @@ def run_script(m: Mounts, script_path: str):
         # FileManager opens the script through the same archives-then-loose lookup.
         actual = m.read_bytes(script_path).decode("utf-8", "replace")
     except FileNotFoundError:
-        raise RuntimeError("script missing: " + script_path)
+        return
     variables = {}
     conds = []  # [parent_active, taken]
     for raw in actual.splitlines():
@@ -176,6 +201,8 @@ def run_script(m: Mounts, script_path: str):
             if method == "fileexists" and len(toks) >= 4:
                 variables[lower_ascii(toks[-1])] = "1" if m.exists(toks[1]) else "0"
             elif method == "mountarchive" and len(toks) >= 3:
+                if m.loose_resolve(norm_path(toks[1])) is None:
+                    continue
                 m.mount(toks[1], toks[2])
 
 
@@ -210,14 +237,17 @@ def build_view(root: str):
         if hit is not None:
             archive, info = hit
             view[p] = ("zip", archive, info.filename)
-    # Loose files fill paths the archives did not answer.
-    for dirpath, _dirnames, filenames in os.walk(root):
-        rel = os.path.relpath(dirpath, root).replace(os.sep, "/")
-        prefix = "" if rel == "." else rel.lower() + "/"
-        for fn in filenames:
-            p = prefix + lower_ascii(fn)
-            if p not in view:
-                view[p] = ("loose", os.path.join(dirpath, fn))
+    # Loose files fill paths the archives did not answer; the selected mod wins over base.
+    for walk_root in ordered_roots(root):
+        if not os.path.isdir(walk_root):
+            continue
+        for dirpath, _dirnames, filenames in os.walk(walk_root):
+            rel = os.path.relpath(dirpath, walk_root).replace(os.sep, "/")
+            prefix = "" if rel == "." else rel.lower() + "/"
+            for fn in filenames:
+                p = prefix + lower_ascii(fn)
+                if p not in view:
+                    view[p] = ("loose", os.path.join(dirpath, fn))
     return m, view
 
 
@@ -493,12 +523,20 @@ def decode_texture(path, src):
     raise ValueError("not dds/tga")
 
 
+def _root_file(root, rel):
+    for r in ordered_roots(root):
+        found = loose_resolve(r, lower_ascii(rel))
+        if found is not None:
+            return found
+    return os.path.join(root, rel)
+
+
 def texture_paths(view, root):
     refs = set()
     pat = re.compile(rb"[A-Za-z0-9_./\\-]+\.(?:dds|tga)", re.I)
     for zn in ("levels/gaza_2/server.zip", "levels/gaza_2/objects_server.zip",
                "levels/gaza_2/client.zip", "levels/gaza_2/objects_client.zip"):
-        with zipfile.ZipFile(os.path.join(root, zn)) as zf:
+        with zipfile.ZipFile(_root_file(root, zn)) as zf:
             for info in zf.infolist():
                 d = zf.read(info)
                 for m in pat.findall(d):
@@ -515,7 +553,7 @@ def texture_paths(view, root):
             used.add(s)
     for zn, key in (("levels/gaza_2/client.zip", "levels/gaza_2/"),
                     ("levels/gaza_2/objects_client.zip", "objects/")):
-        with zipfile.ZipFile(os.path.join(root, zn)) as zf:
+        with zipfile.ZipFile(_root_file(root, zn)) as zf:
             for info in zf.infolist():
                 n = lower_ascii(info.filename)
                 if not info.is_dir() and n.endswith((".dds", ".tga")):

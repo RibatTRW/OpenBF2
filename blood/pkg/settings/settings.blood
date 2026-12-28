@@ -31,7 +31,7 @@ pub fn bundle_new() -> Bundle {
 }
 
 fn read_profile_text(root: str, rel: str) -> Option<str> needs { std.sys.Fs } {
-    let path = match resolve_path(root, rel) {
+    let path = match resolve_path(root, rel.clone()) {
         .Some(p) => p,
         .None => return .None,
     }
@@ -48,6 +48,14 @@ fn read_profile_text_or(root: str, rel: str, fallback: str) -> str needs { std.s
     }
 }
 
+/// Reads a file the client requires; a missing or unreadable file fails the load.
+fn read_required(root: str, rel: str) -> str needs { std.sys.Fs } fails { Error } {
+    match read_profile_text(root, rel.clone()) {
+        .Some(t) => t,
+        .None => fail Error.Missing { what: rel.clone() },
+    }
+}
+
 /// Loads `root/<name>` as LocalProfileManager::loadCurrentProfile does: named profiles reset
 /// Global.con and read every settings file in the profile folder, while "Default" reads the
 /// root Global.con and only its Audio and Video files.
@@ -56,23 +64,27 @@ pub fn wall_seconds() -> i32 needs { std.sys.Clock } {
     (ns / 1000000000).to_i32()
 }
 
-pub fn bundle_load(root: str, name: str) -> Bundle needs { std.sys.Fs, std.sys.Clock } {
+/// Loads with the load time the caller supplies, for deterministic comparisons.
+pub fn bundle_load_at(root: str, name: str, now: i32) -> Bundle needs { std.sys.Fs } fails { Error } {
+    if !valid_profile_name(name.clone()) { fail Error.BadLine { line: 0, why: "invalid profile name" } }
+    if !(std.sys.Fs.exists(root.clone()) ?? false) { fail Error.Missing { what: root.clone() } }
     let b = bundle_new()
     b.root = root.clone()
     b.name = name.clone()
-    b.profile = profile_parse(read_profile_text_or(root.clone(), "${name}/Profile.con", ""))
+    b.profile = profile_parse(read_required(root.clone(), "${name}/Profile.con")?)
     b.profile.name = name.clone()
+    // LocalProfileManager loads Global.con before branching. A named login resets only the
+    // default user; the name prefix survives in memory and in the saved Global.con.
+    b.global = global_parse(read_profile_text_or(root.clone(), "Global.con", ""))
     if same_ignore_case(name.clone(), "Default") {
-        b.global = global_parse(read_profile_text_or(root.clone(), "Global.con", ""))
         b.audio = audio_parse(read_profile_text_or(root.clone(), "${name}/Audio.con", ""))
         b.video = video_parse(read_profile_text_or(root.clone(), "${name}/Video.con", ""))
         // The C++ object keeps the GeneralSettings constructor's load time for this profile.
-        b.general = general_default(wall_seconds())
+        b.general = general_default(now)
         return b
     }
-    b.global = global_new()
     b.global.default_user = name.clone()
-    b.general = general_parse_at(read_profile_text_or(root.clone(), "${name}/General.con", ""), wall_seconds())
+    b.general = general_parse_at(read_profile_text_or(root.clone(), "${name}/General.con", ""), now)
     b.audio = audio_parse(read_profile_text_or(root.clone(), "${name}/Audio.con", ""))
     b.video = video_parse(read_profile_text_or(root.clone(), "${name}/Video.con", ""))
     b.controls = controls_parse(read_profile_text_or(root.clone(), "${name}/Controls.con", ""))
@@ -84,10 +96,18 @@ pub fn bundle_load(root: str, name: str) -> Bundle needs { std.sys.Fs, std.sys.C
     b
 }
 
+pub fn bundle_load(root: str, name: str) -> Bundle needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    bundle_load_at(root, name, wall_seconds())
+}
+
 /// The files saveCurrentProfile writes, as (path relative to the profiles root, contents).
-/// Password encoding (PasswordCodec) is Windows DPAPI and is not performed here; a profile
-/// with a non-empty password writes no password row.
-pub fn bundle_save(b: Bundle) -> Vec<(str, str)> {
+/// A protected password row loaded from disk is kept opaque and written back verbatim; an
+/// attempted credential change fails the save because this package cannot re-encode it.
+pub fn bundle_save(b: Bundle) -> Vec<(str, str)> fails { Error } {
+    if profile_unsupported_change(b.profile.clone()) {
+        fail Error.BadLine { line: 0, why: "protected credential changes are unsupported" }
+    }
+    if !valid_profile_name(b.name.clone()) { fail Error.BadLine { line: 0, why: "invalid profile name" } }
     let out: Vec<(str, str)> = Vec.new()
     let is_default = same_ignore_case(b.name.clone(), "Default")
     out.push(("${b.name}/Profile.con", profile_save(b.profile.clone())))

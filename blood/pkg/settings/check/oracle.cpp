@@ -48,7 +48,20 @@ using namespace dice::hfe;
 namespace dice { namespace hfe {
 // The client promotes loaded pending settings once its renderer/audio are up; these fixtures
 // expose that commit so getSettingsScript reports the loaded values without a device.
-struct AudioSettingsFixture { static void commit(AudioSettings& s) { s.m_current = s.m_pending; } };
+struct AudioSettingsFixture {
+    static void commit(AudioSettings& s) {
+        if (!s.m_pending.differsFrom(s.m_current)) return;
+        const int index = s.m_providers.getValue(s.m_pending.provider.c_str()) + (s.m_pending.enableEAX ? 1 : 0);
+        if (index < 0 || index >= 6) { s.m_status = 1; return; }
+        static const int codes[6] = {6, 0, 1, 2, 3, 4};
+        const int code = codes[index];
+        const int quality = s.m_qualities.getValue(s.m_pending.soundQuality.c_str());
+        if (code != 3 && code != 4 && quality == 3)
+            s.m_pending.soundQuality = s.m_qualities.getName(2);
+        s.m_current = s.m_pending;
+        s.m_status = 0;
+    }
+};
 struct VideoSettingsFixture { static void commit(VideoSettings& s) { s.m_current = s.m_pending; } };
 // Settings singletons are defined in Game/Main/BF2Engine.cpp, whose other globals the oracle
 // does not link; they are plain null-initialised IBase* slots.

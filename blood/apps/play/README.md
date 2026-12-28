@@ -1,10 +1,10 @@
 # blood-play
 
-Plays Project Reality's Gaza against 16 bots. The client is written in Blood. The server and its bots are this
+Plays Gaza against 16 bots in the chosen mod (default Project Reality, `--mod pr`). The client is written in Blood. The server and its bots are this
 repository's C++ dedicated server; the two talk over a local socket (`Code/BloodBridge/README.md`).
 
 `tools/linux/bf2-blood` starts both together, full screen or with `--window` in a window, and closing the window ends
-both. To install it for the current user, with an app menu entry named "Project Reality in Blood":
+both. To install it for the current user, with an app menu entry named after the selected mod:
 
 ```sh
 cd blood

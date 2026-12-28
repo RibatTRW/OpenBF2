@@ -1,8 +1,9 @@
-/// The Blood client's first picture of a Project Reality level: a window and a free camera.
+/// The Blood client's first picture of a chosen mod's level (default Project Reality's pr): a
+/// window and a free camera.
 namespace view
 
 const USAGE: str = """
-blood-gaza-view: shows a Project Reality level, drawn by the Blood client.
+blood-gaza-view: shows a level of the chosen mod, drawn by the Blood client.
 
   mouse        look around (click the window first)
   W A S D      move; E or Space up, Q or Ctrl down; Shift moves faster; the wheel sets the speed
@@ -130,12 +131,12 @@ fn one(x: f64) -> str {
     "$sign${tenths / 10}.${tenths % 10}"
 }
 
-fn draw_text(mut d: window.Draw2d, size: window.Size, s: scene.Scene, p: Pose, c: scene.Counts, rate: str)
+fn draw_text(mut d: window.Draw2d, size: window.Size, s: scene.Scene, p: Pose, c: scene.Counts, rate: str, label: str)
     needs { window.Gl } fails { window.Error } {
     let k = std.f32.floor(std.num.max(size.height.to_f32() / 540.0, 1.0))
     let lines = [
         "The Blood client: this program is written in Blood. C libraries it uses: SDL3, OpenGL, zlib.",
-        "Project Reality ${s.level.name}   $rate${c.objects} objects   ${c.draws} draws   ${c.triangles} triangles",
+        "${label} ${s.level.name}   $rate${c.objects} objects   ${c.draws} draws   ${c.triangles} triangles",
         "x ${one(p.x.to_f64())}  y ${one(p.y.to_f64())}  z ${one(p.z.to_f64())}   yaw ${one(p.yaw.to_f64())}  pitch ${one(p.pitch.to_f64())}",
         "Click to look, W A S D to move, E up, Q down, Shift faster, H hides this, Esc quits",
     ]
@@ -203,7 +204,7 @@ fn run(o: Options) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, window.Gfx }
     if game.is_empty() { fail Refused { why: "no game folder: set BF2_BLOOD_DATA or pass --game DIR" } }
     let shots = if o.shots.is_empty() { [] } else { read_shots(o.shots)? }
     let screen = window.open(window.Config {
-        title: "Blood client: Project Reality ${o.level}", width: o.width, height: o.height, vsync: o.vsync,
+        title: "Blood client: ${mod_label(o.mod.clone())} ${o.level}", width: o.width, height: o.height, vsync: o.vsync,
     })?
     show(screen, o, game, shots) catch {
         e => {
@@ -212,6 +213,13 @@ fn run(o: Options) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, window.Gfx }
         },
     }
     window.close(move screen)?
+}
+
+fn mod_label(mod: str) -> str {
+    if mod == "pr" { return "Project Reality" }
+    let out = "mod "
+    out.push(mod)
+    out
 }
 
 /// Loads the level and draws it until the window is closed. The caller closes the window's context, which
@@ -256,7 +264,7 @@ fn show(screen: window.Window, o: Options, game: str, shots: Vec<Shot>) needs { 
         let counts = painter.frame(s, view_from(p, o.fov), size)?
         // While pictures are being saved the rate would only tell how long saving them takes.
         let rate = if shots.is_empty() { "${one(clock.fps.to_f64())} frames a second   " } else { "" }
-        if text { draw_text(mut letters, size, s, p, counts, rate)? }
+        if text { draw_text(mut letters, size, s, p, counts, rate, mod_label(o.mod.clone()))? }
         if frames < shots.len() {
             let path = "${o.shots_dir}/${shots[frames].name}.png"
             window.save_png(path, size, window.read_frame(size)?)?

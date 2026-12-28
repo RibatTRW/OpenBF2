@@ -6,11 +6,18 @@ pub struct AxisBind {
     pub present: bool
     pub device: i32
     pub kind: i32
+    pub axis_options: i32
     pub axis: i32
     pub pos_button: i32
     pub neg_button: i32
     pub pos_key: i32
     pub neg_key: i32
+    pub field28: i32
+    pub field2c: i32
+    pub field30: i32
+    pub field34: i32
+    pub field38: i32
+    pub field3c: i32
     pub invert: bool
 }
 
@@ -36,14 +43,15 @@ pub struct TriggerRemap { pub primary: TriggerBind, pub alternate: TriggerBind }
 
 fn empty_axis_bind() -> AxisBind {
     AxisBind {
-        present: false, device: 0, kind: 0, axis: 15, pos_button: 0, neg_button: 0,
-        pos_key: 0, neg_key: 0, invert: false,
+        present: false, device: 0, kind: 0, axis_options: 0, axis: 0, pos_button: 0, neg_button: 0,
+        pos_key: 0, neg_key: 0, field28: 0, field2c: 0, field30: 0, field34: 0, field38: 0, field3c: 0,
+        invert: false,
     }
 }
 
 fn empty_trigger_bind() -> TriggerBind {
     TriggerBind {
-        present: false, device: 0, kind: 0, button: 0, key: 0, axis_options: 0, axis: 15,
+        present: false, device: 0, kind: 0, button: 0, key: 0, axis_options: 0, axis: 0,
         threshold: 10000.0,
     }
 }
@@ -59,6 +67,9 @@ pub struct ControlMap {
     pub yaw_factor: f32
     pub pitch_factor: f32
     pub axis_scale: [f32; 4]
+    pub button_rise_time: f32
+    pub button_fall_time: f32
+    pub double_tap_time: f32
 }
 
 pub fn control_map_new(name: str) -> ControlMap {
@@ -68,6 +79,7 @@ pub fn control_map_new(name: str) -> ControlMap {
         name: name.clone(), axes: Vec.new(), triggers: Vec.new(), unassigned: Vec.new(),
         invert_mouse: false, mouse_sensitivity: 1.0, keyboard_sensitivity: 0.1,
         yaw_factor: 1.0, pitch_factor: 1.0, axis_scale: [0.03, 0.03, 0.03, 0.03],
+        button_rise_time: 0.001, button_fall_time: 0.001, double_tap_time: 0.2,
     }
 }
 
@@ -88,7 +100,7 @@ pub fn controls_new() -> ControlSettings {
 
 fn map_index(s: ControlSettings, name: str) -> Option<u64> {
     for i in 0..s.maps.len() {
-        if same_ignore_case(s.maps[i].name.clone(), name.clone()) { return .Some(i) }
+        if s.maps[i].name == name { return .Some(i) }
     }
     .None
 }
@@ -97,22 +109,36 @@ fn active_map_mut(s: ControlSettings) -> Option<u64> {
     map_index(s, s.active.clone())
 }
 
-fn axis_slot(mut m: ControlMap, id: i32) -> u64 {
+fn axis_slot(mut m: ControlMap, id: i32, alternate: bool) -> Option<u64> {
     for i in 0..m.axes.len() {
-        if m.axes[i].0 == id { return i }
+        if m.axes[i].0 == id { return .Some(i) }
     }
+    if alternate { return .None }
     let empty = AxisRemap { primary: empty_axis_bind(), alternate: empty_axis_bind() }
     m.axes.push((id, empty))
-    m.axes.len() - 1
+    .Some(m.axes.len() - 1)
 }
 
-fn trigger_slot(mut m: ControlMap, id: i32) -> u64 {
+fn trigger_slot(mut m: ControlMap, id: i32, alternate: bool) -> Option<u64> {
     for i in 0..m.triggers.len() {
-        if m.triggers[i].0 == id { return i }
+        if m.triggers[i].0 == id { return .Some(i) }
     }
+    if alternate { return .None }
     let empty = TriggerRemap { primary: empty_trigger_bind(), alternate: empty_trigger_bind() }
     m.triggers.push((id, empty))
-    m.triggers.len() - 1
+    .Some(m.triggers.len() - 1)
+}
+
+fn store_axis(mut m: ControlMap, idx: u64, alternate: bool, bind: AxisBind) -> () {
+    let r = m.axes[idx].1
+    if alternate { m.axes[idx].1 = AxisRemap { primary: r.primary, alternate: bind } }
+    else { m.axes[idx].1 = AxisRemap { primary: bind, alternate: r.alternate } }
+}
+
+fn store_trigger(mut m: ControlMap, idx: u64, alternate: bool, bind: TriggerBind) -> () {
+    let r = m.triggers[idx].1
+    if alternate { m.triggers[idx].1 = TriggerRemap { primary: r.primary, alternate: bind } }
+    else { m.triggers[idx].1 = TriggerRemap { primary: bind, alternate: r.alternate } }
 }
 
 fn is_game_map(m: ControlMap) -> bool {
@@ -130,92 +156,111 @@ fn add_axis_bind(mut m: ControlMap, line: Line) -> () {
     let a = line.args
     let v = if 0 < a.len() { a[0].clone() } else { "" }
     let dev = if 1 < a.len() { device_value(a[1].clone()) } else { 0 }
-    let alternate = if a.len() > 0 { parse_bool(a[a.len() - 1].clone()) } else { false }
-    let id = input_id_of(m, v)
     if method == "controlmap.addkeystoaxismapping" {
-        let idx = axis_slot(mut m, id)
-        let r = m.axes[idx].1
-        let bind = AxisBind {
-            present: true, device: dev, kind: 3, axis: 15, pos_button: 0, neg_button: 0,
-            pos_key: if 2 < a.len() { key_value(a[2].clone()) } else { 0 },
-            neg_key: if 3 < a.len() { key_value(a[3].clone()) } else { 0 },
-            invert: false,
-        }
-        if alternate { m.axes[idx].1 = AxisRemap { primary: r.primary, alternate: bind } }
-        else { m.axes[idx].1 = AxisRemap { primary: bind, alternate: r.alternate } }
+        if a.len() < 4 { return }
+        let alt = a.len() >= 5 && parse_bool(a[4].clone())
+        let id = input_id_of(m, v)
+        let idx = match axis_slot(mut m, id, alt) { .Some(i) => i, .None => return }
+        let old = m.axes[idx].1
+        let bind = if alt { old.alternate } else { old.primary }
+        if bind.kind != 3 { bind = empty_axis_bind() }
+        bind.present = true; bind.device = dev; bind.kind = 3; bind.axis_options = 0; bind.axis = 0; bind.invert = false
+        let pk = key_value(a[2].clone()); let nk = key_value(a[3].clone())
+        if pk != 0 { bind.pos_key = pk }
+        if nk != 0 { bind.neg_key = nk }
+        store_axis(mut m, idx, alt, bind)
     } else if method == "controlmap.addaxistoaxismapping" {
-        let idx = axis_slot(mut m, id)
-        let r = m.axes[idx].1
-        let bind = AxisBind {
-            present: true, device: dev, kind: 1,
-            axis: if 2 < a.len() { axis_value(a[2].clone()) } else { 15 },
-            pos_button: 0, neg_button: 0, pos_key: 0, neg_key: 0,
-            invert: if 3 < a.len() { parse_bool(a[3].clone()) } else { false },
-        }
-        if alternate { m.axes[idx].1 = AxisRemap { primary: r.primary, alternate: bind } }
-        else { m.axes[idx].1 = AxisRemap { primary: bind, alternate: r.alternate } }
+        if a.len() < 4 { return }
+        let alt = a.len() >= 5 && parse_bool(a[4].clone())
+        let invert = parse_bool(a[3].clone())
+        let id = input_id_of(m, v)
+        let idx = match axis_slot(mut m, id, alt) { .Some(i) => i, .None => return }
+        let old = m.axes[idx].1
+        let bind = if alt { old.alternate } else { old.primary }
+        if bind.kind != 1 { bind = empty_axis_bind() }
+        bind.present = true; bind.device = dev; bind.kind = 1; bind.axis = axis_value(a[2].clone())
+        bind.axis_options = 0; bind.pos_key = 0; bind.neg_key = 0; bind.invert = invert
+        store_axis(mut m, idx, alt, bind)
     } else if method == "controlmap.addbuttonstoaxismapping" {
-        let idx = axis_slot(mut m, id)
-        let r = m.axes[idx].1
-        let bind = AxisBind {
-            present: true, device: dev, kind: 2, axis: 15,
-            pos_button: if 2 < a.len() { button_value(a[2].clone()) } else { 0 },
-            neg_button: if 3 < a.len() { button_value(a[3].clone()) } else { 0 },
-            pos_key: 0, neg_key: 0, invert: false,
+        if a.len() < 4 { return }
+        let alt = a.len() >= 5 && parse_bool(a[4].clone())
+        let id = input_id_of(m, v)
+        let idx = match axis_slot(mut m, id, alt) { .Some(i) => i, .None => return }
+        let old = m.axes[idx].1
+        let bind = if alt { old.alternate } else { old.primary }
+        if bind.kind != 2 { bind = empty_axis_bind() }
+        bind.present = true; bind.device = dev; bind.kind = 2; bind.axis = 0; bind.axis_options = 0; bind.invert = false
+        let pb = button_value(a[2].clone()); let nb = button_value(a[3].clone())
+        if pb != 0 { bind.pos_button = pb }
+        if nb != 0 { bind.neg_button = nb }
+        store_axis(mut m, idx, alt, bind)
+    } else if method == "controlmap.addkeyandbuttontoaxismapping" || method == "controlmap.addbuttonandkeytoaxismapping" {
+        if a.len() < 5 { return }
+        let alt = a.len() >= 6 && parse_bool(a[5].clone())
+        let dev2 = device_value(a[3].clone())
+        let id = input_id_of(m, v)
+        let idx = match axis_slot(mut m, id, alt) { .Some(i) => i, .None => return }
+        let old = m.axes[idx].1
+        let bind = if alt { old.alternate } else { old.primary }
+        bind = empty_axis_bind()
+        bind.present = true; bind.kind = 5; bind.invert = false; bind.axis = 0; bind.axis_options = 0
+        if method == "controlmap.addkeyandbuttontoaxismapping" {
+            let key = key_value(a[2].clone()); let button = button_value(a[4].clone())
+            bind.device = dev2; bind.field28 = dev; bind.field2c = dev2; bind.field38 = key; bind.field3c = button
+        } else {
+            let button = button_value(a[2].clone()); let key = key_value(a[4].clone())
+            bind.device = dev; bind.field28 = dev; bind.field2c = dev2; bind.field30 = button; bind.field34 = key
         }
-        if alternate { m.axes[idx].1 = AxisRemap { primary: r.primary, alternate: bind } }
-        else { m.axes[idx].1 = AxisRemap { primary: bind, alternate: r.alternate } }
+        store_axis(mut m, idx, alt, bind)
     } else if method == "controlmap.addbuttontotriggermapping" {
+        if a.len() < 4 { return }
+        let alt = a.len() >= 5 && parse_bool(a[4].clone())
         let id2 = input_id_of(m, v)
-        if id2 >= input_sentinel(m) { return }
-        let idx = trigger_slot(mut m, id2)
-        let r = m.triggers[idx].1
+        let idx = match trigger_slot(mut m, id2, alt) { .Some(i) => i, .None => return }
         let bind = TriggerBind {
             present: true, device: dev, kind: 2,
-            button: if 2 < a.len() { button_value(a[2].clone()) } else { 0 },
-            key: 0, axis_options: 0, axis: 15,
-            threshold: if 3 < a.len() { parse_f32(a[3].clone()) } else { 10000.0 },
+            button: button_value(a[2].clone()), key: 0, axis_options: 0, axis: 0,
+            threshold: parse_f32(a[3].clone()),
         }
-        if alternate { m.triggers[idx].1 = TriggerRemap { primary: r.primary, alternate: bind } }
-        else { m.triggers[idx].1 = TriggerRemap { primary: bind, alternate: r.alternate } }
+        store_trigger(mut m, idx, alt, bind)
     } else if method == "controlmap.addkeytotriggermapping" {
+        if a.len() < 4 { return }
+        let alt = a.len() >= 5 && parse_bool(a[4].clone())
         let id2 = input_id_of(m, v)
         let bind = TriggerBind {
-            present: true, device: dev, kind: 3,
-            button: 0, key: if 2 < a.len() { key_value(a[2].clone()) } else { 0 },
-            axis_options: 0, axis: 15,
-            threshold: if 3 < a.len() { parse_f32(a[3].clone()) } else { 10000.0 },
+            present: true, device: dev, kind: 3, button: 0,
+            key: key_value(a[2].clone()), axis_options: 0, axis: 0,
+            threshold: parse_f32(a[3].clone()),
         }
-        if id2 >= input_sentinel(m) {
+        if id2 == 64 {
             m.unassigned.push(bind)
             return
         }
-        let idx = trigger_slot(mut m, id2)
-        let r = m.triggers[idx].1
-        if alternate { m.triggers[idx].1 = TriggerRemap { primary: r.primary, alternate: bind } }
-        else { m.triggers[idx].1 = TriggerRemap { primary: bind, alternate: r.alternate } }
+        let idx = match trigger_slot(mut m, id2, alt) { .Some(i) => i, .None => return }
+        store_trigger(mut m, idx, alt, bind)
     } else if method == "controlmap.addaxistotriggermapping" {
-        let first = if 0 < a.len() { a[0].clone() } else { "" }
-        let second = if 1 < a.len() { a[1].clone() } else { "" }
-        let dev2 = if 2 < a.len() { device_value(a[2].clone()) } else { 0 }
-        let axis = if 3 < a.len() { axis_value(a[3].clone()) } else { 15 }
-        let options = 0i32
-        let id3 = 0i32
-        if first == "-1" {
-            options = 2
-            id3 = input_id_of(m, second.clone())
-        } else {
-            options = 1
-            id3 = input_id_of(m, first.clone())
+        if a.len() < 4 { return }
+        let alt = a.len() >= 5 && parse_bool(a[4].clone())
+        let axis = axis_value(a[3].clone())
+        let d = if 2 < a.len() { device_value(a[2].clone()) } else { 0 }
+        if a[0].clone() != "-1" {
+            let id1 = input_id_of(m, a[0].clone())
+            if trigger_slot(mut m, id1, alt) is .Some(i) {
+                store_trigger(mut m, i, alt, TriggerBind {
+                    present: true, device: d, kind: 1, button: 0, key: 0,
+                    axis_options: 1, axis: axis, threshold: 0.0,
+                })
+            }
         }
-        let bind = TriggerBind {
-            present: true, device: dev2, kind: 1, button: 0, key: 0,
-            axis_options: options, axis: axis, threshold: 10000.0,
+        if a[1].clone() != "-1" {
+            let id2 = input_id_of(m, a[1].clone())
+            if trigger_slot(mut m, id2, alt) is .Some(i) {
+                store_trigger(mut m, i, alt, TriggerBind {
+                    present: true, device: d, kind: 1, button: 0, key: 0,
+                    axis_options: 2, axis: axis, threshold: 0.0,
+                })
+            }
         }
-        let idx = trigger_slot(mut m, id3)
-        let r = m.triggers[idx].1
-        if alternate { m.triggers[idx].1 = TriggerRemap { primary: r.primary, alternate: bind } }
-        else { m.triggers[idx].1 = TriggerRemap { primary: bind, alternate: r.alternate } }
     }
 }
 
@@ -229,16 +274,31 @@ pub fn controls_apply(mut s: ControlSettings, line: Line) -> () {
     if !head.starts_with("controlmap.") { return }
     let method = head[11 .. head.len()].clone()
     let a = line.args
-    let v = if a.len() > 0 { a[0].clone() } else { "" }
-    if method == "create" || method == "setactive" {
+    if a.len() < 1 { return }
+    let v = a[0].clone()
+    if method == "create" {
         match map_index(s, v.clone()) {
             .Some(i) => s.active = s.maps[i].name.clone(),
             .None => {
-                if method == "create" {
-                    s.maps.push(control_map_new(v.clone()))
-                    s.active = v
-                }
+                s.maps.push(control_map_new(v.clone()))
+                s.active = v
             },
+        }
+        controls_apply_active(mut s)
+        return
+    }
+    if method == "setactive" {
+        match map_index(s, v.clone()) {
+            .Some(i) => s.active = s.maps[i].name.clone(),
+            .None => s.active = "",
+        }
+        controls_apply_active(mut s)
+        return
+    }
+    if method == "deletecontrolmap" {
+        match map_index(s, v.clone()) {
+            .Some(i) => { try { let _ = s.maps.remove(i)? } catch { std.NotFound { .. } => () } },
+            .None => (),
         }
         return
     }
@@ -247,22 +307,29 @@ pub fn controls_apply(mut s: ControlSettings, line: Line) -> () {
         .None => return,
     }
     let m = s.maps[idx].clone()
-    if method == "invertmouse" { m.invert_mouse = parse_bool(v) }
-    else if method == "mousesensitivity" { m.mouse_sensitivity = parse_f32(v) }
-    else if method == "keyboardsensitivity" { m.keyboard_sensitivity = parse_f32(v) }
-    else if method == "setyawfactor" { m.yaw_factor = parse_f32(v) }
-    else if method == "setpitchfactor" { m.pitch_factor = parse_f32(v) }
+    if method == "invertmouse" { if a.len() >= 1 { m.invert_mouse = parse_bool(v) } }
+    else if method == "mousesensitivity" { if a.len() >= 1 { m.mouse_sensitivity = parse_f32(v) } }
+    else if method == "keyboardsensitivity" { if a.len() >= 1 { m.keyboard_sensitivity = parse_f32(v) } }
+    else if method == "setyawfactor" { if a.len() >= 1 { m.yaw_factor = parse_f32(v) } }
+    else if method == "setpitchfactor" { if a.len() >= 1 { m.pitch_factor = parse_f32(v) } }
+    else if method == "setbuttonrisetime" { if a.len() >= 1 { m.button_rise_time = parse_f32(v) } }
+    else if method == "setbuttonfalltime" { if a.len() >= 1 { m.button_fall_time = parse_f32(v) } }
+    else if method == "setdoubletaptime" { if a.len() >= 1 { m.double_tap_time = parse_f32(v) } }
     else if method == "setaxisscale" {
-        let scale = if 1 < a.len() { parse_f32(a[1].clone()) } else { 0.03 }
-        let which = parse_i32(v)
-        if which >= 0 && which < 4 {
-            let k = which.to_u64()
-            m.axis_scale[k] = scale
+        if a.len() >= 2 {
+            let which = axis_value(v)
+            if which >= 0 && which < 4 {
+                let k = which.to_u64()
+                m.axis_scale[k] = parse_f32(a[1].clone())
+            }
         }
     } else if method.starts_with("add") {
         add_axis_bind(mut m, line)
     }
     s.maps[idx] = m
+    if method == "invertmouse" || method == "mousesensitivity" || method == "keyboardsensitivity" || method == "setyawfactor" || method == "setpitchfactor" || method == "setaxisscale" {
+        controls_apply_active(mut s)
+    }
 }
 
 pub fn controls_parse(text: str) -> ControlSettings {

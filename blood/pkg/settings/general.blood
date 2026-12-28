@@ -124,6 +124,12 @@ pub fn general_apply(mut g: GeneralSettings, line: Line) -> () {
     if !head.starts_with("generalsettings.") { return }
     let method = head[16 .. head.len()].clone()
     let a = line.args
+    let need = if method == "addfavouriteserver" { 3 }
+        else if method == "addserverhistory" { 4 }
+        else if method == "setcrosshaircolor" { 4 }
+        else if method == "setbuddytagcolor" || method == "setsquadtagcolor" { 3 }
+        else { 1 }
+    if a.len() < need { return }
     if method == "setplayedvohelp" {
         let name = arg(a, 0)
         let found = false
@@ -144,22 +150,49 @@ pub fn general_apply(mut g: GeneralSettings, line: Line) -> () {
             g.favourite_servers.push(ServerEntry {
                 address: arg(a, 0), query_port: parse_i32(arg(a, 1)), name: arg(a, 2), last_played: 0,
             })
-            let kept = Vec.new()
+            let at = g.server_history.len()
             for i in 0..g.server_history.len() {
-                if !(g.server_history[i].address == arg(a, 0) && g.server_history[i].query_port == parse_i32(arg(a, 1))) {
-                    kept.push(g.server_history[i].clone())
+                if g.server_history[i].address == arg(a, 0) && g.server_history[i].query_port == parse_i32(arg(a, 1)) {
+                    at = i
+                    break
                 }
             }
-            if kept.len() != g.server_history.len() {
+            if at < g.server_history.len() {
+                let kept = Vec.new()
+                for i in 0..g.server_history.len() {
+                    if i != at { kept.push(g.server_history[i].clone()) }
+                }
                 g.server_history.clear()
                 for i in 0..kept.len() { g.server_history.push(kept[i].clone()) }
             }
         }
     } else if method == "addserverhistory" {
         if !general_is_favourite(g, arg(a, 0), parse_i32(arg(a, 1))) {
-            g.server_history.push(ServerEntry {
-                address: arg(a, 0), query_port: parse_i32(arg(a, 1)), name: arg(a, 2), last_played: parse_i32(arg(a, 3)),
-            })
+            let count = parse_i32(arg(a, 3))
+            if count == -1 {
+                let hit = g.server_history.len()
+                for i in 0..g.server_history.len() {
+                    if g.server_history[i].query_port == parse_i32(arg(a, 1))
+                        && compare_ignore_case(g.server_history[i].address.clone(), arg(a, 0)) {
+                        hit = i
+                        break
+                    }
+                }
+                if hit < g.server_history.len() {
+                    let next = g.server_history[hit].last_played + 1
+                    let row = g.server_history[hit].clone()
+                    row.last_played = next
+                    g.server_history[hit] = row
+                    return
+                }
+                g.server_history.push(ServerEntry {
+                    address: arg(a, 0), query_port: parse_i32(arg(a, 1)), name: arg(a, 2), last_played: 1,
+                })
+            } else {
+                g.server_history.push(ServerEntry {
+                    address: arg(a, 0), query_port: parse_i32(arg(a, 1)), name: arg(a, 2), last_played: count,
+                })
+            }
             if g.server_history.len() >= 50 {
                 let kept = Vec.new()
                 for i in 1..g.server_history.len() { kept.push(g.server_history[i].clone()) }

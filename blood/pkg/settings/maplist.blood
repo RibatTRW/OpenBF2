@@ -31,31 +31,28 @@ pub struct MapDesc {
     pub modes: Vec<str>
 }
 
-/// Reads maplist.con: `maplist.append "name" "mode" size`, `maplist.clear`, and
-/// `maplist.setcurrent N`. Rows are appended without level validation, which the console
-/// binding would do against ModInfo.
-pub fn maplist_parse(text: str) -> MapList {
+/// Reads maplist.con through the client's validated MapList console operations. The load
+/// path runs with the modification override raised; each row still checks the map and mode.
+pub fn maplist_parse(text: str, mod_path: str, maps: Vec<MapDesc>) -> MapList {
     let m = maplist_new()
+    m.modifiable_override = true
     for line in parse_script(text) {
         let head = lower_ascii(line.head.clone())
         let a = line.args
         if head == "maplist.append" {
-            let name = if a.len() > 0 { a[0].clone() } else { "" }
-            let mode = if a.len() > 1 { a[1].clone() } else { "" }
-            let size = if a.len() > 2 { clamp_map_size(parse_i32(a[2].clone())) } else { 0u16 }
-            m.entries.push(MapEntry { name: name, game_mode: mode, map_size: size })
-            m.current_map = m.current_map
-            m.dirty = true
-            m.data_block_valid = false
+            if a.len() >= 2 {
+                let size = if a.len() >= 3 { parse_i32(a[2].clone()) } else { 0 }
+                let _ = maplist_append(mut m, mod_path.clone(), maps, a[0].clone(), a[1].clone(), size)
+            }
+        } else if head == "maplist.insert" {
+            if a.len() >= 3 {
+                let size = if a.len() >= 4 { parse_i32(a[3].clone()) } else { 0 }
+                let _ = maplist_insert(mut m, mod_path.clone(), maps, parse_i32(a[0].clone()), a[1].clone(), a[2].clone(), size)
+            }
+        } else if head == "maplist.remove" {
+            if a.len() >= 1 { let _ = maplist_remove(mut m, parse_i32(a[0].clone())) }
         } else if head == "maplist.clear" {
-            m.entries.clear()
-            m.current_map = -1
-            m.dirty = true
-            m.data_block_valid = false
-        } else if head == "maplist.setcurrent" {
-            if a.len() > 0 { m.current_map = parse_i32(a[0].clone()) }
-            m.dirty = true
-            m.data_block_valid = false
+            let _ = maplist_clear(mut m)
         }
     }
     m
@@ -137,16 +134,52 @@ pub fn maplist_check_entry(m: MapList, mod_path: str, map_name: str, game_mode: 
     found_mode
 }
 
-fn m_entries_len(m: MapList) -> u64 { m.entries.len() }
+pub fn maplist_is_modifiable(m: MapList) -> bool { m.modifiable_override }
 
-pub fn maplist_append(mut m: MapList, name: str, game_mode: str, map_size: i32) -> bool {
-    m.entries.push(MapEntry { name: name.clone(), game_mode: game_mode.clone(), map_size: clamp_map_size(map_size) })
+pub fn maplist_append(mut m: MapList, mod_path: str, maps: Vec<MapDesc>, name: str, game_mode: str, map_size: i32) -> bool {
+    if !maplist_check_entry(m, mod_path, name.clone(), game_mode.clone(), maps) { return false }
+    if !maplist_is_modifiable(m) { return false }
+    let clamped = clamp_map_size(map_size)
+    m.entries.push(MapEntry { name: name.clone(), game_mode: game_mode.clone(), map_size: clamped })
+    m.dirty = true
+    m.data_block_valid = false
+    true
+}
+
+pub fn maplist_insert(mut m: MapList, mod_path: str, maps: Vec<MapDesc>, idx: i32, name: str, game_mode: str, map_size: i32) -> bool {
+    if !maplist_check_entry(m, mod_path, name.clone(), game_mode.clone(), maps) { return false }
+    if !maplist_validate_index(m, idx) || !maplist_is_modifiable(m) { return false }
+    let clamped = clamp_map_size(map_size)
+    let pos = idx.to_u64()
+    let entry = MapEntry { name: name.clone(), game_mode: game_mode.clone(), map_size: clamped }
+    try { m.entries.insert(pos, entry)? } catch { std.NotFound { .. } => { return false } }
+    if idx <= m.current_map { m.current_map = m.current_map + 1 }
+    m.dirty = true
+    m.data_block_valid = false
+    true
+}
+
+pub fn maplist_remove(mut m: MapList, idx: i32) -> bool {
+    if !maplist_validate_index(m, idx) || !maplist_is_modifiable(m) { return false }
+    let pos = idx.to_u64()
+    try { let _ = m.entries.remove(pos)? } catch { std.NotFound { .. } => { return false } }
+    if idx <= m.current_map { m.current_map = m.current_map - 1 }
+    m.dirty = true
+    m.data_block_valid = false
+    true
+}
+
+pub fn maplist_clear(mut m: MapList) -> bool {
+    if !maplist_is_modifiable(m) { return false }
+    m.current_map = -1
+    m.entries.clear()
     m.dirty = true
     m.data_block_valid = false
     true
 }
 
 pub fn maplist_set_current(mut m: MapList, idx: i32) -> () {
+    if !maplist_is_modifiable(m) { return }
     m.current_map = idx
     m.dirty = true
     m.data_block_valid = false

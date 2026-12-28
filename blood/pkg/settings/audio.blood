@@ -49,7 +49,9 @@ pub struct AudioSettings {
 
 pub fn audio_new() -> AudioSettings {
     let d = audio_defaults()
-    AudioSettings { current: d.clone(), pending: d, status: 0 }
+    let c = audio_defaults()
+    c.provider = ""
+    AudioSettings { current: c, pending: d, status: 0 }
 }
 
 /// Applies one AudioSettings.* line to the pending record.
@@ -58,7 +60,8 @@ pub fn audio_apply(mut s: AudioSettings, line: Line) -> () {
     if !head.starts_with("audiosettings.") { return }
     let method = head[14 .. head.len()].clone()
     let a = line.args
-    let v = if a.len() > 0 { a[0].clone() } else { "" }
+    if a.len() < 1 { return }
+    let v = a[0].clone()
     if method == "setvoipenabled" { s.pending.voip_enabled = parse_bool(v) }
     else if method == "setvoipplaybackvolume" { s.pending.voip_playback_volume = parse_f32(v) }
     else if method == "setvoipcapturevolume" { s.pending.voip_capture_volume = parse_f32(v) }
@@ -113,9 +116,16 @@ pub fn audio_set_defaults(mut s: AudioSettings) -> () {
     s.pending = audio_defaults()
 }
 
-/// Promotes pending to current when a change exists, as a successful apply does.
+/// Promotes pending to current when a change exists, applying the provider selection and the
+/// non-creative UltraHigh downgrade and recording a failed selection in status.
 pub fn audio_apply_commit(mut s: AudioSettings) -> () {
-    if audio_has_changes(s) { s.current = s.pending.clone() }
+    if !audio_has_changes(s) { return }
+    let code = pending_provider_code(s.pending)
+    if code < 0 { s.status = 1; return }
+    let quality = audio_quality_value(s.pending.sound_quality.clone())
+    if code != 3 && code != 4 && quality == 3 { s.pending.sound_quality = "High" }
+    s.current = s.pending.clone()
+    s.status = 0
 }
 
 /// AudioSettingsData::write: rows fixed to current.
@@ -163,12 +173,11 @@ const PROVIDER_CODES: [i32; 6] = [6, 0, 1, 2, 3, 4]
 
 fn provider_index(name: str) -> i32 {
     let low = lower_ascii(name.clone())
-    if low == "software" { 0 } else if low == "hardware" { 1 } else if low == "creative" { 2 } else { -1 }
+    if low == "software" { 0 } else if low == "hardware" { 2 } else if low == "creative" { 4 } else { -1 }
 }
 
 fn pending_provider_code(d: AudioData) -> i32 {
-    let index = provider_index(d.provider.clone()) * 2 + if d.enable_eax { 1 } else { 0 }
-    if index == -1 { return -1 }
+    let index = provider_index(d.provider.clone()) + if d.enable_eax { 1 } else { 0 }
     if index < 0 || index >= 6 { return -1 }
     PROVIDER_CODES[index.to_u64()]
 }

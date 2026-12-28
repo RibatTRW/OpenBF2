@@ -9,6 +9,8 @@ pub struct LocalProfile {
     pub gamespy_nick: str
     pub email: str
     pub password: str
+    pub protected_password: str
+    pub credential_change: bool
     pub total_played_time: f32
     pub num_times_logged_in: i32
 }
@@ -16,6 +18,7 @@ pub struct LocalProfile {
 pub fn profile_new() -> LocalProfile {
     LocalProfile {
         name: "", profile_name: "", nick: "", gamespy_nick: "", email: "", password: "",
+        protected_password: "", credential_change: false,
         total_played_time: 0.0, num_times_logged_in: 0,
     }
 }
@@ -26,12 +29,21 @@ pub fn profile_apply(mut p: LocalProfile, line: Line) -> () {
     if !head.starts_with("localprofile.") { return }
     let method = head[13 .. head.len()].clone()
     let a = line.args
-    let v = if a.len() > 0 { a[0].clone() } else { "" }
+    if a.len() < 1 { return }
+    let v = a[0].clone()
     if method == "setname" { p.profile_name = v }
     else if method == "setnick" { p.nick = v }
     else if method == "setgamespynick" { p.gamespy_nick = v }
     else if method == "setemail" { p.email = v }
-    else if method == "setpassword" { p.password = v }
+    else if method == "setpassword" {
+        // PasswordCodec rows are opaque platform-protected blobs. Keep the loaded row verbatim;
+        // a different row is a credential change this package cannot encode.
+        if p.protected_password.len() == 0 && p.password.len() == 0 {
+            p.protected_password = v
+        } else if p.protected_password != v {
+            p.credential_change = true
+        }
+    }
     else if method == "settotalplayedtime" { p.total_played_time = parse_f32(v) }
     else if method == "setnumtimesloggedin" { p.num_times_logged_in = parse_i32(v) }
 }
@@ -42,9 +54,8 @@ pub fn profile_parse(text: str) -> LocalProfile {
     p
 }
 
-/// Profile.con text written by LocalProfileManager::saveCurrentProfile, excluding the
-/// encoded password row when the profile has no password. The retail Windows password row
-/// uses DPAPI encoding, which this package leaves to the platform and names as a gap.
+/// Profile.con text written by LocalProfileManager::saveCurrentProfile. A loaded protected
+/// password row is kept opaque and written back verbatim; a changed row is refused instead.
 pub fn profile_save(p: LocalProfile) -> str {
     let out = ""
     out.push("LocalProfile.setName ")
@@ -61,8 +72,11 @@ pub fn profile_save(p: LocalProfile) -> str {
         out.push(quote(p.email.clone()))
         out.push("\n")
     }
-    // A non-empty password is DPAPI-encoded by PasswordCodec::encode on Windows; this package
-    // writes no encoded row and names the password codec as a gap.
+    if p.protected_password.len() > 0 {
+        out.push("LocalProfile.setPassword ")
+        out.push(quote(p.protected_password.clone()))
+        out.push("\n")
+    }
     out.push("LocalProfile.setTotalPlayedTime ${format_float(p.total_played_time)}\n")
     out.push("LocalProfile.setNumTimesLoggedIn ${format_i32(p.num_times_logged_in)}\n")
     out
@@ -128,7 +142,8 @@ pub fn bookmarks_parse(text: str) -> Vec<DemoBookmark> {
     for line in parse_script(text) {
         if lower_ascii(line.head.clone()) != "localprofile.adddemobookmark" { continue }
         let a = line.args
-        let f0 = if 0 < a.len() { a[0].clone() } else { "" }
+        if a.len() < 4 { continue }
+        let f0 = a[0].clone()
         let f1 = if 1 < a.len() { a[1].clone() } else { "" }
         let f2 = if 2 < a.len() { a[2].clone() } else { "" }
         let f3 = if 3 < a.len() { a[3].clone() } else { "" }
@@ -167,10 +182,19 @@ pub fn voice_new() -> VoiceSettings {
 pub fn voice_parse(text: str) -> VoiceSettings {
     let v = voice_new()
     let tokens = tokenize(text)
-    if tokens.len() > 0 { v.playback = parse_f32(tokens[0].clone()) }
-    if tokens.len() > 1 { v.capture = parse_f32(tokens[1].clone()) }
-    if tokens.len() > 2 { v.threshold = parse_f32(tokens[2].clone()) }
-    if tokens.len() > 3 { v.boost = parse_bool(tokens[3].clone()) }
+    if tokens.len() > 0 {
+        if parse_f32_opt(tokens[0].clone()) is .Some(x) { v.playback = x }
+    }
+    if tokens.len() > 1 {
+        if parse_f32_opt(tokens[1].clone()) is .Some(x) { v.capture = x }
+    }
+    if tokens.len() > 2 {
+        if parse_f32_opt(tokens[2].clone()) is .Some(x) { v.threshold = x }
+    }
+    if tokens.len() > 3 {
+        let t = lower_ascii(tokens[3].clone())
+        if t == "true" || t == "false" || (std.num.parse_i64(t) ?? 0) != 0 || t == "0" { v.boost = parse_bool(tokens[3].clone()) }
+    }
     v
 }
 
@@ -182,3 +206,17 @@ pub fn voice_save(v: VoiceSettings) -> str {
     out.push("${format_bool(v.boost)}\n")
     out
 }
+
+/// A profile name is one directory component under the profiles root; no separators, dot names
+/// or empty names may reach a path join.
+pub fn valid_profile_name(name: str) -> bool {
+    if name.len() == 0 || name == "." || name == ".." { return false }
+    let b = std.bytes.of_str(name)
+    for i in 0..b.len() {
+        if b[i] == '/' || b[i] == '\\' { return false }
+    }
+    true
+}
+
+/// True when a protected password row changed and cannot be re-encoded here.
+pub fn profile_unsupported_change(p: LocalProfile) -> bool { p.credential_change }

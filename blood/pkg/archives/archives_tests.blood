@@ -171,6 +171,21 @@ test "first mounted archive wins and .con scripts choose archives" {
     }
 }
 
+test "open rejects a missing selected mod even when the base folder holds files" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("archives")?
+        defer std.test.TempDir.close_quiet(move t)
+        let base = std.path.join(t.path(), "bf2")
+        std.sys.Fs.make_dir_all(std.path.join(base.clone(), "Levels"))?
+        std.sys.write_text(std.path.join(base.clone(), "Levels/only.txt"), "base")?
+        let missing = std.path.join(t.path(), "gone")
+        let refused = try { let _ = open(missing)?; false } catch { Error.NotFound { .. } => true, _ => false }
+        assert refused
+        let ok = open(base)?
+        assert ok.read("Levels/only.txt")? == std.bytes.of_str("base")
+    }
+}
+
 test "findArchives picks the first sorted mount key and never tries another" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("archives")?

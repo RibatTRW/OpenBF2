@@ -116,7 +116,15 @@ fn parse_u64_or(s: str, fallback: u64) -> u64 {
 /// Runs one archives .con script: fileManager.mountArchive, fileManager.fileExists -> var,
 /// if var == value, else, endIf. Other lines are skipped.
 fn run_mount_script(mut a: Archives, script_path: str) -> () needs { std.sys.Fs } fails { Error } {
-    let data = a.read(script_path)?
+    let script: Option<Vec<u8>> = try { .Some(a.read(script_path)?) } catch {
+        Error.NotFound { .. } => .None,
+        e => fail e,
+    }
+    let data = match script {
+        .Some(v) => v,
+        // A script no file holds runs as an empty script, as the console's false return did.
+        .None => return,
+    }
     let text = std.text.from_utf8_lossy(data)
     let vars: Map<str, str> = Map.new()
     let conds: Vec<(bool, bool, bool)> = Vec.new()
@@ -167,8 +175,9 @@ fn run_mount_script(mut a: Archives, script_path: str) -> () needs { std.sys.Fs 
                 let have = if a.has(target) { "1" } else { "0" }
                 vars.insert(var, have)
             } else if method == "mountarchive" && clean.len() >= 3 {
-                // The console reports a failed mountArchive and keeps running the script.
-                try { a.mount(clean[1], clean[2])? } catch { _ => () }
+                // A missing archive is reported by the console and skipped; a damaged archive
+                // or read failure propagates.
+                try { a.mount(clean[1], clean[2])? } catch { Error.NotFound { .. } => (), _ => ? }
             }
         }
     }
@@ -223,15 +232,20 @@ pub fn loose_resolve_in(a: Archives, rel: str) -> Option<str> needs { std.sys.Fs
 }
 
 /// Mounts the zips that serverarchives.con and clientarchives.con list, in that order.
+/// The selected mod folder must exist and be readable before the base folder can be used.
 pub fn open(root: str) -> Archives needs { std.sys.Fs } fails { Error } {
+    if !(std.sys.Fs.exists(root.clone()) ?? false) { fail Error.NotFound { path: root.clone() } }
+    let _ = try { std.sys.Fs.list(root.clone())? } catch {
+        std.sys.IoError { .. } => fail Error.NotFound { path: root.clone() },
+    }
     let parent = parent_dir(root.clone())
     let base = ""
     if parent.len() > 0 && lower_ascii(leaf_name(root.clone())) != "bf2" {
         base = "${parent}/bf2"
     }
     let a = Archives { root: root.clone(), base: base, mounts: Vec.new() }
-    try { run_mount_script(mut a, "serverarchives.con")? } catch { _ => () }
-    try { run_mount_script(mut a, "clientarchives.con")? } catch { _ => () }
+    run_mount_script(mut a, "serverarchives.con")?
+    run_mount_script(mut a, "clientarchives.con")?
     a
 }
 
@@ -247,14 +261,14 @@ pub fn mount_level(mut a: Archives, level_path: str, client: bool) -> () needs {
     let server_con = key.clone()
     server_con.push("serverarchives.con")
     // GameLogic ignores runFullAccess's false return when a level has no archive script.
-    try { run_mount_script(mut a, server_con)? } catch { _ => () }
+    run_mount_script(mut a, server_con)?
     if client {
         let client_zip = lp.clone()
         client_zip.push("/client.zip")
         a.mount(client_zip, lp)?
         let client_con = key.clone()
         client_con.push("clientarchives.con")
-        try { run_mount_script(mut a, client_con)? } catch { _ => () }
+        run_mount_script(mut a, client_con)?
     }
 }
 

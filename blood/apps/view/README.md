@@ -1,6 +1,6 @@
 # blood-gaza-view
 
-Shows a Project Reality level, `gaza_2` unless told otherwise, with a free camera. The program is written in
+Shows a level of the chosen mod (default Project Reality, `--mod pr`), `gaza_2` unless told otherwise, with a free camera. The program is written in
 Blood; the C libraries it uses are SDL3, OpenGL and zlib.
 
 ```sh
@@ -9,7 +9,7 @@ blood build view.main --release -o /some/folder/blood-gaza-view
 BF2_BLOOD_DATA=/path/to/game /some/folder/blood-gaza-view
 ```
 
-The game folder is the one that holds `mods/pr`. No game file is part of this repository.
+The game folder holds `mods/<the chosen mod>`; the default is `pr`. No game file is part of this repository.
 
 Click the window to look around, move with W A S D, E and Q, hold Shift to go faster, and press Esc to quit.
 `--help` lists the other keys and every option.
