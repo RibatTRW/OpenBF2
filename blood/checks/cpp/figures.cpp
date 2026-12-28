@@ -13,6 +13,14 @@
 #include <string>
 #include <vector>
 #include <cmath>
+#include <algorithm>
+#include <deque>
+#include <functional>
+#include <list>
+#include <memory>
+#include <set>
+#include <utility>
+#include <cwchar>
 #define protected public
 #define private public
 #include "Core/BuildConfig.h"
@@ -30,14 +38,71 @@
 #include "External/BFMeme/Data.h"
 #include "External/BFMeme/TypeDescriptor.h"
 #include "External/BFMeme/NamedObjectRegistry.h"
+#include "Menu/HudKitSelection.h"
+#include "Menu/BF2HudManager.h"
+#include "Menu/HudInformationAdapter.h"
+#include "Menu/HudQuestionManager.h"
+#include "Menu/Bf2MenuMapNode.h"
+#include "Game/HudInformationLayer.h"
+#include "Core/EventManager.h"
+#include "Game/IGameLogic.h"
+#include "Game/Objects/IPlayer.h"
+#include "Scene/Object/PlayerManager.h"
 #endif
 #undef private
 #undef protected
 using namespace dice::hfe::hud;
 #if !DEDICATED
 namespace dice { namespace hfe { namespace hud { class BF2HudManager; } } }
-namespace dice { namespace hfe { hud::BF2HudManager* hudManager = nullptr; } }
+namespace dice { namespace hfe {
+hud::BF2HudManager* hudManager = nullptr;
+EventManager* eventManager = nullptr;
+IGameLogic* gameLogic = nullptr;
+IBase* g_hudInformationLayer = nullptr;
+namespace world { PlayerManager* playerManager = nullptr; }
+}}
 namespace dice { namespace meme { TransformBoundsFilter transformBoundsFilter = nullptr; } }
+static std::string g_kit_trace;
+[[noreturn]] static void fixtureUnsupported(const char* name)
+{
+    std::fprintf(stderr, "[FRAGMENT] unsupported %s\n", name);
+    std::abort();
+}
+#include "../../../Code/Tests/hud_kit_observers.h"
+namespace dice { namespace hfe {
+EventManager::EventManager() {}
+EventManager::~EventManager() {}
+HudInformationLayer::HudInformationLayer() {}
+HudInformationLayer::~HudInformationLayer() {}
+namespace world {
+IPlayer::IPlayer() {}
+IPlayer::~IPlayer() {}
+PlayerManager::PlayerManager() {}
+PlayerManager::~PlayerManager() {}
+}
+namespace hud {
+HudInformationAdapter::HudInformationAdapter() {}
+HudInformationAdapter::~HudInformationAdapter() {}
+bool HudInformationAdapter::setSelectedKit(int kit)
+{
+    bool result = true;
+    for (int i = 0; i <= 7; ++i) {
+        result = setBool("", i == kit);
+        if (!result) break;
+    }
+    return result;
+}
+void HudInformationAdapter::setSelectedTeam(int team)
+{
+    setBool("", team == 1);
+    setBool("", team == 2);
+}
+void HudInformationAdapter::setTeam(int) { g_kit_trace += 'T'; }
+BF2HudManager::BF2HudManager() {}
+BF2HudManager::~BF2HudManager() {}
+}
+}
+}
 #endif
 static unsigned bits(float f) { unsigned u; std::memcpy(&u, &f, 4); return u; }
 static float at_bits(unsigned u) { float f; std::memcpy(&f, &u, 4); return f; }
@@ -399,6 +464,139 @@ void occupied(const char* path) {
     }
     delete node; delete data;
 }
+using namespace dice::hfe;
+using namespace dice::hfe::hud;
+namespace world = dice::hfe::world;
+struct KitPlayers : world::PlayerManager {
+    world::IPlayer* result = nullptr;
+    int calls = 0;
+    world::IPlayer* getLocalHumanPlayer() override { g_kit_trace += 'P'; ++calls; return result; }
+};
+struct KitLogic : LogicBoundary {
+    int request_kind = 0, request_kit = 0, request_unlock = 0, request_team = 0;
+    void suicide() override { g_kit_trace += 'X'; }
+    bool selectKitAndUnlockLevel(world::IPlayer*, int kit, int unlock) override {
+        g_kit_trace += 'G'; request_kind = 1; request_kit = kit; request_unlock = unlock; return false;
+    }
+    bool selectTeam(world::IPlayer*, int team) override {
+        g_kit_trace += 'R'; request_kind = 2; request_team = team; return false;
+    }
+    int getGameStatus() override { return 4; }
+};
+struct KitPlayer : world::PlayerBoundary {
+    bool alive = false, leader = false, unlocked = false;
+    int kit = 2, chosen = 0, squad = 0, team = 1;
+    bool getIsAlive() const override { g_kit_trace += 'A'; return alive; }
+    bool getIsSquadLeader() const override { g_kit_trace += 'L'; return leader; }
+    int getKit() const override { g_kit_trace += 'K'; return kit; }
+    int getTeam() const override { g_kit_trace += 'T'; return team; }
+    int getSquadId() const override { g_kit_trace += 'S'; return squad; }
+    int getChosenUnlockLevel(int, int) const override { g_kit_trace += 'C'; return chosen; }
+    bool isUnlocked(int, int, int) override { g_kit_trace += 'U'; return unlocked; }
+    void setChosenUnlockLevel(int, int, int next) override { g_kit_trace += 'W'; chosen = next; }
+};
+struct KitAdapter : HudInformationAdapter {
+    bool spawn_show = false;
+    int writes = 0;
+    bool setBool(std::string, bool) override { g_kit_trace += 'B'; ++writes; return true; }
+    bool getBool(std::string) override { g_kit_trace += 'b'; return spawn_show; }
+};
+struct KitInformation : HudInformationLayer {
+    int updated_team = -1;
+    std::string death;
+    void updateKits(int team) override { g_kit_trace += 'I'; updated_team = team; }
+    void setDeathMessage(std::wstring) override { g_kit_trace += 'D'; death = "suicide"; }
+};
+struct KitHud : BF2HudManager {
+    int mode = 0, last_mode = -1, help = -1;
+    bool last_save = false;
+    std::string localized_key;
+    KitAdapter* adapter = nullptr;
+    HudMap* map = nullptr;
+    int getMode() override { return mode; }
+    void setMode(int m, bool save) override { g_kit_trace += 'M'; last_mode = m; last_save = save; }
+    HudQuestionManager* getQuestionManager() override { g_kit_trace += '?'; return nullptr; }
+    void leaveSquad() override { g_kit_trace += 'Q'; }
+    void disableVOHelpMessage(int id) override { g_kit_trace += 'V'; help = id; }
+    std::wstring getLocalizedString(std::string key) override { g_kit_trace += 'N'; localized_key = key; return L"suicide"; }
+    HudInformationAdapter* getInformationAdapter() override { return adapter; }
+    HudMap* getMap() override { return map; }
+};
+struct KitEvents : EventManager {
+    int category = -1, id = -1;
+    bool data_null = false;
+    unsigned int postEvent(EventCategory c, unsigned int i, void* data, float) override {
+        g_kit_trace += 'E'; category = int(c); id = int(i); data_null = data == nullptr; return 0;
+    }
+};
+
+void kit(const char* path) {
+    std::ifstream script(path);
+    std::string line;
+    KitPlayers players;
+    KitPlayer player;
+    KitLogic logic;
+    KitAdapter adapter;
+    KitInformation information;
+    KitHud hud;
+    KitEvents events;
+    world::playerManager = &players;
+    gameLogic = &logic;
+    hudManager = &hud;
+    g_hudInformationLayer = &information;
+    eventManager = &events;
+    hud.adapter = &adapter;
+    std::vector<unsigned char> mapStorage(sizeof(dice::meme::Bf2MenuMapNode), 0);
+    hud.map = reinterpret_cast<HudMap*>(mapStorage.data());
+    HudKitSelection* sel = new HudKitSelection();
+    auto resetWorld = [&]() {
+        players.result = nullptr;
+        player.alive = false; player.leader = false; player.kit = 2; player.team = 1;
+        player.squad = 0; player.chosen = 0; player.unlocked = false;
+        logic.request_kind = 0; logic.request_kit = 0; logic.request_unlock = 0; logic.request_team = 0;
+        adapter.spawn_show = false; adapter.writes = 0;
+        information.updated_team = -1; information.death.clear();
+        hud.mode = 0; hud.last_mode = -1; hud.last_save = false; hud.help = -1; hud.localized_key.clear();
+        events.category = -1; events.id = -1; events.data_null = false;
+        std::memset(mapStorage.data(), 0, mapStorage.size());
+        g_kit_trace.clear();
+    };
+    auto print = [&]() {
+        int map_spawn = hud.map ? hud.map->m_spawnGroup : -1;
+        std::printf("kitstate %d %d %d %d %d %d %d %d %d %d | %s | mode %d %d help %d updated %d death %s loc %s req %d %d %d %d ev %d %d %d writes %d map %d\n",
+            sel->m_pendingTeam, sel->m_teamChangePending ? 1 : 0, sel->m_field005 ? 1 : 0,
+            sel->m_selectedTeam, sel->m_selectedKit[0], sel->m_selectedKit[1], sel->m_selectedKit[2],
+            sel->m_selectedSpawnGroup[0], sel->m_selectedSpawnGroup[1], sel->m_selectedSpawnGroup[2],
+            g_kit_trace.c_str(), hud.last_mode, hud.last_save ? 1 : 0, hud.help,
+            information.updated_team, information.death.empty() ? "-" : information.death.c_str(),
+            hud.localized_key.empty() ? "-" : hud.localized_key.c_str(),
+            logic.request_kind, logic.request_kit, logic.request_unlock, logic.request_team,
+            events.category, events.id, events.data_null ? 1 : 0, adapter.writes, map_spawn);
+    };
+    while (std::getline(script, line)) {
+        std::istringstream in(line);
+        std::string op; in >> op;
+        if (op == "new") {
+            delete sel; sel = new HudKitSelection(); resetWorld();
+        } else if (op == "world") {
+            int has, alive, leader, kitv, team, squad, chosen, unlocked, mode, spawnshow;
+            in >> has >> alive >> leader >> kitv >> team >> squad >> chosen >> unlocked >> mode >> spawnshow;
+            players.result = has ? &player : nullptr;
+            player.alive = alive != 0; player.leader = leader != 0; player.kit = kitv;
+            player.team = team; player.squad = squad; player.chosen = chosen;
+            player.unlocked = unlocked != 0; hud.mode = mode; adapter.spawn_show = spawnshow != 0;
+        } else if (op == "reset") sel->reset();
+        else if (op == "suicide") sel->suicide();
+        else if (op == "setspawn") { int g; in >> g; sel->setSpawnGroup(g); }
+        else if (op == "selectkit") { int k; in >> k; sel->selectKit(k); }
+        else if (op == "show") { int v; in >> v; sel->showSpawnMenu(v != 0); }
+        else if (op == "cycle") { int k; in >> k; sel->cycleUnlock(k); }
+        else if (op == "setdisp") { int t; in >> t; sel->setDisplayedTeam(t); }
+        else if (op == "selectteam") { int t; in >> t; sel->selectTeam(t); }
+        print();
+    }
+    delete sel;
+}
 } // namespace
 #endif
 
@@ -412,6 +610,7 @@ int main(int argc, char** argv) {
     if (mode == "blink") blink(argv[2]);
     else if (mode == "widescreen") ws(argv[2]);
     else if (mode == "occupied") occupied(argv[2]);
+    else if (mode == "kit") kit(argv[2]);
     else return 2;
     return 0;
 #else

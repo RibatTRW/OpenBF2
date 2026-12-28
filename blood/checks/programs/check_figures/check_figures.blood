@@ -458,6 +458,82 @@ priv fn occupied_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
     0
 }
 
+// ---------- kit ----------
+
+priv fn kit_line(k: menu.figures.Kit) -> str {
+    let death = if k.death_message.len() == 0 { "-".clone() } else { k.death_message.clone() }
+    let loc = if k.localized_key.len() == 0 { "-".clone() } else { k.localized_key.clone() }
+    let p = k.pending_team
+    let tcp = yes(k.team_change_pending)
+    let f = yes(k.field005)
+    let st = k.selected_team
+    let k0 = k.selected_kit[0]
+    let k1 = k.selected_kit[1]
+    let k2 = k.selected_kit[2]
+    let g0 = k.selected_spawn_group[0]
+    let g1 = k.selected_spawn_group[1]
+    let g2 = k.selected_spawn_group[2]
+    let lm = k.last_mode
+    let ls = yes(k.last_mode_save)
+    let hd = k.help_disabled
+    let ut = k.updated_team
+    let rk = k.request_kind
+    let rki = k.request_kit
+    let ru = k.request_unlock
+    let rt = k.request_team
+    let ec = k.event_category
+    let ei = k.event_id
+    let en = yes(k.event_data_null)
+    let aw = k.adapter_writes
+    let mg = k.map_spawn_group
+    "kitstate ${p} ${tcp} ${f} ${st} ${k0} ${k1} ${k2} ${g0} ${g1} ${g2} | ${k.trace} | mode ${lm} ${ls} help ${hd} updated ${ut} death ${death} loc ${loc} req ${rk} ${rki} ${ru} ${rt} ev ${ec} ${ei} ${en} writes ${aw} map ${mg}"
+}
+
+priv fn kit_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
+    let k = menu.figures.Kit.new()
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let f = line.split(" ")
+        let op = f[0]
+        if op == "new" {
+            k = menu.figures.Kit.new()
+        } else if op == "world" {
+            k.has_player = num(f[1]) != 0
+            k.player_alive = num(f[2]) != 0
+            k.player_leader = num(f[3]) != 0
+            k.player_kit = num(f[4])
+            k.player_team = num(f[5])
+            k.player_squad = num(f[6])
+            k.chosen = num(f[7])
+            k.unlocked_next = num(f[8]) != 0
+            k.hud_mode = num(f[9])
+            k.spawn_show = num(f[10]) != 0
+        } else if op == "reset" {
+            menu.figures.reset(mut k)
+        } else if op == "suicide" {
+            menu.figures.suicide(mut k)
+        } else if op == "setspawn" {
+            menu.figures.set_spawn_group(mut k, num(f[1]))
+        } else if op == "selectkit" {
+            menu.figures.select_kit(mut k, num(f[1]))
+        } else if op == "show" {
+            menu.figures.show_spawn_menu(mut k, num(f[1]) != 0)
+        } else if op == "cycle" {
+            menu.figures.cycle_unlock(mut k, num(f[1]))
+        } else if op == "setdisp" {
+            menu.figures.set_displayed_team(mut k, num(f[1]))
+        } else if op == "selectteam" {
+            let t = num(f[1])
+            menu.figures.select_team(mut k, mut t)
+        }
+        out.push(kit_line(k))
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 1 { return 2 }
@@ -469,5 +545,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if mode == "blink" { return blink_main(rest) }
     if mode == "widescreen" { return widescreen_main(rest) }
     if mode == "occupied" { return occupied_main(rest) }
+    if mode == "kit" { return kit_main(rest) }
     2
 }
