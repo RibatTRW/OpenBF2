@@ -427,6 +427,58 @@ fn fetch_selected_record<H: Storable>(mut m: flash.script.Machine<H>, port: i64,
     found
 }
 
+fn server_fetch_records<H: Storable>(mut m: flash.script.Machine<H>, kind: str) -> flash.script.Data {
+    let _ = host(mut m, "ISwiffHost.getServerList", [.Text(kind.clone())])
+    host(mut m, "IServerBrowser.getRecords", [])
+}
+
+fn server_os_icon(os: str) -> str {
+    if os == "freebsd-64" || os == "linux-64" || os == "win32-64" {
+        "images/serverIcons/64bit.png"
+    } else if os == "freebsd" || os == "linux" {
+        "images/serverIcons/linux.png"
+    } else {
+        "images/serverIcons/Windows.png"
+    }
+}
+
+fn server_load_icon(fps: f64) -> str {
+    if fps >= 30.0f64 { "images/serverIcons/Serverload_green.png" }
+    else if fps >= 20.0f64 { "images/serverIcons/Serverload_orange.png" }
+    else { "images/serverIcons/Serverload_red.png" }
+}
+
+fn server_icon_flag(flag: bool, icon: str) -> str {
+    if flag { icon.clone() } else { "" }
+}
+
+fn fetch_eor_server_record<H: Storable>(mut m: flash.script.Machine<H>) -> flash.script.Data {
+    let address = flash.script.data_text(host(mut m, "ISwiffHost.getJoinAddress", []))
+    let port = flash.script.data_whole(host(mut m, "ISwiffHost.getIntE58", []))
+    let _ = host(mut m, "ISwiffHost.getServerList", [.Text("serverInfo")])
+    let local = host(mut m, "ISwiffHost.isGameLogicServer", [])
+    if flash.script.data_flag(local) {
+        let fill = host(mut m, "IServerBrowser.fillLocalRecord", [])
+        return out_of(fill, 1).clone()
+    }
+    if address == "0.0.0.0" || port == 0 || address.len() == 0 {
+        return server_record_default()
+    }
+    let _ = host(mut m, "IServerBrowser.reset", [])
+    let _ = host(mut m, "IServerBrowser.queryAddress", [.Text(address.clone()), .Whole(port), .Flag(false)])
+    let found = host(mut m, "IServerBrowser.getRecord", [.Text(address.clone()), .Whole(port), .Flag(true), .Flag(true)])
+    if is_nothing(found) { return server_record_default() }
+    found
+}
+
+fn publish_eor_hud_server_info<H: Storable>(mut m: flash.script.Machine<H>, record: flash.script.Data) {
+    let entry = flash.script.data_at(record, 1)
+    let host_name = flash.script.data_text(flash.script.data_at(entry, 4))
+    let address = flash.script.data_text(flash.script.data_at(entry, 0))
+    let port = flash.script.data_whole(flash.script.data_at(entry, 1))
+    let _ = host(mut m, "HudInformationLayer.setServerInfo", [.Text(host_name), .Text(address), .Whole(port)])
+}
+
 fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let _ = host(mut m, "ISwiffHost.getStorageString", [.Text("SelectedModFilter"), .Text("bf2")])
     let id = flash.script.arg_text(m, call, 0)
@@ -699,6 +751,476 @@ fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: f
         }
         result = .Object(rows.list)
         busy_close(mut m)
+        return
+    }
+    if tok0 == "serverList" {
+        let _ = host(mut m, "ISwiffHost.getModInfo", [])
+        let initial = server_fetch_records(mut m, "inet")
+        let count = flash.script.data_len(flash.script.data_at(initial, 0)).to_i32()
+        let total = count
+        if start < count && end != start {
+            let emitted: i32 = 0
+            let index = start
+            let window = end - start
+            while index < count && emitted < window {
+                let this_index = index
+                index += 1
+                let recs = server_fetch_records(mut m, "inet")
+                let list = flash.script.data_at(recs, 0)
+                if flash.script.data_len(list) == 0 { continue }
+                let rec = flash.script.data_at(list, this_index.to_u64())
+                let e = flash.script.data_at(rec, 1)
+                let max_players = flash.script.data_whole(flash.script.data_at(e, 7)).to_i32()
+                if max_players <= 0 { continue }
+                let address = flash.script.data_text(flash.script.data_at(e, 0))
+                let query_port = flash.script.data_whole(flash.script.data_at(e, 1)).to_i32()
+                let host_port = flash.script.data_whole(flash.script.data_at(e, 25)).to_i32()
+                let host_name = flash.script.data_text(flash.script.data_at(e, 4))
+                let ping = flash.script.data_whole(flash.script.data_at(e, 5)).to_i32()
+                let num_players = flash.script.data_whole(flash.script.data_at(e, 6)).to_i32()
+                let reserved = flash.script.data_whole(flash.script.data_at(e, 8)).to_i32()
+                let game_mode = flash.script.data_text(flash.script.data_at(e, 9))
+                let password = flash.script.data_flag(flash.script.data_at(e, 10))
+                let raw_map_name = flash.script.data_text(flash.script.data_at(e, 12))
+                let variant = flash.script.data_text(flash.script.data_at(e, 13))
+                let game_version = flash.script.data_text(flash.script.data_at(e, 14))
+                let ranked = flash.script.data_flag(flash.script.data_at(e, 16))
+                let anti_cheat = flash.script.data_flag(flash.script.data_at(e, 17))
+                let os_name = flash.script.data_text(flash.script.data_at(e, 18))
+                let voip = flash.script.data_flag(flash.script.data_at(e, 20))
+                let pure = flash.script.data_flag(flash.script.data_at(e, 22))
+                let map_size = flash.script.data_whole(flash.script.data_at(e, 23)).to_i32()
+                let fps = flash.script.data_number(flash.script.data_at(e, 24))
+                let plasma = flash.script.data_flag(flash.script.data_at(e, 26))
+                let mod = host(mut m, "IModInfo.getModFromName", [.Text(variant.clone())])
+                let map_path = flash.script.data_text(host(mut m, "IModInfo.getMapPathFromMap", [mod.clone(), .Text(raw_map_name.clone())]))
+                let known_map_ans = host(mut m, "IModInfo.findMapFromMod", [mod.clone(), .Text(map_path.clone())])
+                let known = !is_nothing(known_map_ans)
+                let mod_present = !is_nothing(mod)
+                flash.script.begin_row_text(mut m, mut rows, "$address $query_port $host_port")
+                flash.script.set_text(mut m, rows, "ip", address.clone())
+                flash.script.set_whole(mut m, rows, "port", query_port)
+                flash.script.set_whole(mut m, rows, "pb", if anti_cheat { 1 } else { 0 })
+                let our_version = flash.script.data_text(host(mut m, "ISwiffHost.getVersionStringValue", []))
+                let xpack1 = flash.script.data_whole(host(mut m, "ISwiffHost.getExpansionPack", [.Text(variant.clone())])) == 1
+                let xpack2 = flash.script.data_whole(host(mut m, "ISwiffHost.getExpansionPack", [.Text(variant.clone())])) == 2
+                if !mod_present {
+                    if !xpack1 && !xpack2 { flash.script.set_whole(mut m, rows, "disabled", 1) }
+                } else if game_version != our_version {
+                    flash.script.set_whole(mut m, rows, "disabled", 1)
+                } else if !known {
+                    flash.script.set_whole(mut m, rows, "disabled", 1)
+                }
+                flash.script.set_whole(mut m, rows, "xpack1", if xpack1 { 1 } else { 0 })
+                flash.script.set_whole(mut m, rows, "xpack2", if xpack2 { 1 } else { 0 })
+                flash.script.set_whole(mut m, rows, "plasma", if plasma { 1 } else { 0 })
+                if !known { flash.script.set_whole(mut m, rows, "mapnotinstalled", 1) }
+                if known {
+                    let map_name2 = flash.script.data_text(host(mut m, "IModInfo.getMapPathFromMap", [mod.clone(), .Text(raw_map_name.clone())]))
+                    flash.script.set_text(mut m, rows, "mapName", map_name2)
+                } else {
+                    flash.script.set_text(mut m, rows, "mapName", " ")
+                }
+                flash.script.set_whole(mut m, rows, "mapMode", max_players)
+                flash.script.set_text(mut m, rows, "gameMode", game_mode.clone())
+                flash.script.set_whole(mut m, rows, "maxPlayers", max_players)
+                flash.script.set_whole(mut m, rows, "mapSize", map_size)
+                flash.script.push_text(mut m, rows, server_load_icon(fps))
+                flash.script.push_text(mut m, rows, server_os_icon(os_name))
+                if mod_present {
+                    let mod_path = flash.script.data_text(flash.script.data_at(mod, 0))
+                    let mod_icon = flash.script.data_text(flash.script.data_at(mod, 7))
+                    flash.script.push_text(mut m, rows, "#$mod_path/$mod_icon")
+                } else {
+                    flash.script.push_text(mut m, rows, "images/serverIcons/modNotInstalled.png")
+                }
+                flash.script.push_text(mut m, rows, server_icon_flag(ranked, "images/serverIcons/ranked.png"))
+                flash.script.push_text(mut m, rows, server_icon_flag(voip, "images/serverIcons/battlecom.png"))
+                flash.script.push_text(mut m, rows, server_icon_flag(anti_cheat, "images/serverIcons/punkbuster.png"))
+                flash.script.push_text(mut m, rows, server_icon_flag(pure, "images/serverIcons/PureContent.png"))
+                flash.script.push_text(mut m, rows, server_icon_flag(password, "images/serverIcons/passwordenabled.png"))
+                flash.script.push_text(mut m, rows, host_name)
+                flash.script.push_text(mut m, rows, "$ping")
+                flash.script.push_text(mut m, rows, "$num_players/$max_players ($reserved)")
+                flash.script.push_text(mut m, rows, raw_map_name.clone())
+                let gm_name = flash.script.data_text(host(mut m, "IModInfo.getNameFromGameMode", [.Text(game_mode.clone())]))
+                flash.script.push_text(mut m, rows, gm_name)
+                flash.script.set_whole(mut m, rows, "password", if password { 1 } else { 0 })
+                emitted += 1
+            }
+        }
+        flash.script.set_total(mut m, rows, total)
+        result = .Object(rows.list)
+        return
+    }
+    if tok0 == "serverListLAN" {
+        let _ = host(mut m, "ISwiffHost.getModInfo", [])
+        let initial = server_fetch_records(mut m, "lan")
+        let count = flash.script.data_len(flash.script.data_at(initial, 0)).to_i32()
+        if start.to_u32() < count.to_u32() && end != start {
+            let window = (end - start).to_u32()
+            let emitted: u32 = 0
+            let index = start.to_u32()
+            while index < count.to_u32() && emitted < window {
+                let this_index = index
+                index += 1
+                let recs = server_fetch_records(mut m, "lan")
+                let list = flash.script.data_at(recs, 0)
+                if flash.script.data_len(list) == 0 { continue }
+                let rec = flash.script.data_at(list, this_index.to_u64())
+                let e = flash.script.data_at(rec, 1)
+                let game_mode = flash.script.data_text(flash.script.data_at(e, 9))
+                let coop = streq_ci(game_mode.clone(), "gpm_coop")
+                let conquest = streq_ci(game_mode.clone(), "gpm_cq")
+                if !conquest && !coop { continue }
+                let address = flash.script.data_text(flash.script.data_at(e, 0))
+                let query_port = flash.script.data_whole(flash.script.data_at(e, 1)).to_i32()
+                let host_port = flash.script.data_whole(flash.script.data_at(e, 25)).to_i32()
+                let host_name = flash.script.data_text(flash.script.data_at(e, 4))
+                let ping = flash.script.data_whole(flash.script.data_at(e, 5)).to_i32()
+                let num_players = flash.script.data_whole(flash.script.data_at(e, 6)).to_i32()
+                let max_players = flash.script.data_whole(flash.script.data_at(e, 7)).to_i32()
+                let reserved = flash.script.data_whole(flash.script.data_at(e, 8)).to_i32()
+                let password = flash.script.data_flag(flash.script.data_at(e, 10))
+                let raw_map_name = flash.script.data_text(flash.script.data_at(e, 12))
+                let variant = flash.script.data_text(flash.script.data_at(e, 13))
+                let game_version = flash.script.data_text(flash.script.data_at(e, 14))
+                let anti_cheat = flash.script.data_flag(flash.script.data_at(e, 17))
+                let map_size = flash.script.data_whole(flash.script.data_at(e, 23)).to_i32()
+                let plasma = flash.script.data_flag(flash.script.data_at(e, 26))
+                let mod = host(mut m, "IModInfo.getModFromName", [.Text(variant.clone())])
+                let map_path = flash.script.data_text(host(mut m, "IModInfo.getMapPathFromMap", [mod.clone(), .Text(raw_map_name.clone())]))
+                let known_map_ans = host(mut m, "IModInfo.findMapFromMod", [mod.clone(), .Text(map_path.clone())])
+                let known = !is_nothing(known_map_ans)
+                let mod_present = !is_nothing(mod)
+                flash.script.begin_row_text(mut m, mut rows, "$address $query_port $host_port")
+                flash.script.set_text(mut m, rows, "ip", address.clone())
+                flash.script.set_whole(mut m, rows, "port", query_port)
+                flash.script.set_whole(mut m, rows, "pb", if anti_cheat { 1 } else { 0 })
+                let our_version = flash.script.data_text(host(mut m, "ISwiffHost.getVersionStringValue", []))
+                let xpack1 = flash.script.data_whole(host(mut m, "ISwiffHost.getExpansionPack", [.Text(variant.clone())])) == 1
+                let xpack2 = flash.script.data_whole(host(mut m, "ISwiffHost.getExpansionPack", [.Text(variant.clone())])) == 2
+                if !mod_present {
+                    if !xpack1 && !xpack2 { flash.script.set_whole(mut m, rows, "disabled", 1) }
+                } else if game_version != our_version {
+                    flash.script.set_whole(mut m, rows, "disabled", 1)
+                } else if !known {
+                    flash.script.set_whole(mut m, rows, "disabled", 1)
+                }
+                flash.script.set_whole(mut m, rows, "xpack1", if xpack1 { 1 } else { 0 })
+                flash.script.set_whole(mut m, rows, "xpack2", if xpack2 { 1 } else { 0 })
+                flash.script.set_whole(mut m, rows, "plasma", if plasma { 1 } else { 0 })
+                if !known { flash.script.set_whole(mut m, rows, "mapnotinstalled", 1) }
+                if known {
+                    let map_name2 = flash.script.data_text(host(mut m, "IModInfo.getMapPathFromMap", [mod.clone(), .Text(raw_map_name.clone())]))
+                    flash.script.set_text(mut m, rows, "mapName", map_name2)
+                } else {
+                    flash.script.set_text(mut m, rows, "mapName", " ")
+                }
+                flash.script.set_whole(mut m, rows, "mapMode", max_players)
+                flash.script.set_text(mut m, rows, "gameMode", game_mode.clone())
+                flash.script.set_whole(mut m, rows, "maxPlayers", max_players)
+                flash.script.set_whole(mut m, rows, "mapSize", map_size)
+                flash.script.push_text(mut m, rows, host_name)
+                flash.script.push_text(mut m, rows, "$ping")
+                flash.script.push_text(mut m, rows, "$num_players/$max_players ($reserved)")
+                flash.script.push_text(mut m, rows, raw_map_name.clone())
+                let gm_name = flash.script.data_text(host(mut m, "IModInfo.getNameFromGameMode", [.Text(game_mode.clone())]))
+                flash.script.push_text(mut m, rows, gm_name)
+                flash.script.set_whole(mut m, rows, "password", if password { 1 } else { 0 })
+                emitted += 1
+            }
+        }
+        flash.script.set_total(mut m, rows, count)
+        result = .Object(rows.list)
+        return
+    }
+    if tok0 == "favouriteServers" {
+        let _ = host(mut m, "ISwiffHost.getModInfo", [])
+        let emitted: u32 = 0
+        let total: u32 = 0
+        let window = (end - start).to_u32()
+        for pass in 0..2u32 {
+            let favourite = pass == 0
+            let kind = if favourite { "favourites" } else { "history" }
+            let initial = server_fetch_records(mut m, kind)
+            let count = flash.script.data_len(flash.script.data_at(initial, 0)).to_u32()
+            total += count
+            let index = if favourite { start.to_u32() } else { 0u32 }
+            while index < count && emitted < window {
+                let this_index = index
+                index += 1
+                let recs = server_fetch_records(mut m, kind)
+                let list = flash.script.data_at(recs, 0)
+                if flash.script.data_len(list) == 0 { continue }
+                let rec = flash.script.data_at(list, this_index.to_u64())
+                let e = flash.script.data_at(rec, 1)
+                let address = flash.script.data_text(flash.script.data_at(e, 0))
+                let query_port = flash.script.data_whole(flash.script.data_at(e, 1)).to_i32()
+                let host_port = flash.script.data_whole(flash.script.data_at(e, 25)).to_i32()
+                let host_name = flash.script.data_text(flash.script.data_at(e, 4))
+                let ping = flash.script.data_whole(flash.script.data_at(e, 5)).to_i32()
+                let num_players = flash.script.data_whole(flash.script.data_at(e, 6)).to_i32()
+                let max_players = flash.script.data_whole(flash.script.data_at(e, 7)).to_i32()
+                let reserved = flash.script.data_whole(flash.script.data_at(e, 8)).to_i32()
+                let game_mode = flash.script.data_text(flash.script.data_at(e, 9))
+                let password = flash.script.data_flag(flash.script.data_at(e, 10))
+                let raw_map_name = flash.script.data_text(flash.script.data_at(e, 12))
+                let variant = flash.script.data_text(flash.script.data_at(e, 13))
+                let game_version = flash.script.data_text(flash.script.data_at(e, 14))
+                let ranked = flash.script.data_flag(flash.script.data_at(e, 16))
+                let anti_cheat = flash.script.data_flag(flash.script.data_at(e, 17))
+                let os_name = flash.script.data_text(flash.script.data_at(e, 18))
+                let voip = flash.script.data_flag(flash.script.data_at(e, 20))
+                let pure = flash.script.data_flag(flash.script.data_at(e, 22))
+                let map_size = flash.script.data_whole(flash.script.data_at(e, 23)).to_i32()
+                let fps = flash.script.data_number(flash.script.data_at(e, 24))
+                let plasma = flash.script.data_flag(flash.script.data_at(e, 26))
+                let mod = host(mut m, "IModInfo.getModFromName", [.Text(variant.clone())])
+                let map_path = flash.script.data_text(host(mut m, "IModInfo.getMapPathFromMap", [mod.clone(), .Text(raw_map_name.clone())]))
+                let known_map_ans = host(mut m, "IModInfo.findMapFromMod", [mod.clone(), .Text(map_path.clone())])
+                let known = !is_nothing(known_map_ans)
+                let mod_present = !is_nothing(mod)
+                flash.script.begin_row_text(mut m, mut rows, "$address $query_port $host_port")
+                flash.script.set_text(mut m, rows, "ip", address.clone())
+                flash.script.set_whole(mut m, rows, "port", query_port)
+                flash.script.set_whole(mut m, rows, "pb", if anti_cheat { 1 } else { 0 })
+                let our_version = flash.script.data_text(host(mut m, "ISwiffHost.getVersionStringValue", []))
+                let xpack1 = flash.script.data_whole(host(mut m, "ISwiffHost.getExpansionPack", [.Text(variant.clone())])) == 1
+                let xpack2 = flash.script.data_whole(host(mut m, "ISwiffHost.getExpansionPack", [.Text(variant.clone())])) == 2
+                if max_players <= 0 || (!mod_present && !xpack1 && !xpack2) || (mod_present && (game_version != our_version || !known)) {
+                    flash.script.set_whole(mut m, rows, "disabled", 1)
+                }
+                flash.script.set_whole(mut m, rows, "xpack1", if xpack1 { 1 } else { 0 })
+                flash.script.set_whole(mut m, rows, "xpack2", if xpack2 { 1 } else { 0 })
+                flash.script.set_whole(mut m, rows, "plasma", if plasma { 1 } else { 0 })
+                if !known { flash.script.set_whole(mut m, rows, "mapnotinstalled", 1) }
+                if known {
+                    let map_name2 = flash.script.data_text(host(mut m, "IModInfo.getMapPathFromMap", [mod.clone(), .Text(raw_map_name.clone())]))
+                    flash.script.set_text(mut m, rows, "mapName", map_name2)
+                } else {
+                    flash.script.set_text(mut m, rows, "mapName", " ")
+                }
+                flash.script.set_whole(mut m, rows, "mapMode", max_players)
+                flash.script.set_text(mut m, rows, "gameMode", game_mode.clone())
+                flash.script.set_whole(mut m, rows, "maxPlayers", max_players)
+                flash.script.set_whole(mut m, rows, "mapSize", map_size)
+                flash.script.push_text(mut m, rows, server_load_icon(fps))
+                flash.script.push_text(mut m, rows, server_os_icon(os_name))
+                if mod_present {
+                    let mod_path = flash.script.data_text(flash.script.data_at(mod, 0))
+                    let mod_icon = flash.script.data_text(flash.script.data_at(mod, 7))
+                    flash.script.push_text(mut m, rows, "#$mod_path/$mod_icon")
+                } else {
+                    flash.script.push_text(mut m, rows, "images/serverIcons/modNotInstalled.png")
+                }
+                flash.script.push_text(mut m, rows, server_icon_flag(ranked, "images/serverIcons/ranked.png"))
+                flash.script.push_text(mut m, rows, server_icon_flag(voip, "images/serverIcons/battlecom.png"))
+                flash.script.push_text(mut m, rows, server_icon_flag(anti_cheat, "images/serverIcons/punkbuster.png"))
+                flash.script.push_text(mut m, rows, server_icon_flag(pure, "images/serverIcons/PureContent.png"))
+                flash.script.push_text(mut m, rows, server_icon_flag(password, "images/serverIcons/passwordenabled.png"))
+                let saved_method = if favourite { "IGeneralSettings.findFavouriteServer" } else { "IGeneralSettings.findServerHistory" }
+                let saved = host(mut m, saved_method, [.Text(address.clone()), .Whole(query_port.to_i64())])
+                let saved_present = !is_nothing(saved)
+                if max_players == 0 {
+                    if saved_present {
+                        flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(saved, 0)))
+                        flash.script.push_text(mut m, rows, "-")
+                        flash.script.push_text(mut m, rows, "-")
+                        flash.script.push_text(mut m, rows, "-")
+                        flash.script.push_text(mut m, rows, if favourite { "*" } else { "-" })
+                    }
+                } else {
+                    flash.script.push_text(mut m, rows, if saved_present { flash.script.data_text(flash.script.data_at(saved, 0)) } else { host_name })
+                    flash.script.push_text(mut m, rows, "$ping")
+                    flash.script.push_text(mut m, rows, "$num_players/$max_players ($reserved)")
+                    flash.script.push_text(mut m, rows, raw_map_name.clone())
+                    if favourite {
+                        flash.script.push_text(mut m, rows, "*")
+                    } else if saved_present {
+                        let last_played = flash.script.data_whole(flash.script.data_at(saved, 3))
+                        flash.script.push_text(mut m, rows, "$last_played")
+                    } else {
+                        flash.script.push_text(mut m, rows, "-")
+                    }
+                }
+                flash.script.set_whole(mut m, rows, "password", if password { 1 } else { 0 })
+                if favourite { flash.script.set_whole(mut m, rows, "isFavourite", 1) }
+                emitted += 1
+            }
+        }
+        flash.script.set_total(mut m, rows, total.to_i32())
+        result = .Object(rows.list)
+        return
+    }
+    if tok0 == "eorsinfo" {
+        let record = fetch_eor_server_record(mut m)
+        publish_eor_hud_server_info(mut m, record.clone())
+        let selector = atoi_text(tok1)
+        let entry = flash.script.data_at(record, 1)
+        let d = flash.script.data_at(record, 2)
+        let record_mode = flash.script.data_text(flash.script.data_at(entry, 9))
+        let record_friendly_fire = flash.script.data_flag(flash.script.data_at(d, 4))
+        let record_rounds = flash.script.data_whole(flash.script.data_at(d, 9))
+        let record_spawn = flash.script.whole(flash.script.data_number(flash.script.data_at(d, 7)))
+        let record_time = flash.script.data_whole(flash.script.data_at(d, 8))
+        let record_tickets = flash.script.data_whole(flash.script.data_at(d, 15))
+        let record_team_ratio = flash.script.whole(flash.script.data_number(flash.script.data_at(d, 14)))
+        let record_auto_balance = flash.script.data_flag(flash.script.data_at(d, 13))
+        let record_global_unlocks = flash.script.data_flag(flash.script.data_at(d, 17))
+        let record_no_vehicles = flash.script.data_flag(flash.script.data_at(d, 22))
+        let record_coop_ratio = flash.script.whole(flash.script.data_number(flash.script.data_at(d, 19)))
+        let record_coop_count = flash.script.data_whole(flash.script.data_at(d, 20)).to_i32()
+        let record_coop_difficulty = flash.script.whole(flash.script.data_number(flash.script.data_at(d, 21)))
+        let total = count
+        if selector == 0 {
+            flash.script.begin_row(mut m, mut rows, 0)
+            push_localised(mut m, rows, "SERVERINFO_friendlyfire")
+            let probe = flash.script.data_flag(host(mut m, "ISwiffHost.getServerInfoAlwaysTrue", []))
+            let live = if probe {
+                flash.script.data_flag(host(mut m, "ISwiffHost.getServerInfoAlwaysTrue", []))
+            } else {
+                record_friendly_fire
+            }
+            flash.script.push_text(mut m, rows, flag_str(live))
+            flash.script.begin_row(mut m, mut rows, 0)
+            push_localised(mut m, rows, "SERVERINFO_roundspermap")
+            let p1 = flash.script.data_whole(host(mut m, "ISwiffHost.getServerInfoRoundsPerMap", []))
+            let v1 = if p1 != 0 { flash.script.data_whole(host(mut m, "ISwiffHost.getServerInfoRoundsPerMap", [])) } else { record_rounds }
+            flash.script.push_whole(mut m, rows, (v1 / 1).to_i32())
+            flash.script.begin_row(mut m, mut rows, 0)
+            push_localised(mut m, rows, "SERVERINFO_spawntime")
+            let p2 = flash.script.data_whole(host(mut m, "ISwiffHost.getServerInfoSpawnTime", []))
+            let v2 = if p2 != 0 { flash.script.data_whole(host(mut m, "ISwiffHost.getServerInfoSpawnTime", [])) } else { record_spawn.to_i64() }
+            flash.script.push_whole(mut m, rows, (v2 / 1).to_i32())
+            flash.script.begin_row(mut m, mut rows, 0)
+            push_localised(mut m, rows, "SERVERINFO_timelimit")
+            let p3 = flash.script.data_whole(host(mut m, "ISwiffHost.getServerInfoTimeLimit", []))
+            let v3 = if p3 != 0 { flash.script.data_whole(host(mut m, "ISwiffHost.getServerInfoTimeLimit", [])) } else { record_time }
+            flash.script.push_whole(mut m, rows, (v3 / 60).to_i32())
+            flash.script.begin_row(mut m, mut rows, 0)
+            push_localised(mut m, rows, "SERVERINFO_ticketratio")
+            let p4 = flash.script.data_whole(host(mut m, "ISwiffHost.getServerInfoTicketRatio", []))
+            let v4 = if p4 != 0 { flash.script.data_whole(host(mut m, "ISwiffHost.getServerInfoTicketRatio", [])) } else { record_tickets }
+            flash.script.push_whole(mut m, rows, (v4 / 1).to_i32())
+            flash.script.begin_row(mut m, mut rows, 0)
+            push_localised(mut m, rows, "SERVERINFO_teamratio")
+            let p5 = flash.script.data_whole(host(mut m, "ISwiffHost.getServerInfoTeamRatioPercent", []))
+            let v5 = if p5 != 0 { flash.script.data_whole(host(mut m, "ISwiffHost.getServerInfoTeamRatioPercent", [])) } else { record_team_ratio.to_i64() }
+            flash.script.push_whole(mut m, rows, (v5 / 1).to_i32())
+            total = 6
+        } else if selector == 1 {
+            flash.script.begin_row(mut m, mut rows, 0)
+            push_localised(mut m, rows, "SERVERINFO_autobalance")
+            let probe_a = flash.script.data_flag(host(mut m, "ISwiffHost.getServerInfoAutoBalanceTeam", []))
+            let live_a = if probe_a {
+                flash.script.data_flag(host(mut m, "ISwiffHost.getServerInfoAutoBalanceTeam", []))
+            } else {
+                record_auto_balance
+            }
+            flash.script.push_text(mut m, rows, flag_str(live_a))
+            flash.script.begin_row(mut m, mut rows, 0)
+            push_localised(mut m, rows, "SERVERINFO_allowglobalunlocks")
+            let probe_b = flash.script.data_flag(host(mut m, "ISwiffHost.getServerInfoUseGlobalUnlocks", []))
+            let live_b = if probe_b {
+                flash.script.data_flag(host(mut m, "ISwiffHost.getServerInfoUseGlobalUnlocks", []))
+            } else {
+                record_global_unlocks
+            }
+            flash.script.push_text(mut m, rows, flag_str(live_b))
+            let coop = record_mode == "gpm_coop"
+            let coop = if !coop {
+                let mode_text = flash.script.data_text(host(mut m, "ISwiffHost.getCurrentMapGameMode", []))
+                mode_text == "gpm_coop"
+            } else {
+                true
+            }
+            if coop {
+                flash.script.begin_row(mut m, mut rows, 0)
+                push_localised(mut m, rows, "SERVERINFO_coopteamratio")
+                flash.script.push_whole(mut m, rows, record_coop_ratio)
+                flash.script.begin_row(mut m, mut rows, 0)
+                push_localised(mut m, rows, "SERVERINFO_coopbotcount")
+                flash.script.push_whole(mut m, rows, record_coop_count)
+                flash.script.begin_row(mut m, mut rows, 0)
+                push_localised(mut m, rows, "SERVERINFO_coopbotdiff")
+                flash.script.push_whole(mut m, rows, record_coop_difficulty)
+            } else {
+                flash.script.begin_row(mut m, mut rows, 0)
+                push_localised(mut m, rows, "SERVERINFO_novehicles")
+                let probe_c = flash.script.data_flag(host(mut m, "ISwiffHost.getServerInfoNoVehicles", []))
+                let live_c = if probe_c {
+                    flash.script.data_flag(host(mut m, "ISwiffHost.getServerInfoNoVehicles", []))
+                } else {
+                    record_no_vehicles
+                }
+                flash.script.push_text(mut m, rows, flag_str(live_c))
+            }
+            total = 2
+        }
+        flash.script.set_total(mut m, rows, total)
+        result = .Object(rows.list)
+        return
+    }
+    if tok0 == "installedMaps" {
+        let game_mode_ans = host(mut m, "ISwiffHost.getGameMode", [])
+        let use_bots = host(mut m, "IGeneralSettings.getUseBots", [])
+        let mod_dir_ans = host(mut m, "ISwiffHost.getModDirectorySetting", [])
+        let _ = host(mut m, "ISwiffHost.getModInfo", [])
+        let game_mode = flash.script.data_text(game_mode_ans)
+        let use_bots_flag = flash.script.data_flag(use_bots)
+        let mod_dir = flash.script.data_text(mod_dir_ans)
+        let mods = host(mut m, "IModInfo.getModList", [])
+        let row_index: i32 = 0
+        let total: i32 = 0
+        let selected_assigned = false
+        let mod_count = flash.script.data_len(mods)
+        let mod: flash.script.Data = .Nothing
+        let found_mod = false
+        for i in 0..mod_count {
+            let candidate = flash.script.data_at(mods, i)
+            if streq_ci(flash.script.data_text(flash.script.data_at(candidate, 0)), mod_dir.clone()) {
+                mod = candidate
+                found_mod = true
+                break
+            }
+        }
+        if found_mod {
+            let maps = flash.script.data_at(mod, 9)
+            let map_count = flash.script.data_len(maps)
+            for mi in 0..map_count {
+                let map = flash.script.data_at(maps, mi)
+                let game_modes = flash.script.data_at(map, 5)
+                let gm_count = flash.script.data_len(game_modes)
+                for gi in 0..gm_count {
+                    let gm = flash.script.data_at(game_modes, gi)
+                    if !streq_ci(flash.script.data_text(flash.script.data_at(gm, 0)), game_mode.clone()) { continue }
+                    let map_types = flash.script.data_at(gm, 1)
+                    let mt_count = flash.script.data_len(map_types)
+                    for ti in 0..mt_count {
+                        let mt = flash.script.data_at(map_types, ti)
+                        let ai = flash.script.data_flag(flash.script.data_at(mt, 4))
+                        if use_bots_flag && !ai { continue }
+                        if row_index >= start && row_index < end {
+                            let map_name = flash.script.data_text(flash.script.data_at(map, 1))
+                            let players = flash.script.data_whole(flash.script.data_at(mt, 0)).to_i32()
+                            flash.script.begin_row(mut m, mut rows, mi.to_i32())
+                            flash.script.push_text(mut m, rows, "$map_name - $players")
+                            flash.script.set_text(mut m, rows, "path", flash.script.data_text(flash.script.data_at(map, 0)))
+                            flash.script.set_whole(mut m, rows, "mapSize", players)
+                            if !selected_assigned {
+                                flash.script.set_whole(mut m, rows, "selected", 1)
+                                selected_assigned = true
+                            }
+                        }
+                        row_index += 1
+                        total += 1
+                    }
+                }
+            }
+        }
+        flash.script.set_total(mut m, rows, total)
+        result = .Object(rows.list)
         return
     }
     if tok0 == "topPlayers" {
