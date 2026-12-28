@@ -1,0 +1,838 @@
+/// Particles as the engine moves them: ParticleInstanceType0, 1 and 4 in Code/BF2/Geom/ParticleSystem, in steps of
+/// 0.01 s, with the engine's own random series.
+///
+/// The client calculates in 32-bit floats but keeps many sums in 64 bits until it stores them. Every `to_f64` and
+/// `to_f32` here, and the order of every sum, is where the C++ has it, because the last bit depends on both.
+namespace scene
+
+/// What an emitter gives off, by the engine's own numbers for its particle classes.
+pub const SPRITE: u8 = 0
+pub const MESH: u8 = 1
+pub const TRAIL: u8 = 2
+pub const FLAT: u8 = 4
+
+const EPSILON: f64 = 0.00000011920928955078125
+/// The engine's 0.01, which is not quite that in 64 bits.
+const STEP: f32 = 0.01
+const TO_RADIANS: f32 = 0.01745329238474369
+const PER_DRAW: f64 = 0.000000059604644775390625
+/// Seconds after which the engine keeps another plane of the ground a particle can meet.
+const PLANE_TIME: f32 = 0.33333001
+
+fn f(x: f64) -> f32 { x.to_f32() }
+
+fn d(x: f32) -> f64 { x.to_f64() }
+
+fn clamped(x: f32) -> f32 { if x >= 1.0 { 1.0 } else if x >= 0.0 { x } else { 0.0 } }
+
+/// The random series that all particles of the client share.
+pub struct Series { state: u32 = 0x759DC150, ready: bool = false, spare: f32 = 0.0 }
+
+@overflow(wrap)
+priv fn half_step(v: u32, m: u32) -> u32 {
+    let low = (v & 0xFFFF) * m
+    let top = v >> 16
+    let high = (if v >= 0x80000000 { top | 0xFFFF0000 } else { top }) * m
+    let middle = (low >> 16) + high
+    let carried = if middle >= 0x80000000 { (middle >> 15) | 0xFFFE0000 } else { middle >> 15 }
+    let next = (low & 0xFFFF) + ((middle & 0x7FFF) << 16) + carried
+    let reduced = next - 0x7FFFFFFF
+    if reduced >= 0x80000000 { next } else { reduced }
+}
+
+pub fn Series.raw(mut s: Series) -> u32 {
+    s.state = half_step(half_step(s.state, 24112), 26143)
+    s.state
+}
+
+/// From 1 to 16777216.
+fn Series.draw(mut s: Series) -> f64 {
+    let raw = s.raw() | 0x80
+    let whole = (raw >> 7).to_i64()
+    (if raw >= 0x80000000 { whole - 0x2000000 } else { whole } + 1).to_f64()
+}
+
+fn Series.unit(mut s: Series) -> f64 { s.draw() * PER_DRAW }
+
+/// From just above -1 to 1.
+fn Series.either(mut s: Series) -> f64 { s.draw() * 0.00000011920928955078125 - 1.0 }
+
+fn Series.normal(mut s: Series) -> f64 {
+    if s.ready { s.ready = false; return d(s.spare) }
+    let first: f32 = 0.0
+    let second: f64 = 0.0
+    let radius: f64 = 2.0
+    while radius > 1.0 {
+        first = f(s.either())
+        second = s.either()
+        radius = second * second + d(first) * d(first)
+    }
+    let scale = std.f64.sqrt(std.f64.ln(radius) * -2.0 / radius)
+    s.spare = f(scale * second)
+    s.ready = true
+    scale * d(first)
+}
+
+fn Series.by(mut s: Series, l: Lot) -> f64 {
+    let sign: f64 = if l.either_sign && !(s.unit() > 0.5) { -1.0 } else { 1.0 }
+    let x = if l.kind == 1 { s.draw() * (d(l.b) - d(l.a)) * PER_DRAW + d(l.a) }
+        else if l.kind == 2 { (0.0 - std.f64.ln(s.unit())) * d(l.a) }
+        else if l.kind == 3 { s.normal() * d(l.b) + d(l.a) }
+        else { d(l.a) }
+    x * sign
+}
+
+/// What every particle meets: the wind in metres a second, the random series, and how crowded each class is.
+pub struct Air {
+    wind: V3
+    series: Series
+    /// How many particles of each class live.
+    priv live: [u32; 5]
+}
+
+pub fn Air.new() -> Air { Air { wind: v3(0.0, 0.0, 0.0), series: Series {}, live: [0; 5] } }
+
+/// One particle. The fields after `luck` mean something to some classes only.
+@derive(Copy)
+pub struct Grain {
+    /// On the emitter's own axes when it is a local system, else in the world.
+    at: V3
+    world: V3
+    /// Metres a second, on the same axes as `at`.
+    way: V3
+    age: f32
+    life: f32
+    /// One over `life`.
+    inverse: f32
+    /// Age as a share of its life. The engine moves a sprite by the share of the step before.
+    share: f32
+    /// Added to its size.
+    luck: f32
+    /// Added to its brightness.
+    extra: f32
+    turn: f32 = 0.0
+    spin: f32 = 0.0
+    frame: f32 = 0.0
+    blend: f32 = 0.0
+    alpha: f32 = 1.0
+    /// A mesh's turn about each axis in degrees, and how fast it turns.
+    angles: V3
+    rates: V3
+    /// The axes of the emitter when a trail's or a flat sprite's particle began; a mesh's own axes, as drawn.
+    axes: [f32; 9]
+    /// How far along its trail it began.
+    along: f32 = 0.0
+}
+
+/// An emitter at work.
+pub struct System {
+    emitter: Emitter
+    place: [f32; 16]
+    picture: u32 = 0
+    grains: Vec<Grain>
+    /// A speed that everything it gives off begins with, and how much of it.
+    carried: V3
+    carried_by: f32 = 0.0
+    /// The ground its particles bounce off, as a normal and a distance.
+    plane: [f32; 4]
+    playing: bool = false
+    /// Whether nothing has been given off since the start.
+    first: bool = false
+    /// Seconds it still gives off particles, or 0 for no end, and seconds until it begins.
+    left: f32 = 0.0
+    delay: f32 = 0.0
+    /// Seconds to run ahead at the start.
+    ahead: f32 = 0.0
+    clock: f32 = 0.0
+    clock_before: f32 = 0.0
+    /// When the last particle was due.
+    due: f32 = 0.0
+    /// The part of a step that the last tick left over.
+    rest: f32 = 0.0
+    /// Where the emitter was at the last tick and is at this one, and where the next particle begins between them.
+    from: V3
+    to: V3
+    point: V3
+    planes: [[f32; 4]; 10]
+    plane_now: u64 = 0
+    plane_next: u64 = 0
+    plane_clock: f32 = 0.0
+    most: u64
+    /// A trail's length up to its last particle, where that one began, and the frame it shows.
+    along: f32 = 0.0
+    tail: V3
+    frame: f32 = 0.0
+}
+
+fn dot3(ax: f64, ay: f64, az: f64, b: V3) -> f64 { ax * d(b.x) + ay * d(b.y) + az * d(b.z) }
+
+fn normalized(v: V3) -> V3 {
+    let n = f(d(v.x) * d(v.x) + d(v.y) * d(v.y) + d(v.z) * d(v.z))
+    if std.f64.abs(d(n) - 1.0) < EPSILON { return v }
+    if std.f64.abs(d(n)) < EPSILON { return v3(0.0, 0.0, 0.0) }
+    let k = 1.0 / std.f64.sqrt(d(n))
+    v3(f(k * d(v.x)), f(k * d(v.y)), f(k * d(v.z)))
+}
+
+/// `emitTime` ends a system unless it loops, so it can hold no more than it gives off until then.
+pub fn System.new(move emitter: Emitter, place: [f32; 16]) -> System {
+    let none = v3(0.0, 0.0, 0.0)
+    let most = room(emitter)
+    System {
+        emitter, place, grains: [], carried: v3(0.0, 0.0, 1.0), plane: [0.0, 1.0, 0.0, 0.0], from: none, to: none, point: none,
+        planes: [[0.0, 1.0, 0.0, 0.0]; 10], most, tail: none,
+    }
+}
+
+priv fn room(e: Emitter) -> u64 {
+    if e.kind == TRAIL { return trail_room(e) }
+    if e.kind == MESH {
+        let time = e.life + e.random_life
+        if e.emit_time != 0.0 && !e.loops && time > e.emit_time { time = e.emit_time }
+        return (time * e.frequency + 10.0).to_u64()
+    }
+    let time = d(e.life) + d(e.random_life)
+    if e.emit_time != 0.0 && !e.loops && time > d(e.emit_time) { time = d(e.emit_time) }
+    (time * d(e.frequency) + 10.0).to_u64()
+}
+
+/// Gives its particles a ground to bounce off: a normal of any length, and the distance the engine takes with it.
+pub fn System.over_ground(mut s: System, normal: V3, distance: f32) {
+    let n = normalized(normal)
+    s.plane = [n.x, n.y, n.z, distance]
+}
+
+/// Starts it, or starts it over. One that `isStaticSystem` says was always there is already as full as it gets.
+pub fn System.start(mut s: System, mut air: Air) {
+    s.playing = true
+    s.first = true
+    s.left = s.emitter.emit_time
+    s.delay = s.emitter.delay
+    s.clock = 0.0
+    s.due = 0.0
+    s.rest = 0.0
+    s.ahead = s.emitter.head_start
+    s.point = v3(s.place[12], s.place[13], s.place[14])
+    if s.emitter.kind == TRAIL { s.start_trail(mut air) }
+}
+
+pub fn System.stop(mut s: System) {
+    if s.emitter.kind == TRAIL && !s.grains.is_empty() { s.grains[s.grains.len() - 1].alpha = 0.0 }
+    s.playing = false
+    s.first = false
+    s.left = 0.0
+}
+
+/// Whether nothing of it is left and nothing more will come.
+pub fn System.over(s: System) -> bool { !s.playing && s.grains.is_empty() }
+
+/// Moves it on by `dt` seconds.
+pub fn System.tick(mut s: System, dt: f32, mut air: Air) {
+    if s.over() || dt <= 0.0 { return }
+    if s.emitter.kind == TRAIL { s.tick_trail(dt, mut air); return }
+    if s.emitter.bounces {
+        s.plane_clock += dt
+        s.remember_plane()
+    }
+    let longest = d(s.emitter.life) + d(s.emitter.random_life)
+    let elapsed = if d(dt) > longest { f(longest) } else { dt }
+    s.from = s.point
+    s.to = v3(s.place[12], s.place[13], s.place[14])
+    s.point = s.to
+    let total = d(elapsed) + d(s.rest)
+    let steps = (100.0 * total).to_u32()
+    let advanced = steps.to_f64() * d(STEP)
+    s.clock_before = s.clock
+    s.rest = f(total - advanced)
+    s.clock = f(advanced + d(s.clock))
+    let i: u64 = 0
+    while i < s.grains.len() {
+        if s.move_grain(i, STEP, steps, air.wind) { i += 1 } else { s.drop_grain(i, mut air) }
+    }
+    let delay = d(s.delay) - d(elapsed)
+    s.delay = f(delay)
+    if delay > 0.0 { s.due = s.clock; return }
+    if s.ahead > 0.0 { s.run_ahead(mut air) }
+    s.emit(mut air)
+    s.point = s.to
+}
+
+priv fn System.run_ahead(mut s: System, mut air: Air) {
+    let left = s.ahead
+    s.ahead = 0.0
+    if s.emitter.kind == MESH {
+        while true {
+            s.tick(std.num.min(left, 0.016666668), mut air)
+            let next = d(left) - d(0.016666668)
+            left = f(next)
+            if !(next > 0.0) { return }
+        }
+    }
+    while left > 0.0 {
+        s.tick(std.num.min(left, 0.033333335), mut air)
+        left -= 0.033333335
+    }
+}
+
+fn System.drop_grain(mut s: System, i: u64, mut air: Air) {
+    let last = s.grains.len() - 1
+    if i < last { s.grains.swap(i, last) }
+    let _ = s.grains.pop() ?? { return }
+    let kind = s.emitter.kind.to_u64()
+    air.live[kind] = air.live[kind] - std.num.min(air.live[kind], 1)
+}
+
+fn System.remember_plane(mut s: System) {
+    if s.plane_clock < PLANE_TIME { return }
+    s.plane_now = s.plane_next
+    s.plane_clock = if s.emitter.kind == MESH { f(d(s.plane_clock) - d(PLANE_TIME)) } else { s.plane_clock - PLANE_TIME }
+    let n = normalized(v3(s.plane[0], s.plane[1], s.plane[2]))
+    s.planes[s.plane_next] = [n.x, n.y, n.z, s.plane[3]]
+    s.plane_next = (s.plane_next + 1) % 10
+}
+
+/// Moves particle `i` on by `steps` steps. False when it is too old, and then it still has to be dropped.
+priv fn System.move_grain(mut s: System, i: u64, step: f32, steps: u32, wind: V3) -> bool {
+    let g = s.grains[i]
+    let e: view Emitter = s.emitter
+    let age = steps.to_f64() * d(step) + d(g.age)
+    if age >= d(g.life) { return false }
+    let blows = !e.local && e.wind > 0.0
+    if e.kind == MESH { g.fall(e, step, steps, if blows { wind } else { v3(0.0, 0.0, 0.0) }) }
+    else {
+        g.age = f(age)
+        g.drift(e, step, steps, if blows { v3(wind.x * e.wind, wind.y * e.wind, wind.z * e.wind) } else { v3(0.0, 0.0, 0.0) })
+    }
+    if e.bounces { g.bounce(e, s.plane_for(g.age)) }
+    g.world = g.at
+    if e.local {
+        let m = s.place
+        m[12] = s.point.x
+        m[13] = s.point.y
+        m[14] = s.point.z
+        g.world = placed(g.at, m, e.kind)
+    }
+    if e.kind == FLAT && e.local { g.axes = axes_of(s.place) }
+    s.grains[i] = g
+    true
+}
+
+fn axes_of(m: [f32; 16]) -> [f32; 9] { [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]] }
+
+/// `p` in the world. The classes add the same four numbers up in orders of their own.
+fn placed(p: V3, m: [f32; 16], kind: u8) -> V3 {
+    let x = d(p.x)
+    let y = d(p.y)
+    let z = d(p.z)
+    if kind == FLAT {
+        return v3(
+            f(d(m[4]) * y + d(m[8]) * z + d(m[0]) * x + d(m[12])), f(d(m[5]) * y + d(m[1]) * x + d(m[9]) * z + d(m[13])),
+            f(d(m[6]) * y + d(m[2]) * x + d(m[10]) * z + d(m[14])),
+        )
+    }
+    if kind == MESH {
+        return v3(
+            f(d(m[8]) * z + d(m[4]) * y + x * d(m[0]) + d(m[12])), f(d(m[9]) * z + d(m[1]) * x + d(m[5]) * y + d(m[13])),
+            f(d(m[10]) * z + d(m[2]) * x + d(m[6]) * y + d(m[14])),
+        )
+    }
+    v3(
+        f(d(m[8]) * z + d(m[4]) * y + d(m[0]) * x + d(m[12])), f(d(m[9]) * z + d(m[5]) * y + d(m[1]) * x + d(m[13])),
+        f(d(m[10]) * z + d(m[6]) * y + d(m[2]) * x + d(m[14])),
+    )
+}
+
+/// How fast a flat sprite moves in the world.
+pub fn way_in_world(s: System, g: Grain) -> V3 {
+    if !s.emitter.local { return g.way }
+    let m = s.place
+    let x = d(g.way.x)
+    let y = d(g.way.y)
+    let z = d(g.way.z)
+    v3(
+        f(d(m[8]) * z + d(m[4]) * y + d(m[0]) * x), f(d(m[9]) * z + d(m[5]) * y + d(m[1]) * x),
+        f(d(m[10]) * z + d(m[6]) * y + d(m[2]) * x),
+    )
+}
+
+/// The corners of a flat sprite of size 1 from its middle.
+pub fn flat_corners(m: [f32; 9]) -> [V3; 4] {
+    let out = [v3(-1.0, 0.0, 1.0), v3(1.0, 0.0, 1.0), v3(1.0, 0.0, -1.0), v3(-1.0, 0.0, -1.0)]
+    for i in 0..4 {
+        let x = d(out[i].x)
+        let z = d(out[i].z)
+        out[i] = v3(f(z * d(m[6]) + x * d(m[0])), f(x * d(m[1]) + z * d(m[7])), f(x * d(m[2]) + z * d(m[8])))
+    }
+    out
+}
+
+/// A cubic in `t`, summed in 64 bits in the order most of the engine's particle code has.
+fn cubic(g: [f32; 4], t: f64) -> f32 { f(t * t * d(g[1]) + t * d(g[2]) + t * t * t * d(g[0]) + d(g[3])) }
+
+fn snapped(x: f32) -> f32 { if std.f32.abs(x) < 0.001 { 0.0 } else { x } }
+
+/// Sprites: the drag and the pull follow the share of life at the start of all the steps.
+priv fn Grain.drift(mut g: Grain, e: Emitter, step: f32, steps: u32, wind: V3) {
+    let flat = e.kind == FLAT
+    let t = d(g.share)
+    let t2 = d(f(t * t))
+    let t3 = d(f(t * t * t))
+    let curves: [f32; 2] = [0.0; 2]
+    for i in 0..2 {
+        let c = if i == 0 { e.drag_curve } else { e.gravity_curve }
+        curves[i] = clamped(if flat { f(t * d(c[2]) + t * t * d(c[1]) + t * t * t * d(c[0]) + d(c[3])) }
+            else { f(t2 * d(c[1]) + t * d(c[2]) + t3 * d(c[0]) + d(c[3])) })
+    }
+    let drag = f(d(curves[0]) * d(e.drag) * d(step))
+    let gravity = curves[1] * (step * e.gravity)
+    g.share = g.inverse * g.age
+    for _ in 0..steps {
+        let dx = g.way.x - wind.x
+        let dy = if flat { d(g.way.y - wind.y) } else { d(g.way.y) - d(wind.y) }
+        let dz = g.way.z - wind.z
+        let squared = d(dx) * d(dx) + dy * dy + d(dz) * d(dz)
+        let ax: f64 = 0.0
+        let ay: f64 = 0.0
+        let az: f32 = 0.0
+        if std.f64.abs(squared) >= EPSILON {
+            let against = 0.0 - d(f(squared))
+            let k = f(1.0 / std.f64.sqrt(if flat { squared } else { d(f(squared)) }))
+            ax = d(dx) * against * d(drag)
+            ax = (if flat { d(f(ax)) } else { ax }) * d(k)
+            ay = d(f(dy * against) * drag) * d(k)
+            az = f(d(dz) * against) * drag * k
+        }
+        ay += d(gravity)
+        let px = f(ax * 0.5 + d(g.way.x)) * step
+        let py = f((ay * 0.5 + d(g.way.y)) * d(step))
+        let vz = d(f(d(az) * 0.5)) + d(g.way.z)
+        g.at = v3(px + g.at.x, py + g.at.y, f(vz * d(step) + d(g.at.z)))
+        g.way = v3(f(ax + d(g.way.x)), f(ay + d(g.way.y)), az + g.way.z)
+        if flat { g.way = v3(snapped(g.way.x), snapped(g.way.y), snapped(g.way.z)) }
+    }
+    if !flat { g.way = v3(snapped(g.way.x), snapped(g.way.y), snapped(g.way.z)) }
+}
+
+/// Meshes: the pull follows the share of life at every step.
+priv fn Grain.fall(mut g: Grain, e: Emitter, step: f32, steps: u32, wind: V3) {
+    let blow = v3(f(d(e.wind) * d(wind.x)), f(d(wind.y) * d(e.wind)), f(d(wind.z) * d(e.wind)))
+    let pull = d(f(d(step) * d(e.gravity)))
+    let drag = d(f(d(clamped(cubic(e.drag_curve, d(g.share)))) * d(e.drag) * d(step)))
+    for _ in 0..steps {
+        let age = d(step) + d(g.age)
+        g.age = f(age)
+        let t = age * d(g.inverse)
+        g.share = f(t)
+        let gravity = f(d(clamped(cubic(e.gravity_curve, t))) * pull)
+        let over = v3(f(d(g.way.x) - d(blow.x)), f(d(g.way.y) - d(blow.y)), f(d(g.way.z) - d(blow.z)))
+        let against = 0.0 - d(f(d(over.x) * d(over.x) + d(over.z) * d(over.z) + d(over.y) * d(over.y)))
+        over = normalized(over)
+        let ax = f(d(f(d(over.x) * against)) * drag)
+        let ay = f(d(f(d(f(d(over.y) * against)) * drag)) + d(gravity))
+        let az = d(f(d(over.z) * against)) * drag
+        let px = f(d(f(d(ax) * 0.5 + d(g.way.x))) * d(step))
+        let py = f((d(ay) * 0.5 + d(g.way.y)) * d(step))
+        let pz = (d(f(az * 0.5)) + d(g.way.z)) * d(step)
+        g.at = v3(f(d(px) + d(g.at.x)), f(d(py) + d(g.at.y)), f(pz + d(g.at.z)))
+        g.way = v3(f(d(ax) + d(g.way.x)), f(d(ay) + d(g.way.y)), f(az + d(g.way.z)))
+    }
+}
+
+/// The ground as it was when a particle of this age was given off.
+fn System.plane_for(s: System, age: f32) -> [f32; 4] {
+    let difference = d(s.plane_clock) - d(age)
+    if difference >= 0.0 { return s.plane }
+    let back = if s.emitter.kind == MESH { (-3.0 * difference).to_i64() } else { (-3.0f32 * f(difference)).to_i64() }
+    let at = s.plane_now.to_i64() - back - 1
+    while at < 0 { at += 10 }
+    if at == s.plane_now.to_i64() { s.plane } else { s.planes[at.to_u64()] }
+}
+
+priv fn Grain.bounce(mut g: Grain, e: Emitter, plane: [f32; 4]) {
+    let nx = d(plane[0])
+    let ny = d(plane[1])
+    let nz = d(plane[2])
+    if !(d(g.way.z) * nz + d(g.way.y) * ny + d(g.way.x) * nx < 0.0) { return }
+    let below = d(g.at.z) * nz + d(g.at.y) * ny + d(g.at.x) * nx + d(plane[3])
+    if !(below < 0.0) { return }
+    g.at = v3(f(d(g.at.x) - below * nx), f(d(g.at.y) - below * ny), g.at.z - f(below * nz))
+    let into = d(g.way.z) * nz + d(g.way.y) * ny + d(g.way.x) * nx
+    let x = into * nx
+    let y = into * ny
+    let z = f(into * nz)
+    let slide = d(e.slide)
+    let back = d(e.bounce)
+    g.way = v3(
+        f(d(f(d(g.way.x) - x)) * slide) - f(x * back), f(d(f(d(g.way.y) - y)) * slide) - f(y * back),
+        f(d(f(d(g.way.z - z) * slide)) - d(z) * back),
+    )
+}
+
+/// Three rows of three. `axis` 0, 1 and 2 turn about X, Y and Z.
+fn turned(degrees: f32, axis: u64) -> [f32; 9] {
+    let (s, c) = sine_cosine(degrees * TO_RADIANS)
+    let n = 0.0 - s
+    if axis == 0 { [1.0, 0.0, 0.0, 0.0, c, s, 0.0, n, c] }
+    else if axis == 1 { [c, 0.0, n, 0.0, 1.0, 0.0, s, 0.0, c] }
+    else { [c, n, 0.0, s, c, 0.0, 0.0, 0.0, 1.0] }
+}
+
+fn sine_cosine(angle: f32) -> (f32, f32) { (f(std.f64.sin(d(angle))), f(std.f64.cos(d(angle)))) }
+
+/// `l` first, then `r`, summed in 64 bits.
+fn both(l: [f32; 9], r: [f32; 9]) -> [f32; 9] {
+    let out: [f32; 9] = [0.0; 9]
+    for row in 0..3 {
+        for c in 0..3 {
+            let a = d(l[row * 3]) * d(r[c])
+            let b = d(l[row * 3 + 1]) * d(r[3 + c])
+            let e = d(l[row * 3 + 2]) * d(r[6 + c])
+            out[row * 3 + c] = f(if row == 0 { a + b + e } else { e + b + a })
+        }
+    }
+    out
+}
+
+/// The same in 32 bits all the way, which is what the mesh particles use.
+fn both_short(l: [f32; 9], r: [f32; 9]) -> [f32; 9] {
+    let out: [f32; 9] = [0.0; 9]
+    for row in 0..3 {
+        for c in 0..3 {
+            let a = l[row * 3] * r[c]
+            let b = l[row * 3 + 1] * r[3 + c]
+            let e = l[row * 3 + 2] * r[6 + c]
+            out[row * 3 + c] = if row == 0 { a + b + e } else { e + b + a }
+        }
+    }
+    out
+}
+
+/// Where a particle begins on the emitter's own axes, and which way it goes from there.
+fn Series.outset(mut s: Series, e: Emitter) -> (V3, V3) {
+    if e.shape == AROUND {
+        let phi = f(s.draw() * d(0.00000037450703871400037))
+        let theta = f(s.draw() * d(0.00000018725351935700019))
+        let (ring, tip) = sine_cosine(theta)
+        let ry = f(s.unit())
+        let rx = f(s.unit())
+        let deep = f(d(f(s.draw() * d(e.radius.z))) * PER_DRAW)
+        let sine = std.f64.sin(d(phi))
+        let cosine = std.f64.cos(d(phi))
+        let at = v3(
+            f(d(f(cosine * d(rx * e.radius.x))) * d(ring)), f(d(f(sine * d(ry * e.radius.y))) * d(ring)),
+            f(std.f64.cos(d(theta)) * d(deep)),
+        )
+        let _ = tip
+        return (at, e.direction)
+    }
+    if e.shape == BOX {
+        let z = f(s.by(e.range[2]))
+        let y = f(s.by(e.range[1]))
+        return (v3(f(s.by(e.range[0])), y, z), e.direction)
+    }
+    let (sine, cosine) = sine_cosine((f(s.either() * d(e.random_ring)) + e.ring) * TO_RADIANS)
+    let axis: u8 = if e.radius.y > e.radius.x { 1 } else { 0 }
+    if e.radius.z > (if axis == 1 { e.radius.y } else { e.radius.x }) { axis = 2 }
+    let z = f(s.by(e.range[2]))
+    let y = f(s.by(e.range[1]))
+    let x = s.by(e.range[0])
+    let at = if axis == 0 { v3(f(x), y * sine, z * cosine) }
+        else if axis == 1 { v3(f(x * d(sine)), y, z * cosine) }
+        else { v3(f(x * d(sine)), y * cosine, z) }
+    if e.shape == RING { return (at, e.direction) }
+    (at, normalized(if axis == 0 { v3(0.0, at.y, at.z) } else if axis == 1 { v3(at.x, 0.0, at.z) } else { v3(at.x, at.y, 0.0) }))
+}
+
+/// `way` turned by up to the script's three angles either way.
+fn Series.aim(mut s: Series, e: Emitter, way: V3) -> [f64; 3] {
+    let x = f(s.either())
+    let y = f(s.either())
+    let z = f(s.either())
+    let m = turned(x * e.spread.x, 0)
+    if e.kind == MESH { m = both_short(both_short(m, turned(y * e.spread.y, 1)), turned(z * e.spread.z, 2)) }
+    else { m = both(both(m, turned(y * e.spread.y, 1)), turned(z * e.spread.z, 2)) }
+    if e.kind == MESH {
+        return [
+            d(m[6]) * d(way.z) + d(m[3]) * d(way.y) + d(m[0]) * d(way.x),
+            d(m[7]) * d(way.z) + d(m[4]) * d(way.y) + d(m[1]) * d(way.x),
+            d(m[5]) * d(way.y) + d(m[8]) * d(way.z) + d(m[2]) * d(way.x),
+        ]
+    }
+    [
+        d(m[0]) * d(way.x) + d(m[6]) * d(way.z) + d(m[3]) * d(way.y),
+        d(m[1]) * d(way.x) + d(m[7]) * d(way.z) + d(m[4]) * d(way.y),
+        d(m[2]) * d(way.x) + d(m[5]) * d(way.y) + d(m[8]) * d(way.z),
+    ]
+}
+
+/// The particle's first place and speed in the world, with what the emitter's own speed adds.
+fn System.send(s: System, mut g: Grain, at: V3, way: [f64; 3], speed: f32) {
+    let out = v3(f(way[0]), f(way[1]), f(way[2]))
+    if s.emitter.local {
+        g.at = at
+        g.way = scaled(out, speed)
+        return
+    }
+    let m = s.place
+    let x = d(at.x)
+    let y = d(at.y)
+    let z = d(at.z)
+    g.at = v3(
+        f(d(m[8]) * z + d(m[4]) * y + d(m[0]) * x + d(s.point.x)), f(d(m[1]) * x + d(m[9]) * z + d(m[5]) * y + d(s.point.y)),
+        f(d(m[2]) * x + d(m[10]) * z + d(m[6]) * y + d(s.point.z)),
+    )
+    out = if s.emitter.kind == MESH {
+        v3(
+            m[8] * out.z + m[4] * out.y + out.x * m[0], m[9] * out.z + m[1] * out.x + m[5] * out.y,
+            m[10] * out.z + m[2] * out.x + m[6] * out.y,
+        )
+    } else {
+        v3(
+            f(d(m[8]) * d(out.z) + d(m[4]) * d(out.y) + d(m[0]) * d(out.x)),
+            f(d(m[9]) * d(out.z) + d(m[1]) * d(out.x) + d(m[5]) * d(out.y)),
+            f(d(m[10]) * d(out.z) + d(m[2]) * d(out.x) + d(m[6]) * d(out.y)),
+        )
+    }
+    let by = d(s.carried_by)
+    g.way = v3(
+        f(d(out.x) * d(speed) + d(f(by * d(s.carried.x)))), out.y * speed + f(by * d(s.carried.y)),
+        f(d(out.z * speed) + by * d(s.carried.z)),
+    )
+}
+
+/// Draws a new particle. The order of the draws is the engine's.
+priv fn System.new_grain(mut s: System, mut series: Series) {
+    let e: view Emitter = s.emitter
+    let none = v3(0.0, 0.0, 0.0)
+    let g = Grain {
+        at: none, world: none, way: none, age: 0.0, life: 0.0, inverse: 0.0, share: 0.0, luck: 0.0, extra: 0.0, angles: none, rates: none,
+        axes: [0.0; 9],
+    }
+    if e.kind != MESH && e.random_frame { g.frame = f(std.f64.floor(series.draw() * (e.frames - 1).to_f64() * PER_DRAW)) }
+    let life = series.draw() * d(e.random_life) * PER_DRAW + d(e.life)
+    g.life = f(life)
+    g.inverse = f(1.0 / life)
+    let luck = f(series.either())
+    g.luck = luck * e.random_size
+    g.extra = f(series.either() * d(e.random_intensity))
+    if e.kind == MESH {
+        let turn = series.either()
+        g.angles = v3(f(turn * d(e.random_turns.x)), f(turn * d(e.random_turns.y)), f(turn * d(e.random_turns.z)))
+        let draw = series.either()
+        let sign: f64 = if d(f(draw)) >= 0.0 { 1.0 } else { -1.0 }
+        draw = d(f(draw))
+        g.rates = v3(
+            f(draw * d(e.random_spins.x) + sign * d(e.spins.x)), f(d(f(draw * d(e.random_spins.y))) + sign * d(e.spins.y)),
+            f(d(f(draw * d(e.random_spins.z))) + sign * d(e.spins.z)),
+        )
+    } else {
+        g.turn = f(series.either() * d(e.random_turn))
+        let spin = series.either() * d(e.random_spin)
+        g.spin = f(if spin >= 0.0 { spin + d(e.spin) } else { spin - d(e.spin) })
+    }
+    let (at, way) = series.outset(e)
+    let aim = series.aim(e, way)
+    let speed = f(d(e.speed) - d(luck) * d(e.random_speed))
+    let t: f64 = if e.emit_time > 0.0 { 1.0 - d(s.left) / d(e.emit_time) } else { 0.0 }
+    speed *= clamped(cubic(e.speed_curve, t))
+    s.send(mut g, at, aim, speed)
+    if e.kind == FLAT { g.axes = axes_of(s.place) }
+    s.grains.push(g)
+}
+
+/// The share of a class's room above which the engine thins out what loops or has gone on for a second, and by how
+/// much, by the emitter's priority: m_value8C08 and m_tierThresholds in ParticleSystemManager.cpp.
+priv const CROWDED: f32 = 0.75
+priv const THINNED: [f32; 3] = [0.4, 0.55, 0.7]
+priv const ROOM: [u32; 5] = [1000, 700, 600, 400, 1000]
+
+fn System.rate(s: System, air: Air) -> f64 {
+    let e: view Emitter = s.emitter
+    let rate = d(e.frequency)
+    if e.kind == MESH { return rate }
+    let kind = e.kind.to_u64()
+    if (e.loops || s.clock > 1.0) && air.live[kind].to_f64() > ROOM[kind].to_f64() * d(CROWDED) { rate *= d(THINNED[e.priority.to_u64()]) }
+    let least = d(if e.emit_time > 0.0 { 1.0 / e.emit_time } else { 0.2 })
+    if rate > least { rate } else { least }
+}
+
+/// Gives off what has come due since the last tick, each from its own point on the emitter's way and with the age it
+/// has by now.
+priv fn System.emit(mut s: System, mut air: Air) {
+    if !s.playing { return }
+    let interval = f(1.0 / s.rate(air))
+    if s.first { s.from = s.to; s.first = false }
+    let kind = s.emitter.kind.to_u64()
+    while d(interval) + d(s.due) <= d(s.clock) {
+        if s.left != 0.0 {
+            let left = d(s.left) - d(interval)
+            s.left = f(left)
+            if left <= 0.0 {
+                s.stop()
+                if s.emitter.loops { s.start(mut air) }
+                return
+            }
+        }
+        s.due = interval + s.due
+        if s.grains.len() >= s.most { continue }
+        let share: f32 = 0.0
+        if s.clock > s.clock_before { share = f((d(s.due) - d(s.clock_before)) / (d(s.clock) - d(s.clock_before))) }
+        s.point = v3(
+            f((d(s.to.x) - d(s.from.x)) * d(share)) + s.from.x, f((d(s.to.y) - d(s.from.y)) * d(share) + d(s.from.y)),
+            (s.to.z - s.from.z) * share + s.from.z,
+        )
+        if air.live[kind] >= ROOM[kind] { continue }
+        s.new_grain(mut air.series)
+        air.live[kind] += 1
+        let i = s.grains.len() - 1
+        if kind != 1 {
+            let way = s.grains[i].way
+            s.grains[i].way = v3(snapped(way.x), snapped(way.y), snapped(way.z))
+        }
+        let late = d(s.clock) - d(s.due)
+        let steps = (late * 100.0).to_u32()
+        if !s.move_grain(i, STEP, steps, air.wind) { s.drop_grain(i, mut air); continue }
+        if !s.move_grain(i, f(late - steps.to_f64() * d(STEP)), 1, air.wind) { s.drop_grain(i, mut air) }
+    }
+}
+
+/// Turns the particles by `dt` seconds and picks their pictures, which the engine does for what it draws. `view` is
+/// the camera's whole matrix with depth from 0 to 1.
+pub fn System.show(mut s: System, dt: f32, view: [f32; 16]) {
+    let e: view Emitter = s.emitter
+    if e.kind == TRAIL { return }
+    for i in 0..s.grains.len() {
+        if e.kind == MESH { s.grains[i].tumble(e, dt); continue }
+        let g = s.grains[i]
+        let t = g.share
+        let c = e.turn_curve
+        let rate = if e.kind == FLAT { cubic(c, d(t)) } else { t * t * c[1] + t * c[2] + t * t * t * c[0] + c[3] }
+        let step = clamped(rate) * dt
+        g.turn = if !e.along_way { f((d(step * g.spin + g.turn)) % 6.2831854820251465) }
+            else if e.kind == FLAT { flat_heading(g.axes, way_in_world(s, g)) } else { heading(g.world, g.way, view) }
+        if e.animated && e.frames > 0 {
+            let next = d(step) * d(e.rate()) + d(g.frame)
+            g.frame = f(next)
+            g.blend = f(d(g.frame) - std.f64.floor(next))
+        }
+        s.grains[i] = g
+    }
+}
+
+/// The angle with this cosine, by the engine's own way through the arc tangent.
+priv fn arc_cosine(cosine: f32) -> f64 {
+    let c = std.num.min(std.num.max(cosine, -1.0), 1.0)
+    std.f64.atan2(d(std.f32.sqrt((1.0 + c) * (1.0 - c))), d(c))
+}
+
+/// The turn of a sprite that points where it flies on the screen, from where it was a thousandth of a second ago.
+priv fn heading(at: V3, way: V3, m: [f32; 16]) -> f32 {
+    let before = v3(at.x - way.x * 0.001, at.y - way.y * 0.001, at.z - way.z * 0.001)
+    let spots: [[f32; 2]; 2] = [[0.0; 2]; 2]
+    for i in 0..2 {
+        let p = if i == 0 { at } else { before }
+        let q: [f32; 3] = [0.0; 3]
+        for j in 0..3 { q[j] = p.z * m[8 + j] + p.y * m[4 + j] + p.x * m[j] + m[12 + j] }
+        if std.f32.abs(q[2]) > 0.00000023841858 {
+            let k = 1.0 / q[2]
+            spots[i] = [q[0] * k, q[1] * k]
+        }
+    }
+    let x = spots[0][0] - spots[1][0]
+    let y = spots[0][1] - spots[1][1]
+    let length = std.f32.sqrt(x * x + y * y)
+    if !(length > 0.00000023841858) { return 0.0 }
+    let angle = arc_cosine(y / length)
+    f(if x > 0.0 { angle } else { d(6.2831855) - angle })
+}
+
+/// The same for a flat sprite, which knows no screen: along its way as it falls on its own plane.
+priv fn flat_heading(m: [f32; 9], way: V3) -> f32 {
+    let c = flat_corners(m)
+    let one = v3(f((d(c[0].x) - d(c[3].x)) * 0.5), f((d(c[0].y) - d(c[3].y)) * 0.5), (c[0].z - c[3].z) * 0.5)
+    let two = v3(f((d(c[2].x) - d(c[3].x)) * 0.5), 0.0, c[2].z - c[3].z)
+    let two_y = (d(c[2].y) - d(c[3].y)) * 0.5
+    let two_z = d(two.z) * 0.5
+    let by_one = f(d(one.z) * d(way.z) + d(one.y) * d(way.y) + d(one.x) * d(way.x))
+    let by_two = f(two_z * d(way.z) + two_y * d(way.y) + d(two.x) * d(way.x))
+    let flown = v3(
+        f(d(one.x) * d(by_one) + d(two.x * by_two)), f(d(one.y) * d(by_one) + d(f(two_y * d(by_two)))),
+        f(d(one.z * by_one) + two_z * d(by_two)),
+    )
+    if d(flown.z) * d(flown.z) + d(flown.y) * d(flown.y) + d(flown.x) * d(flown.x) <= d(0.0000023841858) { return 0.0 }
+    flown = normalized(flown)
+    let cosine = f(d(flown.z) * d(one.z) + d(flown.y) * d(one.y) + d(flown.x) * d(one.x))
+    let angle = d(std.f32.acos(std.num.min(std.num.max(cosine, -1.0), 1.0)))
+    f(if by_two > 0.0 { angle } else { d(6.2831855) - angle })
+}
+
+/// Pictures a second.
+fn Emitter.rate(e: Emitter) -> f32 { if e.play_once && e.life > 0.0 { e.frames.to_f32() / e.life } else { e.frame_rate } }
+
+fn mat3(l: [f32; 9], r: [f32; 9], row: u64, c: u64) -> [f32; 3] { [l[row * 3] * r[c], l[row * 3 + 1] * r[3 + c], l[row * 3 + 2] * r[6 + c]] }
+
+/// `l` first, then `r`, in the order of the engine's Mat3 product, which has one of its own for each element.
+priv fn product(l: [f32; 9], r: [f32; 9]) -> [f32; 9] {
+    let out: [f32; 9] = [0.0; 9]
+    for row in 0..3 {
+        for c in 0..3 {
+            let p = mat3(l, r, row, c)
+            out[row * 3 + c] = if row == 2 { if c == 1 { p[1] + p[0] + p[2] } else { p[1] + p[2] + p[0] } }
+                else if row == 1 { p[2] + p[1] + p[0] }
+                else if c == 1 { p[2] + p[1] + p[0] } else { p[0] + p[2] + p[1] }
+        }
+    }
+    out
+}
+
+/// Roll, then pitch, then yaw, in degrees. An angle of zero takes no part, not even as a rounding.
+fn tilted(z: f32, x: f32, y: f32) -> [f32; 9] {
+    let out: Option<[f32; 9]> = .None
+    if y != 0.0 { out = .Some(turned_back(y, 1)) }
+    if x != 0.0 { out = .Some(if out is .Some(o) { product(turned_back(x, 0), o) } else { turned_back(x, 0) }) }
+    if z != 0.0 { out = .Some(if out is .Some(o) { product(turned_back(z, 2), o) } else { turned_back(z, 2) }) }
+    out ?? [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+/// As `turned`, but setRotationZXY has the signs of the X and Y turns the other way round.
+priv fn turned_back(degrees: f32, axis: u64) -> [f32; 9] {
+    let (s, c) = sine_cosine(TO_RADIANS * degrees)
+    let n = 0.0 - s
+    if axis == 0 { [1.0, 0.0, 0.0, 0.0, c, n, 0.0, s, c] }
+    else if axis == 1 { [c, 0.0, s, 0.0, 1.0, 0.0, n, 0.0, c] }
+    else { [c, n, 0.0, s, c, 0.0, 0.0, 0.0, 1.0] }
+}
+
+fn crossed(a: V3, b: V3) -> V3 { v3(b.z * a.y - b.y * a.z, b.x * a.z - b.z * a.x, b.y * a.x - b.x * a.y) }
+
+/// Turns a mesh and gives it its axes: its own turn, or along its way when it points where it flies.
+priv fn Grain.tumble(mut g: Grain, e: Emitter, dt: f32) {
+    let t = d(g.share)
+    let step = d(clamped(cubic(e.turn_curve, t)) * dt)
+    if !e.along_way && e.stretch == 0.0 {
+        g.angles = v3(
+            f(step * d(g.rates.x) + d(g.angles.x)), f(step * d(g.rates.y) + d(g.angles.y)),
+            f(d(f(step * d(g.rates.z))) + d(g.angles.z)),
+        )
+        g.axes = tilted(0.0 - g.angles.z, 0.0 - g.angles.y, 0.0 - g.angles.x)
+    } else {
+        let fast = std.f64.sqrt(d(g.way.x) * d(g.way.x) + d(g.way.y) * d(g.way.y) + d(g.way.z) * d(g.way.z))
+        if fast < EPSILON { g.axes = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] }
+        else {
+            let k = 1.0 / d(f(fast))
+            let ahead = v3(f(k * d(g.way.x)), f(d(g.way.y) * k), f(d(g.way.z) * k))
+            let right = v3(1.0, 0.0, 0.0)
+            let up = v3(0.0, 0.0, if ahead.y > 0.0 { -1.0 } else { 1.0 })
+            if std.f32.abs(ahead.x) < 0.0001 && std.f32.abs(ahead.z) < 0.0001 { ahead = v3(0.0, if ahead.y > 0.0 { 1.0 } else { -1.0 }, 0.0) }
+            else {
+                right = normalized(crossed(v3(0.0, 1.0, 0.0), ahead))
+                up = crossed(ahead, right)
+            }
+            g.axes = [right.x, right.y, right.z, up.x, up.y, up.z, ahead.x, ahead.y, ahead.z]
+            if e.stretch > 0.0 { g.axes = both_short([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, f(fast) * e.stretch], g.axes) }
+        }
+    }
+    let size = f(d(clamped(cubic(e.size_curve, t))) * d(e.size) + d(g.luck))
+    for i in 0..9 { g.axes[i] = size * g.axes[i] }
+    g.alpha = clamped(cubic(e.alpha_curve, t))
+}

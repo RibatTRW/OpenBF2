@@ -1,0 +1,191 @@
+/// Trails: a ribbon through the particles that a moving emitter leaves behind it, as ParticleInstanceType2 in
+/// Code/BF2/Geom/ParticleSystem moves them. The oldest particle comes first in `System.grains`.
+///
+/// Unlike the other classes this one calculates in 32 bits almost all the way; `to_f64` stands where it does not.
+namespace scene
+
+/// How many particles a trail's ring holds, which the engine makes a power of two.
+fn trail_room(e: Emitter) -> u64 {
+    let time = if e.emit_time != 0.0 && !e.loops { std.num.min(e.life, e.emit_time) } else { e.life }
+    let wanted = (time * e.frequency + 10.0).to_u64()
+    let room: u64 = 2
+    while room < wanted && room < 2048 { room *= 2 }
+    room
+}
+
+fn System.start_trail(mut s: System, mut air: Air) {
+    s.tail = s.point
+    s.along = 0.0
+    // The engine takes one from a count without a sign, so without frames the last one has the highest number there is.
+    let last = if s.emitter.frames == 0 { 4294967295.0 } else { (s.emitter.frames - 1).to_f64() }
+    s.frame = f(air.series.draw() * last * PER_DRAW)
+    let left = s.ahead
+    s.ahead = 0.0
+    while left > 0.0 {
+        s.tick_trail(0.016666999, mut air)
+        let next = d(left) - d(0.016666999)
+        left = f(next)
+        if !(next > 0.0) { return }
+    }
+}
+
+fn System.tick_trail(mut s: System, dt: f32, mut air: Air) {
+    if s.over() { return }
+    let elapsed = std.num.min(dt, s.emitter.life)
+    s.from = s.point
+    s.to = v3(s.place[12], s.place[13], s.place[14])
+    s.point = s.to
+    let total = d(elapsed) + d(s.rest)
+    let steps = (100.0 * total).to_u32()
+    let advanced = steps.to_f64() * d(STEP)
+    s.clock_before = s.clock
+    s.rest = f(total - advanced)
+    s.clock = f(advanced + d(s.clock))
+    let i: u64 = 0
+    while i < s.grains.len() { if s.move_link(i, STEP, steps, air.wind) { i += 1 } else { s.drop_oldest(mut air) } }
+    let delay = d(s.delay) - d(elapsed)
+    s.delay = f(delay)
+    if delay > 0.0 { s.due = s.clock; return }
+    s.lengthen(elapsed, mut air)
+    s.point = s.to
+    if s.emitter.animated && s.emitter.frames > 0 { s.frame = f(d(elapsed) * d(s.emitter.frame_rate) + d(s.frame)) }
+    if s.playing && !s.grains.is_empty() { s.grains[s.grains.len() - 1].world = s.point }
+}
+
+/// The ribbon begins at the oldest particle, so the one after it takes over as its clear end.
+fn System.drop_oldest(mut s: System, mut air: Air) {
+    if s.grains.is_empty() { return }
+    for i in 1..s.grains.len() { s.grains[i - 1] = s.grains[i] }
+    let _ = s.grains.pop() ?? { return }
+    if !s.grains.is_empty() { s.grains[0].alpha = 0.0 }
+    air.live[2] = air.live[2] - std.num.min(air.live[2], 1)
+}
+
+/// Moves one particle of the trail on. False when it is too old.
+priv fn System.move_link(mut s: System, i: u64, step: f32, steps: u32, wind: V3) -> bool {
+    let e: view Emitter = s.emitter
+    let g = s.grains[i]
+    g.age = steps.to_f32() * step + g.age
+    // Rounding can make a younger particle too old first. The oldest goes then, and this one with the next tick.
+    if g.age >= g.life { s.grains[i].age = g.age; return false }
+    let blow = scaled(wind, e.wind)
+    let drag = step * e.drag
+    let t = g.share
+    let c = e.gravity_curve
+    let gravity = clamped(t * t * c[1] + t * c[2] + t * t * t * c[0] + c[3]) * (step * e.gravity)
+    g.share = g.inverse * g.age
+    for _ in 0..steps {
+        let dx = g.way.x - blow.x
+        let dy = g.way.y - blow.y
+        let dz = g.way.z - blow.z
+        let squared = dy * dy + dz * dz + dx * dx
+        let a = v3(0.0, 0.0, 0.0)
+        if squared >= 0.00000011920928955078125 {
+            let against = 0.0 - squared
+            let k = 1.0 / std.f32.sqrt(squared)
+            a = v3(dx * against * drag * k, dy * against * drag * k, dz * against * drag * k)
+        }
+        a.y += gravity
+        let vx = f(d(a.x) * 0.5 + d(g.way.x))
+        let vy = f(d(a.y) * 0.5 + d(g.way.y))
+        let vz = f(d(a.z) * 0.5) + g.way.z
+        g.at = v3(vx * step + g.at.x, vy * step + g.at.y, vz * step + g.at.z)
+        g.way = add(a, g.way)
+    }
+    g.way = v3(snapped(g.way.x), snapped(g.way.y), snapped(g.way.z))
+    g.world = g.at
+    if e.local {
+        let m = s.place
+        let p = g.at
+        g.world = v3(
+            m[8] * p.z + m[4] * p.y + m[0] * p.x + s.point.x, m[1] * p.x + m[9] * p.z + m[5] * p.y + s.point.y,
+            m[2] * p.x + m[10] * p.z + m[6] * p.y + s.point.z,
+        )
+    }
+    s.grains[i] = g
+    true
+}
+
+/// Draws a new particle at the trail's end. A trail draws no life, no turn and no size by lot, and the engine's
+/// trails do not know the script's random speed: its number is drawn and not used.
+priv fn System.new_link(mut s: System, mut series: Series) {
+    let e: view Emitter = s.emitter
+    let none = v3(0.0, 0.0, 0.0)
+    let dx = d(s.point.x) - d(s.tail.x)
+    let dy = d(s.point.y) - d(s.tail.y)
+    let dz = d(s.point.z) - d(s.tail.z)
+    s.along = f(std.f64.sqrt(dx * dx + dz * dz + dy * dy) + d(s.along))
+    s.tail = s.point
+    let g = Grain {
+        at: none, world: none, way: none, age: 0.0, life: e.life, inverse: f(1.0 / d(e.life)), share: 0.0, luck: 0.0, extra: 0.0,
+        angles: none, rates: none, axes: axes_of(s.place), along: s.along, alpha: if s.grains.is_empty() { 0.0 } else { 1.0 },
+    }
+    let _ = series.raw()
+    g.extra = f(series.either() * d(e.random_intensity))
+    let _ = series.raw()
+    let (at, way) = series.outset(e)
+    let aim = series.aim(e, way)
+    s.send(mut g, at, aim, e.speed)
+    if e.local { g.way = v3(f(aim[0]) * e.speed, f(aim[1]) * e.speed, f(aim[2] * d(e.speed))) }
+    s.grains.push(g)
+}
+
+/// Gives off what has come due, unless the emitter has hardly moved since the last tick.
+priv fn System.lengthen(mut s: System, elapsed: f32, mut air: Air) {
+    if !s.playing { return }
+    if elapsed > 0.001 {
+        let inverse = 1.0 / elapsed
+        let vx = (s.to.x - s.from.x) * inverse
+        let vy = (s.to.y - s.from.y) * inverse
+        let vz = (s.to.z - s.from.z) * inverse
+        if vz * vz + vy * vy + vx * vx < s.emitter.least_speed * s.emitter.least_speed { s.due = s.clock; return }
+    }
+    let interval = 1.0 / s.emitter.frequency
+    if s.first { s.from = s.to; s.first = false }
+    while interval + s.due < s.clock {
+        if s.left != 0.0 {
+            let left = s.left - interval
+            s.left = left
+            if left <= 0.0 {
+                s.stop()
+                if s.emitter.loops { s.start(mut air) }
+                return
+            }
+        }
+        s.due = interval + s.due
+        let share: f32 = 0.0
+        if s.clock > s.clock_before { share = (s.due - s.clock_before) / (s.clock - s.clock_before) }
+        s.point = v3(
+            (s.to.x - s.from.x) * share + s.from.x, (s.to.y - s.from.y) * share + s.from.y, share * (s.to.z - s.from.z) + s.from.z,
+        )
+        if s.grains.len() >= s.most || air.live[2] >= ROOM[2] { continue }
+        s.new_link(mut air.series)
+        air.live[2] += 1
+        let i = s.grains.len() - 1
+        let steps = ((s.clock - s.due) * 100.0).to_u32()
+        if !s.move_link(i, STEP, steps, air.wind) { s.drop_oldest(mut air); continue }
+        if !s.move_link(i, s.clock - s.due - steps.to_f32() * STEP, 1, air.wind) { s.drop_oldest(mut air) }
+    }
+}
+
+/// The points around the emitter that a trail of `planes` ribbons runs through, two and two the same.
+pub fn rim(planes: u32) -> Vec<V3> {
+    let out: Vec<V3> = []
+    let step = 360.0 / (2 * planes).to_f32()
+    for side in 0..planes {
+        let (sine, cosine) = sine_cosine((side.to_f32() * step + step) * TO_RADIANS)
+        for _ in 0..2 { out.push(v3(cosine, sine, 0.0)) }
+    }
+    out
+}
+
+/// Which way `c`, one of the `rim`, lies from a particle that began with these axes.
+pub fn spoke(m: [f32; 9], c: V3) -> V3 {
+    let x = d(c.x)
+    let y = d(c.y)
+    let z = d(c.z)
+    v3(
+        f(y * d(m[3]) + d(m[0]) * x + d(m[6]) * z), f(d(m[1]) * x + y * d(m[4]) + z * d(m[7])),
+        f(z * d(m[8]) + d(m[2]) * x + y * d(m[5])),
+    )
+}
