@@ -27,7 +27,12 @@ pub fn init_bundle(mut w: game.World, id: ObjectId) {
     let above = get(w, parent).template
     let child_id = get(w, id).child_id
     if w.objects.templates[above].kind != .Bundle || child_id < 0 { return }
-    w.objects.list[at(w, id)].kind = .Bundle { seat: .Some(Seat { template: above, entry: child_id.to_u64() }) }
+    let seat: Option<Seat> = .Some(Seat { template: above, entry: child_id.to_u64() })
+    match get(w, id).kind {
+        .Bundle { .. } => w.objects.list[at(w, id)].kind = .Bundle { seat }
+        .Projectile { .. } => w.objects.list[at(w, id)].kind = .Projectile { seat }
+        .Plain | .Simple => ()
+    }
 }
 
 priv fn resolve(mut w: game.World, template: u64, entry: u64) -> Option<u64> {
@@ -131,7 +136,7 @@ pub fn add_entry(mut t: Template, name: str) -> u64 {
 /// Where a bundle that hangs on another bundle belongs on it, as the parent's template now says.
 pub fn seat_place(w: game.World, id: ObjectId) -> game.Mat4 {
     match get(w, id).kind {
-        .Bundle { seat } => {
+        .Bundle { seat } | .Projectile { seat } => {
             let .Some(s) = seat else { return game.IDENTITY }
             if s.entry < w.objects.templates[s.template].entries.len() { w.objects.templates[s.template].entries[s.entry].place } else { game.IDENTITY }
         }
