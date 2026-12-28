@@ -1581,6 +1581,29 @@ Each entry is a heading that names the fix, followed by these fields:
   client.
 - **Source:** `Code/BF2/Game/GameServer/GameServer.cpp`
 
+### Vehicles with more than eight seats end the server
+
+- **Retail:** A unit's AI template turns its seat number into the key that selects the seat. Seats 0
+  to 7 answer position-select inputs 1 to 8. Any other number raises Error (Debug type 6) with
+  "No valid PcoId found at position:", which ends the process, and only then answers "no key"
+  (`BF2.exe` `0x811BC8`–`0x811C3C`, `bf2_w32ded.exe` `0x73CB78`–`0x73CBEC`). A bot that wants
+  another seat of its vehicle presses that key without asking whether there is one; for "no key" the
+  press is input 64, and the input state refuses it with another Error. Project Reality 1.9.0 ships 45
+  vehicles with more than eight seats, such as trucks, transport helicopters and a landing craft with
+  36. Of the 53 co-operative maps loaded here, 30 have one. No retail server was run.
+- **OpenBF2:** The message is written once for each such seat number, through the same path as
+  *Content errors are logged without ending the game*, and the seat has no key, as retail answers.
+  When a bot in a vehicle weighs its other seats, seats without a key are left out. A bot already in
+  such a seat keeps it or changes to one of the first eight. Bots outside a vehicle still choose and
+  enter all seats as before.
+- **Applies to:** Server and single-player bots on all platforms.
+- **Retail clients:** Nothing they send or receive changes. A server accepts only position-select
+  inputs 1 to 8 from anyone, so no player could select a later seat by key before either.
+- **Source:** `Code/BF2/AI/AIInterface/BFKnowledge/AITemplateUnit.cpp`,
+  `Code/BF2/AI/AIDLL/AI/AIUtils/SeatSelectKey.h` and its uses in `BBChange.cpp`,
+  `BBChangeLandingCraft.cpp` and `BBChangeTeleport.cpp`. Checks: `bf2_ai_seat_key_check` and
+  `bf2_ai_decision_fixture_check` in `Code/Tests/ai_decisions`.
+
 ### Content errors are logged without ending the game
 
 - **Retail:** Four content checks emit Error (Debug type 6), which ends the process when

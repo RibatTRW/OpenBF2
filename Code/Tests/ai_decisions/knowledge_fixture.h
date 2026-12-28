@@ -11,6 +11,7 @@
 #include "../../BF2/AI/AIDLL/AI/AIUtils/WeaponInfoManager.h"
 #include "../../BF2/AI/AIDLL/AI/AIBotActionPlan/BAPWrapperWeapon.h"
 #include "../../BF2/AI/AIDLL/AI/AIUtils/SCurve.h"
+#include "../../BF2/AI/AIDLL/AI/AIUtils/SeatSelectKey.h"
 #include "../../BF2/AI/AIDLL/AI/AIUtils/CurveArithmetic.h"
 #include "../../BF2/AI/AIDLL/AI/AIStrategicEntity/AreaAssignment.h"
 #include "../../BF2/AI/AIDLL/AI/AIStrategic/SAI.h"
@@ -87,6 +88,7 @@ struct Physical : IAIObjectPhysical {
 struct Unit : IAIObjectUnit {
     Unit():IAIObjectUnit(nullptr) { for(int& n:strengths) n=16777219; }
     int strengths[64];
+    io::PlayerInputMap selectKey=io::PINone;
     int getId() const override { std::abort(); }
     void createInformationPlugIn(unsigned int,bool) override { std::abort(); }
     void init() override { std::abort(); } void update() override { std::abort(); }
@@ -113,7 +115,7 @@ struct Unit : IAIObjectUnit {
     int getTeamLock() const override { std::abort(); }
     bool mustBorrowArmament(IAIObject*) const override { return false; }
     int getOccupyingPlayerId() const override { std::abort(); }
-    io::PlayerInputMap getSelectKey() const override { std::abort(); }
+    io::PlayerInputMap getSelectKey() const override { return selectKey; }
     void setMissileLockStatus(int) override { std::abort(); }
     int getMissileLockStatus() const override { std::abort(); }
     const Vec3& getEntryPositionOfNonMobile() const override { std::abort(); }
@@ -264,6 +266,15 @@ static void run(unsigned block,Timer& timer,AISettings& settings)
             require(wrapper.execute(nullptr,success,finished));
             require(first.m_value==23 && second.m_value==-2 && success && !finished);
         }
+    } else if(block==15) {
+        // docs/retail-fixes.md, "Vehicles with more than eight seats end the server".
+        require(hasSelectKey(&info)); // A record without a unit is left to the caller, as before.
+        timer.now=std::numeric_limits<double>::infinity();
+        info.setPhysical(new ClockPhysical(&info));
+        info.setUnit(new IPIUnit(&info)); // The record deletes it.
+        require(!hasSelectKey(&info));
+        object.unit.selectKey=io::PIPositionSelect8;
+        require(hasSelectKey(&info));
     } else std::abort();
     std::printf("AI knowledge fixture block %u: assertions passed\n",block);std::fflush(stdout);
 }

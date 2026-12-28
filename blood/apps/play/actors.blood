@@ -64,8 +64,12 @@ struct Arms {
 
 struct At { program: window.Program, view: i32, world: i32, bones: i32, eye: i32, fog_color: i32, fog_range: i32, cut: i32 }
 
+/// What the soldiers of a side carry. The server does not say it, so all carry their rifleman's.
+struct Carried { weapon: str, kit_file: str, kit_number: u64 }
+
 struct Actors {
     files: archives.Archives
+    carried: Vec<Carried>
     /// The game path of every weapon and soldier file, by its name without folders.
     paths: Map<str, str>
     pictures: scene.Assets
@@ -215,7 +219,7 @@ fn Actors.new(game: str, level: str, s: scene.Scene) -> Actors needs { std.sys.F
     }
     let library = soldiers.new_library()
     let a = Actors {
-        files, paths, pictures: scene.Assets.new("gaza")?, library: move library, sets: [], models: [], model_index: Map.new(),
+        files, carried: [], paths, pictures: scene.Assets.new(s.assets.suffix)?, library: move library, sets: [], models: [], model_index: Map.new(),
         weapons: [], weapon_index: Map.new(), bodies: [], arms: [], at, matrices: [], heard: [], shots: [], refused: [],
     }
     let holders = a.text("objects/soldiers/common/animations/valueholders.inc")
@@ -348,14 +352,21 @@ fn Actors.kit_weapons(mut a: Actors, kit: str) -> Vec<(u8, str)> needs { std.sys
     out
 }
 
-/// What the soldiers of a team carry. The server does not say it, so all carry their rifleman's.
-priv fn carried(team_code: str) -> (str, str, u64) {
-    if team_code == "idf" { ("idfrif_mtar21mepro", "idf_kits_md.skinnedmesh", 5) } else { ("chrif_type56_1", "hamas_kits.skinnedmesh", 0) }
+/// Reads what a rifleman's kit looks like and which weapon of it is the rifle: the one in slot 3.
+fn Actors.equipment(mut a: Actors, kit: str) -> Carried needs { std.sys.Fs } {
+    let rifle = ""
+    for w in a.kit_weapons(kit) { if w.0 == 3 && rifle.is_empty() { rifle = w.1.clone() } }
+    let text = if a.paths.get_cloned("$kit.tweak") is .Some(path) { a.text(path) } else { "" }
+    let mesh = settings(text, "objecttemplate.geometry").get_cloned(0) ?? ""
+    Carried {
+        weapon: move rifle, kit_file: "${plain(mesh)}.skinnedmesh",
+        kit_number: first_number(settings(text, "objecttemplate.geometry.kit"), 0.0).to_u64(),
+    }
 }
 
 /// The body a soldier's template draws. A template's geometry has the template's name.
-fn Actors.enlist(mut a: Actors, e: bridge.Entity, template: str, team_code: str) needs { std.sys.Fs, window.Gl } fails { window.Error } {
-    let (weapon_name, kit_file, kit_number) = carried(team_code)
+fn Actors.enlist(mut a: Actors, e: bridge.Entity, template: str) needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let Carried { weapon: weapon_name, kit_file, kit_number } = a.carried[if e.team == 2 { 1u64 } else { 0u64 }].clone()
     let model = a.model("${plain(template)}.skinnedmesh")?
     a.dress(model, OUTSIDE)?
     let kit = a.model(kit_file)?
@@ -371,10 +382,13 @@ fn Actors.enlist(mut a: Actors, e: bridge.Entity, template: str, team_code: str)
 
 /// Loads what the soldiers of these teams wear and carry, with every body the server may draw for one by lot.
 /// Left to the first spawn, a team's kits alone stop the picture for some 60 ms.
-fn Actors.recruit(mut a: Actors, team_codes: [str; 2]) needs { std.sys.Fs, window.Gl } fails { window.Error } {
+fn Actors.recruit(mut a: Actors, sides: [scripts.Side; 2]) needs { std.sys.Fs, window.Gl } fails { window.Error } {
     let bodies: Vec<str> = []
     for file in a.paths.keys() {
-        for code in team_codes { if file.contains("_${code}_soldier") && file.ends_with(".skinnedmesh") { bodies.push(file.clone()) } }
+        for side in sides {
+            let family = side.soldier[0..(side.soldier.find("_soldier") ?? side.soldier.len())].clone()
+            if file.starts_with("${family}_soldier") && file.ends_with(".skinnedmesh") && !bodies.contains(file) { bodies.push(file.clone()) }
+        }
     }
     for file in bodies {
         let model = a.model(file)?
@@ -382,16 +396,17 @@ fn Actors.recruit(mut a: Actors, team_codes: [str; 2]) needs { std.sys.Fs, windo
         // The player's own arms are part of the body's mesh.
         a.dress(model, FIRST_PERSON)?
     }
-    for code in team_codes {
-        let (weapon, kit_file, kit_number) = carried(code)
-        let _ = a.weapon(weapon, false)?
-        let kit = a.model(kit_file)?
-        a.dress(kit, kit_number)?
+    for side in sides {
+        let c = a.equipment(side.kit)
+        let _ = a.weapon(c.weapon, false)?
+        let kit = a.model(c.kit_file)?
+        a.dress(kit, c.kit_number)?
+        a.carried.push(move c)
     }
 }
 
 /// Tells every soldier what the server said about him, `dt` seconds after the tick before.
-fn Actors.report(mut a: Actors, s: bridge.State, t: bridge.Tables, team_codes: [str; 2], dt: f32)
+fn Actors.report(mut a: Actors, s: bridge.State, t: bridge.Tables, dt: f32)
     needs { std.sys.Fs, window.Gl } fails { window.Error } {
     for i in 0..a.bodies.len() { a.bodies[i].seen = false }
     for e in s.entities {
@@ -400,7 +415,7 @@ fn Actors.report(mut a: Actors, s: bridge.State, t: bridge.Tables, team_codes: [
         for i in 0..a.bodies.len() { if a.bodies[i].id == e.id && a.bodies[i].team == e.team { found = i } }
         if found == NOTHING {
             let count = a.bodies.len()
-            a.enlist(e, bridge.name_of(t, e.name), if e.team == 2 { team_codes[1] } else { team_codes[0] })?
+            a.enlist(e, bridge.name_of(t, e.name))?
             if a.bodies.len() == count { continue }
             found = count
         }

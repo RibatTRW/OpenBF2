@@ -113,9 +113,17 @@ fn parse_u64_or(s: str, fallback: u64) -> u64 {
 }
 
 /// Runs one archives .con script: fileManager.mountArchive, fileManager.fileExists -> var,
-/// if var == value, else, endIf. Other lines are skipped.
+/// if var == value, else, endIf. Other lines are skipped, and a script no file holds mounts nothing.
 fn run_mount_script(mut a: Archives, script_path: str) -> () needs { std.sys.Fs } fails { Error } {
-    let data = a.read(script_path)?
+    let script: Option<Vec<u8>> = try { .Some(a.read(script_path)?) } catch {
+        Error.NotFound { .. } => .None,
+        e => fail e,
+    }
+    let data = match script {
+        .Some(v) => v,
+        // OldConsole::run answers false, and GameLogic::load and BF2Engine do not look at the answer.
+        .None => return,
+    }
     let text = std.text.from_utf8_lossy(data)
     let vars: Map<str, str> = Map.new()
     let conds: Vec<(bool, bool, bool)> = Vec.new()
@@ -172,17 +180,19 @@ fn run_mount_script(mut a: Archives, script_path: str) -> () needs { std.sys.Fs 
     }
 }
 
+/// Mounts one archive at a virtual folder. As in FileManager::mountArchive, an archive that is not
+/// there, cannot be opened or is mounted already is passed over; Project Reality's level scripts
+/// name archives that its own installer leaves out.
 pub fn Archives.mount(mut a: Archives, archive_rel: str, mount_path: str) -> () needs { std.sys.Fs } fails { Error } {
     let actual = match loose_resolve(a.root, norm_path(archive_rel)) {
         .Some(p) => p,
-        .None => fail Error.NotFound { path: archive_rel.clone() },
+        .None => return,
     }
-    // FileManager::mountArchive refuses an archive already mounted at any mount point.
     let actual_low = lower_ascii(actual)
     for i in 0..a.mounts.len() {
         if lower_ascii(a.mounts[i].zip.path) == actual_low { return }
     }
-    let zip = zip_open(actual)?
+    let zip = zip_open(actual) catch { _ => return }
     a.mounts.push(Mount { key: mount_key(mount_path), zip })
 }
 

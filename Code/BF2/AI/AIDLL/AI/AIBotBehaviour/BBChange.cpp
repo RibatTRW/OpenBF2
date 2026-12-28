@@ -33,6 +33,7 @@
 #include "../AIStrategicEntity/AIStrategicArea.h"
 #include "../AIPathFinding/AerialHeightMap/AerialHeightMap.h"
 #include "../AIStrategicMap/BFStrategicEnvironment.h"
+#include "../AIUtils/SeatSelectKey.h"
 #include "../AIUtils/VehicleOccupancy.h"
 #include "../AIUtils/checkPointer.h"
 #include "../Main/AIDllFrontier.h"
@@ -374,7 +375,7 @@ float BBChange::calculateUrgency(Bot* bot, bool evaluate, float scale)
             if (!isAir && bot->getSquadMember()->isTakingFlag() && bot->getSquadMember()->getIsIdle()
                 && !primaryInfo->hasArmament())
                 candidate *= 5.0f;
-            if (candidate > best)
+            if (candidate > best && (seatHandle == equipment || hasSelectKey(seat)))
             {
                 bestHandle = seatHandle;
                 bestInfo = seat;
