@@ -80,8 +80,14 @@ def script(seed, scenarios, steps):
                 lines.append(f"time {r.choice([0.0, 0.25, 1.5, 4.75, 12.0, 40.5])}")
             elif choice < 0.35:
                 lines.append(cp_template(r))
+                used = set()
                 for _ in range(r.choice([0, 0, 1, 2])):
-                    lines.append(f"cpsupply {r.choice([0, 1, 2, 3])} {r.randint(0, 9)} {r.randint(0, 1)}")
+                    for _attempt in range(6):
+                        team, group = r.randint(0, 3), r.randint(0, 9)
+                        if (team, group) not in used:
+                            used.add((team, group))
+                            lines.append(f"cpsupply {team} {group} {r.randint(0, 1)}")
+                            break
                 lines.append(f"cpadd {r.choice(NAMES)}")
                 cps.append(len(cps))
             elif cps and choice < 0.65:

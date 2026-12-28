@@ -41,6 +41,8 @@
 #include "Game/Objects/SpawnPointTemplate.h"
 #include "IO/Network/INetworkable.h"
 #include "Physics/IPhysicsNode.h"
+#include "Physics/Heightmap.h"
+#include "Physics/HeightmapCluster.h"
 #include "Physics/IResponsePhysics.h"
 #include "Physics/ResponsePhysicsManager.h"
 #include "Scene/Object/ICuller.h"
@@ -59,9 +61,14 @@ INametagManager* SingletonServer::m_iNametagManager;
 bool isDedicated() { return false; }
 namespace world {
 extern ResponsePhysicsManager* responsePhysicsManager;
+extern IBase* heightmapCluster;
 }
 extern IBase* spawnManager;
 } }
+
+// SpawnPoint::setAbsolutePosition only marks a spawn group dirty, and no group exists here.
+extern "C" void spawn_manager_dirty(int) asm("_ZN4dice3hfe12SpawnManager29makeAverageGroupPositionDirtyEi");
+extern "C" void spawn_manager_dirty(int) {}
 
 static int line_number;
 static void stopped(int signal)
@@ -96,7 +103,7 @@ static StandIn* stand_in(Table& table, uint64_t number = 0, IObject* object = 0,
 template <class T> static T* as(StandIn* s) { return reinterpret_cast<T*>(s); }
 template <class T> static T* as(Table& t) { return reinterpret_cast<T*>(t.slots); }
 
-static Table class_table, decals, logic, templates_table, response_table, culler_list_table, spawn_table;
+static Table class_table, decals, logic, templates_table, response_table, culler_list_table, spawn_table, heightmap_cluster_table, heightmap_table;
 static int spots[5], lists_made;
 static StandIn* new_list()
 {
@@ -415,6 +422,10 @@ int main(int argc, char** argv)
     objectTemplateManager = as<ObjectTemplateManager>(stand_in(templates_table));
     responsePhysicsManager = as<ResponsePhysicsManager>(stand_in(response_table));
     spawnManager = reinterpret_cast<IBase*>(stand_in(spawn_table));
+    heightmap_table.on(&world::IHeightmap::getSize, +[](void*, int& x, int& z) { x = 100; z = 100; });
+    heightmap_cluster_table.on(&world::IHeightmapCluster::getPrimaryHeightmap,
+                               +[](void*) -> world::IHeightmap* { return reinterpret_cast<world::IHeightmap*>(stand_in(heightmap_table)); });
+    heightmapCluster = reinterpret_cast<IBase*>(stand_in(heightmap_cluster_table));
     SingletonServer::m_iNametagManager = nullptr;
 
     eventManager = new EventManager();
