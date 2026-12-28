@@ -9,7 +9,7 @@ pub fn construct(mut w: game.World, template: u64) -> ObjectId {
     let kind: Kind = match w.objects.templates[template].kind {
         .Plain => .Plain
         .Simple => .Simple
-        .Bundle => .Bundle { seat: .None }
+        .Bundle => if w.objects.templates[template].class == .GenericProjectile { .Projectile { seat: .None } } else { .Bundle { seat: .None } }
     }
     let generation: u32 = 1
     let place = w.objects.free.pop() ?? w.objects.list.len()
@@ -31,6 +31,7 @@ pub fn construct(mut w: game.World, template: u64) -> ObjectId {
     if w.objects.templates[template].physics_flags & 4 != 0 { update_flags(mut w, id, COLLIDES, 0) }
     if w.objects.templates[template].has_response { set_response(mut w, id, .Some(2000 + number.to_u64())) }
     if w.objects.templates[template].mesh is .Some(radius) { set_mesh(mut w, id, .Some(radius)) }
+    if get(w, id).kind is .Projectile { .. } { game.weapons.projectiles.made(mut w, id) }
     id
 }
 
@@ -54,9 +55,10 @@ priv fn template_part_gone(mut w: game.World, id: ObjectId, part: u32, what: Wha
 
 /// Deletes the object for good. Only `take_apart` may call it: everything else asks for the end with `destroy`.
 priv fn delete(mut w: game.World, id: ObjectId) {
+    if get(w, id).kind is .Projectile { .. } { game.weapons.projectiles.gone(mut w, id) }
     match get(w, id).kind {
         .Plain => ()
-        .Simple | .Bundle { .. } => {
+        .Simple | .Bundle { .. } | .Projectile { .. } => {
             if get(w, id).response.is_some() {
                 game.movement.remove_body(mut w, id)
                 set_response(mut w, id, .None)
@@ -171,8 +173,18 @@ priv fn part_message(mut w: game.World, id: ObjectId, part: u32, message: i32) {
 
 /// Virtual in C++: makes a constructed object ready for play.
 pub fn init(mut w: game.World, id: ObjectId) {
+    match get(w, id).kind {
+        .Plain | .Simple | .Bundle { .. } => base_init(mut w, id)
+        .Projectile { .. } => game.weapons.projectiles.init(mut w, id)
+    }
+}
+/// What every kind does at its start. For the functions of a subclass, as all that begin with `base_`.
+pub fn base_init(mut w: game.World, id: ObjectId) {
     init_object(mut w, id)
-    if get(w, id).kind is .Bundle { .. } { init_bundle(mut w, id) }
+    match get(w, id).kind {
+        .Plain | .Simple => ()
+        .Bundle { .. } | .Projectile { .. } => init_bundle(mut w, id)
+    }
 }
 
 priv fn init_object(mut w: game.World, id: ObjectId) {
@@ -195,8 +207,14 @@ priv fn init_object(mut w: game.World, id: ObjectId) {
 /// Virtual in C++: a tick passes for this object.
 pub fn handle_update(mut w: game.World, id: ObjectId, dt: f32) {
     match get(w, id).kind {
+        .Plain | .Simple | .Bundle { .. } => base_update(mut w, id, dt)
+        .Projectile { .. } => game.weapons.projectiles.handle_update(mut w, id, dt)
+    }
+}
+pub fn base_update(mut w: game.World, id: ObjectId, dt: f32) {
+    match get(w, id).kind {
         .Plain => ()
-        .Simple | .Bundle { .. } => {
+        .Simple | .Bundle { .. } | .Projectile { .. } => {
             let flags = get(w, id).flags
             if flags & PART_UPDATES != 0 {
                 let part = next_part(w, id, .None)
@@ -211,8 +229,11 @@ pub fn handle_update(mut w: game.World, id: ObjectId, dt: f32) {
 }
 
 /// Virtual in C++: a picture is about to be drawn.
-pub fn handle_frame(mut w: game.World, id: ObjectId, _dt: f32) {
-    match get(w, id).kind { .Plain | .Simple | .Bundle { .. } => () }
+pub fn handle_frame(mut w: game.World, id: ObjectId, dt: f32) {
+    match get(w, id).kind {
+        .Plain | .Simple | .Bundle { .. } => ()
+        .Projectile { .. } => game.weapons.projectiles.handle_frame(mut w, id, dt)
+    }
 }
 
 /// Virtual in C++. A message is a number that the templates' scripts and the systems agree on.
@@ -221,6 +242,7 @@ pub fn handle_message(mut w: game.World, id: ObjectId, message: i32) {
         .Plain => ()
         .Simple => simple_message(mut w, id, message)
         .Bundle { .. } => bundle_message(mut w, id, message)
+        .Projectile { .. } => game.weapons.projectiles.handle_message(mut w, id, message)
     }
 }
 
@@ -426,6 +448,12 @@ pub fn set_position_within(mut w: game.World, id: ObjectId, p: game.Vec3) {
 
 /// The radius of everything that can be seen of the object, 0 while it is disabled.
 pub fn seen_radius(mut w: game.World, id: ObjectId) -> f32 {
+    match get(w, id).kind {
+        .Plain | .Simple | .Bundle { .. } => base_seen_radius(mut w, id)
+        .Projectile { .. } => game.weapons.projectiles.seen_radius(mut w, id)
+    }
+}
+pub fn base_seen_radius(mut w: game.World, id: ObjectId) -> f32 {
     let i = at(w, id)
     if w.objects.list[i].flags & DISABLED != 0 {
         w.objects.list[i].seen_radius = 0.0
@@ -602,7 +630,7 @@ pub fn set_input_id(mut w: game.World, id: ObjectId, input: i8) {
     w.objects.list[at(w, id)].input_id = input
     match get(w, id).kind {
         .Plain | .Simple => ()
-        .Bundle { .. } => bundle_input(mut w, id, input)
+        .Bundle { .. } | .Projectile { .. } => bundle_input(mut w, id, input)
     }
 }
 
@@ -623,6 +651,12 @@ pub fn set_not_in_ai(mut w: game.World, id: ObjectId, hidden: bool) {
 /// Ends the object. With `leave` it also comes off its parent, its children end too, and it is deleted when the
 /// tick's updates are done. Without it the object stays where it is, for a parent that is ending.
 pub fn destroy(mut w: game.World, id: ObjectId, leave: bool) {
+    match get(w, id).kind {
+        .Plain | .Simple | .Bundle { .. } => base_destroy(mut w, id, leave)
+        .Projectile { .. } => game.weapons.projectiles.destroy(mut w, id, leave)
+    }
+}
+pub fn base_destroy(mut w: game.World, id: ObjectId, leave: bool) {
     if get(w, id).cache_id != 0 || has(w, id, POOLED) { game.stop("an object of the pool was destroyed") }
     if get(w, id).destroyed { return }
     w.objects.list[at(w, id)].destroyed = true
@@ -654,6 +688,12 @@ pub fn take_apart(mut w: game.World, id: ObjectId) {
 
 /// Puts the object to sleep for `ObjectCache`.
 pub fn sleep(mut w: game.World, id: ObjectId) {
+    match get(w, id).kind {
+        .Plain | .Simple | .Bundle { .. } => base_sleep(mut w, id)
+        .Projectile { .. } => game.weapons.projectiles.sleep(mut w, id)
+    }
+}
+pub fn base_sleep(mut w: game.World, id: ObjectId) {
     if has(w, id, POOLED) || get(w, id).cache_id == 0 { game.stop("an object that is not of the pool was put there") }
     update_flags(mut w, id, POOLED, 0)
     let child = get(w, id).child
@@ -687,6 +727,12 @@ pub fn sleep(mut w: game.World, id: ObjectId) {
 
 /// Wakes an object of the pool, with the flags it had when it was made.
 pub fn wake(mut w: game.World, id: ObjectId) {
+    match get(w, id).kind {
+        .Plain | .Simple | .Bundle { .. } => base_wake(mut w, id)
+        .Projectile { .. } => game.weapons.projectiles.wake(mut w, id)
+    }
+}
+pub fn base_wake(mut w: game.World, id: ObjectId) {
     if !has(w, id, POOLED) || get(w, id).cache_id == 0 { game.stop("an object that is not in the pool was taken out") }
     let before = get(w, id).cache_flags
     update_flags(mut w, id, before, POOLED | (if before & DISABLED != 0 { 0 } else { DISABLED }))
