@@ -1,0 +1,159 @@
+/// Bytes in memory, read and written like a file (Code/BF2/IO/Stream), and the packed form recordings use.
+namespace net
+
+/// The C library the game uses for it.
+extern service Zlib {
+    fn compressBound(size: u64) -> u64 = "compressBound"
+    fn compress2(@ptr mut to: [u8], @ptr mut size: [u64], @ptr from: [u8], from_size: u64, level: i32) -> i32 = "compress2"
+    fn uncompress(@ptr mut to: [u8], @ptr mut size: [u64], @ptr from: [u8], from_size: u64) -> i32 = "uncompress"
+}
+
+@derive(Copy, Eq, Show)
+pub enum From { Begin, Current, End }
+
+pub struct MemStream {
+    /// `room` bytes; the first `size` count.
+    bytes: Vec<u8>
+    size: u32
+    at: u32
+    /// The most it may grow to; 0 for no limit.
+    limit: u32
+}
+
+pub fn mem_stream() -> MemStream { MemStream { bytes: [], size: 0, at: 0, limit: 0 } }
+
+pub fn MemStream.room(m: MemStream) -> u32 { m.bytes.len().to_u32() }
+
+/// Gives it `n` bytes of room. What was in it is lost, as in C++: make room before writing.
+pub fn MemStream.set_room(mut m: MemStream, n: u32) { m.bytes = Vec.filled(n.to_u64(), 0u8) }
+
+pub fn MemStream.set_size(mut m: MemStream, n: u32) {
+    if n > m.room() { m.set_room(n) }
+    m.size = n
+    m.at = std.num.min(m.at, n)
+}
+
+pub fn MemStream.clear(mut m: MemStream) {
+    m.size = 0
+    m.at = 0
+}
+
+/// The bytes left to read; below 0 after a seek past the end.
+@overflow(wrap)
+pub fn MemStream.left(m: MemStream) -> i32 { (m.size - m.at).to_i32() }
+
+/// Reads up to `to.len()` bytes and gives how many there were. Past the end there are none.
+pub fn MemStream.read(mut m: MemStream, mut to: [u8]) -> u32 {
+    if m.at >= m.size { return 0 }
+    let n = std.num.min(to.len().to_u32(), m.size - m.at)
+    for i in 0..n.to_u64() { to[i] = m.bytes[m.at.to_u64() + i] }
+    m.at += n
+    n
+}
+
+/// Writes all of `from`, or nothing when that passes the limit. It grows by losing what it held: see `set_room`.
+@overflow(wrap)
+pub fn MemStream.write(mut m: MemStream, from: [u8]) -> u32 {
+    let n = from.len().to_u32()
+    if n == 0 || (m.limit != 0 && m.at + n > m.limit) { return 0 }
+    if m.at + n > m.room() { m.set_room(if m.room() >= n { 2 * m.room() } else { m.room() + 2 * n }) }
+    // Only after a seek past the end; C++ writes over other memory then.
+    if m.at + n > m.room() { return 0 }
+    for i in 0..from.len() { m.bytes[m.at.to_u64() + i] = from[i] }
+    m.at += n
+    m.size = std.num.max(m.size, m.at)
+    n
+}
+
+/// Moves on, at most to the end; false when it is there already.
+@overflow(wrap)
+pub fn MemStream.skip(mut m: MemStream, n: u32) -> bool {
+    if m.at == m.size { return false }
+    m.at = std.num.min(m.at + n, m.size)
+    true
+}
+
+/// Moves to a place inside, or stays and gives false. From the end, a place before it lands as far behind
+/// it: the shipped sign mistake.
+@overflow(wrap)
+pub fn MemStream.seek(mut m: MemStream, from: From, by: i32) -> bool {
+    let to = match from {
+        .Begin => by
+        .Current => m.at.to_i32() + by
+        .End => {
+            if by > 0 || (0 - by).to_u32() > m.size { return false }
+            m.at = m.size - by.to_u32()
+            return true
+        }
+    }
+    if to < 0 || to.to_u32() > m.size { return false }
+    m.at = to.to_u32()
+    true
+}
+
+/// A number of `N` bytes, lowest first. The writers are false when it did not fit, the readers `None` when
+/// the stream ended inside it.
+priv fn MemStream.write_number(mut m: MemStream, v: u64, bytes: u64) -> bool {
+    let b: [u8; 8] = [0; 8]
+    for i in 0..bytes { b[i] = ((v >> (8 * i)) & 255).to_u8() }
+    m.write(b[0..bytes]).to_u64() == bytes
+}
+
+priv fn MemStream.read_number(mut m: MemStream, bytes: u64) -> Option<u64> {
+    let b: [u8; 8] = [0; 8]
+    if m.read(mut b[0..bytes]).to_u64() != bytes { return .None }
+    let v: u64 = 0
+    for i in 0..bytes { v |= b[i].to_u64() << (8 * i) }
+    .Some(v)
+}
+
+pub fn MemStream.write_u8(mut m: MemStream, v: u8) -> bool { m.write_number(v.to_u64(), 1) }
+pub fn MemStream.write_u16_le(mut m: MemStream, v: u16) -> bool { m.write_number(v.to_u64(), 2) }
+pub fn MemStream.write_u32_le(mut m: MemStream, v: u32) -> bool { m.write_number(v.to_u64(), 4) }
+pub fn MemStream.write_u64_le(mut m: MemStream, v: u64) -> bool { m.write_number(v, 8) }
+pub fn MemStream.write_f32_le(mut m: MemStream, v: f32) -> bool { m.write_u32_le(std.f32.to_bits(v)) }
+
+pub fn MemStream.read_u8(mut m: MemStream) -> Option<u8> { m.read_number(1).map(|move v| v.to_u8()) }
+pub fn MemStream.read_u16_le(mut m: MemStream) -> Option<u16> { m.read_number(2).map(|move v| v.to_u16()) }
+pub fn MemStream.read_u32_le(mut m: MemStream) -> Option<u32> { m.read_number(4).map(|move v| v.to_u32()) }
+pub fn MemStream.read_u64_le(mut m: MemStream) -> Option<u64> { m.read_number(8) }
+pub fn MemStream.read_f32_le(mut m: MemStream) -> Option<f32> { m.read_u32_le().map(|move v| std.f32.from_bits(v)) }
+
+/// Writes the length in four bytes, then the text.
+pub fn MemStream.write_text(mut m: MemStream, text: [u8]) -> bool {
+    m.write_u32_le(text.len().to_u32()) && m.write(text).to_u64() == text.len()
+}
+
+/// Reads what `write_text` wrote. Lengths of a million and more are refused; the text need not be UTF-8.
+pub fn MemStream.read_text(mut m: MemStream) -> Option<Vec<u8>> {
+    let .Some(n) = m.read_u32_le() else { return .None }
+    if n >= 1_000_000 { return .None }
+    let b: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+    if n != 0 && m.read(mut b) != n { return .None }
+    .Some(b)
+}
+
+/// Packs bytes the way recordings are packed: zlib at level 3.
+pub fn pack(bytes: [u8]) -> Vec<u8> needs { Zlib } {
+    let out: Vec<u8> = Vec.filled(Zlib.compressBound(bytes.len()), 0u8)
+    let size: [u64; 1] = [out.len()]
+    let _ = Zlib.compress2(mut out, mut size, bytes, bytes.len(), 3)
+    out.truncate(size[0])
+    out
+}
+
+/// Unpacks at most `most` bytes. A cut or damaged stream gives what came before the damage, as in C++.
+pub fn unpack(packed: [u8], most: u64) -> Vec<u8> needs { Zlib } {
+    let room = std.num.min(packed.len() * 4 + 64, most)
+    loop {
+        let out: Vec<u8> = Vec.filled(room, 0u8)
+        let size: [u64; 1] = [room]
+        // The answer says whether the stream was whole; `size` is what came out of it either way.
+        let _ = Zlib.uncompress(mut out, mut size, packed, packed.len())
+        if size[0] < room || room == most {
+            out.truncate(size[0])
+            return out
+        }
+        room = std.num.min(room * 2, most)
+    }
+}

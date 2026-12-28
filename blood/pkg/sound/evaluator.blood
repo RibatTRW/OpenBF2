@@ -1,0 +1,164 @@
+/// Piecewise-linear sound envelopes following Code/BF2/Sound/SoundEngine/SoundEvaluator.cpp
+/// and script envelope/filename parsers following Code/BF2/Sound/SoundObjectTemplate.cpp.
+namespace sound
+
+@derive(Copy)
+pub struct EnvelopePoint {
+    pub x: f32,
+    pub y_min: f32,
+    pub y_max: f32,
+}
+
+pub struct SoundEvaluator {
+    pub x_min: f32,
+    pub x_max: f32,
+    pub y_min: f32,
+    pub y_max: f32,
+    pub randomize: bool,
+    pub points: Vec<EnvelopePoint>,
+    pub values: Vec<f32>,
+}
+
+pub fn evaluator_new(
+    x_min: f32,
+    x_max: f32,
+    y_min: f32,
+    y_max: f32,
+    randomize: bool,
+    points: [EnvelopePoint],
+    mut rng: MsvcRand,
+) -> SoundEvaluator {
+    let pts = Vec.with_capacity(points.len())
+    for i in 0..points.len() {
+        pts.push(points[i])
+    }
+    let ev = SoundEvaluator {
+        x_min: x_min,
+        x_max: x_max,
+        y_min: y_min,
+        y_max: y_max,
+        randomize: randomize,
+        points: pts,
+        values: [],
+    }
+    evaluator_rebuild(mut ev, mut rng)
+    ev
+}
+
+/// Insertion sort by x (stable, matches LessX in SoundEvaluator.cpp for typical small point counts).
+priv fn sort_points_by_x(mut pts: Vec<EnvelopePoint>) {
+    let n = pts.len()
+    for i in 1..n {
+        let key = pts[i]
+        let j = i
+        while j > 0 && key.x < pts[j - 1].x {
+            pts[j] = pts[j - 1]
+            j -= 1
+        }
+        pts[j] = key
+    }
+}
+
+pub fn evaluator_rebuild(mut ev: SoundEvaluator, mut rng: MsvcRand) {
+    if ev.x_min > ev.x_max {
+        let t = ev.x_min
+        ev.x_min = ev.x_max
+        ev.x_max = t
+    }
+    if ev.y_min > ev.y_max {
+        let t = ev.y_min
+        ev.y_min = ev.y_max
+        ev.y_max = t
+    }
+    let count = ev.points.len()
+    for i in 0..count {
+        let p = ev.points[i]
+        if p.x < ev.x_min { p.x = ev.x_min } else if p.x > ev.x_max { p.x = ev.x_max }
+        if p.y_min < ev.y_min { p.y_min = ev.y_min } else if p.y_min > ev.y_max { p.y_min = ev.y_max }
+        if p.y_max < ev.y_min { p.y_max = ev.y_min } else if p.y_max > ev.y_max { p.y_max = ev.y_max }
+        ev.points[i] = p
+    }
+    sort_points_by_x(mut ev.points)
+    let rows: u64 = if ev.randomize { 64 } else { 1 }
+    let vals = Vec.filled(rows * count, 0.0f32)
+    for i in 0..count {
+        vals[i] = ev.points[i].y_min
+    }
+    for row in 1..rows {
+        for i in 0..count {
+            let r: f32 = msvc_rand_next(mut rng).to_f32() * 0.000030518509
+            vals[i + row * count] = (ev.points[i].y_max - ev.points[i].y_min) * r + ev.points[i].y_min
+        }
+    }
+    ev.values = vals
+}
+
+/// SoundEvaluator::getValue(float x, int sample).
+pub fn evaluator_get_value(ev: SoundEvaluator, x: f32, sample: i32) -> f32 {
+    let count = ev.points.len()
+    if count == 0 {
+        return ev.y_max
+    }
+    let row: u64 = if ev.randomize { (sample & 0x3F).to_u64() } else { 0 }
+    let base = row * count
+    if x <= ev.points[0].x {
+        return ev.values[base]
+    }
+    if x >= ev.points[count - 1].x {
+        return ev.values[base + count - 1]
+    }
+    let i: u64 = 1
+    if count <= 1 {
+        return ev.values[base]
+    }
+    while !(x < ev.points[i].x) {
+        i += 1
+        if i >= count {
+            return ev.values[base]
+        }
+    }
+    let x1 = ev.points[i].x
+    let x0 = ev.points[i - 1].x
+    let span = x1 - x0
+    let y1 = ev.values[base + i]
+    if fabs32(span) > FLT_EPSILON {
+        let y0 = ev.values[base + i - 1]
+        return (x - x0) / span * (y1 - y0) + y0
+    }
+    y1
+}
+
+/// ScaleEvaluator::getValue (Code/BF2/Sound/EngineSound.cpp): wraps a template volume evaluator
+/// and multiplies its output by `scale`.
+pub fn scale_evaluator_get_value(ev: Option<SoundEvaluator>, scale: f32, value: f32, sample: i32) -> f32 {
+    match ev {
+        .Some(e) => evaluator_get_value(e, value, sample) * scale,
+        .None => scale,
+    }
+}
+
+/// Comma-separated filename splitter matching SoundObjectTemplate.cpp parseTemplateFilenames.
+/// A trailing comma does not produce an empty final piece.
+pub fn parse_template_filenames(filenames: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = filenames.len()
+    let pos: u64 = 0
+    while true {
+        let comma = n
+        for i in pos..n {
+            if filenames.byte(i) == ',' {
+                comma = i
+                break
+            }
+        }
+        out.push(filenames[pos..comma].clone())
+        if comma == n {
+            break
+        }
+        pos = comma + 1
+        if pos == n {
+            break
+        }
+    }
+    out
+}

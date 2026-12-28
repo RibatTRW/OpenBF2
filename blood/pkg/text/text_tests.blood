@@ -1,0 +1,125 @@
+/// Tests for blood/pkg/text covering FontPorted (.font), DifFont (.dif), SwiffText,
+/// GlyphPixelSnap, multilingual UTF-8/UTF-16 and lexicon parsing.
+/// Intent: BF-27 text-names parity with GeomMisc/FontSystem/FontSystem.cpp and SwiffFont.cpp.
+namespace text
+
+priv fn str_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() { out.push(s.byte(i)) }
+    out
+}
+
+test "ported font parses metrics, widths, texture advance and quads" {
+    let src = "Texture = Fonts/Sample\nTextureWidth = 128\nTextureHeight = 64\nBetweenWidth = 1\nSpaceWidth = 4\nHeight = 11\nAlphaTest = 0\nAlphaBlend = 1\nA 2 4 9\nB 10 4 15\n"
+    let f = parse_ported(str_bytes(src))
+    assert f.texture_name == "Fonts/Sample"
+    assert f.texture_width == 128
+    assert f.texture_height == 64
+    assert f.between_width == 1
+    assert f.space_width == 4
+    assert f.height == 11
+    assert !f.alpha_test
+    assert f.alpha_blend
+    // A: width = 9 - 2 + 1 = 8, char_width = 8 + 1 = 9
+    // B: width = 15 - 10 + 1 = 6, char_width = 6 + 1 = 7
+    assert f.char_width(65) == 9
+    assert f.char_width(66) == 7
+    assert f.char_width(32) == 4
+    assert f.text_width("A B") == 20
+    let (end_x, adv) = f.draw_to_texture_advance(16, "A B")
+    // drawToTexture does not add between_width: 16 + 8 + 4 + 6 = 34, adv = 18.0
+    assert end_x == 34
+    assert adv == 18.0
+    let quads = f.draw_quads(10.0, 20.0, "A B", 0xFFFFFFFFu32, 800.0, 600.0)
+    assert quads.len() == 2
+}
+
+test "dif font lays out glyphs with kerning, nbsp folding and missing glyphs" {
+    let src = "header\n2\nSample Sans\n256\n128\n12.0\nglyphs\n3\n32 0.0 2.0 1.0 8 0 0 0 0\n65 0.5 6.0 0.5 1 2 4 8 14\n86 -0.25 7.0 0.25 1 10 4 17 14\nkerning\n1\n65 86 -1.5\n"
+    let f = parse_dif(str_bytes(src))
+    assert f.version == 2
+    assert f.display_name == "Sample Sans"
+    assert f.atlas_w == 256
+    assert f.atlas_h == 128
+    assert f.size == 12.0
+    let units: [u16; 5] = [65, 160, 63, 65, 86]
+    let cells = f.layout(units)
+    assert cells.len() == 5
+    // i=0 'A': pen=0, left=floor(0.5+0+0.5)=1, end=0.5+6.0+1=7.5, right=8
+    assert cells[0].left == 1.0
+    assert cells[0].cell_left == 0.0
+    assert cells[0].right == 8.0
+    assert cells[0].top == 1.0
+    // i=1 NBSP -> space: pen=7.5, left=floor(0+7.5+0.5)=8, floorBefore=7, cellLeft=7, end=1+2+8=11
+    assert cells[1].left == 8.0
+    assert cells[1].cell_left == 7.0
+    assert cells[1].right == 11.0
+    // i=2 '?' missing: repeats cells[1]
+    assert cells[2].left == cells[1].left
+    assert cells[2].right == cells[1].right
+    // i=3 'A': pen=11, left=floor(0.5+11+0.5)=12, end=18.5, right=19
+    assert cells[3].left == 12.0
+    assert cells[3].right == 19.0
+    // i=4 'V': kern(65,86)=-1.5 -> pen=17.0, left=floor(-0.25+17.0+0.5)=17, end=0.25+7+17=24.25, right=25
+    assert cells[4].left == 17.0
+    assert cells[4].right == 25.0
+    let (hit_ok, hit_idx) = f.hit_test(units, 15.0, 0, 5)
+    assert hit_ok && hit_idx == 3
+}
+
+test "multilingual utf8 decoding and language font search paths" {
+    let u = utf8_to_u16("AБ中")
+    assert u.len() == 3
+    assert u[0] == 65
+    assert u[1] == 0x0411
+    assert u[2] == 0x4E2D
+    let (p800, s800) = font_candidates("russian", "hudFont_8", 800)
+    assert p800.len() == 2
+    assert p800[0] == "Fonts/russian/800/hudFont_8.dif"
+    assert p800[1] == "Fonts/800/hudFont_8.dif"
+    assert s800 == 1.0
+    let (p1280, s1280) = font_candidates("japanese", "hudFont_8", 1280)
+    assert p1280[0] == "Fonts/japanese/hudFont_8.dif"
+    assert p1280[1] == "Fonts/hudFont_8.dif"
+    assert s1280 == 1.25
+}
+
+test "swiff text alignment, scroll window, color pack and pixel snap" {
+    let src = "header\n2\nTest\n64\n64\n10.0\nglyphs\n2\n65 0.0 8.0 0.0 1 0 0 8 10\n66 0.0 8.0 0.0 1 8 0 16 10\n"
+    let f = parse_dif(str_bytes(src))
+    f.set_viewport(1280.0, 960.0)
+    f.set_scale(1.25, 1.25)
+    let st = SwiffText.new()
+    st.configure(100.0, 2)
+    st.set_text(f, utf8_to_u16("AB"))
+    assert st.align_offset == 40.0
+    st.set_scroll_index(f, 2)
+    assert st.first_visible == 0
+    assert st.visible_count == 2
+    let id: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        10.0, 20.0, 0.0, 1.0,
+    ]
+    let quads = st.draw_quads(f, id, 0xFF112233u32)
+    assert quads.len() == 2
+    assert quads[0].color == 0xFF332211u32
+}
+
+test "lexicon reader skips crlf, folds nbsp and rejects bad bom" {
+    assert match read_lexicon_chars([0x00, 0x00]) { .None => true, .Some(_) => false }
+    // BOM FF FE, key "K" + 0x1B + 0x00, value "A\u00A0\n" + 0x1B + 0x00
+    let lex: [u8; 18] = [
+        0xFF, 0xFE,
+        0x4B, 0x00, 0x1B, 0x00, 0x00, 0x00,
+        0x41, 0x00, 0xA0, 0x00, 0x0A, 0x00, 0x1B, 0x00, 0x00, 0x00,
+    ]
+    match read_lexicon_chars(lex) {
+        .None => assert false
+        .Some(chars) => {
+            assert chars.len() == 2
+            assert chars.contains(0x41) && chars.contains(0x20)
+        }
+    }
+}

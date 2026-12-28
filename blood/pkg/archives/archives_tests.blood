@@ -171,6 +171,35 @@ test "first mounted archive wins and .con scripts choose archives" {
     }
 }
 
+// The owner's ask of 29 December 2026: do what the C++ FileManager does, so that more maps load. Of Project Reality
+// 1.9's 85 levels, 21 have no serverarchives.con in their server.zip and 22 name an archive its installer leaves out.
+test "a level loads past a missing archive script, and past archives that are missing or damaged" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("archives")?
+        defer std.test.TempDir.close_quiet(move t)
+        std.sys.write_text(std.path.join(t.path(), "serverarchives.con"), "")?
+        std.sys.write_text(std.path.join(t.path(), "clientarchives.con"), "")?
+        let level = std.path.join(t.path(), "Levels/harbour")
+        std.sys.Fs.make_dir_all(level)?
+        let script = "fileManager.mountArchive Levels/harbour/absent.zip Shared\r\nfileManager.mountArchive Levels/harbour/cut.zip Shared\r\nfileManager.mountArchive Levels/harbour/boats.zip Boats\r\n"
+        std.sys.Fs.write(std.path.join(level, "server.zip"), build_zip([
+            ZipSpec { name: "Init.con", data: std.bytes.of_str("rem quay"), deflated: false },
+        ]))?
+        std.sys.Fs.write(std.path.join(level, "client.zip"), build_zip([
+            ZipSpec { name: "ClientArchives.con", data: std.bytes.of_str(script), deflated: true },
+        ]))?
+        std.sys.Fs.write(std.path.join(level, "cut.zip"), std.bytes.of_str("PK"))?
+        std.sys.Fs.write(std.path.join(level, "boats.zip"), build_zip([
+            ZipSpec { name: "Ferry.con", data: std.bytes.of_str("rem ferry"), deflated: false },
+        ]))?
+        let m = open(t.path().clone())?
+        mount_level(mut m, "Levels/harbour", true)?
+        assert m.read("levels/harbour/init.con")? == std.bytes.of_str("rem quay")
+        assert m.read("boats/ferry.con")? == std.bytes.of_str("rem ferry")
+        assert m.mounts.len() == 3
+    }
+}
+
 test "findArchives picks the first sorted mount key and never tries another" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("archives")?

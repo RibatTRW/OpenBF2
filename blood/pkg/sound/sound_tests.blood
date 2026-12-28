@@ -1,0 +1,140 @@
+/// Unit tests for the remaining sound subsystems (engines, wheels, footsteps by ground,
+/// distance/obstruction, voice messages, music, reverb choice) following Code/BF2/Sound.
+namespace sound
+
+test "wheel sound hysteresis starts above 0.05 and stops below 0.02" {
+    let w = wheel_sound_new(true)
+    // 0.5 rad/s * 0.057295777 = 0.0286 -> below 0.050000001, stays silent
+    let a1 = wheel_sound_update(mut w, 0.5)
+    assert a1 is .None && !w.playing
+    // 1.0 rad/s * 0.057295777 = 0.057295777 -> starts
+    let a2 = wheel_sound_update(mut w, 1.0)
+    assert a2 is .Play && w.playing
+    // 0.5 rad/s -> 0.0286 >= 0.02, keeps playing
+    let a3 = wheel_sound_update(mut w, 0.5)
+    assert a3 is .None && w.playing
+    // 0.2 rad/s -> 0.0114 < 0.02, stops
+    let a4 = wheel_sound_update(mut w, 0.2)
+    assert a4 is .Stop && !w.playing
+}
+
+test "engine sound new-style load ramps by at most 0.2 per tick and triggers gear shift" {
+    let tmpl = engine_sound_template_default()
+    tmpl.new_style_audio = true
+    let es = engine_sound_new(tmpl, 0.0)
+    let ev0 = engine_sound_set_is_running(mut es, true, false, false)
+    assert ev0.started_mask == 15
+    assert (es.sound_flags[0] & 0x200) == 0x200
+    let rng = engine_rand_new()
+    let (v1, ev1) = engine_sound_update(mut es, true, 1.0, 0, 0.5, 1, 0.1, mut rng)
+    assert ev1.gear_shift_played
+    assert fabs32(es.load - 0.2) < 0.0001
+    assert fabs32(es.scale_evaluators[1] - 0.8) < 0.0001
+    assert fabs32(es.scale_evaluators[2] - 0.2) < 0.0001
+    assert v1 >= 0.0 && v1 <= 1.0
+    let (_, ev2) = engine_sound_update(mut es, true, 1.0, 0, 0.6, 2, 0.13333334, mut rng)
+    assert ev2.gear_shift_played
+    assert es.last_gear == 2
+}
+
+test "soldier footsteps alias missing material slots to slot 0 and ladder uses 6600" {
+    let ss = soldier_sound_new(40, 41, 42, 43, 44)
+    let inp = SoldierTickInput {
+        has_occupying_player: true,
+        has_vehicle: false,
+        vehicle_is_pco: false,
+        vehicle_is_soldier: false,
+        listener_obstruction: 0.0,
+        has_parent: false,
+        ladder_id: 0,
+        anim_length: 1.0,
+        anim_time: 0.6, // 0.5 * 1.0 > 0.6 is false -> flips phase_latch from true
+        has_physics_node: true,
+        speed: vec3(3.0, 0.0, 0.0),
+        has_response: true,
+        on_ground: true,
+        pose: SOLDIER_POSE_STAND,
+        is_sprinting: true,
+        last_contact_material: 12,
+        material_slots: [100, -1, -2, -1], // slot 3 missing -> aliases slot 0 (100); slot 2 failed -> -1
+    }
+    let act = soldier_sound_update(mut ss, inp)
+    assert act.contact_material_rebuilt && act.rebuilt_material == 12
+    assert ss.slot_template_id[0] == 100
+    assert ss.slot_template_id[1] == 100
+    assert ss.slot_template_id[2] == -1
+    assert ss.slot_template_id[3] == 100
+    assert act.played_slot == SLOT_SPRINT && act.out_material == 12
+
+    // Climb ladder while parented and airborne -> allowed and selects material 6600
+    inp.has_parent = true
+    inp.ladder_id = 7
+    inp.on_ground = false
+    inp.anim_time = 0.2 // phase flips back to true
+    inp.is_sprinting = false
+    inp.material_slots = [200, 201, 202, 203]
+    let act2 = soldier_sound_update(mut ss, inp)
+    assert act2.rebuilt_material == MATERIAL_LADDER
+    assert act2.played_slot == SLOT_WALK && act2.out_material == MATERIAL_LADDER
+}
+
+test "reverb 3-ray probe returns 0 outdoors and positive indoors and room level clamps to -10000..0" {
+    let out_rev = compute_listener_reverb(1.5, 15.0, 0.5, 0.98, false, 0.0, true, 5.0, true, 0.0)
+    assert out_rev == 0.0 && is_outdoors_from_reverb(out_rev)
+    let in_rev = compute_listener_reverb(1.5, 15.0, 0.5, 0.98, true, 4.5, true, 4.5, true, 0.0)
+    assert in_rev > 0.4 && in_rev <= 0.5 && !is_outdoors_from_reverb(in_rev)
+
+    let rv = reverb_new()
+    rv.preset.l_room = -1000
+    reverb_set_room_level(mut rv, 0.0)
+    assert rv.current.l_room == -10000
+    reverb_set_room_level(mut rv, 1.0)
+    assert rv.current.l_room == -1000
+}
+
+test "voice message ducking via mute state 3 ducks group 0 to 0.125 and keeps group 2 at 1.0" {
+    let mx = sound_mixer_new()
+    sound_mixer_set_mute_state(mut mx, MUTE_STATE_HELP_VOICE, true)
+    sound_mixer_update_groups(mut mx)
+    assert mx.groups[0].target == 0.125
+    assert mx.groups[2].target == 1.0
+    assert mx.groups[0].current < 1.0
+    assert mx.groups[2].current == 1.0
+    // State 3 is one-shot and cleared after updateGroups
+    assert !mx.mute_states[3]
+}
+
+test "music player state transitions and 5s fade out follow MusicPlayer.cpp" {
+    assert music_player_extract_map_name("levels/gaza_2/") == "gaza_2"
+    let mp = music_player_new()
+    music_player_set_state(mut mp, MUSIC_EVENT_START_MENU, true, .Some("menu.ogg"), .None, true, 0.8)
+    assert mp.state == MUSIC_STATE_MENU && mp.engine.playing && mp.engine.loaded_file == "menu.ogg"
+    music_player_set_state(mut mp, MUSIC_EVENT_START_MAP, true, .Some("menu.ogg"), .Some("gaza.ogg"), true, 0.8)
+    assert mp.state == MUSIC_STATE_MAP && mp.engine.loaded_file == "gaza.ogg"
+    music_player_set_state(mut mp, MUSIC_EVENT_STOP_1, true, .None, .None, true, 0.8)
+    assert mp.state == MUSIC_STATE_STOPPED && !mp.engine.playing && mp.engine.fade_millis == 5000
+    // Step fade 10ms once -> enters fading and reduces gain
+    music_engine_step_10ms(mut mp.engine)
+    assert mp.engine.fading && mp.engine.fade_seconds == 5.0
+}
+
+test "distance delay, culling and obstruction reuse cache match C++ rules" {
+    let props = sound_properties_default()
+    let d_near = schedule_delay_frames(true, 1, vec3(3.0, 0.0, 0.0), vec3_zero(), props)
+    assert d_near == 0
+    let d_far = schedule_delay_frames(true, 1, vec3(105.0, 0.0, 0.0), vec3_zero(), props)
+    // (105 - 5) * 1.0 * 0.002915452 * 30 = 8.746356 -> floor = 8
+    assert d_far == 8
+
+    let cfg = obstruction_config_default()
+    let cache = obstruction_cache_new()
+    let blocked_hit = RayHit { hit: true, point: vec3(5.0, 0.0, 0.0), hit_root_id: 99 }
+    let obs1 = obstruction_evaluate(cfg, mut cache, vec3_zero(), vec3(10.0, 0.0, 0.0), 0.5, 1, [blocked_hit, blocked_hit, blocked_hit])
+    assert obs1 > 0.0 && obs1 <= 0.8
+    assert (cache.packed_cache >> 16) > 0
+    // Second call uses cached value and decrements reuse counter
+    let prev_frames = cache.packed_cache >> 16
+    let obs2 = obstruction_evaluate(cfg, mut cache, vec3_zero(), vec3(10.0, 0.0, 0.0), 0.5, 1, [blocked_hit, blocked_hit, blocked_hit])
+    assert (cache.packed_cache >> 16) == prev_frames - 1
+    assert fabs32(obs2 - obs1) < 0.0001
+}

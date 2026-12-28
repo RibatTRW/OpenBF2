@@ -291,7 +291,7 @@ fn Game.move_on(mut g: Game, mut actors: Actors, level: hud.Level, now: f64, dt:
         // The time between two reports is the server's. When a message arrives says nothing about it.
         let step = std.num.min(ticks, 30).to_f32() / TICKS_A_SECOND.to_f32()
         let tables: view bridge.Tables = g.links[0].tables
-        actors.report(s, tables, level.team_codes, step)?
+        actors.report(s, tables, step)?
         let template = if entity_in(s, s.own.entity) is .Some(me) { bridge.name_of(tables, me.name) } else { "" }
         let weapon = if s.own.alive && s.own.weapon != bridge.NONE { bridge.name_of(tables, s.own.weapon) } else { "" }
         if s.own.alive && !template.is_empty() { actors.hold(weapon, template)? } else { actors.arms.clear() }
@@ -322,7 +322,12 @@ fn Game.angle(mut g: Game, actors: Actors, now: f64, dt: f32) -> f32 {
     g.angle_now
 }
 
-/// The camera: the player's own eyes, or his body from above, or the town before his first life.
+/// A camera that sees as far as the level lets it.
+priv fn camera_in(s: scene.Scene, eye: scene.V3, yaw: f32, pitch: f32) -> scene.Camera {
+    scene.Camera { far: s.level.view_distance, ..scene.camera(eye, yaw, pitch) }
+}
+
+/// The camera: the player's own eyes, or his body from above, or the level's own view before his first life.
 fn Game.camera(mut g: Game, s: scene.Scene, angle: f32, now: f64, dt: f32) -> View {
     let id = g.state.own.entity
     if g.state.own.alive {
@@ -336,7 +341,7 @@ fn Game.camera(mut g: Game, s: scene.Scene, angle: f32, now: f64, dt: f32) -> Vi
             let p = spot.position
             g.eye = scene.v3(p.x + turned[8] * EYE_AHEAD, p.y + g.eye_height, p.z + turned[10] * EYE_AHEAD)
             g.eye_yaw = yaw
-            return View { camera: scene.Camera { fov: angle, ..scene.camera(g.eye, yaw, pitch) }, own_eyes: true, yaw, pitch }
+            return View { camera: scene.Camera { fov: angle, ..camera_in(s, g.eye, yaw, pitch) }, own_eyes: true, yaw, pitch }
         }
     }
     if g.has_lived {
@@ -344,10 +349,12 @@ fn Game.camera(mut g: Game, s: scene.Scene, angle: f32, now: f64, dt: f32) -> Vi
         let x = g.eye.x - back[8] * 2.6
         let z = g.eye.z - back[10] * 2.6
         let y = std.num.max(g.eye.y + 1.6, s.height(x, z) + 0.6)
-        return View { camera: scene.camera(scene.v3(x, y, z), g.eye_yaw, 38.0), own_eyes: false, yaw: g.eye_yaw, pitch: 38.0 }
+        return View { camera: camera_in(s, scene.v3(x, y, z), g.eye_yaw, 38.0), own_eyes: false, yaw: g.eye_yaw, pitch: 38.0 }
     }
-    let yaw = -164.0 + std.f32.sin(now.to_f32() * 0.05) * 25.0
-    View { camera: scene.camera(scene.v3(112.0, 38.0, -36.0), yaw, 9.0), own_eyes: false, yaw, pitch: 9.0 }
+    let from = s.level.waiting_at
+    let turn = s.level.waiting_turn
+    let yaw = turn.x + std.f32.sin(now.to_f32() * 0.05) * 25.0
+    View { camera: camera_in(s, scene.v3(from.x, from.y, from.z), yaw, turn.y), own_eyes: false, yaw, pitch: turn.y }
 }
 
 /// Esc: frees the mouse of a living soldier, and on the spawn screen asks whether to close the game. The next Esc

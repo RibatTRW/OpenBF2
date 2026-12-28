@@ -1,0 +1,745 @@
+/// Multilingual .dif font loading, glyph layout, hit testing, selection, alignment,
+/// visible-window scrolling, pixel-snapped quad emission and lexicon reading, following
+/// Code/BF2/GeomMisc/FontSystem/SwiffFont.cpp and GlyphPixelSnap.h.
+namespace text
+
+/// One .dif glyph record (SwiffFont.cpp DifGlyph).
+@derive(Copy)
+pub struct DifGlyph {
+    code: u16
+    bearing_x: f32
+    int_field: f32
+    right_bearing: f32
+    x: u16
+    y: u16
+    x2: u16
+    y2: u16
+    bearing_y: f32
+    height: f32
+}
+
+/// One laid-out character in unscaled font units (SwiffFont.cpp GlyphCell).
+@derive(Copy)
+pub struct GlyphCell {
+    cell_left: f32
+    right: f32
+    left: f32
+    top: f32
+}
+
+/// One emitted glyph quad in clip space (SwiffFont.cpp SwiffFontObject::drawRun).
+@derive(Copy)
+pub struct DifQuad {
+    code: u16
+    tl_x: f32
+    tl_y: f32
+    tr_x: f32
+    tr_y: f32
+    bl_x: f32
+    bl_y: f32
+    br_x: f32
+    br_y: f32
+    u1: f32
+    v1: f32
+    u2: f32
+    v2: f32
+    color: u32
+}
+
+pub struct DifFont {
+    version: u32
+    display_name: str
+    atlas_w: u32
+    atlas_h: u32
+    size: f32
+    scale_x: f32
+    scale_y: f32
+    projection: [f32; 16]
+    glyphs: Map<u16, DifGlyph>
+    kerns: Map<u32, f32>
+}
+
+pub fn DifFont.new() -> DifFont {
+    let proj: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    DifFont {
+        version: 0,
+        display_name: "",
+        atlas_w: 0,
+        atlas_h: 0,
+        size: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        projection: proj,
+        glyphs: Map.new(),
+        kerns: Map.new(),
+    }
+}
+
+/// Sets the menu viewport projection matching DifFont::load.
+pub fn DifFont.set_viewport(mut f: DifFont, width: f32, height: f32) {
+    if width != 0.0 && height != 0.0 {
+        f.projection[0] = 2.0 / width
+        f.projection[5] = 0.0 - 2.0 / height
+        f.projection[12] = -1.0
+        f.projection[13] = 1.0
+    }
+}
+
+pub fn DifFont.set_scale(mut f: DifFont, sx: f32, sy: f32) {
+    f.scale_x = sx
+    f.scale_y = sy
+}
+
+priv struct Reader {
+    data: [u8]
+    pos: u64
+    failed: bool
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+priv fn Reader.eof(r: Reader) -> bool {
+    r.pos >= r.data.len()
+}
+
+priv fn Reader.skip_ws(mut r: Reader) {
+    while r.pos < r.data.len() && is_ws(r.data[r.pos]) {
+        r.pos += 1
+    }
+}
+
+priv fn Reader.next_word(mut r: Reader) -> str {
+    r.skip_ws()
+    let start = r.pos
+    while r.pos < r.data.len() && !is_ws(r.data[r.pos]) {
+        r.pos += 1
+    }
+    if r.pos == start { return "" }
+    std.text.from_utf8_lossy(r.data[start..r.pos])
+}
+
+priv fn Reader.next_u32(mut r: Reader) -> (bool, u32) {
+    if r.failed { return (false, 0) }
+    r.skip_ws()
+    if r.pos >= r.data.len() { r.failed = true; return (false, 0) }
+    let neg = false
+    if r.data[r.pos] == 45 { neg = true; r.pos += 1 }
+    else if r.data[r.pos] == 43 { r.pos += 1 }
+    let start = r.pos
+    let acc: u64 = 0
+    while r.pos < r.data.len() && r.data[r.pos] >= 48 && r.data[r.pos] <= 57 {
+        acc = acc * 10 + (r.data[r.pos] - 48).to_u64()
+        r.pos += 1
+    }
+    if r.pos == start { r.failed = true; return (false, 0) }
+    if neg { (true, (0i64 - acc.to_i64()).to_u32()) } else { (true, acc.to_u32()) }
+}
+
+priv fn Reader.next_i32(mut r: Reader) -> (bool, i32) {
+    if r.failed { return (false, 0) }
+    r.skip_ws()
+    if r.pos >= r.data.len() { r.failed = true; return (false, 0) }
+    let neg = false
+    if r.data[r.pos] == 45 { neg = true; r.pos += 1 }
+    else if r.data[r.pos] == 43 { r.pos += 1 }
+    let start = r.pos
+    let acc: i64 = 0
+    while r.pos < r.data.len() && r.data[r.pos] >= 48 && r.data[r.pos] <= 57 {
+        acc = acc * 10 + (r.data[r.pos] - 48).to_i64()
+        r.pos += 1
+    }
+    if r.pos == start { r.failed = true; return (false, 0) }
+    (true, if neg { (0 - acc).to_i32() } else { acc.to_i32() })
+}
+
+priv fn Reader.next_f32(mut r: Reader) -> (bool, f32) {
+    if r.failed { return (false, 0.0) }
+    r.skip_ws()
+    if r.pos >= r.data.len() { r.failed = true; return (false, 0.0) }
+    let start = r.pos
+    if r.data[r.pos] == 45 || r.data[r.pos] == 43 { r.pos += 1 }
+    let digits: u64 = 0
+    while r.pos < r.data.len() && r.data[r.pos] >= 48 && r.data[r.pos] <= 57 {
+        digits += 1
+        r.pos += 1
+    }
+    if r.pos < r.data.len() && r.data[r.pos] == 46 {
+        r.pos += 1
+        while r.pos < r.data.len() && r.data[r.pos] >= 48 && r.data[r.pos] <= 57 {
+            digits += 1
+            r.pos += 1
+        }
+    }
+    if digits == 0 { r.failed = true; return (false, 0.0) }
+    if r.pos < r.data.len() && (r.data[r.pos] == 101 || r.data[r.pos] == 69) {
+        let ep = r.pos + 1
+        if ep < r.data.len() && (r.data[ep] == 45 || r.data[ep] == 43) { ep += 1 }
+        let ed: u64 = 0
+        while ep < r.data.len() && r.data[ep] >= 48 && r.data[ep] <= 57 {
+            ed += 1
+            ep += 1
+        }
+        if ed > 0 { r.pos = ep }
+    }
+    let token = std.text.from_utf8_lossy(r.data[start..r.pos])
+    let v = std.num.parse_f64(token) catch { std.Malformed => { r.failed = true; return (false, 0.0) } }
+    (true, v.to_f32())
+}
+
+/// Reads up to 32 bytes up to '\n' after skipping leading whitespace, matching
+/// DifFont::readHeader (`input >> name[0]; input.putback(name[0]); input.getline(name, 33);`).
+priv fn Reader.read_header_name(mut r: Reader) -> str {
+    if r.failed { return "" }
+    r.skip_ws()
+    if r.pos >= r.data.len() { r.failed = true; return "" }
+    let start = r.pos
+    let count: u64 = 0
+    while r.pos < r.data.len() && r.data[r.pos] != 10 && count < 32 {
+        r.pos += 1
+        count += 1
+    }
+    let end = r.pos
+    if r.pos < r.data.len() && r.data[r.pos] == 10 {
+        r.pos += 1
+    }
+    // Strip trailing '\r' only if the C++ stream didn't, wait: C++ istream::getline(name, 33)
+    // keeps '\r' in binary/istringstream, so keep exact bytes up to '\n'.
+    std.text.from_utf8_lossy(r.data[start..end])
+}
+
+/// Parses a BF2 .dif font file matching DifFont::load, readHeader, readGlyphs, readKerning.
+pub fn parse_dif(bytes: [u8]) -> DifFont {
+    let font = DifFont.new()
+    let r = Reader { data: bytes, pos: 0, failed: false }
+    while !r.eof() && !r.failed {
+        let word = r.next_word()
+        if word.len() == 0 { break }
+        if word == "header" {
+            let (ok_v, ver) = r.next_u32()
+            if ok_v { font.version = ver }
+            let name = r.read_header_name()
+            font.display_name = "${font.display_name}${name}"
+            let (ok_w, w) = r.next_u32()
+            if ok_w { font.atlas_w = w }
+            if font.version > 1 {
+                let (ok_h, h) = r.next_u32()
+                if ok_h { font.atlas_h = h }
+            } else {
+                font.atlas_h = font.atlas_w
+            }
+            let (ok_s, sz) = r.next_f32()
+            if ok_s { font.size = sz }
+        } else if word == "glyphs" {
+            let (ok_n, count) = r.next_u32()
+            let remaining = if ok_n { count } else { 0u32 }
+            let code: u16 = 0
+            let left: f32 = 0.0
+            let width: f32 = 0.0
+            let right: f32 = 0.0
+            let top: i32 = 0
+            let x: u32 = 0
+            let y: u32 = 0
+            let x2: u32 = 0
+            let y2: u32 = 0
+            while remaining > 0 && !r.eof() && !r.failed {
+                let (ok0, c0) = r.next_u32()
+                if ok0 { code = c0.to_u16() }
+                let (ok1, l0) = r.next_f32()
+                if ok1 { left = l0 }
+                let (ok2, w0) = r.next_f32()
+                if ok2 { width = w0 }
+                let (ok3, r0) = r.next_f32()
+                if ok3 { right = r0 }
+                let (ok4, t0) = r.next_i32()
+                if ok4 { top = t0 }
+                let (ok5, gx) = r.next_u32()
+                if ok5 { x = gx }
+                let (ok6, gy) = r.next_u32()
+                if ok6 { y = gy }
+                let (ok7, gx2) = r.next_u32()
+                if ok7 { x2 = gx2 }
+                let (ok8, gy2) = r.next_u32()
+                if ok8 { y2 = gy2 }
+                let gx16 = x.to_u16()
+                let gy16 = y.to_u16()
+                let gx2_16 = x2.to_u16()
+                let gy2_16 = y2.to_u16()
+                // Duplicate retains the first glyph, matching std::map::insert.
+                if !font.glyphs.contains(code) {
+                    font.glyphs.insert(code, DifGlyph {
+                        code,
+                        bearing_x: left,
+                        int_field: width,
+                        right_bearing: right,
+                        x: gx16,
+                        y: gy16,
+                        x2: gx2_16,
+                        y2: gy2_16,
+                        bearing_y: top.to_f32(),
+                        height: (gy2_16.to_i32() - gy16.to_i32()).to_f32(),
+                    })
+                }
+                remaining -= 1
+            }
+        } else if word == "kerning" {
+            let (ok_n, count) = r.next_u32()
+            let remaining = if ok_n { count } else { 0u32 }
+            let a: u16 = 0
+            let b: u16 = 0
+            let amount: f32 = 0.0
+            while remaining > 0 && !r.eof() && !r.failed {
+                let (ok0, a0) = r.next_u32()
+                if ok0 { a = a0.to_u16() }
+                let (ok1, b0) = r.next_u32()
+                if ok1 { b = b0.to_u16() }
+                let (ok2, amt) = r.next_f32()
+                if ok2 { amount = amt }
+                let key = a.to_u32() | (b.to_u32() << 16)
+                if !font.kerns.contains(key) {
+                    font.kerns.insert(key, amount)
+                }
+                remaining -= 1
+            }
+        }
+    }
+    font
+}
+
+/// Looks up a glyph, folding nonbreaking space (160) to space (32) as DifFont::glyph does.
+pub fn DifFont.glyph(f: DifFont, ch: u16) -> Option<DifGlyph> {
+    let k = if ch == 160 { 32u16 } else { ch }
+    f.glyphs.get_cloned(k)
+}
+
+/// Kerning between two characters (first in low word), zero when absent.
+pub fn DifFont.kerning(f: DifFont, a: u16, b: u16) -> f32 {
+    let key = a.to_u32() | (b.to_u32() << 16)
+    f.kerns.get_cloned(key) ?? 0.0
+}
+
+/// Lays out characters into unscaled GlyphCells matching DifFont::layout (PE 0x100A4BF0).
+/// Missing glyphs repeat the previous cell without advancing the pen.
+pub fn DifFont.layout(f: DifFont, text: [u16]) -> Vec<GlyphCell> {
+    let out: Vec<GlyphCell> = []
+    let pen: f32 = 0.0
+    let cell = GlyphCell { cell_left: 0.0, right: 0.0, left: 0.0, top: 0.0 }
+    for i in 0..text.len() {
+        let raw = text[i]
+        match f.glyph(raw) {
+            .Some(g) => {
+                let before = pen
+                if i != 0 {
+                    pen += f.kerning(text[i - 1], raw)
+                }
+                let left = std.f32.floor(g.bearing_x + pen + 0.5)
+                let floor_before = std.f32.floor(before)
+                let cell_left = if floor_before >= left { left } else { floor_before }
+                let end = g.right_bearing + g.int_field + left
+                cell = GlyphCell {
+                    cell_left,
+                    right: std.f32.ceil(end),
+                    left,
+                    top: std.f32.floor(g.bearing_y),
+                }
+                pen = end
+            }
+            .None => {}
+        }
+        out.push(cell)
+    }
+    out
+}
+
+/// Caret hit test matching DifFont::hitTest (PE 0x100A48C0).
+pub fn DifFont.hit_test(f: DifFont, text: [u16], x: f32, first: u32, end: u32) -> (bool, i32) {
+    let px = x / f.scale_x
+    let len = if text.len() > 512 { 512u64 } else { text.len() }
+    let cells = f.layout(text[0..len])
+    let n = len.to_u32()
+    if n == 0 {
+        return (true, first.to_i32())
+    }
+    let last = n - 1
+    let s = if last < first { last } else { first }
+    let e = if last < end { last } else { end }
+    if px < cells[s.to_u64()].cell_left {
+        return (true, first.to_i32())
+    }
+    if !(px < cells[e.to_u64()].right) {
+        return (true, end.to_i32())
+    }
+    let i = s
+    let out = i.to_i32()
+    while i < n {
+        if i > e { break }
+        if !(px < cells[i.to_u64()].cell_left) && px < cells[i.to_u64()].right {
+            return (true, out)
+        }
+        i += 1
+        out = i.to_i32()
+    }
+    (false, out)
+}
+
+/// Drag selection range matching DifFont::selectRange (PE 0x100A4A00).
+pub fn DifFont.select_range(f: DifFont, text: [u16], x1: f32, y1: f32, x2: f32, y2: f32, first: u32, end: u32) -> (bool, i32, i32) {
+    let sx1 = std.f64.floor((x1 / f.scale_x + 0.5).to_f64()).to_f32()
+    let sy1 = std.f64.floor((y1 / f.scale_y + 0.5).to_f64()).to_f32()
+    let sx2 = std.f64.floor((x2 / f.scale_x + 0.5).to_f64()).to_f32()
+    let sy2 = std.f64.floor((y2 / f.scale_y + 0.5).to_f64())
+    if sy2 < 0.0 { return (false, 0, 0) }
+    if sy1 > f.size { return (false, 0, 0) }
+    let len = if text.len() > 512 { 512u64 } else { text.len() }
+    let cells = f.layout(text[0..len])
+    let n = len.to_u32()
+    if n == 0 { return (false, 0, 0) }
+    let last = n - 1
+    let s = if last < first { last } else { first }
+    let e = if last < end { last } else { end }
+    if sx2 < cells[s.to_u64()].cell_left { return (false, 0, 0) }
+    if !(sx1 < cells[e.to_u64()].right) { return (false, 0, 0) }
+    let have_start = false
+    let have_end = false
+    let sel_start: i32 = 0
+    let sel_end: i32 = 0
+    let i = s
+    while i < n && i <= e && !(have_start && have_end) {
+        let l = cells[i.to_u64()].cell_left
+        let r = cells[i.to_u64()].right
+        if !have_start && !(sx1 < l) && sx1 < r {
+            sel_start = i.to_i32()
+            have_start = true
+        }
+        if !have_end && !(sx2 < l) && sx2 < r {
+            sel_end = i.to_i32()
+            have_end = true
+        }
+        i += 1
+    }
+    if !have_start { sel_start = first.to_i32() }
+    if !have_end { sel_end = end.to_i32() }
+    (true, sel_start, sel_end)
+}
+
+/// Whole-pixel glyph rounding matching GlyphPixelSnap.h (issue #45).
+pub fn round_pixel(value: f64) -> i32 {
+    std.f64.floor(value + 0.5).to_i32()
+}
+
+pub fn quad_edge(pixel: i32, scale: f32) -> f32 {
+    ((pixel.to_f64() - 0.5) / scale.to_f64()).to_f32()
+}
+
+/// PE 0x100A5490: spilled to double before floor.
+pub fn round_font_position(value: f32) -> f64 {
+    std.f64.floor(value.to_f64() + 0.5)
+}
+
+priv fn mat_mul(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
+    let r: [f32; 16] = [0.0; 16]
+    for i in 0..4 {
+        for j in 0..4 {
+            r[i * 4 + j] = a[i * 4 + 0] * b[0 * 4 + j]
+                + a[i * 4 + 1] * b[1 * 4 + j]
+                + a[i * 4 + 2] * b[2 * 4 + j]
+                + a[i * 4 + 3] * b[3 * 4 + j]
+        }
+    }
+    r
+}
+
+/// Swiff text field state matching SwiffFontObject in SwiffFont.cpp.
+pub struct SwiffText {
+    text: Vec<u16>
+    cells: Vec<GlyphCell>
+    box_width: f32
+    /// 0 = left/none, 1 = right, 2 = center.
+    align: i32
+    align_offset: f32
+    scroll_index: u32
+    first_visible: u32
+    visible_count: u32
+    scroll_offset: f32
+    sel_start: i32
+    sel_end: i32
+    color: u32
+}
+
+pub fn SwiffText.new() -> SwiffText {
+    SwiffText {
+        text: [],
+        cells: [],
+        box_width: 0.0,
+        align: 0,
+        align_offset: 0.0,
+        scroll_index: 0,
+        first_visible: 0,
+        visible_count: 0,
+        scroll_offset: 0.0,
+        sel_start: 0,
+        sel_end: 0,
+        color: 0xFFFFFFFFu32,
+    }
+}
+
+pub fn SwiffText.configure(mut s: SwiffText, box_width: f32, align: i32) {
+    s.box_width = box_width
+    s.align = align
+}
+
+/// Measures the scaled start of character `index`, or the final right edge when `index >= len`.
+pub fn SwiffText.measure(s: SwiffText, font: DifFont, index: u32) -> (bool, f32, f32) {
+    let len = s.text.len()
+    if len == 0 { return (false, 0.0, 0.0) }
+    let cells = font.layout(s.text)
+    let idx = if index.to_u64() < len { index.to_u64() } else { len - 1 }
+    let cell = cells[idx]
+    let x = if index.to_u64() < len { cell.cell_left } else { cell.right }
+    (true, font.scale_x * x, cell.top * font.scale_y)
+}
+
+pub fn SwiffText.get_extent(s: SwiffText, font: DifFont, index: u32) -> (bool, f32, f32) {
+    let (ok, w, h) = s.measure(font, index)
+    if !ok { return (false, 0.0, 0.0) }
+    (true, s.scroll_offset + w, h)
+}
+
+/// Stores text (capped at 511 units like kTextCap = 512) and updates alignment offset.
+pub fn SwiffText.set_text(mut s: SwiffText, font: DifFont, units: [u16]) {
+    let capped: Vec<u16> = []
+    let n = if units.len() > 511 { 511u64 } else { units.len() }
+    for i in 0..n { capped.push(units[i]) }
+    s.text = capped
+    s.cells = font.layout(s.text)
+    if s.align == 1 || s.align == 2 {
+        let (_, w, _) = s.measure(font, s.text.len().to_u32())
+        s.align_offset = if s.align == 2 { (s.box_width - w) * 0.5 } else { s.box_width - w }
+    } else if s.align == 0 {
+        s.align_offset = 0.0
+    }
+}
+
+/// Recomputes the visible glyph window matching SwiffFontObject::recomputeWindow.
+pub fn SwiffText.recompute_window(mut s: SwiffText, font: DifFont) {
+    let len = s.text.len().to_u32()
+    s.visible_count = 0
+    if len == 0 {
+        s.first_visible = 0
+        s.scroll_offset = 0.0
+        return
+    }
+    if s.scroll_index > len { s.scroll_index = len }
+    if s.first_visible > s.scroll_index { s.first_visible = s.scroll_index }
+    if s.first_visible >= len { s.first_visible = len - 1 }
+    let box_u = std.f32.floor(s.box_width / font.scale_x + 0.5)
+    let cells = font.layout(s.text)
+    while s.scroll_index > s.first_visible
+        && cells[(s.scroll_index - 1).to_u64()].right - cells[s.first_visible.to_u64()].left > box_u {
+        s.first_visible += 1
+    }
+    while s.first_visible + s.visible_count < len
+        && cells[(s.first_visible + s.visible_count).to_u64()].right - cells[s.first_visible.to_u64()].left <= box_u {
+        s.visible_count += 1
+    }
+    s.scroll_offset = 0.0 - (font.scale_x * cells[s.first_visible.to_u64()].left)
+}
+
+pub fn SwiffText.set_scroll_index(mut s: SwiffText, font: DifFont, value: u32) {
+    s.scroll_index = value
+    s.recompute_window(font)
+}
+
+/// Swizzles ARGB color matching SwiffFontObject::setColor.
+pub fn swiff_pack_color(rgba: u32) -> u32 {
+    let b0 = rgba & 0xFF
+    let b1 = (rgba >> 8) & 0xFF
+    let b2 = (rgba >> 16) & 0xFF
+    let b3 = (rgba >> 24) & 0xFF
+    (b3 << 24) | (b0 << 16) | (b1 << 8) | b2
+}
+
+/// Emits clip-space glyph quads for the visible run matching SwiffFontObject::drawRun.
+pub fn SwiffText.draw_quads(s: SwiffText, font: DifFont, matrix: [f32; 16], rgba: u32) -> Vec<DifQuad> {
+    let out: Vec<DifQuad> = []
+    let len = s.text.len().to_u32()
+    if len == 0 || font.scale_x == 0.0 || font.scale_y == 0.0 { return out }
+    let first = s.first_visible
+    let count = if s.visible_count > 0 { s.visible_count } else { len }
+    let end = first + count
+    let offset = s.align_offset + s.scroll_offset
+    let color = swiff_pack_color(rgba)
+
+    let t = matrix
+    let translated_x = matrix[12] + offset
+    t[12] = round_font_position(translated_x).to_f32()
+    t[13] = std.f32.floor(matrix[13])
+    t[0] = 1.0
+    t[5] = 1.0
+
+    let tmp = mat_mul(t, font.projection)
+    let scaling: [f32; 16] = [
+        font.scale_x, 0.0, 0.0, 0.0,
+        0.0, font.scale_y, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    let fm = mat_mul(scaling, tmp)
+
+    let inv_w = 1.0 / (if font.atlas_w != 0 { font.atlas_w } else { 1u32 }).to_f32()
+    let inv_h = 1.0 / (if font.atlas_h != 0 { font.atlas_h } else { 1u32 }).to_f32()
+    let bias: f32 = if font.scale_x == 1.0 { 0.0099999998 } else { 0.0 }
+    let cells = if s.cells.len() == s.text.len() { s.cells } else { font.layout(s.text) }
+
+    let snap_x = font.scale_x != 1.0
+    let snap_y = font.scale_y != 1.0
+
+    let i = first
+    while i < end && i < len {
+        let raw = s.text[i.to_u64()]
+        let ch = if raw == 160 { 32u16 } else { raw }
+        match font.glyph(ch) {
+            .Some(g) => {
+                let u1 = (g.x.to_f32() + bias) * inv_w
+                let v1 = (g.y.to_f32() + bias) * inv_h
+                let u2 = (g.x2.to_f32() + bias) * inv_w
+                let v2 = (g.y2.to_f32() + bias) * inv_h
+                let cell = cells[i.to_u64()]
+                let glyph_h = (g.y2.to_i32() - g.y.to_i32()).to_f32()
+                let left = if snap_x {
+                    quad_edge(round_pixel(cell.left.to_f64() * font.scale_x.to_f64()), font.scale_x)
+                } else {
+                    cell.left - 0.5
+                }
+                let top = if snap_y {
+                    quad_edge(round_pixel(cell.top.to_f64() * font.scale_y.to_f64()), font.scale_y)
+                } else {
+                    cell.top - 0.5
+                }
+                let right = left + (g.x2.to_i32() - g.x.to_i32()).to_f32()
+                let bottom = top + glyph_h
+                let tl_x = left * fm[0] + top * fm[4] + fm[8] * 0.5 + fm[12]
+                let tl_y = left * fm[1] + top * fm[5] + fm[9] * 0.5 + fm[13]
+                let tr_x = right * fm[0] + top * fm[4] + fm[8] * 0.5 + fm[12]
+                let tr_y = right * fm[1] + top * fm[5] + fm[9] * 0.5 + fm[13]
+                let bl_x = left * fm[0] + bottom * fm[4] + fm[8] * 0.5 + fm[12]
+                let bl_y = left * fm[1] + bottom * fm[5] + fm[9] * 0.5 + fm[13]
+                let br_x = right * fm[0] + bottom * fm[4] + fm[8] * 0.5 + fm[12]
+                let br_y = right * fm[1] + bottom * fm[5] + fm[9] * 0.5 + fm[13]
+                out.push(DifQuad { code: ch, tl_x, tl_y, tr_x, tr_y, bl_x, bl_y, br_x, br_y, u1, v1, u2, v2, color })
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    out
+}
+
+/// Returns candidate .dif paths and fontScale matching FontSystem::loadFont.
+pub fn font_candidates(language: str, key: str, viewport_width: u32) -> (Vec<str>, f32) {
+    let reference: f32 = if viewport_width >= 1024 { 1024.0 } else { 800.0 }
+    let scale = viewport_width.to_f32() / reference
+    let lang = if language.len() > 0 { language } else { "english" }
+    let paths: Vec<str> = []
+    if viewport_width == 800 {
+        paths.push("Fonts/${lang}/800/${key}.dif")
+        paths.push("Fonts/800/${key}.dif")
+    } else {
+        paths.push("Fonts/${lang}/${key}.dif")
+        paths.push("Fonts/${key}.dif")
+    }
+    (paths, scale)
+}
+
+/// Decodes UTF-8 string into UTF-16 BMP code units (surrogates for > U+FFFF).
+pub fn utf8_to_u16(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b0 = s.byte(i).to_u32()
+        if b0 < 0x80 {
+            out.push(b0.to_u16())
+            i += 1
+        } else if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+            let b1 = s.byte(i + 1).to_u32()
+            let cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+            out.push(cp.to_u16())
+            i += 2
+        } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+            let b1 = s.byte(i + 1).to_u32()
+            let b2 = s.byte(i + 2).to_u32()
+            let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+            out.push(cp.to_u16())
+            i += 3
+        } else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+            let b1 = s.byte(i + 1).to_u32()
+            let b2 = s.byte(i + 2).to_u32()
+            let b3 = s.byte(i + 3).to_u32()
+            let cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+            let v = cp - 0x10000
+            out.push((0xD800 + (v >> 10)).to_u16())
+            out.push((0xDC00 + (v & 0x3FF)).to_u16())
+            i += 4
+        } else {
+            out.push(0xFFFDu16)
+            i += 1
+        }
+    }
+    out
+}
+
+/// Reads unique value characters from a UTF-16LE lexicon file (FF FE fingerprint, 0x1B delimiters),
+/// skipping CR/LF and folding 0xA0 -> 0x20, matching FontSystem::readLexiconCharacters.
+pub fn read_lexicon_chars(bytes: [u8]) -> Option<Vec<u16>> {
+    if bytes.len() < 2 || bytes[0] != 0xFF || bytes[1] != 0xFE {
+        return .None
+    }
+    let seen: Map<u16, bool> = Map.new()
+    let pos: u64 = 2
+    let n = bytes.len()
+    while pos + 1 < n {
+        // Read key up to 0x1B
+        let found_key = false
+        while pos + 1 < n {
+            let u = bytes[pos].to_u16() | (bytes[pos + 1].to_u16() << 8)
+            pos += 2
+            if u == 0x1B { found_key = true; break }
+        }
+        if !found_key || pos + 1 >= n { break }
+        // Skip one unit (2 bytes) after key delimiter
+        pos += 2
+        // Read value up to 0x1B
+        let val: Vec<u16> = []
+        let found_val = false
+        while pos + 1 < n {
+            let u = bytes[pos].to_u16() | (bytes[pos + 1].to_u16() << 8)
+            pos += 2
+            if u == 0x1B { found_val = true; break }
+            val.push(u)
+        }
+        if !found_val { break }
+        // Skip one unit after value delimiter
+        if pos + 1 < n { pos += 2 }
+        for u in val {
+            if u == 0x0A || u == 0x0D { continue }
+            let c = if u == 0xA0 { 0x20u16 } else { u }
+            seen.insert(c, true)
+        }
+        // Skip whitespace between records
+        while pos + 1 < n {
+            let u = bytes[pos].to_u16() | (bytes[pos + 1].to_u16() << 8)
+            if u != 0x0A && u != 0x0D && u != 0x20 && u != 0x09 { break }
+            pos += 2
+        }
+    }
+    let out: Vec<u16> = []
+    for k in seen.keys() { out.push(k) }
+    .Some(out)
+}

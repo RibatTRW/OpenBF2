@@ -7,6 +7,7 @@
 
 #include "VehicleUrgencyCalculator.h"
 #include "../AIUtils/CustomCurve.h"
+#include "../AIUtils/SeatSelectKey.h"
 #include "../AIBot/BotMain.h"
 #include "../AIBot/BotMemory.h"
 #include "../AIBotBehaviourPattern/BBPChangeTeleport.h"
@@ -168,7 +169,7 @@ float BBChangeTeleport::calculateUrgency(Bot* bot, bool evaluate, float)
             candidate *= orderModifier;
         else
             current = candidate;
-        if (candidate > best)
+        if (candidate > best && (!other || hasSelectKey(seat)))
         {
             best = candidate;
             bestHandle = handle;

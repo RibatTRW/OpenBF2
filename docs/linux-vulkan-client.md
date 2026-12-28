@@ -311,10 +311,10 @@ The first start of a map compiles its effects and can take more than a minute.
   command reports the card as an AMD one, only when an NVIDIA card is used. Setting `DXVK_CONFIG`
   replaces this.
 
-### Play Gaza with the client in Blood
+### Play with the client in Blood
 
 `tools/linux/bf2-blood` starts another client, written in Blood, together with this repository's
-server and 16 bots. [Its guide](../blood/apps/play/README.md) covers building, installing and keys.
+server and 16 bots, on Gaza or on a map you name. [Its guide](../blood/apps/play/README.md) covers building, installing and keys.
 
 ### Shared host and input
 

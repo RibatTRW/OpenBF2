@@ -218,7 +218,7 @@ test "bundled v10 opens with default texture name and part count" {
     assert m2.bounds.max_y == 2.0
 }
 
-test "bundled version 4 derives material kinds and marks kind 1 two-sided" {
+test "bundled version 4 derives material kinds and marks kind 1 two-sided and alpha-tested" {
     let b = std.bytes.Bytes.new()
     header(mut b, 0, 4)
     geometry(mut b)
@@ -238,8 +238,33 @@ test "bundled version 4 derives material kinds and marks kind 1 two-sided" {
     assert draws.len() == 2
     assert draws[0].alpha_mode == 0
     assert !draws[0].two_sided
+    assert !draws[0].alpha_test
     assert draws[1].alpha_mode == 1
     assert draws[1].two_sided
+    assert draws[1].alpha_test
+}
+
+test "bundled kinds 1 and 2 turn alpha test on" {
+    let b = std.bytes.Bytes.new()
+    header(mut b, 0, 10)
+    geometry(mut b)
+    minmax(mut b, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0)
+    u32b(mut b, 1) // partCount
+    u32b(mut b, 3) // three materials
+    for kind in [0u32, 1, 2] {
+        u32b(mut b, kind)
+        u32b(mut b, 0) // fx length
+        u32b(mut b, 0) // state length
+        u32b(mut b, 0) // mapCount
+        u32b(mut b, 0); u32b(mut b, 0); u32b(mut b, 3); u32b(mut b, 3)
+        u32b(mut b, 0); u32b(mut b, 0)
+    }
+    let m = parse_bundled(b.into_vec())?
+    let draws = m.geoms[0].lods[0].draws
+    assert draws.len() == 3
+    assert draws[0].alpha_mode == 0 && !draws[0].two_sided && !draws[0].alpha_test
+    assert draws[1].alpha_mode == 1 && draws[1].two_sided && draws[1].alpha_test
+    assert draws[2].alpha_mode == 2 && !draws[2].two_sided && draws[2].alpha_test
 }
 
 test "bundled cut-off files give an error" {

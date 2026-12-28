@@ -1,0 +1,179 @@
+/// Where datagrams go and come from: a real UDP socket (socket.blood), or a recording that is played back
+/// with no server and no socket. Another way to travel would be another `LineKind`.
+namespace net
+
+/// An IPv4 address and port.
+@derive(Copy, Eq, Show)
+pub struct Address { ip: [u8; 4] = [0; 4], port: u16 = 0 }
+
+pub fn Address.text(a: Address) -> str { "${a.ip[0]}.${a.ip[1]}.${a.ip[2]}.${a.ip[3]}:${a.port}" }
+
+/// One datagram from the server, and when it came on the line's clock.
+@derive(Eq, Show)
+pub struct Arrival { at_us: i64, from: Address, bytes: Vec<u8> }
+
+/// One datagram the client sent over a played line.
+@derive(Eq, Show)
+pub struct Sent { to: Address, bytes: Vec<u8> }
+
+@derive(Copy, Eq, Show)
+pub enum LineKind { Udp, Played }
+
+pub struct Line {
+    kind: LineKind
+    /// False before the first `connect`, and after a refusal closed it.
+    is_open: bool
+    fd: i32
+    /// Who the next datagram goes to. `receive` can set it to who the last one came from.
+    peer: Address
+    /// Datagrams handed to the system without an error.
+    sent_count: u32
+    /// Played: what is still to come, in order. Udp with `keep`: what came.
+    arrivals: Vec<Arrival>
+    keep: bool
+    /// Played: the next arrival, and the time now.
+    next: u64
+    now_us: i64
+    /// Played: what the client sent, and whether sending fails.
+    sent: Vec<Sent>
+    send_fails: bool
+}
+
+priv fn line(kind: LineKind) -> Line {
+    Line {
+        kind, is_open: false, fd: -1, peer: Address {}, sent_count: 0, arrivals: [], keep: false, next: 0, now_us: 0
+        sent: [], send_fails: false
+    }
+}
+
+/// A line over the network. With `keep` everything that arrives is kept for `write_recording`.
+pub fn udp(keep: bool) -> Line {
+    let l = line(.Udp)
+    l.keep = keep
+    l
+}
+
+/// A line that gives back `arrivals`, each when `now_us` reaches its time. Nothing leaves the program.
+pub fn played(move arrivals: Vec<Arrival>) -> Line {
+    let l = line(.Played)
+    l.arrivals = arrivals
+    l
+}
+
+/// Opens a new socket on any free port, aimed at `to`.
+pub fn Line.open(mut l: Line, to: Address) -> bool needs { Os } {
+    l.sent_count = 0
+    match l.kind {
+        .Played => {}
+        .Udp => {
+            l.fd = socket_open()
+            if l.fd < 0 { return false }
+        }
+    }
+    l.peer = to
+    l.is_open = true
+    true
+}
+
+pub fn Line.shut(mut l: Line) needs { Os } {
+    if l.is_open && l.kind is .Udp { socket_close(l.fd) }
+    l.fd = -1
+    l.is_open = false
+}
+
+/// Sends one datagram to `peer`. False when the system refuses it; one that is lost on the way is not noticed.
+pub fn Line.send(mut l: Line, bytes: [u8]) -> bool needs { Os } {
+    match l.kind {
+        .Udp => { if !socket_send(l.fd, bytes, l.peer) { return false } }
+        .Played => {
+            if l.send_fails { return false }
+            l.sent.push(Sent { to: l.peer, bytes: bytes.to_vec() })
+        }
+    }
+    l.sent_count += 1
+    true
+}
+
+/// Puts the next datagram at the start of `into` and gives its length: 0 when none waits. Longer ones are
+/// cut to `most`. The rest of `into` keeps its bytes. With `answer` the sender becomes `peer`.
+pub fn Line.receive(mut l: Line, mut into: Vec<u8>, most: u64, answer: bool) -> u32 needs { Os } {
+    match l.kind {
+        .Udp => {
+            let from = Address {}
+            let n = socket_receive(l.fd, mut into[0..most], mut from)
+            if n == 0 { return 0 }
+            if answer { l.peer = from }
+            if l.keep { l.arrivals.push(Arrival { at_us: l.clock(), from, bytes: into.slice(0, n) }) }
+            n.to_u32()
+        }
+        .Played => {
+            if l.next >= l.arrivals.len() || l.arrivals[l.next].at_us > l.now_us { return 0 }
+            let n = std.num.min(l.arrivals[l.next].bytes.len(), most)
+            for i in 0..n { into[i] = l.arrivals[l.next].bytes[i] }
+            if answer { l.peer = l.arrivals[l.next].from }
+            l.next += 1
+            n.to_u32()
+        }
+    }
+}
+
+/// Microseconds. Only differences mean anything.
+pub fn Line.clock(l: Line) -> i64 needs { Os } {
+    match l.kind {
+        .Udp => system_clock()
+        .Played => l.now_us
+    }
+}
+
+/// Waits until a datagram is there or `ms` have passed. A played line's clock just moves on by `ms`.
+pub fn Line.wait(mut l: Line, ms: i32) needs { Os } {
+    match l.kind {
+        .Udp => socket_wait(l.fd, ms)
+        .Played => { l.now_us += ms.to_i64() * 1000 }
+    }
+}
+
+/// The bytes are no recording, or it is cut off.
+@derive(Copy, Eq, Show)
+pub struct NoRecording {}
+
+/// "BNET" and the format's version.
+const RECORDING_START: [u8; 8] = [66, 78, 69, 84, 1, 0, 0, 0]
+/// Before each datagram: eight bytes of microseconds since the first, six of address, two of length.
+const RECORDING_HEAD: u64 = 16
+
+/// The bytes of a recording file: what a line kept, timed from `from_us`.
+pub fn write_recording(arrivals: [Arrival], from_us: i64) -> Vec<u8> {
+    let out: Vec<u8> = RECORDING_START.to_vec()
+    for a in arrivals {
+        let at = (a.at_us - from_us).to_u64()
+        for i in 0..8u64 { out.push(((at >> (8 * i)) & 255).to_u8()) }
+        for b in a.from.ip { out.push(b) }
+        out.push((a.from.port & 255).to_u8())
+        out.push((a.from.port >> 8).to_u8())
+        out.push((a.bytes.len() & 255).to_u8())
+        out.push((a.bytes.len() >> 8).to_u8())
+        for b in a.bytes { out.push(b) }
+    }
+    out
+}
+
+pub fn read_recording(b: [u8]) -> Vec<Arrival> fails { NoRecording } {
+    if b.len() < 8 { fail NoRecording {} }
+    for i in 0..8u64 { if b[i] != RECORDING_START[i] { fail NoRecording {} } }
+    let all: Vec<Arrival> = []
+    let at: u64 = 8
+    while at < b.len() {
+        if b.len() - at < RECORDING_HEAD { fail NoRecording {} }
+        let time: u64 = 0
+        for i in 0..8u64 { time |= b[at + i].to_u64() << (8 * i) }
+        let port = b[at + 12].to_u16() | (b[at + 13].to_u16() << 8)
+        let size = b[at + 14].to_u64() | (b[at + 15].to_u64() << 8)
+        let from = Address { ip: [b[at + 8], b[at + 9], b[at + 10], b[at + 11]], port }
+        at += RECORDING_HEAD
+        if b.len() - at < size || time > 0x7FFF_FFFF_FFFF { fail NoRecording {} }
+        all.push(Arrival { at_us: time.to_i64(), from, bytes: b[at..at + size].to_vec() })
+        at += size
+    }
+    all
+}

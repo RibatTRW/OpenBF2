@@ -1,0 +1,435 @@
+/// One connection to the server (Code/BF2/IO/Network/ProtocolLayer/SWConnection.cpp): numbered packets
+/// out and in, which of ours arrived, and the ring of packets waiting on each side.
+///
+/// Nothing is sent twice. A packet that got lost is only reported by `delivery`, and what was in it is
+/// sent again, in a new packet, by whoever put it there.
+namespace net
+
+/// The most a datagram holds.
+pub const PACKET: u64 = 1472
+/// Both headers and the length in front of a payload.
+const HEAD: u32 = 9
+
+/// A packet waiting in a ring: C++'s Packet without its pointer.
+@derive(Copy, Eq, Show)
+pub struct Slot {
+    size: u32 = 0
+    /// The byte where the payload's length starts. Outgoing packets hold their size here, as in C++.
+    start: u32 = 0
+    sequence: u32 = 0
+    /// 0 for a packet with data, else what happened: see `Client.receive`.
+    event: u32 = 0
+    /// When it came, in the client's milliseconds.
+    at_ms: u32 = 0
+}
+
+/// Packets in the order they came: C++'s PacketQueue (256) and PacketBuffer (32).
+pub struct Ring {
+    count: u32
+    tail: u32
+    head: u32
+    slots: Vec<Slot>
+    /// `PACKET` bytes for each slot.
+    bytes: Vec<u8>
+}
+
+pub fn ring(slots: u64) -> Ring {
+    Ring { count: 0, tail: 0, head: 0, slots: Vec.filled(slots, Slot {}), bytes: Vec.filled(slots * PACKET, 0u8) }
+}
+
+pub fn Ring.clear(mut r: Ring) {
+    r.count = 0
+    r.tail = 0
+    r.head = 0
+}
+
+/// Takes the next slot, or gives `None` when all are waiting.
+pub fn Ring.add(mut r: Ring) -> Option<u64> {
+    if r.count.to_u64() >= r.slots.len() { return .None }
+    r.tail = (r.tail + 1) & (r.slots.len() - 1).to_u32()
+    if r.count == 0 { r.head = r.tail }
+    r.count += 1
+    .Some(r.tail.to_u64())
+}
+
+/// Adds a packet that came in, or an event, which leaves the slot's other fields as they were.
+pub fn Ring.insert(mut r: Ring, slot: Slot, bytes: [u8]) -> bool {
+    let .Some(i) = r.add() else { return false }
+    if slot.event != 0 {
+        r.slots[i].event = slot.event
+        return true
+    }
+    r.slots[i] = slot
+    for k in 0..std.num.min(slot.size.to_u64(), PACKET) { r.bytes[i * PACKET + k] = bytes[k] }
+    true
+}
+
+/// Drops the oldest packet; false when none waits.
+pub fn Ring.pop(mut r: Ring) -> bool {
+    if r.count == 0 { return false }
+    r.slots[r.head.to_u64()].size = 0
+    r.count -= 1
+    r.head = (r.head + 1) & (r.slots.len() - 1).to_u32()
+    true
+}
+
+/// What a message is, in its first four bits.
+pub const ASK: u32 = 1
+pub const ACCEPT: u32 = 2
+pub const DENY: u32 = 3
+pub const ACCEPTED: u32 = 4
+pub const DISCONNECT: u32 = 5
+pub const PING: u32 = 7
+pub const PONG: u32 = 8
+pub const DATA: u32 = 15
+
+@derive(Copy, Eq, Show)
+pub struct Head { ok: bool, id: u32, kind: u32 }
+
+/// The counters after the head: the sender's packet number, the last of ours it has, and one bit for each
+/// packet before that one, set when it arrived.
+@derive(Copy, Eq, Show)
+pub struct Counts { ok: bool, local: u32, remote: u32, arrived: u32 }
+
+/// True when nothing went wrong so far; forgets what did.
+fn went_well(mut s: BitStream) -> bool {
+    if !s.error { return true }
+    s.clear_error()
+    false
+}
+
+pub fn write_head(mut s: BitStream, id: i32, kind: u32) -> bool {
+    let _ = s.put(kind, 4)
+    let _ = s.put((id & 255).to_u32(), 8)
+    went_well(mut s)
+}
+
+pub fn read_head(mut s: BitStream) -> Head {
+    let kind = s.take(4)
+    let id = s.take(8)
+    Head { ok: went_well(mut s), id, kind }
+}
+
+pub fn write_counts(mut s: BitStream, local: u32, remote: u32, arrived: u32) -> bool {
+    let _ = s.put(local & 63, 6)
+    let _ = s.put(remote & 63, 6)
+    let _ = s.put(arrived, 32)
+    went_well(mut s)
+}
+
+pub fn read_counts(mut s: BitStream) -> Counts {
+    let local = s.take(6)
+    let remote = s.take(6)
+    let arrived = s.take(32)
+    Counts { ok: went_well(mut s), local, remote, arrived }
+}
+
+/// How far `ahead` is in front of `of`; packet numbers go round after 63.
+@overflow(wrap)
+fn ahead(number: u32, of: u32) -> u32 { (number - of) & 63 }
+
+/// The number `n` places to the left, 0 from 32 on: what C++ does for every shift that can happen here.
+priv fn shifted(bits: u32, n: u32) -> u32 { if n > 31 { 0 } else { bits << n } }
+
+/// Traffic over half a second or more: each number is per second, `ping` in milliseconds.
+@derive(Copy, Eq, Show)
+pub struct Traffic {
+    bytes_sent: f32 = 0.0
+    bytes_received: f32 = 0.0
+    packets_sent: f32 = 0.0
+    packets_received: f32 = 0.0
+    packets_lost_in: f32 = 0.0
+    packets_lost_out: f32 = 0.0
+    ping: u32 = 0
+}
+
+const SAMPLES: u64 = 10
+
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    Closed
+    /// Asked to join, no answer yet.
+    Asking
+    Joined
+}
+
+pub struct Connection {
+    stage: Stage
+    /// The number the server gave us; -1 for none.
+    id: i32
+    peer: Address
+    incoming: Ring
+    outgoing: Ring
+    /// Where headers are put together.
+    head: BitStream
+    /// The number the next packet gets.
+    next: u32
+    /// The last packet number the server sent, and one bit for each before it that came.
+    remote: u32
+    arrived: u32
+    /// The last of our packets the server has seen, and the last one sent: -1 for none.
+    seen: u32
+    local: i32
+    /// Whether each packet arrived, oldest first, until `delivery` takes it.
+    answers: Vec<bool>
+    sent: u32
+    answered: u32
+    received: u32
+    kept: u32
+    bytes_sent: u32
+    bytes_received: u32
+    lost_in: u32
+    lost_out: u32
+    /// How often `send` had to stop because the server answered too few packets.
+    stalls: u32
+    /// The client's milliseconds of the last message, and of our last ping.
+    heard_ms: u32
+    pinged_ms: u32
+    ping: u32
+    least_ping: u32
+    ping_sum: u32
+    pings: u32
+    most_ping: u32
+    /// Traffic is measured while this is set.
+    measure: bool
+    started_us: i64
+    samples: Vec<Traffic>
+    sample: u64
+    sampled_ms: u32
+    /// The counters at the last sample.
+    before: Traffic
+}
+
+pub fn connection(now_us: i64) -> Connection {
+    Connection {
+        stage: .Closed, id: -1, peer: Address {}, incoming: ring(256), outgoing: ring(32), head: stream(HEAD)
+        next: 1, remote: 0, arrived: 0, seen: 0, local: -1, answers: []
+        sent: 0, answered: 0, received: 0, kept: 0, bytes_sent: 0, bytes_received: 0, lost_in: 0, lost_out: 0, stalls: 0
+        heard_ms: 0, pinged_ms: 0, ping: 0, least_ping: 0, ping_sum: 0, pings: 0, most_ping: 0
+        measure: true, started_us: now_us, samples: [], sample: 0, sampled_ms: 0, before: Traffic {}
+    }
+}
+
+/// Starts over. The stage, the id, the peer and the measured traffic stay, as in C++.
+pub fn Connection.reset(mut k: Connection, now_us: i64) {
+    k.incoming.clear()
+    k.outgoing.clear()
+    k.next = 1
+    k.remote = 0
+    k.arrived = 0
+    k.seen = 0
+    k.local = -1
+    k.answers.clear()
+    k.sent = 0
+    k.answered = 0
+    k.received = 0
+    k.kept = 0
+    k.bytes_sent = 0
+    k.bytes_received = 0
+    k.lost_in = 0
+    k.lost_out = 0
+    k.stalls = 0
+    k.heard_ms = 0
+    k.pinged_ms = 0
+    k.ping = 0
+    k.least_ping = 0
+    k.ping_sum = 0
+    k.pings = 0
+    k.most_ping = 0
+    k.measure = true
+    k.started_us = now_us
+    k.sample = 0
+    k.sampled_ms = 0
+    k.before = Traffic {}
+}
+
+/// The head, the counters and whether we sent anything yet: what both pings start with.
+priv fn write_ping_head(k: Connection, mut s: BitStream, id: i32, kind: u32) -> bool {
+    if !write_head(mut s, id, kind) { return false }
+    if !write_counts(mut s, k.local.to_u32(), k.remote, k.arrived) { return false }
+    let _ = s.put(if k.local == -1 { 0 } else { 1 }, 1)
+    true
+}
+
+/// Writes a ping. The caller sends it. False when the stream is too small.
+pub fn Connection.write_ping(k: Connection, mut s: BitStream, id: i32, now_ms: u32) -> bool {
+    if !write_ping_head(k, mut s, id, PING) { return false }
+    let _ = s.put(now_ms, 32)
+    went_well(mut s)
+}
+
+/// Writes the answer to a ping: its own time back, then ours.
+pub fn Connection.write_pong(k: Connection, mut s: BitStream, id: i32, theirs_ms: u32, now_ms: u32) -> bool {
+    if !write_ping_head(k, mut s, id, PONG) { return false }
+    let _ = s.put(theirs_ms, 32)
+    let _ = s.put(now_ms, 32)
+    went_well(mut s)
+}
+
+/// Takes in which of our packets arrived. False when the server says it has more than we sent.
+@overflow(wrap)
+pub fn Connection.confirm(mut k: Connection, last: u32, arrived: u32) -> bool {
+    let bit = ahead(last, k.seen)
+    if bit > 31 { return true }
+    k.seen = last
+    if bit == 0 { return true }
+    while bit != 0 {
+        bit -= 1
+        let came = ((1u32 << bit) & arrived) != 0
+        if !came { k.lost_out += 1 }
+        k.answers.push(came)
+        k.answered += 1
+    }
+    k.answered <= k.sent
+}
+
+/// Whether the oldest packet not asked about yet arrived; `None` until the server says.
+pub fn Connection.delivery(mut k: Connection) -> Option<bool> {
+    if k.answers.is_empty() { return .None }
+    let came = k.answers[0]
+    k.answers.drop_front(1)
+    .Some(came)
+}
+
+/// Notes that the server's packet `number` came, or a ping that carried it, and what is missing before it.
+@overflow(wrap)
+fn Connection.note(mut k: Connection, number: u32, came: bool) {
+    let missing = ahead(number, k.remote)
+    if missing > 1 {
+        k.lost_in += missing - 1
+        k.arrived = shifted(k.arrived, missing - 1)
+    }
+    if !came { k.lost_in += 1 }
+    k.arrived = (k.arrived << 1) | (if came { 1u32 } else { 0u32 })
+    k.remote = number
+}
+
+/// Queues a payload as a packet of its own. `FULL` when 32 wait already; the caller keeps it then.
+@overflow(wrap)
+pub fn Connection.queue(mut k: Connection, payload: [u8]) -> i32 {
+    // The next two stop the C++ game with a message; it answers the same if it goes on.
+    if k.id == -1 { return NOT_READY }
+    if payload.len() + 14 > PACKET { return TOO_LONG }
+    let .Some(i) = k.outgoing.add() else { return FULL }
+    k.head.restart(HEAD)
+    let _ = write_head(mut k.head, k.id, DATA)
+    let _ = write_counts(mut k.head, 0, 0, 0)
+    let _ = k.head.put(payload.len().to_u32(), 16)
+    let at = i * PACKET
+    for b in k.head.bytes { k.outgoing.bytes[at] = b; at += 1 }
+    for b in payload { k.outgoing.bytes[at] = b; at += 1 }
+    let size = HEAD + payload.len().to_u32()
+    k.outgoing.slots[i].size = size
+    k.outgoing.slots[i].start = size
+    k.outgoing.slots[i].sequence = k.next & 63
+    k.next += 1
+    OK
+}
+
+/// Sends what is queued, with the counters as they are now. `FULL` when the server has not answered the
+/// last 30 packets; `CUT_OFF` when the system refuses. What was not sent stays queued.
+@overflow(wrap)
+pub fn Connection.send(mut k: Connection, mut line: Line) -> i32 needs { Os } {
+    line.peer = k.peer
+    while k.outgoing.count != 0 {
+        let i = k.outgoing.head.to_u64()
+        let slot = k.outgoing.slots[i]
+        if ahead(slot.sequence, k.seen) > 30 {
+            k.stalls += 1
+            return FULL
+        }
+        k.head.restart(HEAD)
+        let _ = write_head(mut k.head, k.id, DATA)
+        let _ = write_counts(mut k.head, slot.sequence, k.remote, k.arrived)
+        let at = i * PACKET
+        // The length after them stays as `queue` wrote it.
+        for n in 0..k.head.byte_count().to_u64() { k.outgoing.bytes[at + n] = k.head.bytes[n] }
+        if !line.send(k.outgoing.bytes.view_of()[at..at + slot.size.to_u64()]) { return CUT_OFF }
+        k.sent += 1
+        k.local = slot.sequence.to_i32()
+        k.bytes_sent += slot.size
+        let _ = k.outgoing.pop()
+    }
+    k.sample_traffic(line.clock())
+    OK
+}
+
+/// Gives the oldest waiting packet's payload to `into`, or the event in its place; `EMPTY` when none waits.
+///
+/// A payload that is said to be longer than its packet is refused with `NOT_READY`, like an empty one.
+/// C++ hands it out with whatever lies behind the packet in memory; no server sends one.
+pub fn Connection.take(mut k: Connection, mut into: BitStream) -> i32 {
+    if k.incoming.count == 0 { return EMPTY }
+    let i = k.incoming.head.to_u64()
+    let slot = k.incoming.slots[i]
+    let answer = slot.event.to_i32()
+    if slot.event == 0 && slot.size == 0 {
+        // A server that lets us go for reason 0 looks like an empty packet, as in C++.
+        into.open([])
+    } else if slot.event == 0 {
+        answer = NOT_READY
+        let start = slot.start.to_u64() + 2
+        if start <= slot.size.to_u64() {
+            let packet = k.incoming.bytes.view_of()[i * PACKET..i * PACKET + slot.size.to_u64()]
+            let end = start + (packet[start - 2].to_u64() | (packet[start - 1].to_u64() << 8))
+            if end > start && end <= packet.len() {
+                into.open(packet[start..end])
+                answer = OK
+            }
+        }
+    }
+    k.incoming.slots[i].sequence = 0
+    let _ = k.incoming.pop()
+    answer
+}
+
+/// Measures the traffic since the last sample, at most twice a second.
+@overflow(wrap)
+priv fn Connection.sample_traffic(mut k: Connection, now_us: i64) {
+    if !k.measure { return }
+    if k.samples.is_empty() { k.samples = Vec.filled(SAMPLES, Traffic {}) }
+    // C++ takes the whole seconds and the rest apart, and cuts each toward zero.
+    let seconds = (now_us / 1_000_000 - k.started_us / 1_000_000) * 1000
+    let now_ms = (seconds + (now_us % 1_000_000 - k.started_us % 1_000_000) / 1000).to_u32()
+    let passed = now_ms - k.sampled_ms
+    if passed <= 499 { return }
+    let per_second = 1000.0f32 / passed.to_f32()
+    let now = Traffic {
+        bytes_sent: k.bytes_sent.to_f32(), bytes_received: k.bytes_received.to_f32(), packets_sent: k.sent.to_f32()
+        packets_received: k.received.to_f32(), packets_lost_in: k.lost_in.to_f32(), packets_lost_out: k.lost_out.to_f32(), ping: k.ping
+    }
+    k.samples[k.sample] = Traffic {
+        bytes_sent: (now.bytes_sent - k.before.bytes_sent) * per_second
+        bytes_received: (now.bytes_received - k.before.bytes_received) * per_second
+        packets_sent: (now.packets_sent - k.before.packets_sent) * per_second
+        packets_received: (now.packets_received - k.before.packets_received) * per_second
+        packets_lost_in: (now.packets_lost_in - k.before.packets_lost_in) * per_second
+        packets_lost_out: (now.packets_lost_out - k.before.packets_lost_out) * per_second
+        ping: k.ping
+    }
+    k.sampled_ms = now_ms
+    k.sample = (k.sample + 1) % SAMPLES
+    k.before = now
+}
+
+/// The mean of the last ten samples, those not taken yet counted as 0. `None` before the first `send`.
+@overflow(wrap)
+pub fn Connection.traffic(k: Connection) -> Option<Traffic> {
+    if !k.measure || k.samples.is_empty() { return .None }
+    let t = Traffic {}
+    for s in k.samples {
+        t.bytes_sent += s.bytes_sent
+        t.bytes_received += s.bytes_received
+        t.packets_sent += s.packets_sent
+        t.packets_received += s.packets_received
+        t.packets_lost_in += s.packets_lost_in
+        t.packets_lost_out += s.packets_lost_out
+        t.ping += s.ping
+    }
+    let n = SAMPLES.to_f32()
+    .Some(Traffic {
+        bytes_sent: t.bytes_sent / n, bytes_received: t.bytes_received / n, packets_sent: t.packets_sent / n
+        packets_received: t.packets_received / n, packets_lost_in: t.packets_lost_in / n, packets_lost_out: t.packets_lost_out / n
+        ping: t.ping / SAMPLES.to_u32()
+    })
+}
