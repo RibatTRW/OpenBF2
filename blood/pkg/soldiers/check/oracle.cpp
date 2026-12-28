@@ -80,6 +80,7 @@ static void script(anim::AnimationSystemTemplate*t,const std::string&path){
    K("idletime"){hfe::Vec2 r;sscanf(a.c_str(),"%f/%f",&r.x,&r.y);static_cast<anim::IdleTrigger*>(g)->setIdleTime(r);}}
  }
 }
+bool followAim(anim::Skeleton*,float,int);
 int main(int n,char**v){
  root=v[1];std::ifstream in(v[2]);FILE*out=fopen(v[3],"wb");
  anim::animationManager=new anim::AnimationManager;anim::animationManager->m_deferLoading=false;anim::valueHolderManager=new anim::ValueHolderManager;
@@ -106,6 +107,7 @@ int main(int n,char**v){
   else if(k=="play"){int i,q;w>>i>>p>>q;sys[i]->playTrigger(p,q);}
   else if(k=="apply"){int i,q;w>>i>>q;sys[i]->applyOnSkeleton(ske,q);}
   else if(k=="out"){ske->transform(0,-1);for(int i=0;i<ske->m_boneCount;i++)fwrite(ske->m_transforms[i].m,4,16,out);outs++;}
+  else if(k=="aim"){unsigned b;float a;int q;w>>b>>q;memcpy(&a,&b,4);if(!followAim(ske,a,q)){fprintf(stderr,"no view has this pitch: %s\n",line.c_str());return 4;}for(int i=0;i<ske->m_boneCount;i++)fwrite(ske->m_transforms[i].m,4,16,out);outs++;}
   else if(!k.empty()){fprintf(stderr,"? %s\n",line.c_str());return 3;}
  }
  fclose(out);printf("%u poses, %d missing files\n",outs,missing);return 0;}

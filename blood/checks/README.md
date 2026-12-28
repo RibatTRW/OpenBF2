@@ -48,10 +48,10 @@ the same place. Never raise it to make a check pass.
 | archives | which archive gives every path, its size, CRC and bytes, against `FileManager.cpp` and `ZipArchive.cpp` |
 | scripts | every command and placement of gaza_2 against `IO/Console/Console.cpp` |
 | meshes | every gaza_2 mesh, with decoded vertices, indices and texture slots, against the C++ loader |
-| soldiers | bone matrices against the client's animation code |
+| soldiers | bone matrices, with the upper body following the aim, against the client's animation code; with `soldiers.bin` among the recordings, also for ten soldiers of that match |
 | walk | walked paths against recorded C++ engine paths |
-| bridge | the local messages between the C++ server and the Blood client, from both sides |
+| bridge | the local messages between the C++ server and the Blood client, from both sides, with each soldier's kit, weapon, aim and zoom |
 | game | how much two C++ rounds differ, tick by tick; Blood has no game logic beyond walking yet |
 | pictures | the Blood viewer against the C++ client at its spawn screen camera |
-| network | soldier positions the Blood client receives against the server's log; there is no Blood server yet |
+| network | the soldiers the Blood client receives, with their places, kits, weapons and aim, against the server's log; there is no Blood server yet |
 | hud, sound, window | their own checks: they have no C++ counterpart |

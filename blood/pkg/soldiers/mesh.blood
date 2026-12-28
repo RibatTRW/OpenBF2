@@ -73,18 +73,21 @@ pub fn layout() -> [Attribute; 6] {
 priv struct Source { place: i64, normal: i64, texture: i64, tangent: i64, weight: i64, bones: i64 }
 
 /// Reads a .skinnedmesh.
-pub fn read_skinned(d: [u8]) -> Mesh fails { Bad } { read_mesh(d, 11, 0, 0)? }
+pub fn read_skinned(d: [u8]) -> Mesh fails { Bad } { read_mesh(d, false, 0, 0)? }
 
 /// Reads a weapon's .bundledmesh. Part 0 follows `base_bone` and the others the bones after it, up
 /// to `limit` parts: 54 and 16 in first person, 64 and 8 in third. Geometry 0 uses the first pair.
-pub fn read_weapon(d: [u8]) -> Mesh fails { Bad } { read_mesh(d, 10, 54, 64)? }
+pub fn read_weapon(d: [u8]) -> Mesh fails { Bad } { read_mesh(d, true, 54, 64)? }
 
-priv fn read_mesh(d: [u8], version: u32, first_base: i32, other_base: i32) -> Mesh fails { Bad } {
+/// Both kinds in the versions the game's files have: 4, 10 and 11 for skinned meshes, 6 and 10 for
+/// weapons. A weapon older than 5 says a material's kind by its place, which no file here needs.
+priv fn read_mesh(d: [u8], weapon: bool, first_base: i32, other_base: i32) -> Mesh fails { Bad } {
     let at: u64 = 0
     skip(d, mut at, 4, "the header")?
-    let found = take_u32(d, mut at, "the version")?
-    // Flags are skinned meshes of version 10 with the same layout.
-    if found != version && !(version == 11 && found == 10) { fail Bad { what: "mesh version $found, not $version", at: 4 } }
+    let version = take_u32(d, mut at, "the version")?
+    let oldest: u32 = if weapon { 5 } else { 3 }
+    let newest: u32 = if weapon { 10 } else { 11 }
+    if version < oldest || version > newest { fail Bad { what: "mesh version $version, not $oldest to $newest", at: 4 } }
     skip(d, mut at, 13, "the header")?
     let count = take_u32(d, mut at, "the geometry count")?.to_u64()
     if count == 0 || count > 1024 { fail Bad { what: "$count geometries", at } }
@@ -112,7 +115,6 @@ priv fn read_mesh(d: [u8], version: u32, first_base: i32, other_base: i32) -> Me
     let indices = Vec.with_capacity<u32>(index_count)
     for i in 0..index_count { indices.push(std.bytes.load_u16_le(d, at + i * 2).to_u32()) }
     at += index_count * 2
-    let weapon = version == 10
     if weapon { skip(d, mut at, 4, "the index trailer")? }
     let geometries = Vec.with_capacity<Geometry>(count)
     let palettes: Vec<Vec<u32>> = []
@@ -121,6 +123,8 @@ priv fn read_mesh(d: [u8], version: u32, first_base: i32, other_base: i32) -> Me
         for _ in 0..details[g] {
             let low = Vec3 { x: take_f32(d, mut at, "the bounds")?, y: take_f32(d, mut at, "the bounds")?, z: take_f32(d, mut at, "the bounds")? }
             let high = Vec3 { x: take_f32(d, mut at, "the bounds")?, y: take_f32(d, mut at, "the bounds")?, z: take_f32(d, mut at, "the bounds")? }
+            // MeshTemplate.cpp, meshBoundsReadLegacy: the older files hold three more numbers here.
+            if version < 10 { skip(d, mut at, 12, "the bounds")? }
             let joints: Vec<Joint> = []
             let starts: Vec<u32> = []
             if weapon {

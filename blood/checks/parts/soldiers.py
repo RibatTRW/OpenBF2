@@ -1,7 +1,8 @@
 """Soldier and weapon animation: every bone matrix, against the C++ client's own animation code.
 
 The calls, scripts and comparison are blood/pkg/soldiers/check/check.py's. Only its build is replaced, to
-compile one file at a time, and its comparison, to time each side.
+compile one file at a time, and its comparison, to time each side. A recorded match in the recordings folder,
+soldiers.bin, adds ten of its soldiers; Code/BloodBridge/check.sh --live makes one, named session.bin.
 """
 import contextlib
 import importlib.util
@@ -38,7 +39,7 @@ def check(ctx, damaged):
     oracle = ctx.work / "soldier-oracle"
     if not oracle.exists():
         engine = theirs.ENGINE
-        ctx.cxx_compile([engine / s for s in theirs.SOURCES] + [CHECK / "oracle.cpp", CHECK / "stubs.cpp"],
+        ctx.cxx_compile([engine / s for s in theirs.SOURCES] + [CHECK / "oracle.cpp", CHECK / "aim.cpp", CHECK / "stubs.cpp"],
                         [*theirs.FLAGS, f"-include{engine}/Core/BuildConfig.h",
                          f"-include{engine}/Core/PlatformCompat.h", f"-I{engine}"], oracle,
                         link=["-Wl,--gc-sections", "-Wl,--unresolved-symbols=ignore-all"])
@@ -72,7 +73,13 @@ def check(ctx, damaged):
     theirs.build, theirs.compare = build, compare
     out = ctx.work / ("soldiers-damaged-out" if damaged else "soldiers-out")
     printed = io.StringIO()
-    argv, sys.argv = sys.argv, ["check.py", str(data), str(out)]
+    recording = ctx.recordings / "soldiers.bin"
+    followed = []
+    if recording.exists():
+        followed = [str(ctx.work / "soldiers.txt")]
+        bridge = ctx.blood_build(ctx.workspace("soldiers-bridge"), "bridge.main", ctx.work / "soldiers-bridge")
+        ctx.run([bridge, "soldiers", recording, followed[0]])
+    argv, sys.argv = sys.argv, ["check.py", str(data), str(out), *followed]
     try:
         with contextlib.redirect_stdout(printed):
             theirs.main()
@@ -82,10 +89,11 @@ def check(ctx, damaged):
         sys.argv = argv
     text = printed.getvalue()
     groups = re.findall(r"(\d+) poses, (\d+) numbers, (\d+) not bit-equal", text)
-    if len(groups) != 3:
+    if len(groups) != 4 + len(followed):
         raise common.Failed(f"soldiers: the check did not finish: {text.strip()[-300:]}")
     numbers, unequal = (sum(int(g[i]) for g in groups) for i in (1, 2))
     note = "bone matrix numbers, bit for bit; time per pose, with loading and printing"
+    note += "; ten soldiers of a recorded match among them" if followed else "; no recorded match, so only made-up aims"
     if "FAIL: everything the two teams" in text:
         unequal, note = unequal + 1, note + "; a file of the two teams was refused"
     poses = max(seconds["poses"], 1)
