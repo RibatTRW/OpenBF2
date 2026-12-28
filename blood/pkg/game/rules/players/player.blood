@@ -96,7 +96,9 @@ pub fn set_overhead(mut w: game.World, id: PlayerId, on: bool) {
 pub fn set_top_down(mut w: game.World, id: PlayerId, on: bool) {
     let i = at(w, id)
     if w.players.list[i].top_down == on { return }
-    if w.players.local == .Some(id) { look_top_down(mut w, on) }
+    // Looking down begins only on a side that has a commander's camera; the C++ ends it on any.
+    let has_camera = game.rules.players.squads.at(w.players.list[i].team, 0).is_some()
+    if w.players.local == .Some(id) && (has_camera || !on) { look_top_down(mut w, on) }
     w.players.list[i].top_down = on
 }
 /// Whether the player looks straight down now.
@@ -261,8 +263,8 @@ pub fn reset(mut w: game.World, id: PlayerId) {
     w.players.list[i].invited = []
     w.players.list[i].in_flag_area = false
     w.players.list[i].commander = false
+    if w.rules.level_loaded { w.players.list[i].night_vision = false }
     w.players.list[i].gas_mask = false
-    w.players.list[i].night_vision = false
     leave_vehicle(mut w, id)
 }
 
@@ -287,13 +289,25 @@ pub fn set_view(mut w: game.World, id: PlayerId, view: i32) {
 pub fn look_from_free_camera(mut w: game.World, id: PlayerId) { note(mut w, "free camera ", id) }
 /// The local commander looks straight down, or no longer: angle of view, fog and distances change.
 pub fn look_top_down(mut w: game.World, on: bool) { game.check.note(mut w, "top down ", if on { 1 } else { 0 }) }
-pub fn change_mask(mut w: game.World, id: PlayerId) { note(mut w, "mask ", id) }
+/// A gas mask makes the soldier tire faster.
+pub fn change_mask(mut w: game.World, id: PlayerId) {
+    if get(w, id).soldier.is_some() { game.check.note(mut w, "mask ", if get(w, id).gas_mask { 1 } else { 0 }) }
+}
 /// The player's weapons get what the server says of them, for the triggers in the list.
 pub fn set_weapons(mut w: game.World, id: PlayerId, shots: [Shot; 3], which: [bool; 3]) {
     if !w.check.on { return }
-    for t in 0..3 { if which[t] { note(mut w, "weapon $t ${shots[t].rounds} ${shots[t].rate} ${std.f32.to_bits(shots[t].heat)} ${shots[t].flags} ", id) } }
+    for t in 0..3 {
+        let s = shots[t]
+        let magazines: i32 = if s.more_magazines { 2 } else { 1 }
+        if which[t] { note(mut w, "weapon $t ${s.rounds} ${s.rate} ${std.f32.to_bits(s.heat)} $magazines ${s.flags} ", id) }
+    }
 }
-pub fn leave_vehicle(mut w: game.World, id: PlayerId) { note(mut w, "leaves ", id) }
+/// The player is in no vehicle and has no soldier any more. Emptying the seat is the work of the vehicles.
+pub fn leave_vehicle(mut w: game.World, id: PlayerId) {
+    let i = at(w, id)
+    w.players.list[i].vehicle = .None
+    w.players.list[i].soldier = .None
+}
 
 priv fn note(mut w: game.World, what: str, id: PlayerId) {
     if w.check.on { game.check.note(mut w, "$what", number_of(w, id).to_i64().to_u64()) }
