@@ -1,0 +1,157 @@
+/// Plays a script of calls on the armour component and its template and prints every field after every call.
+/// checks/cpp/damage.cpp plays the same script with the C++ classes and must print the same.
+///
+/// Usage: check_damage <script>
+namespace check_damage
+
+priv fn num(s: str) -> i32 { (std.num.parse_i64(s) catch { _ => 0 }).to_i32() }
+priv fn word(s: str) -> u64 { (std.num.parse_i64(s) catch { _ => 0 }).to_u64() }
+priv fn real(s: str) -> f32 { (std.num.parse_f64(s) catch { _ => 0.0 }).to_f32() }
+priv fn bits(f: f32) -> u32 { std.f32.to_bits(f) }
+priv fn bit(b: bool) -> str { if b { "1" } else { "0" } }
+priv fn vec_at(v: Vec<str>, i: u64) -> game.Vec3 {
+    game.Vec3 { x: real(v[i]), y: real(v[i + 1]), z: real(v[i + 2]) }
+}
+priv fn show(v: game.Vec3) -> str { "${bits(v.x)},${bits(v.y)},${bits(v.z)}" }
+
+priv fn state_line(w: game.World) -> str {
+    let a = w.damage.armors[0]
+    let out = "A ${a.status} ${bits(a.hit_points)} ${bits(a.previous_hit_points)} ${bit(a.destroyed)} ${bit(a.critically_damaged)} ${bit(a.sending_message)} ${bit(a.byte57)}${bit(a.byte58)}${bit(a.byte59)}${bit(a.byte5a)} ${bits(a.wreck_time)} ${bits(a.destroyed_time)} ${bits(a.last_collision_height)} ${a.last_hit_material_index} ${a.last_ground_hit_material_index} ${a.last_hit_bone_index} ${bit(a.last_hit_can_tk)} ${bits(a.last_hit_timeout)} ${show(a.last_hit_direction)} ${show(a.last_hit_place)} ${a.invulnerable_until_tick} ${bit(a.byte188)} ${bit(a.byte238)} ${bits(a.accumulated_damage_norm)} ${bit(a.cleared)} ${a.col_head} ${a.col_tail}"
+    let k = a.col_head
+    while k != a.col_tail {
+        out = "$out ${a.col_objects[k.to_u64()]}:${bits(a.col_values[k.to_u64()])}"
+        k = (k + 1) & 0xF
+    }
+    out = "$out | ${a.effect_count}"
+    for e in 0..a.effect_count.to_u64() {
+        if e < a.effect_ids.len() { out = "$out ${a.effect_ids[e]}" }
+    }
+    let last = match a.last_damage_effects { .Some(key) => "${key}", .None => "-" }
+    out = "$out | $last | ${a.handled.len()}"
+    for g in a.handled {
+        out = "$out ${g.material}:${g.list.len()}"
+        for r in g.list {
+            out = "$out ${r.first}:${r.other}:${bits(r.timer)}"
+        }
+    }
+    out
+}
+
+priv fn add_template_named(mut w: game.World, name: str, class: game.objects.Class, armour: bool) -> u64 {
+    let comps: Vec<game.objects.Component> = if armour { [.Armor] } else { [] }
+    game.objects.add_template(mut w, game.objects.Template {
+        name: name.clone(), number: 0, class, kind: .Simple, components: comps
+    })
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${args[0]}"); return 2 } }
+    let w = game.World.new()
+    let out: Vec<str> = []
+    let tpl: u64 = 0
+    let obj: Option<game.objects.ObjectId> = .None
+    let seen_stopped: u64 = 0
+    let seen_played: u64 = 0
+    let seen_started: u64 = 0
+    for line in text.lines() {
+        let f = line.split(" ")
+        if f[0] == "new" {
+            w = game.World.new()
+            seen_stopped = 0
+            seen_played = 0
+            seen_started = 0
+            continue
+        }
+        if f[0] == "fx" {
+            let _ = add_template_named(mut w, f[1], .EffectBundle, false)
+            continue
+        }
+        if f[0] == "tpl" {
+            tpl = add_template_named(mut w, f[1], if f[2] == "1" { .Soldier } else { .GenericFireArm }, true)
+            continue
+        }
+        if f[0] == "set" {
+            let words: Vec<str> = []
+            for k in 2..f.len() { words.push(f[k].clone()) }
+            let ok = game.objects.templates.reader.set(mut w, tpl, f[1], words)
+            if !ok { out.push("R 0") }
+            continue
+        }
+        if f[0] == "add" {
+            let id = game.objects.create(mut w, tpl, 0, .Some(game.IDENTITY))
+            let _ = game.damage.add_armor(mut w, id, tpl)
+            obj = .Some(id)
+            continue
+        }
+        let said = ""
+        match f[0] {
+            "where" => {
+                let t = game.IDENTITY
+                t.m[12] = real(f[1]); t.m[13] = real(f[2]); t.m[14] = real(f[3])
+                if obj is .Some(id) { game.objects.set_placement(mut w, id, t) }
+            }
+            "ground" => game.damage.set_ground(mut w, real(f[1]), real(f[2]))
+            "tick" => { let n = word(f[1]); w.tick = n.to_u32(); w.events.time = n.to_f64() * (1.0 / 30.0) }
+            "time" => w.events.time = real(f[1]).to_f64()
+            "hp" => game.damage.set_hit_points(mut w, 0, real(f[1]))
+            "inner" => game.damage.set_hit_points_inner(mut w, 0, real(f[1]))
+            "update" => game.damage.handle_update(mut w, 0, real(f[1]))
+            "play" => game.damage.play_effect(mut w, 0)
+            "destroy" => { if !game.damage.use_force_destroy() { game.damage.set_hit_points(mut w, 0, -game.damage.get_wreck_hit_points(w, 0)); game.damage.play_effect(mut w, 0) } }
+            "full" => game.damage.full_destroy(mut w, 0)
+            "reset" => game.damage.reset(mut w, 0)
+            "revive" => game.damage.set_soldier_is_revived(mut w, 0)
+            "spec" => game.damage.set_spectacular(mut w, 0, f[1] == "1")
+            "mat" => game.damage.set_last_hit_material_index(mut w, 0, num(f[1]))
+            "bone" => game.damage.set_last_hit_bone_index(mut w, 0, num(f[1]), f[2] == "1")
+            "dir" => game.damage.set_last_hit_direction(mut w, 0, vec_at(f, 1), f[4] == "1")
+            "place" => game.damage.set_last_hit_place(mut w, 0, vec_at(f, 1))
+            "cantk" => game.damage.set_last_hit_can_tk(mut w, 0, f[1] == "1")
+            "dmgtype" => game.damage.set_last_damage_type(mut w, 0, num(f[1]))
+            "colheight" => game.damage.set_last_collision_height(mut w, 0, real(f[1]))
+            "accum" => game.damage.accumulate_damage_norm(mut w, 0, real(f[1]))
+            "hitnone" => game.damage.set_last_hit_player(mut w, 0, .None)
+            "clearfx" => game.damage.clear_effects(mut w, 0)
+            "coll" => said = bit(game.damage.collision(mut w, 0, num(f[1]), num(f[2]), word(f[3])))
+            "addcol" => game.damage.add_col_object(mut w, 0, word(f[1]))
+            "clearcollist" => game.damage.clear_col_object_list(mut w, 0)
+            "incol" => said = bit(game.damage.is_in_col_list(w, 0, word(f[1])))
+            "invuln" => said = bit(game.damage.is_invunerable(mut w, 0))
+            "collflag" => said = bit(game.damage.is_collision(w, 0))
+            "crit" => said = bit(game.damage.is_critical_damaged(w, 0))
+            "status" => said = "${game.damage.status_of(w, 0)}"
+            "force" => {
+                let v = game.damage.get_explosion_force_max(w, 0)
+                said = "${bits(v)} ${bits(game.damage.get_explosion_force_mod(w, 0))}"
+            }
+            _ => { out.push("what ${f[0]}") }
+        }
+        if !said.is_empty() { out.push("R $said") }
+        let seen = seen_stopped
+        while seen < w.damage.stopped.len() { out.push("stop ${w.damage.stopped[seen]}"); seen += 1 }
+        seen_stopped = seen
+        seen = seen_played
+        while seen < w.damage.played.len() {
+            let p = w.damage.played[seen]
+            out.push("play ${p.name} ${bit(p.attached)} ${show(p.origin)}")
+            seen += 1
+        }
+        seen_played = seen
+        seen = seen_started
+        while seen < w.damage.started.len() {
+            let s = w.damage.started[seen]
+            let nums = ""
+            for n in s.numbers { nums = "$nums $n" }
+            let fl = ""
+            for n in s.floats { fl = "$fl $n" }
+            out.push("say ${s.what}|$nums|$fl|${s.text}")
+            seen += 1
+        }
+        seen_started = seen
+        if w.damage.armors.len() > 0 { out.push(state_line(w)) }
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}
