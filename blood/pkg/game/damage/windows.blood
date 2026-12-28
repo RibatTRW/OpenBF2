@@ -1,0 +1,69 @@
+/// The client side of a breakable-window bundle: the broken-window bit mask and the effect template its
+/// bounding box selects. After DestroyableWindowsBundle.cpp's updateStates, handleChildCollision and
+/// DestroyableWindowsBundleTemplate::getEffectTemplate.
+namespace game.damage
+
+/// One breakable-window bundle's client state. `parts` holds the geometry part of each child, -1 for none.
+pub struct WindowsBundle {
+    states: u32 = 0xFFFFFFFF
+    previous_states: u32 = 0
+    parts: Vec<i32> = []
+    broken: Vec<bool> = []
+}
+
+/// A fresh bundle: every window intact (`~0`), with no children.
+pub fn windows_new() -> WindowsBundle { WindowsBundle {} }
+
+/// Attaches a child whose geometry part is `part`; -1 means the template has no part.
+pub fn windows_add_child(mut b: WindowsBundle, part: i32) {
+    b.parts.push(part)
+    b.broken.push(false)
+}
+
+/// Sets the bundle's broken-window mask and marks each child broken when its bit is clear.
+/// The all-intact mask on a server schedules a respawn message in the C++; the client never runs that arm.
+pub fn windows_update_states(mut b: WindowsBundle, states: u32) {
+    if b.previous_states != states {
+        b.states = states
+        for i in 0..b.parts.len() {
+            let part = b.parts[i]
+            if part == -1 { continue }
+            let bit = part.to_u32() & 31
+            let intact = (b.states & ((1) << bit)) != 0
+            b.broken[i] = !intact
+        }
+    }
+    b.previous_states = b.states
+}
+
+/// A broken child clears its part's bit and applies the new mask.
+pub fn windows_handle_child_collision(mut b: WindowsBundle, index: u64) {
+    let part = b.parts[index]
+    if part != -1 { b.states = b.states & ~((1) << (part.to_u32() & 31)) }
+    windows_update_states(mut b, b.states)
+}
+
+/// The 3x3 window-effect index from a box's width and height and the template's three size limits.
+pub fn windows_effect_index(width: f32, height: f32, sizes: game.Vec3) -> i32 {
+    let limits = [sizes.x, sizes.y, sizes.z]
+    let horizontal: i32 = 0
+    let vertical: i32 = 0
+    let i: i32 = 2
+    while i >= 0 {
+        if width > limits[i.to_u64()] { horizontal = i; break }
+        i -= 1
+    }
+    i = 2
+    while i >= 0 {
+        if height > limits[i.to_u64()] { vertical = i; break }
+        i -= 1
+    }
+    horizontal * 3 + vertical
+}
+
+/// The effect template name for a bounding box with the given x, y and z sizes.
+pub fn windows_effect_name(base: str, box: game.Vec3, sizes: game.Vec3) -> str {
+    let width = if box.z > box.x { box.z } else { box.x }
+    let index = windows_effect_index(width, box.y, sizes)
+    "${base}${index / 3}X${index % 3}"
+}

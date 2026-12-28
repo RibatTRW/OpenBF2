@@ -1,0 +1,58 @@
+namespace check_windows
+
+priv fn num(s: str) -> i32 { (std.num.parse_i64(s) catch { _ => 0 }).to_i32() }
+priv fn word(s: str) -> u32 { (std.num.parse_i64(s) catch { _ => 0 }).to_u32() }
+priv fn real(s: str) -> f32 { (std.num.parse_f64(s) catch { _ => 0.0 }).to_f32() }
+priv fn bit(b: bool) -> str { if b { "1" } else { "0" } }
+
+priv fn show(b: game.damage.WindowsBundle, effect: str) -> str {
+    let parts = ""
+    let broken = ""
+    for i in 0..b.parts.len() {
+        if i > 0 { parts = "${parts},"; broken = "${broken}," }
+        parts = "${parts}${b.parts[i]}"
+        broken = "${broken}${bit(b.broken[i])}"
+    }
+    "W ${b.states} ${b.previous_states} ${parts}:${broken} | ${effect}"
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
+    let base = "e_destroyableWindow_"
+    let sizes = game.Vec3 { x: 0.2, y: 1.0, z: 1.8 }
+    let wb = game.damage.windows_new()
+    let effect = "-"
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let t = line.trim()
+        if t == "" { continue }
+        let f = t.split(" ")
+        let op = f[0]
+        if op == "name" {
+            base = f.get_cloned(1) ?? ""
+        } else if op == "size" {
+            sizes = game.Vec3 { x: real(f[1]), y: real(f[2]), z: real(f[3]) }
+        } else if op == "new" {
+            wb = game.damage.windows_new()
+            effect = "-"
+            out.push(show(wb, effect))
+        } else if op == "part" {
+            game.damage.windows_add_child(mut wb, num(f[1]))
+            out.push(show(wb, effect))
+        } else if op == "states" {
+            game.damage.windows_update_states(mut wb, word(f[1]))
+            out.push(show(wb, effect))
+        } else if op == "collide" {
+            game.damage.windows_handle_child_collision(mut wb, word(f[1]).to_u64())
+            out.push(show(wb, effect))
+        } else if op == "effect" {
+            let box = game.Vec3 { x: real(f[1]), y: real(f[2]), z: real(f[3]) }
+            effect = game.damage.windows_effect_name(base, box, sizes)
+            out.push(show(wb, effect))
+        }
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}

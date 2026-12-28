@@ -22,6 +22,16 @@ SOURCES = [
 # The destroyed-state flag never selects world-space effects.
 DAMAGE = ("pkg/game/damage/armor.blood", "w.damage.armors[i].byte188 = found_key == 0 || found_key == -100",
           "w.damage.armors[i].byte188 = false")
+WINDOWS_DAMAGE = ("pkg/game/damage/windows.blood", "b.broken[i] = !intact", "b.broken[i] = intact")
+SOURCES_WINDOWS = [
+    "Game/Objects/Game/DestroyableWindowsBundle.cpp", "Game/Objects/Game/DestroyableWindow.cpp",
+    "Game/Objects/TemplateLeaves.cpp",
+    *(f"Game/Objects/{f}.cpp" for f in ("IObject", "IObjectComponent", "IObjectTemplate", "ObjectTemplate",
+                                         "Base/SimpleObject", "Base/SimpleObjectTemplate", "Base/Bundle",
+                                         "Base/BundleTemplate")),
+    *(f"Scene/Object/{f}.cpp" for f in ("Object", "ObjectUtil")),
+    *(f"Core/{f}.cpp" for f in ("System", "Debug", "StringUtil", "Globals", "EventManager", "SettingsRepostitory")),
+    "Math/Mat4.cpp", "Math/Vec3.cpp"]
 STATES = [-100, -100, -60, -1, 0, 0, 1, 25, 50, 99, 100]
 
 
@@ -151,6 +161,34 @@ def Script(seed):
     return "\n".join(lines) + "\n"
 
 
+def WindowsScript(seed):
+    r = random.Random(seed)
+    lines = []
+    picks = [-2.0, -1.0, 0.0, 0.2, 0.21, 0.5, 1.0, 1.01, 1.5, 1.8, 1.81, 2.5]
+    for _ in range(300):
+        base = r.choice(["e_destroyableWindow_", "Window_", ""])
+        lines.append("name " + base if base else "name")
+        lines.append(f"size {fl(r.choice(picks))} {fl(r.choice(picks))} {fl(r.choice(picks))}")
+        lines.append("new")
+        children = r.randint(0, 8)
+        for _ in range(children):
+            lines.append(f"part {r.randint(-2, 40)}")
+        for _ in range(30):
+            op = r.choice(["states", "states", "collide", "collide", "effect", "effect"])
+            if op == "states":
+                value = r.choice([0, 0xFFFFFFFF, r.getrandbits(32), r.getrandbits(8), r.getrandbits(16)])
+                lines.append(f"states {value}")
+            elif op == "collide":
+                if children:
+                    lines.append(f"collide {r.randrange(children)}")
+            else:
+                lines.append(f"effect {fl(r.choice(picks))} {fl(r.choice(picks))} {fl(r.choice(picks))}")
+    return "\n".join(lines) + "\n"
+
+
 def check(ctx, damaged):
     return [objects.compare(ctx, NAME, "damage", SOURCES, "check_damage", [DAMAGE] if damaged else [], [()],
-                            Script(41), "armour hit points, damage states, wrecks, effects, collisions and template properties")]
+                            Script(41), "armour hit points, damage states, wrecks, effects, collisions and template properties"),
+            objects.compare(ctx, "windows", "windows", SOURCES_WINDOWS, "check_windows",
+                            [WINDOWS_DAMAGE] if damaged else [], [()], WindowsScript(43),
+                            "breakable-window masks, broken children and effect template names")]
