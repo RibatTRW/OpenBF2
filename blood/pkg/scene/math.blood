@@ -1,0 +1,152 @@
+/// Vectors, matrices, the view volume and the detail choice.
+///
+/// Metres, Y up, left-handed. Matrices are 16 f32 in the C++ client's row-vector order: rows 0 to 2 are
+/// the axes and row 3 is the position.
+namespace scene
+
+@derive(Copy)
+pub struct V3 {
+    x: f32
+    y: f32
+    z: f32
+}
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+
+fn add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+fn sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+fn scaled(a: V3, k: f32) -> V3 { v3(a.x * k, a.y * k, a.z * k) }
+fn dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn length(a: V3) -> f32 { std.f32.sqrt(dot(a, a)) }
+
+fn cross(a: V3, b: V3) -> V3 {
+    v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+fn unit(a: V3) -> V3 {
+    let n = length(a)
+    if n > 0.0 { scaled(a, 1.0 / n) } else { a }
+}
+
+const RADIANS: f32 = 0.017453292
+
+/// The world matrix `Object.rotation yaw/pitch/roll` and `Object.absolutePosition` give an object: roll
+/// about Z, then pitch about X, then yaw about Y, as `setRotationZXY` in Code/BF2/Math/Mat4.cpp builds it.
+pub fn world_matrix(position: V3, yaw: f32, pitch: f32, roll: f32) -> [f32; 16] {
+    let sy = std.f32.sin(yaw * RADIANS)
+    let cy = std.f32.cos(yaw * RADIANS)
+    let sp = std.f32.sin(pitch * RADIANS)
+    let cp = std.f32.cos(pitch * RADIANS)
+    let sr = std.f32.sin(roll * RADIANS)
+    let cr = std.f32.cos(roll * RADIANS)
+    let row0 = v3(cr * cy + sr * sp * sy, sr * cp, sr * sp * cy - cr * sy)
+    let row1 = v3(cr * sp * sy - sr * cy, cr * cp, sr * sy + cr * sp * cy)
+    let row2 = v3(cp * sy, 0.0 - sp, cp * cy)
+    [
+        row0.x, row0.y, row0.z, 0.0,
+        row1.x, row1.y, row1.z, 0.0,
+        row2.x, row2.y, row2.z, 0.0,
+        position.x, position.y, position.z, 1.0,
+    ]
+}
+
+/// `a` first, then `b`.
+pub fn multiply(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
+    let out: [f32; 16] = [0.0; 16]
+    for row in 0..4 {
+        for col in 0..4 {
+            let sum: f32 = 0.0
+            for k in 0..4 { sum += a[row * 4 + k] * b[k * 4 + col] }
+            out[row * 4 + col] = sum
+        }
+    }
+    out
+}
+
+pub fn transform(p: V3, m: [f32; 16]) -> V3 {
+    v3(
+        p.x * m[0] + p.y * m[4] + p.z * m[8] + m[12],
+        p.x * m[1] + p.y * m[5] + p.z * m[9] + m[13],
+        p.x * m[2] + p.y * m[6] + p.z * m[10] + m[14],
+    )
+}
+
+@derive(Copy)
+pub struct Camera {
+    eye: V3
+    forward: V3
+    /// Whole vertical angle in degrees.
+    fov: f32 = 63.025
+    near: f32 = 0.1
+    far: f32 = 400.0
+}
+
+/// A camera at `eye` turned like an object: yaw 0 looks along +Z, positive pitch looks down.
+pub fn camera(eye: V3, yaw: f32, pitch: f32) -> Camera {
+    let m = world_matrix(eye, yaw, pitch, 0.0)
+    Camera { eye, forward: v3(m[8], m[9], m[10]) }
+}
+
+/// World to OpenGL clip space, for a picture `aspect` times as wide as high.
+pub fn view_projection(c: Camera, aspect: f32) -> [f32; 16] {
+    let f = unit(c.forward)
+    let right = unit(cross(v3(0.0, 1.0, 0.0), f))
+    let up = cross(f, right)
+    let view: [f32; 16] = [
+        right.x, up.x, f.x, 0.0,
+        right.y, up.y, f.y, 0.0,
+        right.z, up.z, f.z, 0.0,
+        0.0 - dot(right, c.eye), 0.0 - dot(up, c.eye), 0.0 - dot(f, c.eye), 1.0,
+    ]
+    let half = c.fov * 0.5 * RADIANS
+    let tall = std.f32.cos(half) / std.f32.sin(half)
+    let depth = c.far - c.near
+    let lens: [f32; 16] = [
+        tall / aspect, 0.0, 0.0, 0.0,
+        0.0, tall, 0.0, 0.0,
+        0.0, 0.0, (c.far + c.near) / depth, 1.0,
+        0.0, 0.0, 0.0 - 2.0 * c.far * c.near / depth, 0.0,
+    ]
+    multiply(view, lens)
+}
+
+/// Six planes (a, b, c, d) whose positive side is inside the view.
+@derive(Copy)
+pub struct Frustum { planes: [f32; 24] }
+
+pub fn frustum(m: [f32; 16]) -> Frustum {
+    let planes: [f32; 24] = [0.0; 24]
+    for axis in 0..3 {
+        for side in 0..2 {
+            let sign: f32 = if side == 0 { 1.0 } else { -1.0 }
+            let at = (axis * 2 + side) * 4
+            let p: [f32; 4] = [0.0; 4]
+            for i in 0..4 { p[i] = m[i * 4 + 3] + sign * m[i * 4 + axis] }
+            let n = std.f32.sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2])
+            for i in 0..4 { planes[at + i] = if n > 0.0 { p[i] / n } else { p[i] } }
+        }
+    }
+    Frustum { planes }
+}
+
+/// Whether any part of the ball may be in view.
+pub fn Frustum.sees(f: Frustum, centre: V3, radius: f32) -> bool {
+    for i in 0..6 {
+        let at = i * 4
+        let d = f.planes[at] * centre.x + f.planes[at + 1] * centre.y + f.planes[at + 2] * centre.z + f.planes[at + 3]
+        if d < 0.0 - radius { return false }
+    }
+    true
+}
+
+/// The detail level of a static mesh, 0 the finest: the last switch distance that `distance` less the
+/// object's radius has passed, as Code/BF2/Geom/StaticMesh.cpp picks it.
+pub fn detail_level(switches: [f32], levels: u64, distance: f32, radius: f32) -> u64 {
+    let reach = distance - radius
+    let i = switches.len()
+    while i > 0 {
+        i -= 1
+        if switches[i] < reach { return if i + 1 < levels { i + 1 } else { levels - 1 } }
+    }
+    0
+}

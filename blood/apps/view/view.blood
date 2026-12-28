@@ -1,0 +1,290 @@
+/// The Blood client's first picture of a Project Reality level: a window and a free camera.
+namespace view
+
+const USAGE: str = """
+blood-gaza-view: shows a Project Reality level, drawn by the Blood client.
+
+  mouse        look around (click the window first)
+  W A S D      move; E or Space up, Q or Ctrl down; Shift moves faster; the wheel sets the speed
+  P            saves a picture as blood-gaza-view.png in the current folder
+  H            shows or hides the text
+  Tab          releases the mouse; F11 full screen; Esc quits
+
+Options:
+  --game DIR               the game folder (default: BF2_BLOOD_DATA)
+  --level NAME             level folder (default gaza_2)
+  --mode NAME --players N  the round to set up: which vehicles and crates stand on the map (default
+                           gpm_coop 16; gaza_2 also has gpm_cq and gpm_insurgency with 64)
+  --width N --height N     window size in screen units (default 1280 720)
+  --at X Y Z YAW PITCH     where the camera starts, in metres and degrees; positive pitch looks down
+  --fov DEGREES            whole vertical angle (default 63.025)
+  --seconds N              quit after N seconds
+  --tour                   fly a fixed loop over the level instead of taking input
+  --no-vsync               draw as fast as possible
+  --no-text                leave the text off
+  --shots FILE DIR         for each line 'name x y z yaw pitch' of FILE, save DIR/name.png, then quit
+  --log                    print seconds, frames, longest frame in ms, memory in KiB, objects, draws and
+                           triangles every second
+"""
+
+struct Options {
+    game: str = ""
+    level: str = "gaza_2"
+    mode: str = "gpm_coop"
+    players: u64 = 16
+    width: i32 = 1280
+    height: i32 = 720
+    at: Option<[f32; 5]> = .None
+    fov: f32 = 63.025
+    seconds: f64 = 0.0
+    tour: bool = false
+    vsync: bool = true
+    text: bool = true
+    shots: str = ""
+    shots_dir: str = ""
+    log: bool = false
+}
+
+struct Refused { why: str }
+
+fn parsed(text: str) -> f64 fails { Refused } {
+    std.num.parse_f64(text) catch { _ => fail Refused { why: "'$text' is not a number" } }
+}
+
+/// The options, or what is wrong with them.
+fn options(args: Vec<str>) -> Options fails { Refused } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let name = args[i].clone()
+        i += 1
+        let wanted: u64 = match name {
+            "--game" | "--level" | "--mode" | "--players" | "--width" | "--height" | "--fov" | "--seconds" => 1,
+            "--shots" => 2,
+            "--at" => 5,
+            "--tour" | "--log" | "--no-vsync" | "--no-text" => 0,
+            _ => fail Refused { why: "unknown option $name" },
+        }
+        if i + wanted > args.len() { fail Refused { why: "$name needs $wanted value(s)" } }
+        let value = if wanted > 0 { args[i].clone() } else { "" }
+        if name == "--game" { o.game = value }
+        else if name == "--level" { o.level = value }
+        else if name == "--mode" { o.mode = value }
+        else if name == "--players" { o.players = std.num.parse_u64(value) ?? 0 }
+        else if name == "--width" { o.width = parsed(value)?.to_i32() }
+        else if name == "--height" { o.height = parsed(value)?.to_i32() }
+        else if name == "--fov" { o.fov = parsed(value)?.to_f32() }
+        else if name == "--seconds" { o.seconds = parsed(value)? }
+        else if name == "--log" { o.log = true }
+        else if name == "--shots" { o.shots = value; o.shots_dir = args[i + 1].clone() }
+        else if name == "--at" {
+            let at: [f32; 5] = [0.0; 5]
+            for k in 0..5 { at[k] = parsed(args[i + k])?.to_f32() }
+            o.at = .Some(at)
+        }
+        else if name == "--tour" { o.tour = true }
+        else if name == "--no-vsync" { o.vsync = false }
+        else { o.text = false }
+        i += wanted
+    }
+    if o.width < 160 || o.height < 90 { fail Refused { why: "the window must be at least 160 by 90" } }
+    if o.fov < 5.0 || o.fov > 150.0 { fail Refused { why: "the angle must be between 5 and 150 degrees" } }
+    o
+}
+
+/// Where the camera is, in the terms the keys change.
+@derive(Copy)
+struct Pose { x: f32, y: f32, z: f32, yaw: f32, pitch: f32 }
+
+/// The fixed flight of `--tour`: a loop over the town at walking to roof height, one round in 60 seconds.
+fn tour(s: scene.Scene, t: f32) -> Pose {
+    let turn = t / 60.0 * 6.2831855
+    let reach: f32 = 190.0
+    let x = 120.0 + std.f32.sin(turn) * reach
+    let z = -130.0 + std.f32.cos(turn) * reach
+    let ground = std.num.max(s.height(x, z), s.level.terrain.sea_water_level)
+    Pose {
+        x, y: ground + 14.0 + std.f32.sin(turn * 3.0) * 8.0, z,
+        yaw: turn * 57.29578 + 90.0 + std.f32.sin(turn * 2.0) * 35.0, pitch: 9.0,
+    }
+}
+
+/// This process's resident memory in KiB, from Linux's own count; 0 where it cannot be read.
+fn memory_kib() -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/self/status") catch { _ => return 0 }
+    for l in text.lines() {
+        if l.starts_with("VmRSS:") {
+            let digits = l.replace("VmRSS:", "").replace("kB", "")
+            return std.num.parse_u64(digits.trim()) ?? 0
+        }
+    }
+    0
+}
+
+fn one(x: f64) -> str {
+    let tenths = std.f64.round(std.f64.abs(x) * 10.0).to_u64()
+    let sign = if x < 0.0 && tenths > 0 { "-" } else { "" }
+    "$sign${tenths / 10}.${tenths % 10}"
+}
+
+fn draw_text(mut d: window.Draw2d, size: window.Size, s: scene.Scene, p: Pose, c: scene.Counts, clock: window.Clock)
+    needs { window.Gl } fails { window.Error } {
+    let k = std.f32.floor(std.num.max(size.height.to_f32() / 540.0, 1.0))
+    let lines = [
+        "The Blood client: this program is written in Blood. C libraries it uses: SDL3, OpenGL, zlib.",
+        "Project Reality ${s.level.name}   ${one(clock.fps.to_f64())} frames a second   ${c.objects} objects   ${c.draws} draws   ${c.triangles} triangles",
+        "x ${one(p.x.to_f64())}  y ${one(p.y.to_f64())}  z ${one(p.z.to_f64())}   yaw ${one(p.yaw.to_f64())}  pitch ${one(p.pitch.to_f64())}",
+        "Click to look, W A S D to move, E up, Q down, Shift faster, H hides this, Esc quits",
+    ]
+    let wide: f32 = 0.0
+    for l in lines { wide = std.num.max(wide, l.len().to_f32() * 8.0 * k) }
+    d.rect(window.Rect { x: 0.0, y: 0.0, w: wide + 16.0 * k, h: (lines.len().to_f32() * 12.0 + 10.0) * k }, 0x000000A0)
+    for i in 0..lines.len() {
+        d.text(8.0 * k, (6.0 + i.to_f32() * 12.0) * k, k, 0xFFFFFFFF, lines[i])
+    }
+    d.flush(size)?
+}
+
+/// Counts a key pressed and let go between two frames, so that a quick tap on a slow computer still moves.
+fn held(i: window.Input, key: u32) -> f32 { if i.down(key) || i.went_down(key) { 1.0 } else { 0.0 } }
+
+fn axis(i: window.Input, plus: u32, minus: u32) -> f32 { held(i, plus) - held(i, minus) }
+
+fn move_by_keys(mut p: Pose, i: window.Input, looking: bool, speed: f32, dt: f32) {
+    if looking {
+        p.yaw += i.dx * 0.12
+        p.pitch = std.num.clamp(p.pitch + i.dy * 0.12, -89.0, 89.0)
+    }
+    let ahead = axis(i, window.KEY_W, window.KEY_S)
+    let side = axis(i, window.KEY_D, window.KEY_A)
+    let rise = axis(i, window.KEY_E, window.KEY_Q) + axis(i, window.KEY_SPACE, window.KEY_CTRL)
+    let step = speed * dt * (if i.down(window.KEY_SHIFT) { 5.0 } else { 1.0 })
+    let m = scene.world_matrix(scene.v3(0.0, 0.0, 0.0), p.yaw, p.pitch, 0.0)
+    p.x += (m[8] * ahead + m[0] * side) * step
+    p.y += (m[9] * ahead + rise) * step
+    p.z += (m[10] * ahead + m[2] * side) * step
+}
+
+fn view_from(p: Pose, fov: f32) -> scene.Camera {
+    scene.Camera { fov, ..scene.camera(scene.v3(p.x, p.y, p.z), p.yaw, p.pitch) }
+}
+
+struct Shot { name: str, pose: Pose }
+
+fn read_shots(path: str) -> Vec<Shot> needs { std.sys.Fs } fails { Refused } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Refused { why: "cannot read $path" } }
+    let out: Vec<Shot> = []
+    for l in text.lines() {
+        let w = l.trim().split(" ")
+        if w.len() < 6 { continue }
+        out.push(Shot { name: w[0].clone(), pose: Pose {
+            x: parsed(w[1])?.to_f32(), y: parsed(w[2])?.to_f32(), z: parsed(w[3])?.to_f32(),
+            yaw: parsed(w[4])?.to_f32(), pitch: parsed(w[5])?.to_f32(),
+        } })
+    }
+    out
+}
+
+fn report(s: scene.Scene) needs { std.sys.Stdio } {
+    let n: u64 = 0
+    for (_, count) in s.undrawn.entries() { n += count }
+    std.sys.Stdio.eprintln("not drawn: $n placed objects from ${s.undrawn.len()} templates")
+    for (name, count) in s.undrawn.entries() { std.sys.Stdio.eprintln("  $count $name") }
+    for m in s.missing_meshes { std.sys.Stdio.eprintln("  missing mesh $m") }
+    for m in s.assets.missing { std.sys.Stdio.eprintln("  missing picture $m") }
+}
+
+fn run(o: Options) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, window.Gfx }
+    fails { Refused, window.Error, scene.Error, std.sys.IoError } {
+    let game = if o.game.is_empty() { std.sys.Env.var("BF2_BLOOD_DATA") ?? "" } else { o.game.clone() }
+    if game.is_empty() { fail Refused { why: "no game folder: set BF2_BLOOD_DATA or pass --game DIR" } }
+    let shots = if o.shots.is_empty() { [] } else { read_shots(o.shots)? }
+    let screen = window.open(window.Config {
+        title: "Blood client: Project Reality ${o.level}", width: o.width, height: o.height, vsync: o.vsync,
+    })?
+    std.sys.Stdio.eprintln(window.gl_description()?)
+    let s = scene.load("$game/mods/pr", o.level, o.mode, o.players, { text => std.sys.Stdio.eprintln(text) })?
+    report(s)
+    let painter = scene.Renderer.new(s)?
+    let letters = window.Draw2d.new()?
+    let input = window.Input.new()
+    let clock = window.Clock.new()
+    let p = Pose { x: 112.0, y: 38.0, z: -36.0, yaw: -164.0, pitch: 9.0 }
+    if o.at is .Some(at) { p = Pose { x: at[0], y: at[1], z: at[2], yaw: at[3], pitch: at[4] } }
+    let text = o.text
+    let looking = false
+    let full = false
+    let speed: f32 = 12.0
+    let frames: u64 = 0
+    let since: u64 = 0
+    let worst: f64 = 0.0
+    let next_log: f64 = 1.0
+    let haze = s.level.fog.color
+    let running = true
+    while running {
+        window.poll(mut input)
+        clock.tick()
+        worst = std.num.max(worst, clock.dt.to_f64())
+        if input.quit || input.went_down(window.KEY_ESCAPE) { running = false }
+        if o.seconds > 0.0 && clock.seconds() >= o.seconds { running = false }
+        if input.button_clicked(window.MOUSE_LEFT) && !looking { looking = true; screen.set_mouse_capture(true)? }
+        if input.went_down(window.KEY_TAB) && looking { looking = false; screen.set_mouse_capture(false)? }
+        if input.went_down(window.KEY_F11) { full = !full; screen.set_fullscreen(full)? }
+        if input.went_down(KEY_H) { text = !text }
+        if input.wheel != 0.0 { speed = std.num.clamp(speed * (if input.wheel > 0.0 { 1.25 } else { 0.8 }), 1.0, 200.0) }
+        if o.tour { p = tour(s, clock.seconds().to_f32()) } else { move_by_keys(mut p, input, looking, speed, clock.dt) }
+        if frames < shots.len() { p = shots[frames].pose }
+        let size = screen.begin_frame(haze.x / 255.0, haze.y / 255.0, haze.z / 255.0)?
+        let counts = painter.frame(s, view_from(p, o.fov), size)?
+        if text { draw_text(mut letters, size, s, p, counts, clock)? }
+        if frames < shots.len() {
+            let path = "${o.shots_dir}/${shots[frames].name}.png"
+            window.save_png(path, size, window.read_frame(size)?)?
+            std.sys.Stdio.eprintln("saved $path ${size.width}x${size.height} ${counts.objects} objects ${counts.draws} draws ${counts.triangles} triangles")
+            if frames + 1 == shots.len() { running = false }
+        } else if input.went_down(window.KEY_P) {
+            window.save_png("blood-gaza-view.png", size, window.read_frame(size)?)?
+        }
+        screen.swap()?
+        frames += 1
+        since += 1
+        if clock.seconds() >= next_log {
+            if o.log {
+                std.sys.Stdio.eprintln("${one(clock.seconds())} $since ${one(worst * 1000.0)} ${memory_kib()} ${counts.objects} ${counts.draws} ${counts.triangles}")
+            }
+            next_log = clock.seconds() + 1.0
+            since = 0
+            worst = 0.0
+        }
+    }
+    let took = clock.seconds()
+    std.sys.Stdio.eprintln("$frames frames in ${one(took)} s, ${one(frames.to_f64() / std.num.max(took, 0.001))} a second, ${memory_kib()} KiB")
+    window.close(move screen)?
+}
+
+/// SDL's scancode for H, which the window package does not name.
+const KEY_H: u32 = 11
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    if args.contains("--help") || args.contains("-h") {
+        std.sys.Stdio.eprintln(USAGE)
+        return 0
+    }
+    let o = options(args) catch {
+        Refused { why } => {
+            std.sys.Stdio.eprintln("blood-gaza-view: $why")
+            std.sys.Stdio.eprintln(USAGE)
+            return 2
+        },
+    }
+    provide { window.Gfx } {
+        try { run(o)? } catch {
+            Refused { why } => { std.sys.Stdio.eprintln("blood-gaza-view: $why"); return 1 },
+            window.Error { call, detail } => { std.sys.Stdio.eprintln("blood-gaza-view: $call: $detail"); return 1 },
+            scene.Error { why } => { std.sys.Stdio.eprintln("blood-gaza-view: $why"); return 1 },
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("blood-gaza-view: cannot write $path"); return 1 },
+        }
+    }
+    0
+}

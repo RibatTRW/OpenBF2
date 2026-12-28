@@ -1,0 +1,288 @@
+/// Pictures and meshes on the graphics card, each loaded once however many objects use it.
+namespace scene
+
+pub struct Assets {
+    textures: Vec<window.Texture>
+    texture_index: Map<str, u32>
+    /// Tried before the plain name: `wall.dds` becomes `wall_gaza.dds` on Gaza.
+    suffix: str
+    /// Pictures the level names that no archive holds or that do not read.
+    missing: Vec<str>
+}
+
+/// The first two slots of `Assets.textures`.
+const WHITE: u32 = 0
+const NO_LIGHTMAP: u32 = 1
+
+priv fn plain(r: u8, g: u8, b: u8) -> window.Texture needs { window.Gl } fails { window.Error } {
+    window.texture(1, 1, .Rgba8, [0u64], [r, g, b, 255u8])?
+}
+
+pub fn Assets.new(suffix: str) -> Assets needs { window.Gl } fails { window.Error } {
+    let textures: Vec<window.Texture> = []
+    textures.push(plain(255, 255, 255)?)
+    // Lit by the sun and the sky and by no lamp: what an object without its own lightmap gets.
+    textures.push(plain(0, 255, 255)?)
+    Assets { textures, texture_index: Map.new(), suffix: suffix.clone(), missing: [] }
+}
+
+fn stem(path: str) -> str {
+    let cut = path.len()
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        let c = path.byte(i)
+        if c == '/' || c == '\\' { break }
+        if c == '.' { cut = i; break }
+    }
+    path[0..cut].clone()
+}
+
+/// The file's name without folders or extension.
+fn base_name(path: str) -> str {
+    let s = stem(path)
+    let from: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == '/' || s.byte(i) == '\\' { from = i + 1 }
+    }
+    s[from..s.len()].clone()
+}
+
+fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else if c == '\\' { '/' } else { c })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn decode(a: archives.Archives, path: str) -> Option<archives.Image> needs { std.sys.Fs } {
+    try { .Some(a.texture(path)?) } catch { _ => .None }
+}
+
+priv fn upload(image: archives.Image) -> window.Texture needs { window.Gl } fails { window.Error } {
+    let format: window.PixelFormat = match image.format {
+        .Bc1 => .Bc1,
+        .Bc2 => .Bc2,
+        .Bc3 => .Bc3,
+        .Rgba8 => .Rgba8,
+    }
+    let t = window.texture(image.width, image.height, format, image.mip_offsets, image.bytes)?
+    window.bind_texture(t, 0)?
+    // GL_TEXTURE_MAX_ANISOTROPY, core since OpenGL 4.6 and an extension every desktop driver has before it.
+    window.Gl.tex_parameter(0x0DE1, 0x84FE, 8)
+    let _ = window.Gl.get_error()
+    t
+}
+
+/// The slot of the picture at a game path, or `.None` and a line in `missing`.
+pub fn Assets.picture(mut s: Assets, a: archives.Archives, path: str) -> Option<u32>
+    needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let key = lower(path)
+    if s.texture_index.get_cloned(key) is .Some(slot) {
+        return if slot == std.u32.MAX { .None } else { .Some(slot) }
+    }
+    let file = key.clone()
+    if !s.suffix.is_empty() {
+        let special = "${stem(key)}_${s.suffix}.dds"
+        if a.has(special) { file = special }
+    }
+    let .Some(image) = decode(a, file) else {
+        s.missing.push(key.clone())
+        s.texture_index.insert(key, std.u32.MAX)
+        return .None
+    }
+    let slot = s.textures.len().to_u32()
+    s.textures.push(upload(image)?)
+    s.texture_index.insert(key, slot)
+    .Some(slot)
+}
+
+/// One draw of a mesh with its pictures.
+@derive(Copy)
+pub struct Material {
+    first: u32
+    count: u32
+    base: u32
+    detail: u32
+    dirt: u32
+    crack: u32
+    has_detail: bool
+    has_dirt: bool
+    has_crack: bool
+    alpha_test: bool
+    /// Tree leaves, which the engine lights and cuts out by rules of their own.
+    leaf: bool
+    blended: bool
+    two_sided: bool
+}
+
+pub struct Shape {
+    mesh: window.Mesh
+    levels: Vec<Vec<Material>>
+    /// Distance at which each coarser level takes over.
+    switches: Vec<f32>
+    centre: V3
+    radius: f32
+    /// Height of its lowest point above its own origin; negative below it.
+    lowest: f32
+    /// Slot of level 0 in the scene's per-frame lists.
+    first_slot: u32
+    triangles: Vec<u32>
+}
+
+/// Which of a static mesh draw's pictures is which, by the number the mesh reader gives its shader.
+/// The colour pictures come first, in this order, and the bump pictures after them.
+@derive(Copy)
+pub struct Layers { detail: bool, dirt: bool, crack: bool }
+
+pub fn layers(combo: u32) -> Layers {
+    match combo {
+        1 | 2 | 11 => Layers { detail: true, dirt: false, crack: false },
+        3 | 4 | 12 => Layers { detail: true, dirt: true, crack: false },
+        5 | 6 | 13 => Layers { detail: true, dirt: false, crack: true },
+        7 | 8 | 14 => Layers { detail: true, dirt: true, crack: true },
+        _ => Layers { detail: false, dirt: false, crack: false },
+    }
+}
+
+/// The vertices as the static shader reads them: position, normal, base and detail, dirt and crack,
+/// lightmap coordinates; 16 numbers each. A mesh without a lightmap set has fewer than five.
+///
+/// With more than one entry in `parts`, each vertex moves with its part. As in BundledMeshDraw.cpp, a mesh
+/// whose second part has no place moves whole, and any other part without one shrinks to nothing.
+pub fn static_vertices(m: meshes.Mesh, parts: Vec<Option<[f32; 16]>>) -> Vec<f32> {
+    let position: Option<u64> = .None
+    let part_at: Option<u64> = .None
+    let normal: Option<u64> = .None
+    let uv: [Option<u64>; 5] = [.None; 5]
+    for a in m.attributes {
+        if a.usage == 0 && a.usage_index == 0 { position = .Some(a.float_offset.to_u64()) }
+        if a.usage == 2 { part_at = .Some(a.float_offset.to_u64()) }
+        if a.usage == 3 { normal = .Some(a.float_offset.to_u64()) }
+        if a.usage == 5 && a.usage_index < 5 { uv[a.usage_index.to_u64()] = .Some(a.float_offset.to_u64()) }
+    }
+    let stride = m.stride_floats.to_u64()
+    let count = if stride > 0 { m.vertices.len() / stride } else { 0 }
+    let out: Vec<f32> = Vec.with_capacity(count * 16)
+    let jointed = parts.len() > 1 && parts[1].is_some() && part_at.is_some()
+    for i in 0..count {
+        let at = i * stride
+        let joint: Option<[f32; 16]> = .None
+        if jointed {
+            // The reader turns the packed bytes into red, green, blue, alpha; the part number is the first
+            // byte, which is blue.
+            let part = std.f32.round(m.vertices[at + (part_at ?? 0) + 2] * 255.0).to_u64()
+            joint = parts.get_cloned(part) ?? .None
+            if joint.is_none() { joint = .Some([0.0; 16]) }
+        }
+        for source in [position, normal] {
+            if source is .Some(o) && joint is .Some(j) {
+                let v = v3(m.vertices[at + o], m.vertices[at + o + 1], m.vertices[at + o + 2])
+                let moved = transform(v, j)
+                if o == (normal ?? 0) && normal.is_some() { moved = sub(moved, v3(j[12], j[13], j[14])) }
+                out.push(moved.x)
+                out.push(moved.y)
+                out.push(moved.z)
+            } else if source is .Some(o) {
+                for k in 0..3 { out.push(m.vertices[at + o + k]) }
+            } else {
+                for _ in 0..3 { out.push(0.0) }
+            }
+        }
+        for set in 0..5 {
+            if uv[set] is .Some(o) {
+                out.push(m.vertices[at + o])
+                out.push(m.vertices[at + o + 1])
+            } else {
+                out.push(0.0)
+                out.push(0.0)
+            }
+        }
+    }
+    out
+}
+
+/// The switch distances the engine uses where the scripts set none: 25 m apart after what came before.
+pub fn full_switches(given: [f32], levels: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let next: f32 = 25.0
+    for i in 0..levels {
+        if i + 1 >= levels { break }
+        if i < given.len() {
+            out.push(given[i])
+            next += given[i]
+        } else {
+            out.push(next)
+            next += 25.0
+        }
+    }
+    out
+}
+
+/// Puts one of a mesh's geometries on the card: 0 is the whole object, and a vehicle's 0 is its inside, 1
+/// its outside and 2 its wreck.
+pub fn Assets.shape(
+    mut s: Assets, a: archives.Archives, m: meshes.Mesh, geometry: u64, parts: Vec<Option<[f32; 16]>>,
+    given: [f32], first_slot: u32, plant: bool,
+) -> Shape
+    needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let indices: Vec<u32> = Vec.with_capacity(m.indices.len())
+    let levels: Vec<Vec<Material>> = []
+    let triangles: Vec<u32> = []
+    if geometry < m.geoms.len() {
+        for lod in m.geoms[geometry].lods {
+            let draws: Vec<Material> = []
+            let total: u32 = 0
+            for d in lod.draws {
+                let first = indices.len().to_u32()
+                for i in 0..d.index_count.to_u64() {
+                    indices.push(m.indices[d.first_index.to_u64() + i] + d.vertex_start)
+                }
+                total += d.index_count / 3
+                let what = layers(d.shader_combo)
+                let slots: [u32; 4] = [WHITE; 4]
+                let wanted = [true, what.detail, what.dirt, what.crack]
+                let next: u64 = 0
+                for k in 0..4 {
+                    if wanted[k] {
+                        if next < d.textures.len() {
+                            slots[k] = s.picture(a, d.textures[next])? ?? WHITE
+                        }
+                        next += 1
+                    }
+                }
+                let bark = d.textures.len() > 0 && base_name(lower(d.textures[0])).contains("tile_")
+                let leaf = plant && !what.detail && !bark
+                draws.push(Material {
+                    first, count: d.index_count,
+                    base: slots[0], detail: slots[1], dirt: slots[2], crack: slots[3],
+                    has_detail: what.detail, has_dirt: what.dirt, has_crack: what.crack,
+                    alpha_test: d.alpha_test, leaf, blended: d.alpha_mode == 1 && !leaf, two_sided: d.two_sided || leaf,
+                })
+            }
+            levels.push(draws)
+            triangles.push(total)
+        }
+    }
+    let vertices = static_vertices(m, parts)
+    let low = v3(1.0e9, 1.0e9, 1.0e9)
+    let high = v3(-1.0e9, -1.0e9, -1.0e9)
+    for i in indices {
+        let at = i.to_u64() * 16
+        let v = v3(vertices[at], vertices[at + 1], vertices[at + 2])
+        low = v3(std.num.min(low.x, v.x), std.num.min(low.y, v.y), std.num.min(low.z, v.z))
+        high = v3(std.num.max(high.x, v.x), std.num.max(high.y, v.y), std.num.max(high.z, v.z))
+    }
+    Shape {
+        mesh: window.mesh(vertices, [3u32, 3, 4, 4, 2], indices)?,
+        switches: full_switches(given, levels.len()),
+        levels,
+        centre: scaled(add(low, high), 0.5),
+        radius: length(sub(high, low)) * 0.5,
+        lowest: low.y,
+        first_slot,
+        triangles,
+    }
+}

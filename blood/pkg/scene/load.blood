@@ -1,0 +1,580 @@
+/// Reads one level of the game folder and puts what it draws on the graphics card.
+namespace scene
+
+/// Why a level cannot be shown at all. Single pictures and meshes that fail are listed in the scene instead.
+pub struct Error { why: str }
+
+/// A run of indices with the ball around it, small enough to be worth leaving out when it is out of view.
+@derive(Copy)
+pub struct Chunk {
+    first: u32
+    count: u32
+    centre: V3
+    radius: f32
+}
+
+pub struct Ground {
+    mesh: window.Mesh
+    chunks: Vec<Chunk>
+    surrounding: bool
+    color: u32
+    low: Option<u32>
+    light: u32
+    weights: Vec<u32>
+    /// World x and z of the corner, and the size, for the roads that lie on it.
+    corner_x: f32
+    corner_z: f32
+    size: f32
+}
+
+pub struct RoadPiece {
+    mesh: window.Mesh
+    count: u32
+    origin: V3
+    centre: V3
+    radius: f32
+    surface: u32
+    overlay: u32
+    /// The ground patches it lies on, whose light it takes.
+    grounds: Vec<u32>
+}
+
+@derive(Copy)
+pub struct Placed {
+    shape: u32
+    world: [f32; 16]
+    position: V3
+    centre: V3
+    radius: f32
+    light_rect: [f32; 4]
+    light: u32
+}
+
+/// The numbers terraindata.raw holds that the ground shader needs.
+pub struct GroundRules {
+    far_side: [f32; 2]
+    far_top: f32
+    sun: V3
+    gi: V3
+    layers: Vec<str>
+    tiling: Vec<f32>
+}
+
+pub struct Scene {
+    level: scripts.Level
+    assets: Assets
+    ground: Vec<Ground>
+    rules: GroundRules
+    ground_layers: Vec<u32>
+    low_detail: u32
+    roads: Vec<RoadPiece>
+    shapes: Vec<Shape>
+    objects: Vec<Placed>
+    sky: Option<u32>
+    sky_picture: u32
+    cluster: terrain.Cluster
+    /// Placed and spawned objects with nothing to draw, by template name.
+    undrawn: Map<str, u64>
+    /// Meshes named by the level that no archive holds or that do not read.
+    missing_meshes: Vec<str>
+    lightmapped: u64
+    slots: u32
+    tree_ambient: V3
+    tree_sun: V3
+    water_color: V3
+}
+
+priv fn game_file(a: archives.Archives, path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try { .Some(a.read(path)?) } catch { _ => .None }
+}
+
+priv fn need_file(a: archives.Archives, path: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    let .Some(bytes) = game_file(a, path) else { fail Error { why: "the game folder holds no $path" } }
+    bytes
+}
+
+priv fn word(d: [u8], at: u64) -> u32 fails { Error } {
+    if at + 4 > d.len() { fail Error { why: "terraindata.raw ends early, at byte $at" } }
+    d[at].to_u32() | (d[at + 1].to_u32() << 8) | (d[at + 2].to_u32() << 16) | (d[at + 3].to_u32() << 24)
+}
+
+priv fn number(d: [u8], at: u64) -> f32 fails { Error } { std.f32.from_bits(word(d, at)?) }
+
+/// The text up to the next line end, and where the text after it starts.
+priv fn line(d: [u8], from: u64) -> (str, u64) fails { Error } {
+    let end = from
+    while end < d.len() && d[end] != 10 { end += 1 }
+    if end >= d.len() { fail Error { why: "terraindata.raw ends inside a name, at byte $from" } }
+    (std.text.from_utf8_lossy(d[from..end]), end + 1)
+}
+
+/// The head of a level's terraindata.raw, in the order Terrain::load in Code/BF2/Geom/Terrain.cpp reads it.
+pub fn ground_rules(d: [u8]) -> GroundRules fails { Error } {
+    let version = word(d, 0)? & 0xFFFF
+    // Version pair, two scales, an unused word, highest and lowest point.
+    let at: u64 = 4 + 1 + 12 + 12 + 4 + 8
+    // Patch size, its subdivision byte, patch count, detail and colour picture sizes.
+    at += 4 + 1 + 4 + 4 + 4
+    for _ in 0..4 { at = line(d, at)?.1 }
+    let far_side = [number(d, at)?, number(d, at + 4)?]
+    let far_top = number(d, at + 8)?
+    at += 12
+    if version >= 0x17 { at += 4 }
+    at += 4
+    let sun = v3(number(d, at)?, number(d, at + 4)?, number(d, at + 8)?)
+    let gi = v3(number(d, at + 12)?, number(d, at + 16)?, number(d, at + 20)?)
+    at += 36
+    let count = word(d, at)?
+    if count > 64 { fail Error { why: "terraindata.raw names $count ground textures" } }
+    at += 4
+    let names: Vec<str> = []
+    let tiling: Vec<f32> = []
+    for _ in 0..count {
+        let (name, next) = line(d, at)?
+        names.push(name)
+        // Plane byte, two side tilings, top tiling, height offset, reflection byte.
+        tiling.push(number(d, next + 9)?)
+        at = next + 18
+    }
+    GroundRules { far_side, far_top, sun, gi, layers: names, tiling }
+}
+
+/// Splits a grid's triangles into square blocks of `side` cells and gives each its surrounding ball.
+pub fn blocks(positions: [f32], cells: u64, side: u64, indices: [u32]) -> (Vec<u32>, Vec<Chunk>) {
+    let out: Vec<u32> = Vec.with_capacity(indices.len())
+    let chunks: Vec<Chunk> = []
+    let per = (cells + side - 1) / side
+    for bz in 0..per {
+        for bx in 0..per {
+            let first = out.len().to_u32()
+            let low = v3(1.0e9, 1.0e9, 1.0e9)
+            let high = v3(-1.0e9, -1.0e9, -1.0e9)
+            for z in bz * side..std.num.min((bz + 1) * side, cells) {
+                for x in bx * side..std.num.min((bx + 1) * side, cells) {
+                    let at = (z * cells + x) * 6
+                    for k in 0..6 {
+                        let i = indices[at + k]
+                        out.push(i)
+                        let p = i.to_u64() * 3
+                        let v = v3(positions[p], positions[p + 1], positions[p + 2])
+                        low = v3(std.num.min(low.x, v.x), std.num.min(low.y, v.y), std.num.min(low.z, v.z))
+                        high = v3(std.num.max(high.x, v.x), std.num.max(high.y, v.y), std.num.max(high.z, v.z))
+                    }
+                }
+            }
+            chunks.push(Chunk {
+                first, count: out.len().to_u32() - first,
+                centre: scaled(add(low, high), 0.5), radius: length(sub(high, low)) * 0.5,
+            })
+        }
+    }
+    (out, chunks)
+}
+
+priv fn load_cluster(a: archives.Archives, t: scripts.Terrain) -> terrain.Cluster needs { std.sys.Fs } fails { Error } {
+    let tiles: Vec<terrain.Tile> = []
+    for h in t.heightmaps {
+        let heights = need_file(a, h.data)?
+        let materials = if h.materials.is_empty() { [] } else { game_file(a, h.materials) ?? [] }
+        let meta = terrain.TileMeta {
+            sector_x: h.cluster_x, sector_z: h.cluster_y,
+            pos_x: h.cluster_x * t.heightmap_size.to_i64(), pos_z: h.cluster_y * t.heightmap_size.to_i64(),
+            size_x: h.width.to_i64(), size_z: h.height.to_i64(), bits: h.bits.to_i64(),
+            scale_x: h.scale.x, scale_y: h.scale.y, scale_z: h.scale.z,
+        }
+        tiles.push(terrain.load_tile(move meta, heights, materials) catch {
+            std.Malformed { at } => fail Error { why: "${h.data} is damaged near byte $at" },
+        })
+    }
+    terrain.cluster(move tiles, t.cluster_size.to_i64(), t.heightmap_size.to_f32()) catch {
+        std.Malformed { .. } => fail Error { why: "the level's height maps do not fit together" },
+    }
+}
+
+priv fn load_ground(mut s: Assets, a: archives.Archives, c: terrain.Cluster, name: str) -> Vec<Ground>
+    needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let out: Vec<Ground> = []
+    for t in terrain.tiles(c, name) {
+        let count = t.positions.len() / 3
+        let vertices: Vec<f32> = Vec.with_capacity(count * 8)
+        for i in 0..count {
+            for k in 0..3 { vertices.push(t.positions[i * 3 + k]) }
+            for k in 0..3 { vertices.push(t.normals[i * 3 + k]) }
+            for k in 0..2 { vertices.push(t.uvs[i * 2 + k]) }
+        }
+        let cells: u64 = if t.kind == 0 { 128 } else { 256 }
+        let (indices, chunks) = blocks(t.positions, cells, 32, t.indices)
+        let weights: Vec<u32> = []
+        if t.kind == 0 {
+            for k in 1..3 {
+                let path = "Levels/$name/Detailmaps/tx${t.name}_$k.dds"
+                if a.has(path) {
+                    if s.picture(a, path)? is .Some(slot) { weights.push(slot) }
+                }
+            }
+        }
+        let light = if t.kind == 0 { s.picture(a, "${t.lightmap}.dds")? ?? NO_LIGHTMAP } else { NO_LIGHTMAP }
+        let ground = Ground {
+            mesh: window.mesh(vertices, [3u32, 3, 2], indices)?,
+            chunks,
+            surrounding: t.kind != 0,
+            color: s.picture(a, "${t.colormap}.dds")? ?? WHITE,
+            low: s.picture(a, "${t.lowdetail}.dds")?,
+            light,
+            weights,
+            corner_x: t.positions[0],
+            corner_z: t.positions[2],
+            size: if t.kind == 0 { 256.0 } else { 1024.0 },
+        }
+        for slot in [ground.color, ground.low ?? WHITE, ground.light] {
+            s.textures[slot.to_u64()].set_sampling(window.Sampling { repeat: false, mipmaps: slot > NO_LIGHTMAP })?
+        }
+        for slot in ground.weights { s.textures[slot.to_u64()].set_sampling(window.Sampling { repeat: false })? }
+        out.push(ground)
+    }
+    out
+}
+
+priv struct RoadLook { surface: str, overlay: str }
+
+priv fn road_look(a: archives.Archives, template: str) -> RoadLook needs { std.sys.Fs } {
+    let look = RoadLook { surface: "", overlay: "" }
+    let bytes = game_file(a, "objects/roads/splines/${template}_compiled.dat") ?? []
+    let (first, next) = line(bytes, 0) catch { Error => return look }
+    let (second, _) = line(bytes, next) catch { Error => return look }
+    RoadLook { surface: "${lower(first.trim())}.dds", overlay: "${lower(second.trim())}.dds" }
+}
+
+priv fn load_roads(mut s: Assets, a: archives.Archives, name: str, ground: Vec<Ground>, mut missing: Vec<str>) -> Vec<RoadPiece>
+    needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let out: Vec<RoadPiece> = []
+    let script = std.text.from_utf8_lossy(game_file(a, "levels/$name/compiledroads.con") ?? [])
+    let template = ""
+    let file = ""
+    for raw in script.lines() {
+        let words = raw.trim().split(" ")
+        if words.len() < 2 { continue }
+        let command = lower(words[0])
+        if command == "object.create" { template = lower(words[1]) }
+        if command == "object.geometry.loadmesh" { file = lower(words[1]) }
+        if command != "object.absoluteposition" { continue }
+        let p = scripts.parse_vec3(words[1])
+        let origin = v3(p.x, p.y, p.z)
+        let road = terrain.load_road(game_file(a, file) ?? []) catch {
+            std.Malformed { .. } => { missing.push(file.clone()); continue },
+        }
+        let count = road.positions.len() / 3
+        let vertices: Vec<f32> = Vec.with_capacity(count * 8)
+        let low = v3(1.0e9, 1.0e9, 1.0e9)
+        let high = v3(-1.0e9, -1.0e9, -1.0e9)
+        for i in 0..count {
+            let v = v3(road.positions[i * 3], road.positions[i * 3 + 1], road.positions[i * 3 + 2])
+            low = v3(std.num.min(low.x, v.x), std.num.min(low.y, v.y), std.num.min(low.z, v.z))
+            high = v3(std.num.max(high.x, v.x), std.num.max(high.y, v.y), std.num.max(high.z, v.z))
+            vertices.push(v.x)
+            vertices.push(v.y)
+            vertices.push(v.z)
+            vertices.push(road.uv0[i * 2])
+            vertices.push(road.uv0[i * 2 + 1])
+            vertices.push(road.uv1[i * 2])
+            vertices.push(road.uv1[i * 2 + 1])
+            vertices.push(road.alpha[i])
+        }
+        let look = road_look(a, template)
+        let under: Vec<u32> = []
+        for g in 0..ground.len() {
+            let patch: view Ground = ground[g]
+            if !patch.surrounding && low.x + origin.x < patch.corner_x + patch.size && high.x + origin.x > patch.corner_x
+                && low.z + origin.z < patch.corner_z + patch.size && high.z + origin.z > patch.corner_z {
+                under.push(g.to_u32())
+            }
+        }
+        out.push(RoadPiece {
+            mesh: window.mesh(vertices, [3u32, 4, 1], road.indices)?,
+            count: road.indices.len().to_u32(),
+            origin,
+            centre: add(origin, scaled(add(low, high), 0.5)),
+            radius: length(sub(high, low)) * 0.5,
+            surface: s.picture(a, look.surface)? ?? WHITE,
+            overlay: s.picture(a, look.overlay)? ?? WHITE,
+            grounds: under,
+        })
+    }
+    out
+}
+
+@derive(Copy)
+pub struct LightRect { atlas: u32, rect: [f32; 4] }
+
+/// The table that says where in the level's lightmap pictures each object's own lightmap lies. Its keys are
+/// `mesh=level=x=y=z` with whole metres.
+pub fn light_table(text: str) -> Map<str, LightRect> {
+    let out: Map<str, LightRect> = Map.new()
+    for raw in text.lines() {
+        if raw.starts_with("#") { continue }
+        let sides = raw.split("\t")
+        if sides.len() < 2 { continue }
+        let parts = sides[sides.len() - 1].split(",")
+        if parts.len() != 6 { continue }
+        let rect: [f32; 4] = [0.0; 4]
+        for k in 0..4 { rect[k] = scripts.atof(parts[k + 2].trim()).to_f32() }
+        out.insert(base_name(lower(sides[0].trim())), LightRect { atlas: scripts.atof(parts[1].trim()).to_u32(), rect })
+    }
+    out
+}
+
+/// The switch distances the content scripts set, from the script reader's trace, by the template's name and
+/// which of its geometries they are for, as `name 0`.
+pub fn switch_table(trace: [u8]) -> Map<str, Vec<f32>> {
+    let out: Map<str, Vec<f32>> = Map.new()
+    let active = ""
+    let from: u64 = 0
+    for i in 0..trace.len() {
+        if trace[i] != 10 { continue }
+        let row = trace[from..i]
+        from = i + 1
+        if row.len() < 17 || row[8] != 't' || row[0] != 'g' { continue }
+        let words = std.text.from_utf8_lossy(row).split("\t")
+        let command = words[0].clone()
+        if command == "geometrytemplate.create" && words.len() > 3 { active = lower(words[3]) }
+        if command.starts_with("geometrytemplate.active") && words.len() > 2 { active = lower(words[2]) }
+        if command != "geometrytemplate.setsubgeometryloddistance" || words.len() < 5 { continue }
+        let key = "$active ${scripts.atof(words[2]).to_u64()}"
+        let level = scripts.atof(words[3]).to_u64()
+        let list = out.get_cloned(key) ?? []
+        while list.len() <= level && list.len() < 16 { list.push(25.0) }
+        if level < list.len() { list[level] = scripts.atof(words[4]).to_f32() }
+        out.insert(key, list)
+    }
+    out
+}
+
+priv fn read_mesh(a: archives.Archives, path: str) -> Option<meshes.Mesh> needs { std.sys.Fs } {
+    let .Some(bytes) = game_file(a, path) else { return .None }
+    let cut = path.find("meshes/") ?? path.len()
+    let folder = path[0..cut]
+    if path.ends_with(".bundledmesh") {
+        try { .Some(meshes.parse_bundled_at(bytes, folder)?) } catch { _ => .None }
+    } else {
+        try { .Some(meshes.parse_static_at(bytes, folder)?) } catch { _ => .None }
+    }
+}
+
+/// The last value the level's scripts gave a colour, or `otherwise`.
+priv fn colour(w: scripts.World, object: str, method: str, otherwise: V3) -> V3 {
+    let out = otherwise
+    for set in w.settings {
+        if lower(set.object) == object && lower(set.method) == method && set.args.len() > 0 {
+            let v = scripts.parse_vec3(set.args[0])
+            out = v3(v.x, v.y, v.z)
+        }
+    }
+    out
+}
+
+priv fn whole(x: f32) -> i64 { x.to_i64() }
+
+/// The scene's objects while they are being placed.
+priv struct Stage {
+    assets: Assets
+    shapes: Vec<Shape>
+    shape_index: Map<str, Option<u32>>
+    objects: Vec<Placed>
+    undrawn: Map<str, u64>
+    missing_meshes: Vec<str>
+    lights: Map<str, LightRect>
+    switches: Map<str, Vec<f32>>
+    lightmapped: u64
+    slots: u32
+    attached: u64
+}
+
+/// A mesh with three geometries has an inside, an outside and a wreck, and a carried weapon with two has a
+/// view for its owner and one for everybody else. All others start with the whole object.
+fn seen_geometry(kind: str, count: u64) -> u64 {
+    if count >= 3 || (count == 2 && kind == "genericfirearm") { 1 } else { 0 }
+}
+
+/// Stands a template and everything attached to it at a place.
+priv fn Stage.stand(
+    mut g: Stage, a: archives.Archives, w: scripts.World, t: Tree, level: str, template: str, place: [f32; 16],
+) needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let first = true
+    for b in t.bodies(template, place) {
+        let path = w.mesh_path(b.template)
+        if path.is_empty() { continue }
+        if !g.put(a, level, path, b)? { continue }
+        if !first { g.attached += 1 }
+        first = false
+    }
+    if first {
+        let key = lower(template)
+        g.undrawn.insert(key.clone(), (g.undrawn.get_cloned(key) ?? 0) + 1)
+    }
+}
+
+/// Adds one mesh to the scene; false when there is nothing to draw for it.
+priv fn Stage.put(mut g: Stage, a: archives.Archives, level: str, path: str, b: Body) -> bool
+    needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    // Two vehicles may share a mesh and place its parts differently.
+    let key = if b.parts.len() > 1 { "${b.template} $path" } else { path.clone() }
+    let shape: Option<u32> = .None
+    if g.shape_index.get_cloned(key) is .Some(known) {
+        shape = known
+    } else {
+        if read_mesh(a, path) is .Some(m) {
+            let geometry = seen_geometry(b.kind, m.geoms.len())
+            let given = g.switches.get_cloned("${base_name(path)} $geometry") ?? []
+            let plant = lower(path).contains("vegitation")
+            let made = g.assets.shape(a, m, geometry, b.parts, given, g.slots, plant)?
+            g.slots += made.levels.len().to_u32()
+            shape = .Some(g.shapes.len().to_u32())
+            g.shapes.push(made)
+        } else {
+            g.missing_meshes.push(path.clone())
+        }
+        g.shape_index.insert(key, shape)
+    }
+    let .Some(s) = shape else { return false }
+    let position = v3(b.place[12], b.place[13], b.place[14])
+    let light_key = "${base_name(path)}=00=${whole(position.x)}=${whole(position.y)}=${whole(position.z)}"
+    let rect: [f32; 4] = [0.0, 0.0, 1.0, 1.0]
+    let light = NO_LIGHTMAP
+    if g.lights.get_cloned(light_key) is .Some(found) {
+        if g.assets.picture(a, "levels/$level/lightmaps/objects/lightmapatlas${found.atlas}.dds")? is .Some(slot) {
+            light = slot
+            rect = found.rect
+            g.lightmapped += 1
+        }
+    }
+    let i = s.to_u64()
+    g.objects.push(Placed {
+        shape: s, world: b.place, position,
+        centre: transform(g.shapes[i].centre, b.place), radius: g.shapes[i].radius,
+        light_rect: rect, light,
+    })
+    true
+}
+
+/// Lifts the objects from `first` on until none reaches below the ground. A vehicle's spawner lies at the
+/// ground, about where its axles are, and the game's springs push it up once the round runs.
+priv fn Stage.settle(mut g: Stage, first: u64, ground: f32) {
+    let lowest: f32 = ground
+    for i in first..g.objects.len() {
+        let o = g.objects[i]
+        lowest = std.num.min(lowest, o.position.y + g.shapes[o.shape.to_u64()].lowest)
+    }
+    for i in first..g.objects.len() {
+        let o = g.objects[i]
+        let lift = v3(0.0, ground - lowest, 0.0)
+        o.position = add(o.position, lift)
+        o.centre = add(o.centre, lift)
+        o.world[13] = o.position.y
+        g.objects[i] = o
+    }
+}
+
+/// What a spawner puts on the map when the round starts: its template for the team that holds its control
+/// point, or for its own team when it belongs to none. A point nobody holds spawns nothing.
+fn spawned_template(w: scripts.World, l: scripts.Level, p: scripts.Spawner) -> str {
+    let team: i64 = 0
+    if w.template_index.get_cloned(lower(p.name)) is .Some(i) { team = w.templates[i].team }
+    for c in l.control_points {
+        if p.control_point_id != 0 && c.id == p.control_point_id { team = c.team }
+    }
+    if team <= 0 { return "" }
+    p.templates.get_cloned(team.to_u64()) ?? ""
+}
+
+/// Loads a level by its folder name, such as `gaza_2`, from a mod folder such as `mods/pr`.
+/// `say` gets one line per stage.
+pub fn load(root: str, name: str, mode: str, size: u64, say: str -> ()) -> Scene
+    needs { std.sys.Fs, window.Gl } fails { Error, window.Error } {
+    let a = archives.open(root) catch {
+        _ => fail Error { why: "$root is not a game's mod folder this program can read" },
+    }
+    archives.mount_level(mut a, "Levels/$name", true) catch {
+        _ => fail Error { why: "$root holds no level named $name" },
+    }
+    let files = a.list_files()
+    say("${files.len()} files in the game folder")
+    let world = scripts.World.new(true)
+    let found = scripts.level(
+        mut world,
+        { p => game_file(a, p) },
+        { dir =>
+            let under = "${lower(dir)}/"
+            let out: Vec<str> = []
+            for f in files { if f.starts_with(under) { out.push(f.clone()) } }
+            out
+        },
+        name, mode, size,
+    )
+    let .Some(level) = found else { fail Error { why: "$name has no $mode layer" } }
+    say("${world.scripts_run} scripts run, ${level.objects.len()} objects placed")
+    let suffix = ""
+    for set in world.settings {
+        if lower(set.object) == "texturemanager" && lower(set.method) == "customtexturesuffix" && set.args.len() > 0 {
+            suffix = lower(set.args[0]).replace("\"", "")
+        }
+    }
+    let assets = Assets.new(suffix)?
+    let cluster = load_cluster(a, level.terrain)?
+    let ground = load_ground(mut assets, a, cluster, name)?
+    let rules = ground_rules(need_file(a, level.terrain.data)?)?
+    let ground_layers: Vec<u32> = []
+    for path in rules.layers { ground_layers.push(assets.picture(a, "$path.dds")? ?? WHITE) }
+    let low_detail = assets.picture(a, "Levels/$name/lowdetailtexture.dds")? ?? WHITE
+    say("ground: ${ground.len()} tiles, ${ground_layers.len()} close-up textures")
+
+    let missing_meshes: Vec<str> = []
+    let roads = load_roads(mut assets, a, name, ground, mut missing_meshes)?
+    say("roads: ${roads.len()}")
+
+    let stage = Stage {
+        assets, shapes: [], shape_index: Map.new(), objects: [], undrawn: Map.new(), missing_meshes,
+        lights: light_table(std.text.from_utf8_lossy(game_file(a, "levels/$name/lightmaps/objects/lightmapatlas.tai") ?? [])),
+        switches: switch_table(world.trace.view_of()),
+        lightmapped: 0, slots: 0, attached: 0,
+    }
+    let tree = template_tree(world.trace.view_of())
+    for o in level.objects {
+        let place = world_matrix(v3(o.position.x, o.position.y, o.position.z), o.rotation.x, o.rotation.y, o.rotation.z)
+        stage.stand(a, world, tree, name, o.template, place)?
+    }
+    say("objects: ${stage.objects.len()} meshes at ${level.objects.len()} places, ${stage.attached} of them attached to another, ${stage.lightmapped} with their own lightmap")
+    let before = stage.objects.len()
+    let spawned: u64 = 0
+    for p in level.spawners {
+        let template = spawned_template(world, level, p)
+        if template.is_empty() { continue }
+        spawned += 1
+        let place = world_matrix(v3(p.position.x, p.position.y, p.position.z), p.rotation.x, p.rotation.y, p.rotation.z)
+        let first = stage.objects.len()
+        stage.stand(a, world, tree, name, template, place)?
+        stage.settle(first, terrain.height(cluster, p.position.x, p.position.z))
+    }
+    say("spawners: $spawned of ${level.spawners.len()} have something to show, ${stage.objects.len() - before} meshes")
+
+    let sky: Option<u32> = .None
+    let sky_mesh = world.mesh_path(level.sky.sky_template)
+    if read_mesh(a, sky_mesh) is .Some(m) {
+        let made = stage.assets.shape(a, m, 0, [], [], stage.slots, false)?
+        stage.slots += made.levels.len().to_u32()
+        sky = .Some(stage.shapes.len().to_u32())
+        stage.shapes.push(made)
+    }
+    let sky_picture = stage.assets.picture(a, "${level.sky.sky_texture}.dds")? ?? WHITE
+    say("pictures: ${stage.assets.textures.len()} loaded, ${stage.assets.missing.len()} missing")
+    let Stage { assets, shapes, objects, undrawn, missing_meshes, lightmapped, slots, .. } = stage
+    Scene {
+        level, assets, ground, rules, ground_layers, low_detail, roads, shapes, objects, sky, sky_picture,
+        cluster, undrawn, missing_meshes, lightmapped, slots,
+        tree_ambient: colour(world, "lightmanager", "treeambientcolor", v3(0.5, 0.5, 0.5)),
+        tree_sun: colour(world, "lightmanager", "treesuncolor", v3(1.0, 1.0, 1.0)),
+        water_color: colour(world, "renderer", "watercolor", v3(0.2, 0.25, 0.3)),
+    }
+}
+
+/// The ground's height at a place, as the terrain package answers it.
+pub fn Scene.height(s: Scene, x: f32, z: f32) -> f32 { terrain.height(s.cluster, x, z) }

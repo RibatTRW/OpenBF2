@@ -1,0 +1,131 @@
+/// Which meshes one placed template draws: its own, those of the templates added to it, and for vehicles
+/// the wheels, doors and turrets that are parts of the vehicle's own mesh.
+namespace scene
+
+pub struct Child {
+    template: str
+    position: V3
+    /// Yaw, pitch and roll in degrees.
+    turn: V3
+}
+
+pub struct Branch {
+    name: str
+    kind: str
+    geometry: bool
+    part: u64
+    children: Vec<Child>
+}
+
+pub struct Tree {
+    branches: Vec<Branch>
+    index: Map<str, u64>
+}
+
+/// One mesh to draw for a placed template. `parts[n]` places the vertices of the mesh's part n inside the
+/// mesh; a part no template claims has none.
+pub struct Body {
+    template: str
+    kind: str
+    place: [f32; 16]
+    parts: Vec<Option<[f32; 16]>>
+}
+
+pub fn Tree.new() -> Tree { Tree { branches: [], index: Map.new() } }
+
+priv fn script_vector(text: str) -> V3 {
+    let v = scripts.parse_vec3(text)
+    v3(v.x, v.y, v.z)
+}
+
+/// Builds the tree from the script reader's trace: one `object.method`, script folder and arguments a
+/// line, split by tabs. `addTemplate` starts a child, and the position and rotation after it are the child's.
+pub fn template_tree(trace: [u8]) -> Tree {
+    let out = Tree.new()
+    let active: Option<u64> = .None
+    let from: u64 = 0
+    for i in 0..trace.len() {
+        if trace[i] != 10 { continue }
+        let row = trace[from..i]
+        from = i + 1
+        // `objecttemplate.` and then create, active, addtemplate, geometry or set.
+        if row.len() < 22 || row[0] != 'o' || row[6] != 't' { continue }
+        let c = row[15]
+        if c != 'c' && c != 'a' && c != 'g' && c != 's' { continue }
+        if c == 's' && row[18] != 'p' && row[18] != 'r' { continue }
+        let words = std.text.from_utf8_lossy(row).split("\t")
+        if words.len() < 3 { continue }
+        let command = words[0].clone()
+        if command == "objecttemplate.create" && words.len() > 3 {
+            let key = lower(words[3])
+            if out.index.get_cloned(key) is .Some(known) {
+                active = .Some(known)
+            } else {
+                active = .Some(out.branches.len())
+                out.index.insert(key.clone(), out.branches.len())
+                out.branches.push(Branch { name: key, kind: lower(words[2]), geometry: false, part: 0, children: [] })
+            }
+            continue
+        }
+        if command == "objecttemplate.activesafe" && words.len() > 3 {
+            active = out.index.get_cloned(lower(words[3]))
+            continue
+        }
+        if command == "objecttemplate.active" {
+            active = out.index.get_cloned(lower(words[2]))
+            continue
+        }
+        let .Some(b) = active else { continue }
+        if command == "objecttemplate.geometry" {
+            out.branches[b].geometry = true
+        } else if command == "objecttemplate.geometrypart" {
+            out.branches[b].part = scripts.atof(words[2]).to_u64()
+        } else if command == "objecttemplate.addtemplate" {
+            out.branches[b].children.push(Child {
+                template: lower(words[2]), position: v3(0.0, 0.0, 0.0), turn: v3(0.0, 0.0, 0.0),
+            })
+        } else if command == "objecttemplate.setposition" || command == "objecttemplate.setrotation" {
+            let last = out.branches[b].children.len()
+            if last == 0 { continue }
+            if command == "objecttemplate.setposition" {
+                out.branches[b].children[last - 1].position = script_vector(words[2])
+            } else {
+                out.branches[b].children[last - 1].turn = script_vector(words[2])
+            }
+        }
+    }
+    out
+}
+
+const STILL: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+/// A template that contains itself would never end; no vehicle in the game nests deeper than this.
+const DEEPEST: u32 = 16
+
+/// The meshes a template draws when it stands at `place`.
+pub fn Tree.bodies(t: Tree, template: str, place: [f32; 16]) -> Vec<Body> {
+    let out: Vec<Body> = []
+    t.collect(template, place, STILL, .None, 0, mut out)
+    out
+}
+
+/// `within` is this template's place inside `owner`, the body whose mesh its part belongs to.
+priv fn Tree.collect(t: Tree, template: str, place: [f32; 16], within: [f32; 16], owner: Option<u64>, depth: u32, mut out: Vec<Body>) {
+    if depth > DEEPEST { return }
+    let .Some(i) = t.index.get_cloned(lower(template)) else { return }
+    let b: view Branch = t.branches[i]
+    let mine = owner
+    let inside = within
+    if b.geometry {
+        mine = .Some(out.len())
+        inside = STILL
+        out.push(Body { template: b.name.clone(), kind: b.kind.clone(), place, parts: [.Some(STILL)] })
+    } else if owner is .Some(o) && b.part > 0 && b.part < 256 {
+        while out[o].parts.len() <= b.part { out[o].parts.push(.None) }
+        out[o].parts[b.part] = .Some(within)
+    }
+    for c in b.children {
+        let local = world_matrix(c.position, c.turn.x, c.turn.y, c.turn.z)
+        t.collect(c.template, multiply(local, place), multiply(local, inside), mine, depth + 1, mut out)
+    }
+}
