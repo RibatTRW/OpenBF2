@@ -1,0 +1,127 @@
+/// The Blood side of parts/particles.py: plays a script of effects and ticks and writes every particle after each.
+/// usage: check_particles SCRIPT OUT, with the same script and the same output as cpp/particles.cpp.
+namespace check_particles
+
+const DIGITS: str = "0123456789abcdef"
+
+fn put(mut out: std.bytes.Bytes, x: f32) {
+    let bits = std.f32.to_bits(x)
+    out.push_byte(32)
+    for i in 0..8 { out.push_byte(DIGITS.byte(((bits >> (28 - i * 4).to_u32()) & 15).to_u64())) }
+}
+
+fn put_all(mut out: std.bytes.Bytes, xs: [f32]) { for x in xs { put(mut out, x) } }
+
+fn put_v3(mut out: std.bytes.Bytes, v: scene.V3) { put_all(mut out, [v.x, v.y, v.z]) }
+
+fn numbers(w: Vec<str>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 1..w.len() { out.push(scripts.atof(w[i]).to_f32()) }
+    out
+}
+
+fn show(mut out: std.bytes.Bytes, s: scene.System) {
+    let e: view scene.Emitter = s.emitter
+    out.push_str("n ${s.grains.len()}")
+    if e.kind == scene.TRAIL { put(mut out, s.frame) }
+    out.push_byte(10)
+    for g in s.grains {
+        put_v3(mut out, g.at)
+        put_v3(mut out, g.world)
+        put_v3(mut out, g.way)
+        if e.kind == scene.FLAT { put_v3(mut out, scene.way_in_world(s, g)) }
+        put_all(mut out, [g.age, g.life, g.inverse, g.share])
+        if e.kind == scene.TRAIL {
+            put_all(mut out, [g.extra, g.along, g.alpha, g.axes[6], g.axes[7], g.axes[8]])
+            for c in scene.rim(e.planes) { put_v3(mut out, scene.spoke(g.axes, c)) }
+        } else if e.kind == scene.MESH {
+            put_all(mut out, [g.luck, g.extra])
+            put_v3(mut out, g.angles)
+            put_v3(mut out, g.rates)
+            put(mut out, g.alpha)
+            for x in g.axes { put(mut out, x) }
+            put_v3(mut out, g.world)
+        } else {
+            put_all(mut out, [g.luck, g.extra, g.turn, g.spin, g.frame])
+            if e.kind == scene.FLAT { for c in scene.flat_corners(g.axes) { put_v3(mut out, c) } } else { put_all(mut out, [g.blend, g.alpha]) }
+        }
+        out.push_byte(10)
+    }
+}
+
+/// The emitter of the script lines read so far, by way of the reader's own trace.
+fn emitter(lines: str, kind: str) -> scene.Emitter {
+    let names: Set<str> = Set.new()
+    let _ = names.insert("one")
+    let types = ["SpriteParticleSystem", "MeshParticleSystem", "TrailSystem", "", "NonScreenAlignedParticleSystem"]
+    let trace = "objecttemplate.create\t0\t${types[scripts.atof(kind).to_u64()]}\tone\n$lines"
+    scene.emitters(std.bytes.of_str(trace), names).get_cloned("one") ?? scene.Emitter.new()
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 2 { return 2 }
+    try { run(args[0], args[1])? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("check_particles: a file is missing or damaged")
+            return 2
+        }
+    }
+    0
+}
+
+fn run(path: str, out_path: str) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read(path)?)
+    let out = std.bytes.Bytes.new()
+    let air = scene.Air.new()
+    let systems: Vec<scene.System> = []
+    let place = scene.STILL
+    let camera: [f32; 16] = [0.0; 16]
+    let kind = "0"
+    let lines = ""
+    let spent: u64 = 0
+    let ticks: u64 = 0
+    for line in text.lines() {
+        let l = line.trim()
+        let space = l.find(" ") ?? l.len()
+        let op = l[0..space]
+        let rest = l[space..l.len()].trim()
+        let n = numbers(l.split(" "))
+        match op {
+            "" => {},
+            "new" => { systems = []; air = scene.Air.new(); place = scene.STILL },
+            "effect" => { kind = rest.clone(); lines = "" },
+            "wind" => { air.wind = scene.v3(n[0] * n[1], n[0] * n[2], n[0] * n[3]) },
+            "camera" => { for i in 0..16 { camera[i] = n[i] } },
+            "place" => { for i in 0..16 { place[i] = n[i] } },
+            "start" => {
+                let s = scene.System.new(emitter(lines, kind), place)
+                s.start(mut air)
+                systems.push(move s)
+            },
+            "stop" => { let last = systems.len() - 1; systems[last].stop() },
+            "moving" => {
+                let last = systems.len() - 1
+                systems[last].carried_by = n[0]
+                systems[last].carried = scene.v3(n[1], n[2], n[3])
+            },
+            "ground" => { let last = systems.len() - 1; systems[last].over_ground(scene.v3(n[0], n[1], n[2]), n[3]) },
+            "tick" => {
+                let timer = std.time.Timer.start()
+                for i in 0..systems.len() {
+                    systems[i].place = place
+                    systems[i].tick(n[0], mut air)
+                }
+                spent += timer.elapsed_ns()
+                ticks += 1
+                for i in 0..systems.len() {
+                    systems[i].show(n[0], camera)
+                    show(mut out, systems[i])
+                }
+            },
+            _ => { lines = "${lines}objecttemplate.$op\t0\t$rest\n" },
+        }
+    }
+    std.sys.Fs.write(out_path, out.into_vec())?
+    std.sys.Stdio.write_out(std.bytes.of_str("$spent $ticks\n"))?
+}
