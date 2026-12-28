@@ -156,13 +156,18 @@ test "a busy server is not a lost one, and a closed one is" {
         let server = Sock.socket(AF_UNIX, DATAGRAM, 0)
         assert Sock.bind(server, address(path)?.view_of(), ADDRESS_SIZE.to_u32()) == 0
         let link = open(path)?
+        let busy = false
         let kept = true
-        for i in 1..=2000u32 { if !send_input(link, idle(i)) { kept = false } }
+        for i in 1..=2000u32 {
+            let sent = send_input(link, idle(i))
+            if sent == .Busy { busy = true }
+            if sent == .Gone { kept = false }
+        }
         let _ = Sock.close(server)
         let after = send_input(link, idle(2001))
         close(move link)
         remove(path)
-        assert kept
-        assert !after
+        assert busy && kept
+        assert after == .Gone
     }
 }

@@ -21,8 +21,11 @@ blood build play.main --release -o /some/folder/blood-play
 | Ctrl or C, Z | crouch, lie down |
 | Mouse, left and right button | look, fire, aim (press again to stop aiming) |
 | R, E, G, K | reload, use, drop the kit, give up |
-| 1 to 9, wheel | weapon |
+| 1 to 9, wheel | weapon; the number of the weapon in hand changes its rate of fire |
 | Esc, F11 | free the mouse, then quit; full screen |
+
+Each side has 8 bots, as in the C++ client. `bf2-blood` writes the match's settings at every start, to
+`mods/pr/settings/blood-match.con` in the server folder. The bots spawn once you have.
 
 On the spawn screen, click a side, a kit and a spawn point, then the button. When the bots hold every flag of your
 side there is no spawn point: the screen says so, and you spawn once your side takes one back or you change sides.

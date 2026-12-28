@@ -4,6 +4,10 @@ namespace play
 const HURT_TIME: f64 = 0.45
 /// Seconds without a new tick before the screen says so.
 const QUIET: f64 = 1.5
+/// bf2-blood makes a file of the socket's name with this at its end when the server has stopped.
+const STOPPED: str = ".stopped"
+/// Ticks without a weapon key, so that the server surely sees the same key go down a second time.
+const KEY_UP: u32 = 2
 
 struct View { camera: scene.Camera, own_eyes: bool, yaw: f32, pitch: f32 }
 
@@ -40,6 +44,8 @@ struct Game {
     forward: f32
     sideways: f32
     slot: u8
+    /// The tick at which the key of the weapon in hand went down again, until the server has seen it.
+    again: Option<u32>
     /// The slots of the kit in use that hold a weapon.
     slots: Vec<u8>
     /// Weapons of the chosen kit still to load, so that drawing one later does not stop the picture.
@@ -64,7 +70,7 @@ fn Game.new(script: bool) -> Game {
         links: [], next_try: 0.0, next_send: 0.0, sequence: 0, connected: false, gone: false, gone_at: 0.0, ticked_at: 0.0, over: false, winner: 0,
         state: zeroed(), shown_state: hud_state(zeroed()), shown_tables: hud_tables(bridge.no_tables()),
         playback: Playback.new(), reported: 0, look: Look.new(), display: hud.Hud.new(), script, player: Player.new(),
-        kit: bridge.NO_KIT, spawn_point: 0, buttons: 0, tapped: 0, forward: 0.0, sideways: 0.0, slot: 0, slots: [], to_load: [],
+        kit: bridge.NO_KIT, spawn_point: 0, buttons: 0, tapped: 0, forward: 0.0, sideways: 0.0, slot: 0, again: .None, slots: [], to_load: [],
         paused: false, zoomed: false, zoom_at: 0.0, angle_now: PLAIN_ANGLE, hurt_until: 0.0,
         eye: scene.v3(0.0, 0.0, 0.0), eye_height: 0.47, eye_yaw: 0.0, has_lived: false, noises: [], lost_ticks: 0, damaged: 0,
     }
@@ -79,11 +85,16 @@ fn Game.waiting_for(g: Game, now: f64) -> str {
 }
 
 /// Opens the link when a server is there, and takes in everything it has sent.
-fn Game.listen(mut g: Game, path: str, now: f64, level: hud.Level) needs { bridge.Sock, std.sys.Stdio } {
+fn Game.listen(mut g: Game, path: str, now: f64, level: hud.Level) needs { bridge.Sock, std.sys.Stdio, std.sys.Fs } {
     if g.links.is_empty() {
         if now < g.next_try { return }
         g.next_try = now + 0.25
-        let link = bridge.open(path) catch { bridge.NoServer {} => return }
+        let link = bridge.open(path) catch {
+            bridge.NoServer {} => {
+                if !g.gone && (std.sys.Fs.exists("$path$STOPPED") ?? false) { g.gone = true; g.gone_at = now }
+                return
+            }
+        }
         g.links.push(move link)
     }
     while bridge.receive(mut g.links[0]) is .Some(s) { g.hear(move s, now) }
@@ -97,7 +108,7 @@ priv fn Game.hear(mut g: Game, move s: bridge.State, now: f64) needs { std.sys.S
     if was_connected && s.tick > g.state.tick + 1 { g.lost_ticks += (s.tick - g.state.tick - 1).to_u64() }
     if entity_in(s, s.own.entity) is .Some(me) {
         if s.own.alive && !(old.alive && was_connected) { g.look.start(me.rotation.x, me.rotation.y) }
-        else if s.own.alive { g.look.answer(me.rotation.x, me.rotation.y) }
+        else if s.own.alive { g.look.answer(me.rotation.x, me.rotation.y, now) }
         if me.flags & bridge.RELOADING != 0 { g.zoomed = false }
     }
     if s.own.alive && old.alive && s.own.health < old.health { g.hurt_until = now + HURT_TIME; g.noises.push((FLESH, "")) }
@@ -112,6 +123,7 @@ priv fn Game.hear(mut g: Game, move s: bridge.State, now: f64) needs { std.sys.S
     }
     if s.own.weapon != old.weapon || !s.own.alive { g.zoomed = false }
     if s.own.alive && !old.alive { g.slot = 0; g.paused = false }
+    g.press_ends(s.tick, s.own.alive)
     g.has_lived = g.has_lived || s.own.alive
     g.connected = true
     g.gone = false
@@ -121,6 +133,12 @@ priv fn Game.hear(mut g: Game, move s: bridge.State, now: f64) needs { std.sys.S
     if g.script { g.player.think(s, g.links[0].tables, g.display, now) }
     g.state = s.clone()
     g.playback.push(move s, now)
+}
+
+/// Lets the weapon's key go down again once the server has seen it up.
+fn Game.press_ends(mut g: Game, tick: u32, alive: bool) {
+    let .Some(from) = g.again else { return }
+    if tick < from || tick >= from + KEY_UP || !alive { g.again = .None }
 }
 
 /// Notes how far the server has counted. Every round counts from 0 again.
@@ -202,6 +220,8 @@ fn Game.take(mut g: Game, w: Wish, level: hud.Level, size: window.Size, mut acto
     g.sideways = w.sideways
     g.buttons = w.buttons
     g.tapped = g.tapped | w.buttons
+    if w.weapon_slot != g.slot { g.again = .None }
+    else if w.weapon_again && g.again.is_none() { g.again = .Some(g.state.tick) }
     g.slot = w.weapon_slot
     if !g.state.own.alive { return }
     if w.yaw != 0.0 || w.pitch != 0.0 { g.look.turn(w.yaw, w.pitch, now) }
@@ -214,16 +234,20 @@ fn Game.take(mut g: Game, w: Wish, level: hud.Level, size: window.Size, mut acto
 }
 
 /// Sends what the player does, 60 times a second. False when the server is gone.
+///
+/// The server keeps the last spawn point it heard of, and no message takes one back. So it hears of
+/// one only when the wait is over, and until then the player can still change his mind.
 fn Game.send(mut g: Game, now: f64) -> bool needs { bridge.Sock } {
     if g.links.is_empty() || now < g.next_send { return true }
     g.next_send = if now > g.next_send + 0.1 { now + SEND_EVERY } else { g.next_send + SEND_EVERY }
     g.sequence += 1
     let sent = bridge.send_input(g.links[0], bridge.Input {
         sequence: g.sequence, buttons: g.buttons | g.tapped | bridge.SEND_EVENTS, forward: g.forward, sideways: g.sideways,
-        yaw: g.look.yaw, pitch: g.look.pitch, weapon_slot: g.slot, kit: g.kit, spawn_point: g.spawn_point,
+        yaw: g.look.yaw, pitch: g.look.pitch, weapon_slot: if g.again.is_some() { 0 } else { g.slot }, kit: g.kit,
+        spawn_point: if g.state.own.can_spawn { g.spawn_point } else { 0 },
     })
-    g.tapped = 0
-    sent
+    if sent == .Sent { g.tapped = 0 }
+    sent != .Gone
 }
 
 /// Moves the picture's moment on and gives every tick it passes to the soldiers.

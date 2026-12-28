@@ -49,6 +49,9 @@ pub struct Soldier {
     pub shot_time: f32
     /// Weapons whose firing animation runs on for as long as they fire.
     pub fires_on: bool
+    /// Grenades and other weapons that are thrown: holding fire pulls the pin, letting go throws.
+    pub thrown: bool
+    pin_pulled: bool
 }
 
 const FALL: f32 = 0.7
@@ -72,11 +75,16 @@ pub fn new_soldier(s: Set, first_person: bool, seed: u32) -> Soldier {
         zoomed: false
         shot_time: 0.08
         fires_on: false
+        thrown: false
+        pin_pulled: false
     }
 }
 
 /// Another weapon in the hands: its scripts start from the beginning.
-pub fn Soldier.take_weapon(mut s: Soldier, item: Moves) { s.item = new_mover(item) }
+pub fn Soldier.take_weapon(mut s: Soldier, item: Moves) {
+    s.item = new_mover(item)
+    s.pin_pulled = false
+}
 
 /// Takes a report `dt` seconds after the one before it. The bridge sends no speed, so it comes
 /// from the change of place.
@@ -118,8 +126,20 @@ pub fn Soldier.report_moving(mut s: Soldier, r: Report, way: Vec3, speed: f32, t
 }
 
 priv fn Soldier.drive(mut s: Soldier, r: Report) {
-    if (r.flags & RELOADING) != 0 && (s.now.flags & RELOADING) == 0 { s.item.once(RELOAD) }
-    if (r.flags & FIRING) != 0 && (s.now.flags & FIRING) == 0 { s.until_shot = 0.0 }
+    let fires = (r.flags & FIRING) != 0
+    let fired = (s.now.flags & FIRING) != 0
+    if (r.flags & RELOADING) != 0 && (s.now.flags & RELOADING) == 0 {
+        s.item.once(RELOAD)
+        s.pin_pulled = false
+    }
+    if fires && !fired {
+        s.until_shot = 0.0
+        if s.thrown {
+            s.item.once(PULL_PIN)
+            s.pin_pulled = true
+        }
+    }
+    if s.thrown && fired && !fires { s.item.once(FIRE) }
     s.now = r
 }
 
@@ -185,7 +205,11 @@ priv fn Soldier.act(mut s: Soldier, set: Set, lib: Library, dt: f32) {
     let look = Vec3 { x: 0.0, y: s.turning * 0.01f32, z: 0.0 }
     s.body.set_movement(dt, way, speed, look)
     s.body.set_pose(set.body, lib, mut s.dice, stance)
-    if (flags & FIRING) != 0 {
+    if s.thrown {
+        // ThrownAnimationComp::updateOnFiring: without this message the scripts take the pin for
+        // pulled, and hold the grenade out of view.
+        if s.pin_pulled { s.item.release(PIN_IN) } else { s.item.hold(PIN_IN) }
+    } else if (flags & FIRING) != 0 {
         if s.fires_on { s.item.hold(FIRE) } else {
             s.until_shot = s.until_shot - dt
             if s.until_shot <= 0.0 {
