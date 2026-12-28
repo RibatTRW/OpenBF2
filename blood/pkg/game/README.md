@@ -64,7 +64,8 @@ Settled:
   `alive` means that the place in the list is used; whether the soldier lives is `living`.
 - From the server to players: `FromServer` and `hear` for events, `Bits`, `Update`, `read_update` and `follow` for each tick's update.
   To the server: `ToServer` values in `players.outbox`, which whoever sends them empties.
-- `players.time`, `players.clock`, `Player.vehicle` and `Player.soldier` are set from outside, before `update_all`.
+- `players.time`, `players.clock`, `Player.vehicle` and `Player.soldier` are set from outside, before `update_all`. The map clears
+  `Player.from_above` while it shows itself instead of the commander's picture.
 - The names and arguments of the functions in `movement/state.blood`. The objects call them; their bodies are to be filled, and
   each keeps its `game.check.note`, which the comparison reads.
 
