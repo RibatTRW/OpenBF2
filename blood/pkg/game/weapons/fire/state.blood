@@ -92,6 +92,43 @@ pub struct Template {
     radio_ticks: i32 = 0
 }
 
+/// The setters of the C++ templates that also work something out.
+pub fn Template.set_rounds(mut t: Template, per_minute: i32) {
+    t.rounds_per_minute = per_minute
+    // A weapon of 0 rounds stops the C++ program: the processor refuses the division.
+    if per_minute == 0 { game.stop("a weapon fires 0 rounds per minute") }
+    t.ticks_per_round = 1800 / per_minute
+}
+pub fn Template.set_launch_delay(mut t: Template, seconds: f32) {
+    t.launch_delay = seconds
+    t.launch_ticks = game.weapons.ticks_of(seconds)
+}
+pub fn Template.set_show_delay(mut t: Template, seconds: f32) {
+    t.show_delay = seconds
+    t.show_ticks = game.weapons.ticks_of(seconds)
+}
+pub fn Template.set_full_strength(mut t: Template, seconds: f32) {
+    t.full_strength = seconds
+    t.per_tick = 1.0f32 / (seconds * 30.0)
+}
+/// Takes the place of an event with the same action. The C++ then begins again at the second one, so that the first is
+/// never compared again; when none is left it would read on behind the list.
+pub fn Template.add_event(mut t: Template, trigger: Trigger, action: Action, seconds: f32) {
+    let i: u64 = 0
+    while i < t.events.len() {
+        if t.events[i].action == action {
+            let _ = t.events.remove(i) catch { _ => break }
+            i = 0
+        }
+        i += 1
+    }
+    t.events.push(TimeEvent { action, trigger, seconds, ticks: game.weapons.ticks_of(seconds) })
+}
+pub fn Template.barrel_named(t: Template, name: str) -> Option<u64> {
+    for i in 0..t.barrels.len() { if game.weapons.same_letters(t.barrels[i], name) { return .Some(i) } }
+    .None
+}
+
 pub struct Fire {
     template: Template = Template {}
     /// What it shot and what still flies, the oldest first.

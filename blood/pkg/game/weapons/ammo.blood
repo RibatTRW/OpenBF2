@@ -9,21 +9,21 @@ namespace game.weapons
 
 /// What an ammunition template of any kind sets, with its times already in ticks.
 pub struct AmmoTemplate {
-    mags: i32
-    size: i32
-    amount: i32
-    automatic: bool
-    instant: bool
-    toggle_when_empty: bool
-    reload_without_player: bool
-    reload_time: f32
-    reload_ticks: i32
-    first_ticks: i32
-    last_ticks: i32
-    least_time: f32
-    least_ticks: i32
-    change_at: f32
-    link: str
+    mags: i32 = 5
+    size: i32 = 30
+    amount: i32 = 0
+    automatic: bool = false
+    instant: bool = false
+    toggle_when_empty: bool = false
+    reload_without_player: bool = true
+    reload_time: f32 = 2.0
+    reload_ticks: i32 = 60
+    first_ticks: i32 = 0
+    last_ticks: i32 = 0
+    least_time: f32 = 0.0
+    least_ticks: i32 = 0
+    change_at: f32 = 0.7
+    link: str = ""
 }
 
 /// The subclasses, each with the fields only it has.
@@ -204,12 +204,28 @@ priv fn tell_linked(mut w: game.World, id: GunId, count_too: bool) {
 
 pub fn init(mut w: game.World, id: GunId) {
     if w.weapons.guns[at(w, id)].ammo.template.link.is_empty() { return }
-    let .Some(h) = w.weapons.guns[at(w, id)].holder else { return }
     let found = w.weapons.guns[at(w, id)].ammo.linked
-    for other in w.weapons.holders[h].guns {
+    for other in beside(w, id) {
         if same_letters(w.weapons.guns[at(w, other)].name, w.weapons.guns[at(w, id)].ammo.template.link) { found = .Some(other) }
     }
     w.weapons.guns[at(w, id)].ammo.linked = found
+}
+
+/// The weapons on the same soldier or seat, this one included, in the order they hang there.
+priv fn beside(w: game.World, id: GunId) -> Vec<GunId> {
+    if w.weapons.guns[at(w, id)].holder is .Some(h) { return w.weapons.holders[h].guns.clone() }
+    let out: Vec<GunId> = []
+    let next = holder_of(w, id)
+    if next is .Some(o) { next = game.objects.get(w, o).child }
+    while next is .Some(o) {
+        if game.weapons.gun.gun_of(w, o) is .Some(other) { out.push(other) }
+        next = game.objects.get(w, o).sibling
+    }
+    out
+}
+priv fn holder_of(w: game.World, id: GunId) -> Option<game.objects.ObjectId> {
+    let .Some(o) = w.weapons.guns[at(w, id)].object else { return .None }
+    game.objects.get(w, o).parent
 }
 
 pub fn same_letters(a: str, b: str) -> bool {
@@ -460,6 +476,7 @@ pub fn refill_percent(mut w: game.World, id: GunId, percent: f32, test_only: boo
 
 priv fn held_by_other_than_soldier(w: game.World, id: GunId) -> bool {
     if w.weapons.guns[at(w, id)].holder is .Some(h) { return !w.weapons.holders[h].soldier }
+    if holder_of(w, id) is .Some(o) { return game.objects.class_of(w, o) != .Soldier }
     false
 }
 

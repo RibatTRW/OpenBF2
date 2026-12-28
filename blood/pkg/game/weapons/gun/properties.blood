@@ -1,0 +1,303 @@
+/// The properties of `ObjectTemplate` that a firearm, its way to fire and its ammunition have, and the weapon that they
+/// make: the weapon part of ModuleWorldObjTemplGame.cpp, the setters of the templates, and GenericFireArm's constructor.
+///
+/// A word that does not read counts as 0. The C++ would keep what the last line for that property said.
+namespace game.weapons.gun
+
+/// See `game.objects.templates.reader.set`.
+pub fn set(mut w: game.World, template: u64, property: str, words: Vec<str>) -> bool {
+    if property.starts_with("fire.") {
+        let kind = fire_of(w, template)
+        if kind == .None { return false }
+        let row = w.weapons.fire.templates.row(template, game.weapons.fire.Template { kind })
+        w.weapons.fire.templates.rows[row].kind = kind
+        return set_fire(mut w.weapons.fire.templates.rows[row], property, words)
+    }
+    if property.starts_with("ammo.") {
+        let .Some(refills) = ammo_of(w, template) else { return false }
+        let row = w.weapons.gun.ammo.row(template, AmmoRow {})
+        return set_ammo(mut w.weapons.gun.ammo.rows[row], refills, property, words)
+    }
+    if w.objects.templates[template].class != .GenericFireArm { return false }
+    let row = w.weapons.gun.templates.row(template, Template {})
+    set_arm(mut w.weapons.gun.templates.rows[row], property, words)
+}
+
+/// How weapons of this template fire: the first such component of the template.
+priv fn fire_of(w: game.World, template: u64) -> game.weapons.fire.Kind {
+    for c in w.objects.templates[template].components {
+        match c {
+            .SingleFireComp => return .Single
+            .SpawnObjectFireComp => return .Spawner
+            .ThrownFireComp => return .Thrown
+            .ExplosivesFireComp => return .Explosives
+            .MultiFireComp => return .Multi
+            .LPFireComp => return .Laser
+            _ => ()
+        }
+    }
+    .None
+}
+/// Whether the template has ammunition, and whether that comes back by itself.
+priv fn ammo_of(w: game.World, template: u64) -> Option<bool> {
+    for c in w.objects.templates[template].components {
+        if c == .DefaultAmmoComp { return .Some(false) }
+        if c == .ReplenishingAmmoComp { return .Some(true) }
+    }
+    .None
+}
+
+priv fn set_arm(mut t: Template, property: str, words: Vec<str>) -> bool {
+    match property {
+        "projectiletemplate" => t.projectile = text(words, 0)
+        "secondaryprojectiletemplate" => t.second = text(words, 0)
+        "keepprojectiles" => t.keep_projectiles = number(words, 0)
+        "velocity" => t.velocity = number(words, 0)
+        "weapontype" => t.weapon_type = whole(words, 0)
+        "itemindex" => t.item_index = whole(words, 0)
+        "itemtype" => t.item_type = whole(words, 0)
+        "heataddwhenfire" => t.heat_per_shot = number(words, 0)
+        "cooldownpersec" => t.cools_per_second = number(words, 0)
+        "overheatpenalty" => t.set_overheated(number(words, 0))
+        "inheritheatfromprimary" => t.heat_of_primary = yes(words, 0)
+        "hidefirstperson" => t.hidden_in_first_person = yes(words, 0)
+        "delaytouse" => t.set_delay(number(words, 0))
+        "isselectable" => t.selectable = yes(words, 0)
+        "forcesustainedfire" => t.never_stops = yes(words, 0)
+        "blockinputonrotbundle" => t.blocks_input_of = text(words, 0)
+        "isgasmask" => t.gas_mask = yes(words, 0)
+        "isnightvision" => t.night_vision = yes(words, 0)
+        "deployanimationtime" => t.deploy_time = number(words, 0)
+        "canfireguiindex" => t.can_fire_icon = whole(words, 0)
+        "cannotfireguiindex" => t.cannot_fire_icon = whole(words, 0)
+        "cannotfiretimer" => t.cannot_fire_time = number(words, 0)
+        "crosshairfiretime" => t.crosshair_fire_time = number(words, 0)
+        _ => return false
+    }
+    true
+}
+
+pub fn Template.set_overheated(mut t: Template, heat: f32) { t.overheated = if heat > 10.0 { 10.0 } else { heat } }
+pub fn Template.set_delay(mut t: Template, seconds: f32) {
+    t.delay_to_use = seconds
+    t.delay_ticks = game.weapons.ticks_of(seconds)
+}
+
+priv fn set_fire(mut t: game.weapons.fire.Template, property: str, words: Vec<str>) -> bool {
+    match property {
+        "fire.roundsperminute" => t.set_rounds(whole(words, 0))
+        "fire.firestartdelay" => t.start_delay = spread(text(words, 0))
+        "fire.firelaunchdelay" => t.set_launch_delay(number(words, 0))
+        "fire.fireinput" => t.button = button_of(text(words, 0))
+        "fire.altfireinput" => t.second_button = button_of(text(words, 0))
+        "fire.ignorefirebutton" => t.ignored_button = button_of(text(words, 0))
+        "fire.batchsize" => t.batch = whole(words, 0)
+        "fire.burstsize" => t.burst = whole(words, 0)
+        "fire.addfirerate" => t.rates.push(whole(words, 0))
+        "fire.projectilestartposition" => t.start = game.objects.templates.reader.vec3(words, 0)
+        "fire.fireincameradof" => t.from_camera = yes(words, 0)
+        "fire.fireincameradoflocked" => t.locked = yes(words, 0)
+        "fire.maxprojectilesinworld" => t.most_in_world = whole(words, 0)
+        _ => return match t.kind {
+            .Single => set_single(mut t, property, words)
+            .Thrown => set_thrown(mut t, property, words)
+            .Explosives => set_explosives(mut t, property, words)
+            .Multi => set_multi(mut t, property, words)
+            .Laser => set_laser(mut t, property, words)
+            .None | .Spawner => false
+        }
+    }
+    true
+}
+
+priv fn set_single(mut t: game.weapons.fire.Template, property: str, words: Vec<str>) -> bool {
+    match property {
+        "fire.addtimeevent" => t.add_event(trigger_of(text(words, 0)), action_of(text(words, 1)), number(words, 2))
+        "fire.hideweaponafterfiringdelay" => t.add_event(.Shot, .Hide, number(words, 0))
+        "fire.dropweaponafterfiringdelay" => t.add_event(.Shot, .Drop, number(words, 0))
+        "fire.showweaponafterreloaddelay" => t.add_event(.Reload, .Show, number(words, 0))
+        "fire.dropweaponafterreloaddelay" => t.add_event(.Reload, .Drop, number(words, 0))
+        "fire.hideweaponafterreloaddelay" => t.add_event(.Reload, .Hide, number(words, 0))
+        "fire.droplod" => t.drop_lod = whole(words, 0)
+        "fire.hidelod" => t.hide_lod = whole(words, 0)
+        "fire.busyuntilbuttonrelease" => t.until_released = yes(words, 0)
+        "fire.onlyfirewhenprone" => t.only_prone = yes(words, 0)
+        _ => return false
+    }
+    true
+}
+priv fn set_thrown(mut t: game.weapons.fire.Template, property: str, words: Vec<str>) -> bool {
+    match property {
+        "fire.firelaunchdelaysoft" => t.soft_delay = number(words, 0)
+        "fire.timetoreachmaxstrengthslow" => t.set_full_strength(number(words, 0))
+        "fire.pullbacktime" => t.pull_ticks = game.weapons.ticks_of(number(words, 0))
+        "fire.showweaponafterreloaddelay" => t.set_show_delay(number(words, 0))
+        "fire.projectilestartrotation" => t.turn = game.objects.templates.reader.vec3(words, 0)
+        "fire.randomrotationspeed" => t.spin = number(words, 0)
+        _ => return false
+    }
+    true
+}
+priv fn set_explosives(mut t: game.weapons.fire.Template, property: str, words: Vec<str>) -> bool {
+    match property {
+        "fire.toggleweapontime" => t.toggle_ticks = game.weapons.ticks_of(number(words, 0))
+        "fire.triggerchargestime" => t.trigger_ticks = game.weapons.ticks_of(number(words, 0))
+        "fire.detonatorobject" => t.detonator = text(words, 0)
+        "fire.showweaponafterreloaddelay" => t.set_show_delay(number(words, 0))
+        _ => return false
+    }
+    true
+}
+priv fn set_multi(mut t: game.weapons.fire.Template, property: str, words: Vec<str>) -> bool {
+    match property {
+        "fire.addbarrelname" => if t.barrel_named(text(words, 0)).is_none() { t.barrels.push(text(words, 0)) }
+        "fire.removebarrelname" => if t.barrel_named(text(words, 0)) is .Some(i) { let _ = t.barrels.remove(i) catch { _ => "" } }
+        "fire.isbarrel" => ()
+        "fire.usedummyprojectiles" => t.dummies = yes(words, 0)
+        _ => return false
+    }
+    true
+}
+priv fn set_laser(mut t: game.weapons.fire.Template, property: str, words: Vec<str>) -> bool {
+    if property != "fire.radiomessagedelay" { return false }
+    t.radio_ticks = game.weapons.ticks_of(number(words, 0))
+    true
+}
+
+priv fn set_ammo(mut r: AmmoRow, refills: bool, property: str, words: Vec<str>) -> bool {
+    match property {
+        "ammo.autoreload" => r.template.automatic = yes(words, 0)
+        "ammo.instantreloadonenable" => r.template.instant = yes(words, 0)
+        "ammo.ammotype" => r.ammo_type = whole(words, 0)
+        "ammo.magsize" => r.template.size = whole(words, 0)
+        "ammo.nrofmags" => r.template.mags = whole(words, 0)
+        "ammo.reloadamount" => r.template.amount = whole(words, 0)
+        "ammo.reloadtime" => {
+            r.template.reload_time = number(words, 0)
+            r.template.reload_ticks = game.weapons.ticks_of(r.template.reload_time)
+        }
+        "ammo.firstshotextratime" => r.template.first_ticks = game.weapons.ticks_of(number(words, 0))
+        "ammo.lastshotextratime" => r.template.last_ticks = game.weapons.ticks_of(number(words, 0))
+        "ammo.changemagat" => r.template.change_at = share(number(words, 0))
+        "ammo.maglinkweapon" => r.template.link = text(words, 0)
+        "ammo.minimumtimeuntilreload" => {
+            r.template.least_time = number(words, 0)
+            r.template.least_ticks = game.weapons.ticks_of(r.template.least_time)
+        }
+        "ammo.togglewhennoammo" => r.template.toggle_when_empty = yes(words, 0)
+        "ammo.reloadwithoutplayer" => r.template.reload_without_player = yes(words, 0)
+        _ => return refills && set_refill(mut r, property, words)
+    }
+    true
+}
+priv fn set_refill(mut r: AmmoRow, property: str, words: Vec<str>) -> bool {
+    match property {
+        "ammo.abilitydrain" => r.drain = number(words, 0)
+        "ammo.abilitycost" => r.cost = number(words, 0)
+        "ammo.abilitymaterial" => r.material = whole(words, 0)
+        "ammo.abilityradius" => r.radius = number(words, 0)
+        "ammo.abilitystrength" => r.strength = number(words, 0)
+        "ammo.replenishingtype" => if same(text(words, 0), "rtammo", "1") { r.heals = false } else if same(text(words, 0), "rtheal", "0") { r.heals = true }
+        "ammo.onlyactivewhilefiring" => r.only_while_firing = yes(words, 0)
+        _ => return false
+    }
+    true
+}
+
+// Words as values.
+
+priv fn text(words: Vec<str>, i: u64) -> str { words.get_cloned(i) ?? "" }
+priv fn number(words: Vec<str>, i: u64) -> f32 { game.objects.templates.reader.number(words, i) ?? 0.0 }
+priv fn whole(words: Vec<str>, i: u64) -> i32 { game.objects.templates.reader.whole(words, i) ?? 0 }
+priv fn yes(words: Vec<str>, i: u64) -> bool { game.objects.templates.reader.yes_or_no(words, i) ?? false }
+/// What is no number stays 1, as in the C++.
+priv fn share(x: f32) -> f32 { if x <= 1.0 { if x >= 0.0 { x } else { 0.0 } } else { 1.0 } }
+priv fn same(word: str, name: str, digit: str) -> bool { word == digit || game.weapons.same_letters(word, name) }
+
+priv fn trigger_of(word: str) -> game.weapons.fire.Trigger {
+    if same(word, "wtfirecomplete", "1") { .Complete } else if same(word, "wtreload", "2") { .Reload } else { .Shot }
+}
+priv fn action_of(word: str) -> game.weapons.fire.Action {
+    if same(word, "wahide", "1") { .Hide } else if same(word, "wadrop", "2") { .Drop } else { .Show }
+}
+
+/// `CRD_UNIFORM/1/2/0`: how it is drawn, two numbers, and whether half of the draws are below nothing.
+priv fn spread(word: str) -> game.weapons.fire.Spread {
+    let parts: Vec<str> = []
+    for part in word.split("/") { parts.push(part.clone()) }
+    let draw: game.weapons.fire.Draw = match text(parts, 0) {
+        "CRD_UNIFORM" => .Uniform
+        "CRD_EXPONENTIAL" => .Exponential
+        "CRD_NORMAL" => .Normal
+        _ => .Fixed
+    }
+    game.weapons.fire.Spread { draw, value: number(parts, 1), variation: number(parts, 2), relative: yes(parts, 3) }
+}
+
+/// The keys and triggers by the names of IO/Input/InputMapStream.cpp, in the order of their numbers.
+priv const BUTTONS: [str; 64] = [
+    "PIYaw", "PIPitch", "PIRoll", "PIThrottle", "PIMouseLookX", "PIMouseLookY", "PICameraX", "PICameraY", "PIFire", "PIAction"
+    "PIUse", "PIMouseLook", "PIAltSprint", "PISprint", "PIWeaponSelect1", "PIWeaponSelect2", "PIWeaponSelect3", "PIWeaponSelect4"
+    "PIWeaponSelect5", "PIWeaponSelect6", "PIWeaponSelect7", "PIWeaponSelect8", "PIWeaponSelect9", "PIPositionSelect1"
+    "PIPositionSelect2", "PIPositionSelect3", "PIPositionSelect4", "PIPositionSelect5", "PIPositionSelect6", "PIPositionSelect7"
+    "PIPositionSelect8", "PIAltFire", "PIReload", "PISelectFunc", "PIDrop", "PIToggleCameraMode", "PIToggleCamera", "PILie"
+    "PICrouch", "PICameraMode1", "PICameraMode2", "PICameraMode3", "PICameraMode4", "PISelectPrimWeapon", "PISelectSecWeapon"
+    "PIToggleWeapon", "PIToggleFireRate", "PIFlareFire", "PIRadio1", "PIRadio2", "PIRadio3", "PIRadio4", "PIRadio5", "PIRadio6"
+    "PIRadio7", "PIRadio8", "PIScreenShot", "PIToolTip", "PISayAll", "PISayTeam", "PINextItem", "PIPrevItem", "PICommunication"
+    "PIShowScoreBoard"
+]
+/// A name, or a number of one or two digits. Whatever else it says is no key at all.
+priv fn button_of(word: str) -> i32 {
+    if word.len() <= 2 {
+        let n = game.objects.templates.reader.whole([word.clone()], 0) ?? -1
+        return if n >= 0 && n < NO_BUTTON { n } else { NO_BUTTON }
+    }
+    for n in 0..BUTTONS.len() { if BUTTONS[n] == word { return n.to_i32() } }
+    NO_BUTTON
+}
+
+// Making a weapon.
+
+/// The weapon that an object of a firearm's template is: GenericFireArm's constructor and the one of each part.
+/// The other folders put the parts of `Parts` in it afterwards.
+pub fn make(mut w: game.World, object: game.objects.ObjectId) -> game.weapons.GunId {
+    let template = game.objects.get(w, object).template
+    let arm = Arm {}
+    if w.weapons.gun.templates.find(template) is .Some(row) { arm.template = w.weapons.gun.templates.rows[row].clone() }
+    arm.item_type = arm.template.item_type
+    let kind = fire_of(w, template)
+    let fires = game.weapons.fire.Template { kind }
+    if w.weapons.fire.templates.find(template) is .Some(row) { fires = w.weapons.fire.templates.rows[row].clone() }
+    let has_ammo = ammo_of(w, template)
+    let r = AmmoRow {}
+    if w.weapons.gun.ammo.find(template) is .Some(row) { r = w.weapons.gun.ammo.rows[row].clone() }
+    let ammo_kind: game.weapons.Kind = if has_ammo == .Some(true) {
+        .Replenishing { cost: r.cost, only_while_firing: r.only_while_firing, stopped: false, release_required: false }
+    } else {
+        .Default
+    }
+    let at: u64 = 0
+    while at < w.weapons.guns.len() && w.weapons.guns[at].object.is_some() { at += 1 }
+    let gun = game.weapons.Gun {
+        generation: 0, name: w.objects.templates[template].name.clone(), holder: .None, ammo: game.weapons.Ammo.new(r.template, move ammo_kind)
+        has_ammo: has_ammo.is_some(), deploy_done: 0, heat: 0.0, awake: true, object: .Some(object), arm, fire: game.weapons.fire.Fire.new(move fires)
+    }
+    if at < w.weapons.guns.len() {
+        gun.generation = w.weapons.guns[at].generation + 1
+        w.weapons.guns[at] = gun
+    } else {
+        w.weapons.guns.push(gun)
+    }
+    let id = game.weapons.GunId { at, generation: w.weapons.guns[at].generation }
+    let row = w.weapons.gun.by_object.row(object.at, ByObject { object, gun: id })
+    w.weapons.gun.by_object.rows[row] = ByObject { object, gun: id }
+    game.objects.update_flags(mut w, object, 0x802, 0)
+    id
+}
+
+/// The object is deleted, and its weapon with it.
+pub fn forget(mut w: game.World, id: game.weapons.GunId) {
+    let i = game.weapons.at(w, id)
+    w.weapons.guns[i].generation += 1
+    w.weapons.guns[i].object = .None
+}
