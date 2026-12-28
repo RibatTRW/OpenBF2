@@ -1,0 +1,235 @@
+/// The effects that something starts: which one a round makes on which ground, by the game's own material table, and
+/// the emitters of each, from the game's own effect scripts.
+namespace scene
+
+/// One emitter of an effect, by its place in the effect.
+pub struct Part { emitter: Emitter, place: [f32; 16], picture: u32, seconds: f32 }
+
+pub struct Effects {
+    /// The script that creates each effect and emitter, by its name.
+    priv files: Map<str, str>
+    /// The effects asked for so far, as indexes into `parts`.
+    priv known: Map<str, u64>
+    priv parts: Vec<Vec<Part>>
+    table: Materials
+    priv started: u32
+    /// Emitters of kinds that are not drawn, and scripts that are not there, once each.
+    refused: Vec<str>
+}
+
+/// For two materials the effects of a round that stays, glances off and comes out again.
+pub struct Materials { cells: Map<u32, [u32; 3]>, names: Vec<str> }
+
+const NO_EFFECT: u32 = 0xFFFFFFFF
+
+/// Splits the next line off, from `from` on, and moves `from` past it.
+priv fn next_line(text: [u8], mut from: u64) -> (u64, u64) {
+    let start = from
+    while from < text.len() && text[from] != 10 { from += 1 }
+    let end = from
+    if from < text.len() { from += 1 }
+    while start < end && text[start] <= 32 { start += 1 }
+    (start, end)
+}
+
+/// Whether the line at `start` begins with `word`, which is in lower case.
+priv fn begins(text: [u8], start: u64, end: u64, word: str) -> bool {
+    if end - start < word.len() { return false }
+    for i in 0..word.len() {
+        let c = text[start + i]
+        if (if c >= 'A' && c <= 'Z' { c + 32 } else { c }) != word.byte(i) { return false }
+    }
+    true
+}
+
+priv fn words_of(text: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in lower(std.text.from_utf8_lossy(text)).replace("\t", " ").replace("\r", " ").split(" ") { if !w.is_empty() { out.push(w.clone()) } }
+    out
+}
+
+priv const CELL: str = "materialmanager.createcell "
+priv const CELL_EFFECT: str = "materialmanager.seteffecttemplate "
+priv const CREATES: str = "objecttemplate.create "
+
+priv fn cell_key(own: u32, other: u32) -> u32 { (own << 16) | (other & 0xFFFF) }
+
+/// Reads materialmanagersettings.con.
+pub fn materials(text: [u8]) -> Materials {
+    let out = Materials { cells: Map.new(), names: [] }
+    let index: Map<str, u32> = Map.new()
+    let key: Option<u32> = .None
+    let from: u64 = 0
+    while from < text.len() {
+        let (start, end) = next_line(text, mut from)
+        if begins(text, start, end, CELL) {
+            let w = words_of(text[start..end])
+            key = if w.len() == 3 { .Some(cell_key(scripts.atof(w[1]).to_u32(), scripts.atof(w[2]).to_u32())) } else { .None }
+        } else if begins(text, start, end, CELL_EFFECT) {
+            let .Some(k) = key else { continue }
+            let w = words_of(text[start..end])
+            if w.len() != 3 { continue }
+            let how = scripts.atof(w[1]).to_u64()
+            if how > 2 { continue }
+            let name = index.get_cloned(w[2]) ?? NO_EFFECT
+            if name == NO_EFFECT {
+                name = out.names.len().to_u32()
+                index.insert(w[2].clone(), name)
+                out.names.push(w[2].clone())
+            }
+            let cell = out.cells.get_cloned(k) ?? [NO_EFFECT; 3]
+            cell[how] = name
+            out.cells.insert(k, cell)
+        }
+    }
+    out
+}
+
+priv fn Materials.cell(m: Materials, own: u16, other: u16, how: u8) -> u32 {
+    let .Some(cell) = m.cells.get_cloned(cell_key(own.to_u32(), other.to_u32())) else { return NO_EFFECT }
+    if how < 3 && cell[how.to_u64()] != NO_EFFECT { cell[how.to_u64()] } else { cell[0] }
+}
+
+/// The effect of material `own` meeting `other`, or an empty name: the pair's own, else what `own` does to material 0,
+/// as MaterialManager::getEffectTemplate looks it up.
+pub fn Materials.effect(m: Materials, own: u16, other: u16, how: u8) -> str {
+    let found = m.cell(own, other, how)
+    if found == NO_EFFECT { found = m.cell(own, 0, how) }
+    m.names.get_cloned(found.to_u64()) ?? ""
+}
+
+/// Every effect that `own` can make, for loading them before they are needed.
+pub fn Materials.all_of(m: Materials, own: u16) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in m.cells.keys() {
+        if k >> 16 != own.to_u32() { continue }
+        for n in m.cells.get_cloned(k) ?? [NO_EFFECT; 3] {
+            let name = m.names.get_cloned(n.to_u64()) ?? ""
+            if !name.is_empty() && !out.contains(name) { out.push(name) }
+        }
+    }
+    out
+}
+
+/// The names that a script creates templates by.
+pub fn created(text: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while from < text.len() {
+        let (start, end) = next_line(text, mut from)
+        if !begins(text, start, end, CREATES) { continue }
+        let w = words_of(text[start..end])
+        if w.len() == 3 { out.push(w[2].clone()) }
+    }
+    out
+}
+
+pub fn Effects.new(a: archives.Archives) -> Effects needs { std.sys.Fs } {
+    let out = Effects { files: Map.new(), known: Map.new(), parts: [], table: Materials { cells: Map.new(), names: [] }, started: 0, refused: [] }
+    for f in a.list_files() {
+        if !f.starts_with("objects/effects/") || !(f.ends_with(".con") || f.ends_with(".tweak")) { continue }
+        for name in created(game_file(a, f) ?? []) { if out.files.get_cloned(name).is_none() { out.files.insert(name.clone(), f.clone()) } }
+    }
+    let settings = "common/material/materialmanagersettings.con"
+    let .Some(text) = game_file(a, settings) else { out.refused.push(settings.clone()); return out }
+    out.table = materials(text)
+    out
+}
+
+/// Runs the scripts of an effect and of the emitters it borrows from other effects, and returns their trace.
+pub fn effect_trace(files: Map<str, str>, read: str -> Option<Vec<u8>>, name: str) -> std.bytes.Bytes {
+    let world = scripts.World.new(true)
+    let nothing: Vec<str> = []
+    let ran: Set<str> = Set.new()
+    let wanted: Vec<str> = [lower(name)]
+    while !wanted.is_empty() {
+        let next = wanted.pop() ?? ""
+        let .Some(file) = files.get_cloned(next) else { continue }
+        if ran.contains(file) { continue }
+        let _ = ran.insert(file.clone())
+        let console = scripts.Console.new()
+        let _ = console.run(mut world, read, file, nothing)
+        let tree = template_tree(world.trace.view_of())
+        for b in tree.branches { for c in b.children { if tree.index.get_cloned(c.template).is_none() { wanted.push(c.template.clone()) } } }
+    }
+    std.mem.replace(mut world.trace, std.bytes.Bytes.new())
+}
+
+/// How long an effect lets its emitters go on: `timeToLive` of the bundle, or a time past every emitter's own.
+pub fn lasting(trace: [u8], name: str) -> f32 {
+    let active = false
+    let from: u64 = 0
+    let out: f32 = 3600.0
+    while from < trace.len() {
+        let (start, end) = next_line(trace, mut from)
+        if !begins(trace, start, end, "objecttemplate.") { continue }
+        let words = lower(std.text.from_utf8_lossy(trace[start..end])).split("\t")
+        if words.len() < 3 { continue }
+        if words[0] == "objecttemplate.create" || words[0] == "objecttemplate.active" || words[0] == "objecttemplate.activesafe" {
+            active = words[words.len() - 1] == lower(name)
+        } else if active && words[0] == "objecttemplate.timetolive" {
+            let seconds = lot(words[2]).a
+            if seconds > 0.0 { out = seconds }
+        }
+    }
+    out
+}
+
+/// Loads an effect with its pictures, once.
+pub fn Effects.load(mut e: Effects, mut s: Scene, a: archives.Archives, name: str) needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let key = lower(name)
+    if key.is_empty() || e.known.get_cloned(key).is_some() { return }
+    let parts: Vec<Part> = []
+    let trace = effect_trace(e.files, { p => game_file(a, p) }, key)
+    let tree = template_tree(trace.view_of())
+    if tree.index.get_cloned(key).is_none() { e.refused.push(key.clone()) }
+    let found = tree.effects(key, STILL)
+    let names: Set<str> = Set.new()
+    for (emitter, _) in found { let _ = names.insert(emitter.clone()) }
+    let ready = emitters(trace.view_of(), names)
+    let most = lasting(trace.view_of(), key)
+    for (emitter, place) in found {
+        let .Some(x) = ready.get_cloned(emitter) else { continue }
+        if !x.startable() { continue }
+        let .Some(picture) = s.assets.picture(a, x.picture)? else { continue }
+        s.assets.textures[picture.to_u64()].set_sampling(window.Sampling { repeat: false })?
+        let seconds = if x.emit_time > 0.0 { std.num.min(x.emit_time, most) } else { most }
+        parts.push(Part { emitter: x, place, picture, seconds })
+    }
+    e.known.insert(key, e.parts.len())
+    e.parts.push(move parts)
+}
+
+/// Starts an effect at `place`, `now` on the clock it will be drawn by. `own_hands` picks what the player sees of his
+/// own weapon's effects. One that was not loaded before does nothing.
+pub fn Effects.start(mut e: Effects, name: str, place: [f32; 16], own_hands: bool, now: f64, mut out: Vec<Plume>) {
+    let key = lower(name)
+    let .Some(index) = e.known.get_cloned(key) else { return }
+    for i in 0..e.parts[index].len() {
+        let p: view Part = e.parts[index][i]
+        if !(if own_hands { p.emitter.first_person } else { p.emitter.third_person }) { continue }
+        out.push(Plume { emitter: p.emitter.clone(), place: multiply(p.place, place), picture: p.picture, seed: e.started + i.to_u32(), start: now, seconds: p.seconds })
+    }
+    e.started = (e.started + 97) % 0x7FFFFFFF
+}
+
+/// Where a round's effect stands: up along the ground's normal, turned by the way the round came, as
+/// getCollisionEffectTransformation in the engine places it.
+pub fn landing(position: V3, normal: V3, direction: V3) -> [f32; 16] {
+    let x = v3(1.0, 0.0, 0.0)
+    let y = v3(0.0, 1.0, 0.0)
+    let z = v3(0.0, 0.0, 1.0)
+    let side = cross(direction, normal)
+    // What blew up of itself came from nowhere, and a direction of zero has no side.
+    if std.f32.abs(dot(normal, direction)) <= 0.9999 && dot(side, side) > 0.0 {
+        y = normal
+        x = unit(side)
+        z = cross(x, normal)
+    }
+    [
+        x.x, x.y, x.z, 0.0,
+        y.x, y.y, y.z, 0.0,
+        z.x, z.y, z.z, 0.0,
+        position.x, position.y, position.z, 1.0,
+    ]
+}

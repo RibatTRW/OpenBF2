@@ -206,6 +206,16 @@ priv fn set_material(mut r: Renderer, s: Scene, m: Material) needs { window.Gl }
     window.Gl.uniform_4f(r.statics.layers, flag(m.has_detail), flag(m.has_dirt), flag(m.has_crack), cut)
 }
 
+/// The level's fog as `FOG` in the shaders takes it: its range and its colour.
+fn fog_numbers(s: Scene) -> ([f32; 4], [f32; 4]) {
+    let fog = s.level.fog
+    let inverse = 1.0 / std.num.max(fog.end - fog.start, 0.001)
+    (
+        [inverse, 0.0 - fog.base * inverse, 0.0 - fog.start * inverse, fog.end * inverse],
+        [fog.color.x / 255.0, fog.color.y / 255.0, fog.color.z / 255.0, fog.extra],
+    )
+}
+
 /// Draws the scene into the current frame, which the caller has cleared.
 pub fn Renderer.frame(mut r: Renderer, s: Scene, c: Camera, size: window.Size) -> Counts
     needs { window.Gl } fails { window.Error } {
@@ -213,10 +223,7 @@ pub fn Renderer.frame(mut r: Renderer, s: Scene, c: Camera, size: window.Size) -
     if size.is_empty() { return counts }
     let view = view_projection(c, size.width.to_f32() / size.height.to_f32())
     let seen = frustum(view)
-    let fog = s.level.fog
-    let inverse = 1.0 / std.num.max(fog.end - fog.start, 0.001)
-    let range: [f32; 4] = [inverse, 0.0 - fog.base * inverse, 0.0 - fog.start * inverse, fog.end * inverse]
-    let tint: [f32; 4] = [fog.color.x / 255.0, fog.color.y / 255.0, fog.color.z / 255.0, fog.extra]
+    let (range, tint) = fog_numbers(s)
     for i in 0..16 { r.bound[i] = std.u32.MAX }
 
     if s.sky is .Some(index) {
@@ -351,19 +358,7 @@ pub fn Renderer.frame(mut r: Renderer, s: Scene, c: Camera, size: window.Size) -
     window.draw(r.sheet, 0, 6)?
     counts.draws += 1
 
-    r.smoke.gather(s.plumes, c, seen, r.seconds)
-    let sprites = r.smoke.flakes.len()
-    if sprites > 0 {
-        r.smoke.fill(s.plumes, c)
-        window.Gl.bind_buffer(0x8892, r.smoke.vbo)
-        window.Gl.buffer_f32(0x8892, (r.smoke.corners.len() * 4).to_i64(), r.smoke.corners, 0x88E0)
-        no_error("glBufferData(sprites)")?
-        let q = r.smoke.program
-        q.set_mat4(r.smoke.view, view)?
-        q.set_vec3(r.smoke.eye, c.eye.x, c.eye.y, c.eye.z)?
-        q.set_vec4(r.smoke.fog_range, range[0], range[1], range[2], range[3])?
-        q.set_vec4(r.smoke.fog_color, tint[0], tint[1], tint[2], tint[3])?
-    }
+    let sprites = r.load_sprites(s, s.plumes, c, view, r.seconds)?
     let drawn: u64 = 0
     if r.late.len() > 0 {
         r.late.sort_by({ a, b => if a.distance > b.distance { .Less } else if a.distance < b.distance { .Greater } else { .Equal } })
