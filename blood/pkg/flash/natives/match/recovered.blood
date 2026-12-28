@@ -1,0 +1,507 @@
+/// Recovered natives in SwiffNativesRecovered.inl outside the haptics table: profile search and
+/// deletion, browser helpers, demo library helpers, VoIP, mod selection, logic and player stats.
+/// Every call is `flash.script.ask` on the C++ interface it reaches.
+namespace flash.natives.match
+
+fn rec_busy_open<H: Storable>(mut m: flash.script.Machine<H>) -> bool {
+    let cursor = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getCursor", [.Whole(1)]))
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.setBusy", [.Whole(1)]))
+    cursor != 0
+}
+
+fn rec_busy_close<H: Storable>(mut m: flash.script.Machine<H>, open: bool) {
+    if open {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.getCursor", [.Whole(0)]))
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.clearBusy", []))
+    }
+}
+
+fn ask_void<H: Storable>(mut m: flash.script.Machine<H>, what: str, args: Vec<flash.script.Data>) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, what, args))
+}
+
+fn ask_flag<H: Storable>(mut m: flash.script.Machine<H>, what: str, args: Vec<flash.script.Data>) -> bool {
+    flash.script.data_flag(flash.script.ask(mut m, what, args))
+}
+
+fn ask_text<H: Storable>(mut m: flash.script.Machine<H>, what: str, args: Vec<flash.script.Data>) -> str {
+    flash.script.data_text(flash.script.ask(mut m, what, args))
+}
+
+fn demo_library<H: Storable>(mut m: flash.script.Machine<H>) -> i64 {
+    flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getDemoLibrary", []))
+}
+
+fn search_usable(name: str) -> bool {
+    name != "" && !name.starts_with(" ")
+}
+
+/// `as_profile_clearComparePlayer`.
+pub fn as_profile_clearComparePlayer<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    ask_void(mut m, "ISwiffHost.setPendingRecord", [.Whole(0), .Text("")])
+}
+
+/// `as_profile_setNamePrefix`.
+pub fn as_profile_setNamePrefix<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let prefix = flash.script.arg_text(m, call, 0)
+    ask_void(mut m, "IGlobalSettings.setNamePrefix", [.Text(prefix)])
+}
+
+/// `as_profile_setUseAdvancedServerBrowser`.
+pub fn as_profile_setUseAdvancedServerBrowser<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let value = flash.script.arg_flag(m, call, 0)
+    ask_void(mut m, "IGeneralSettings.setUseAdvancedServerBrowser", [.Flag(value)])
+}
+
+/// `as_profile_getUseAdvancedServerBrowser`.
+pub fn as_profile_getUseAdvancedServerBrowser<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Flag(ask_flag(mut m, "IGeneralSettings.getUseAdvancedServerBrowser", []))
+}
+
+/// `as_profile_setComparePlayer(id, name)`: logged out reports a lost connection; id 0 does nothing.
+pub fn as_profile_setComparePlayer<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    if !ask_flag(mut m, "IProfileManager.isLoggedIn", []) {
+        ask_void(mut m, "ISwiffHost.handleProfileTransition", [.Text("connection to profile server lost")])
+        return
+    }
+    let id = flash.script.arg_whole(m, call, 0)
+    if id == 0 { return }
+    let name = flash.script.arg_text(m, call, 1)
+    ask_void(mut m, "ISwiffHost.setPendingRecord", [.Whole(id.to_i64()), .Text(name)])
+    ask_void(mut m, "ISwiffHost.setSelectedPlayerId", [.Whole(id.to_i64())])
+}
+
+/// `as_profile_deleteCurrentProfile`: only the active profile can be deleted while logged in.
+pub fn as_profile_deleteCurrentProfile<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = rec_busy_open(mut m)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    if !ask_flag(mut m, "IProfileManager.isLoggedIn", []) {
+        ask_void(mut m, "ISwiffHost.handleProfileTransition", [.Text("connection to profile server lost")])
+        result = .Flag(false)
+        rec_busy_close(mut m, open)
+        return
+    }
+    let info = flash.script.ask(mut m, "IProfileManager.getProfileId", [])
+    let profile_id = flash.script.data_whole(flash.script.data_at(info, 1))
+    let selected = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getSelectedPlayerId", []))
+    if selected != profile_id {
+        let msg: flash.script.Data = .List([.Whole(1), .Whole(0), .Text("you can only delete your active profile")])
+        ask_void(mut m, "ISwiffHost.postMessage", [msg])
+        result = .Flag(false)
+        rec_busy_close(mut m, open)
+        return
+    }
+    if !ask_flag(mut m, "IProfileManager.deleteProfile", []) {
+        result = .Flag(false)
+        rec_busy_close(mut m, open)
+        return
+    }
+    let nick_ans = flash.script.ask(mut m, "IProfileManager.getUniqueNick", [])
+    let nick = flash.script.data_text(flash.script.data_at(nick_ans, 1))
+    ask_void(mut m, "ILocalProfileManager.setGamespyNick", [.Text(nick)])
+    ask_void(mut m, "ILocalProfileManager.saveCurrentProfile", [])
+    result = .Flag(true)
+    rec_busy_close(mut m, open)
+}
+
+/// `as_profile_newGamespyProfile(nick, country)`.
+pub fn as_profile_newGamespyProfile<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = rec_busy_open(mut m)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    if !ask_flag(mut m, "IProfileManager.isLoggedIn", []) {
+        ask_void(mut m, "ISwiffHost.handleProfileTransition", [.Text("connection to profile server lost")])
+        result = .Flag(false)
+        rec_busy_close(mut m, open)
+        return
+    }
+    let nick = flash.script.arg_text(m, call, 0)
+    let country = flash.script.arg_text(m, call, 1)
+    if !ask_flag(mut m, "IProfileManager.createProfile", [.Text(nick.clone()), .Text(country)]) {
+        ask_void(mut m, "IProfileManager.requestNickSuggestions", [.Text(nick)])
+        result = .Flag(false)
+        rec_busy_close(mut m, open)
+        return
+    }
+    ask_void(mut m, "ILocalProfileManager.setGamespyNick", [.Text(nick)])
+    ask_void(mut m, "ILocalProfileManager.saveCurrentProfile", [])
+    result = .Flag(true)
+    rec_busy_close(mut m, open)
+}
+
+/// `as_profile_deleteLocalProfile(index)`.
+pub fn as_profile_deleteLocalProfile<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = rec_busy_open(mut m)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    let index = flash.script.arg_whole(m, call, 0)
+    let deleted = ask_flag(mut m, "ILocalProfileManager.deleteProfile", [.Whole(index.to_i64())])
+    result = .Flag(deleted)
+    rec_busy_close(mut m, open)
+}
+
+/// `as_profile_getStatPlayer`: the host's selected player id as a number.
+pub fn as_profile_getStatPlayer<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let id = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getSelectedPlayerId", []))
+    result = .Number(id.to_f64())
+}
+
+/// `as_profile_searchPlayer(name)`.
+pub fn as_profile_searchPlayer<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = rec_busy_open(mut m)
+    let name = flash.script.arg_text(m, call, 0)
+    if search_usable(name) {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.getSearchForPlayer", []))
+        result = .Flag(ask_flag(mut m, "ISearchForPlayer.search", [.Text(name), .Flag(false), .Flag(false)]))
+    } else {
+        result = .Flag(false)
+    }
+    rec_busy_close(mut m, open)
+}
+
+/// `as_profile_searchUniquePlayer(name)`: -1 on refusal, else the first result's profile id.
+pub fn as_profile_searchUniquePlayer<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = rec_busy_open(mut m)
+    let name = flash.script.arg_text(m, call, 0)
+    let found = -1.0
+    if search_usable(name) {
+        let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.getSearchForPlayer", []))
+        if ask_flag(mut m, "ISearchForPlayer.search", [.Text(name), .Flag(true), .Flag(false)]) {
+            let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.getSearchForPlayer", []))
+            let rows = flash.script.ask(mut m, "ISearchForPlayer.getPlayers", [])
+            if flash.script.data_len(rows) > 0 {
+                let first = flash.script.data_at(rows, 0)
+                found = flash.script.data_whole(flash.script.data_at(first, 0)).to_f64()
+            }
+        }
+    }
+    result = .Number(found)
+    rec_busy_close(mut m, open)
+}
+
+fn count_profiles<H: Storable>(mut m: flash.script.Machine<H>, online: bool) -> i32 {
+    let ans = flash.script.ask(mut m, "ILocalProfileManager.getLocalProfiles", [.Flag(true)])
+    let rows = flash.script.data_at(ans, 1)
+    let n = flash.script.data_len(rows)
+    let count: i32 = 0
+    let i = 0u64
+    while i < n {
+        let row = flash.script.data_at(rows, i)
+        let nick = flash.script.data_text(flash.script.data_at(row, 3))
+        if online == (nick != "") { count = count + 1 }
+        i = i + 1
+    }
+    count
+}
+
+/// `as_profile_getNumOnlineProfiles`.
+pub fn as_profile_getNumOnlineProfiles<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Number(count_profiles(mut m, true).to_f64())
+}
+
+/// `as_profile_getNumOfflineProfiles`.
+pub fn as_profile_getNumOfflineProfiles<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Number(count_profiles(mut m, false).to_f64())
+}
+
+/// `as_multiplay_refreshBrowser`.
+pub fn as_multiplay_refreshBrowser<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let kind = ask_text(mut m, "ISwiffHost.getServerListKind", [])
+    let list = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getServerList", [.Text(kind)]))
+    if list != 0 { ask_void(mut m, "IServerBrowser.requeueRecords", []) }
+}
+
+/// `as_multiplay_stopDownloadDemo`.
+pub fn as_multiplay_stopDownloadDemo<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = demo_library(mut m)
+    ask_void(mut m, "IDemoLibrary.cancelDownload", [])
+}
+
+/// `as_multiplay_clearHistory`.
+pub fn as_multiplay_clearHistory<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = rec_busy_open(mut m)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    ask_void(mut m, "IGeneralSettings.clearServerHistory", [])
+    rec_busy_close(mut m, open)
+}
+
+/// `as_multiplay_setHighestPing(ping)`: unread when there is no list.
+pub fn as_multiplay_setHighestPing<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let kind = ask_text(mut m, "ISwiffHost.getServerListKind", [])
+    let list = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getServerList", [.Text(kind)]))
+    if list != 0 {
+        let ping = flash.script.arg_whole(m, call, 0)
+        ask_void(mut m, "IServerBrowser.setMaxPing", [.Whole(ping.to_i64())])
+    }
+}
+
+/// `as_multiplay_setFilter(text)`.
+pub fn as_multiplay_setFilter<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    m.match_menu.text_filter = flash.script.arg_text(m, call, 0)
+}
+
+/// `as_multiplay_sort(key, ascending, mode)`.
+pub fn as_multiplay_sort<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = rec_busy_open(mut m)
+    let key = flash.script.arg_text(m, call, 0)
+    let ascending = flash.script.arg_flag(m, call, 1)
+    let mode = flash.script.arg_whole(m, call, 2)
+    let kind = ask_text(mut m, "ISwiffHost.getServerListKind", [])
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffHost.getServerList", [.Text(kind)]))
+    ask_void(mut m, "IServerBrowser.sort", [.Text(key), .Flag(ascending), .Whole(mode.to_i64())])
+    rec_busy_close(mut m, open)
+}
+
+/// `as_multiplay_deleteDemo(index)`.
+pub fn as_multiplay_deleteDemo<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = demo_library(mut m)
+    let index = flash.script.arg_whole(m, call, 0)
+    ask_void(mut m, "IDemoLibrary.removeEntry", [.Whole(index.to_i64())])
+}
+
+/// `as_multiplay_hasDemoDownloadFailed`.
+pub fn as_multiplay_hasDemoDownloadFailed<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = demo_library(mut m)
+    result = .Flag(ask_flag(mut m, "IDemoLibrary.hasDownloadFailed", []))
+}
+
+/// `as_multiplay_getScrollFadeSpeed`.
+pub fn as_multiplay_getScrollFadeSpeed<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let v = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getIntF08", []))
+    result = .Number(v.to_f64())
+}
+
+/// `as_multiplay_playNow`: running games answer nothing; else playNow inside a busy bracket.
+pub fn as_multiplay_playNow<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let running = flash.script.data_at(flash.script.ask(mut m, "ISwiffHost.isGameRunning", []), 1)
+    if flash.script.data_flag(running) { return }
+    let open = rec_busy_open(mut m)
+    result = .Flag(ask_flag(mut m, "ISwiffHost.playNow", []))
+    rec_busy_close(mut m, open)
+}
+
+/// `as_multiplay_getNumDemoBookmarks`.
+pub fn as_multiplay_getNumDemoBookmarks<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let n = flash.script.data_whole(flash.script.ask(mut m, "ILocalProfileManager.getNumDemoBookmarks", []))
+    result = .Number(n.to_i32().to_f64())
+}
+
+/// `as_multiplay_isDownloadingDemo`.
+pub fn as_multiplay_isDownloadingDemo<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = demo_library(mut m)
+    result = .Flag(ask_flag(mut m, "IDemoLibrary.isDownloading", []))
+}
+
+/// `as_multiplay_getDownloadingHostname`.
+pub fn as_multiplay_getDownloadingHostname<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = demo_library(mut m)
+    result = .Text(ask_text(mut m, "IDemoLibrary.getDownloadName", []))
+}
+
+/// `as_multiplay_getDownloadingUrl`.
+pub fn as_multiplay_getDownloadingUrl<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = demo_library(mut m)
+    result = .Text(ask_text(mut m, "IDemoLibrary.getDownloadUrl", []))
+}
+
+/// `as_multiplay_getDownloadingDate`.
+pub fn as_multiplay_getDownloadingDate<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = demo_library(mut m)
+    result = .Text(ask_text(mut m, "IDemoLibrary.getDownloadDescription", []))
+}
+
+/// `as_multiplay_getDownloadingProgress`.
+pub fn as_multiplay_getDownloadingProgress<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = demo_library(mut m)
+    result = .Number(flash.script.data_number(flash.script.ask(mut m, "IDemoLibrary.getDownloadProgress", [])))
+}
+
+/// `as_multiplay_downloadDemo(index)`: false without a bookmark; else queue and download its fields.
+pub fn as_multiplay_downloadDemo<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = rec_busy_open(mut m)
+    let index = flash.script.arg_whole(m, call, 0)
+    let bookmark = flash.script.ask(mut m, "ILocalProfileManager.getDemoBookmark", [.Whole(index.to_i64())])
+    let _ = flash.script.data_len(bookmark)
+    if flash.script.data_len(bookmark) < 4 {
+        result = .Flag(false)
+        rec_busy_close(mut m, open)
+        return
+    }
+    let _ = demo_library(mut m)
+    ask_void(mut m, "IDemoLibrary.setPendingBookmark", [.Whole(index.to_i64())])
+    let _ = demo_library(mut m)
+    ask_void(mut m, "IDemoLibrary.download", [.Text(flash.script.data_text(flash.script.data_at(bookmark, 0))), .Text(flash.script.data_text(flash.script.data_at(bookmark, 2))), .Text(flash.script.data_text(flash.script.data_at(bookmark, 3)))])
+    result = .Flag(true)
+    rec_busy_close(mut m, open)
+}
+
+/// `as_multiplay_deleteDemoBookmark(index)`.
+pub fn as_multiplay_deleteDemoBookmark<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = rec_busy_open(mut m)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    let index = flash.script.arg_whole(m, call, 0)
+    let removed = ask_flag(mut m, "ILocalProfileManager.removeDemoBookmark", [.Whole(index.to_i64())])
+    result = .Flag(removed)
+    rec_busy_close(mut m, open)
+}
+
+/// `as_multiplay_removeFavouriteServer`: shipped to remove nothing and answer false.
+pub fn as_multiplay_removeFavouriteServer<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = rec_busy_open(mut m)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    result = .Flag(false)
+    rec_busy_close(mut m, open)
+}
+
+/// `as_mod_selectMod(index)`: stores the selected mod row.
+pub fn as_mod_selectMod<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    m.match_menu.selected_mod_index = flash.script.arg_whole(m, call, 0)
+}
+
+/// `as_logic_quit`: save the current profile or the global settings, then requestQuit.
+pub fn as_logic_quit<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = rec_busy_open(mut m)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    let profile = flash.script.data_whole(flash.script.ask(mut m, "ILocalProfileManager.getCurrentProfile", []))
+    if profile != 0 {
+        ask_void(mut m, "ILocalProfileManager.saveCurrentProfile", [])
+    } else {
+        ask_void(mut m, "ILocalProfileManager.saveGlobalSettings", [])
+    }
+    ask_void(mut m, "ISwiffHost.requestQuit", [])
+    rec_busy_close(mut m, open)
+}
+
+/// `as_logic_assert`: shipped as a bare return.
+pub fn as_logic_assert<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = m
+    let _ = call
+    let _ = result
+}
+
+/// `as_logic_setActivateReason(reason)`.
+pub fn as_logic_setActivateReason<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let reason = flash.script.arg_whole(m, call, 0)
+    ask_void(mut m, "ISwiffHost.setMessageId", [.Whole(reason.to_i64())])
+}
+
+/// `as_logic_getCommandlineServer`.
+pub fn as_logic_getCommandlineServer<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(ask_text(mut m, "ISwiffHost.getJoinAddressSetting", []))
+}
+
+/// `as_logic_getCommandlineServerPassword`.
+pub fn as_logic_getCommandlineServerPassword<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = .Text(ask_text(mut m, "ISwiffHost.getPasswordSetting", []))
+}
+
+/// `as_playerstats_refreshStats(id)`.
+pub fn as_playerstats_refreshStats<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let id = flash.script.arg_whole(m, call, 0)
+    result = .Flag(ask_flag(mut m, "ISwiffHost.fetchPlayerStats", [.Whole(id.to_i64())]))
+}
+
+/// `as_playerstats_getStats(id)`.
+pub fn as_playerstats_getStats<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let id = flash.script.arg_whole(m, call, 0)
+    result = .Flag(ask_flag(mut m, "ISwiffHost.getPlayerStatsRecord", [.Whole(id.to_i64())]))
+}
+
+/// `as_singleplay_getBotSkills`: fetches the host and drops it.
+pub fn as_singleplay_getBotSkills<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+}
+
+/// `as_singleplay_setBotSkills`: fetches the host and drops it.
+pub fn as_singleplay_setBotSkills<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+}
+
+/// `as_shader_setShader(name, technique)`: fetches the host, then sets the render pair.
+pub fn as_shader_setShader<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    let name = flash.script.arg_text(m, call, 0)
+    let technique = flash.script.arg_whole(m, call, 1)
+    ask_void(mut m, "ISwiffPlayer.renderSetPairState", [.Text(name), .Whole(technique.to_i64())])
+}
+
+fn rank_record<H: Storable>(mut m: flash.script.Machine<H>) -> (bool, i64) {
+    let id_ans = flash.script.ask(mut m, "IProfileManager.getProfileId", [])
+    let id = flash.script.data_whole(flash.script.data_at(id_ans, 1))
+    let ans = flash.script.ask(mut m, "ISwiffHost.getRankInfo", [.Whole(id)])
+    let ok = flash.script.data_flag(flash.script.data_at(ans, 0))
+    let record = flash.script.data_at(ans, 1)
+    (ok, flash.script.data_whole(flash.script.data_at(record, 2)))
+}
+
+/// `as_playerstats_getPreviousRankLevel`.
+pub fn as_playerstats_getPreviousRankLevel<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let (ok, rank) = rank_record(mut m)
+    let value = 0i64
+    if ok { value = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getRankB", [.Whole(rank)])) }
+    result = .Number(value.to_f64())
+}
+
+/// `as_playerstats_getNextRankLevel`.
+pub fn as_playerstats_getNextRankLevel<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let (ok, rank) = rank_record(mut m)
+    let value = 0i64
+    if ok { value = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getRankC", [.Whole(rank)])) }
+    result = .Number(value.to_f64())
+}
+
+/// `as_playerstats_getRankNotificationLevel`.
+pub fn as_playerstats_getRankNotificationLevel<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let (ok, rank) = rank_record(mut m)
+    result = .Number(if ok { rank.to_f64() } else { 0.0 })
+}
+
+/// Offers this file's rows in the C++ source order.
+pub fn offer_recovered<H: Storable>(mut m: flash.script.Machine<H>) {
+    flash.script.offer(mut m, "bf2.Profile", "clearComparePlayer", as_profile_clearComparePlayer)
+    flash.script.offer(mut m, "bf2.Profile", "setNamePrefix", as_profile_setNamePrefix)
+    flash.script.offer(mut m, "bf2.Profile", "setUseAdvancedServerBrowser", as_profile_setUseAdvancedServerBrowser)
+    flash.script.offer(mut m, "bf2.Profile", "setComparePlayer", as_profile_setComparePlayer)
+    flash.script.offer(mut m, "bf2.Profile", "deleteCurrentProfile", as_profile_deleteCurrentProfile)
+    flash.script.offer(mut m, "bf2.Profile", "newGamespyProfile", as_profile_newGamespyProfile)
+    flash.script.offer(mut m, "bf2.Profile", "deleteLocalProfile", as_profile_deleteLocalProfile)
+    flash.script.offer(mut m, "bf2.Profile", "getUseAdvancedServerBrowser", as_profile_getUseAdvancedServerBrowser)
+    flash.script.offer(mut m, "bf2.Profile", "getStatPlayer", as_profile_getStatPlayer)
+    flash.script.offer(mut m, "bf2.Profile", "searchPlayer", as_profile_searchPlayer)
+    flash.script.offer(mut m, "bf2.Profile", "searchUniquePlayer", as_profile_searchUniquePlayer)
+    flash.script.offer(mut m, "bf2.Profile", "getNumOnlineProfiles", as_profile_getNumOnlineProfiles)
+    flash.script.offer(mut m, "bf2.Profile", "getNumOfflineProfiles", as_profile_getNumOfflineProfiles)
+    flash.script.offer(mut m, "bf2.Multiplay", "refreshBrowser", as_multiplay_refreshBrowser)
+    flash.script.offer(mut m, "bf2.Multiplay", "stopDownloadDemo", as_multiplay_stopDownloadDemo)
+    flash.script.offer(mut m, "bf2.Multiplay", "clearHistory", as_multiplay_clearHistory)
+    flash.script.offer(mut m, "bf2.Multiplay", "setHighestPing", as_multiplay_setHighestPing)
+    flash.script.offer(mut m, "bf2.Multiplay", "setFilter", as_multiplay_setFilter)
+    flash.script.offer(mut m, "bf2.Multiplay", "sort", as_multiplay_sort)
+    flash.script.offer(mut m, "bf2.Multiplay", "deleteDemo", as_multiplay_deleteDemo)
+    flash.script.offer(mut m, "bf2.Multiplay", "hasDemoDownloadFailed", as_multiplay_hasDemoDownloadFailed)
+    flash.script.offer(mut m, "bf2.Multiplay", "getScrollFadeSpeed", as_multiplay_getScrollFadeSpeed)
+    flash.script.offer(mut m, "bf2.Multiplay", "playNow", as_multiplay_playNow)
+    flash.script.offer(mut m, "bf2.Multiplay", "getNumDemoBookmarks", as_multiplay_getNumDemoBookmarks)
+    flash.script.offer(mut m, "bf2.Multiplay", "isDownloadingDemo", as_multiplay_isDownloadingDemo)
+    flash.script.offer(mut m, "bf2.Multiplay", "getDownloadingHostname", as_multiplay_getDownloadingHostname)
+    flash.script.offer(mut m, "bf2.Multiplay", "getDownloadingUrl", as_multiplay_getDownloadingUrl)
+    flash.script.offer(mut m, "bf2.Multiplay", "getDownloadingDate", as_multiplay_getDownloadingDate)
+    flash.script.offer(mut m, "bf2.Multiplay", "getDownloadingProgress", as_multiplay_getDownloadingProgress)
+    flash.script.offer(mut m, "bf2.Multiplay", "downloadDemo", as_multiplay_downloadDemo)
+    flash.script.offer(mut m, "bf2.Multiplay", "deleteDemoBookmark", as_multiplay_deleteDemoBookmark)
+    flash.script.offer(mut m, "bf2.Multiplay", "removeFavouriteServer", as_multiplay_removeFavouriteServer)
+    flash.script.offer(mut m, "bf2.Mod", "selectMod", as_mod_selectMod)
+    flash.script.offer(mut m, "bf2.Logic", "quit", as_logic_quit)
+    flash.script.offer(mut m, "bf2.Logic", "assert", as_logic_assert)
+    flash.script.offer(mut m, "bf2.Logic", "setActivateReason", as_logic_setActivateReason)
+    flash.script.offer(mut m, "bf2.Logic", "getCommandlineServer", as_logic_getCommandlineServer)
+    flash.script.offer(mut m, "bf2.Logic", "getCommandlineServerPassword", as_logic_getCommandlineServerPassword)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getPreviousRankLevel", as_playerstats_getPreviousRankLevel)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getNextRankLevel", as_playerstats_getNextRankLevel)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getRankNotificationLevel", as_playerstats_getRankNotificationLevel)
+    flash.script.offer(mut m, "bf2.PlayerStats", "refreshStats", as_playerstats_refreshStats)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getStats", as_playerstats_getStats)
+    flash.script.offer(mut m, "bf2.Singleplay", "getBotSkills", as_singleplay_getBotSkills)
+    flash.script.offer(mut m, "bf2.Singleplay", "setBotSkills", as_singleplay_setBotSkills)
+    flash.script.offer(mut m, "bf2.Shader", "setShader", as_shader_setShader)
+}
