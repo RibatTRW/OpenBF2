@@ -33,7 +33,9 @@ Code/ClientRecord/read.py compare OUT/client.record OTHER/client.record
 ```
 
 `play.py --help` says what each folder has to hold. SERVER must be a copy of your own, because
-`play.py` writes two settings files into it. Both programs run in a network of their own, so no port
+`play.py` writes two settings files into it. Its files and folders need names in small letters, outside
+`python`: the Linux server asks for them that way. CLIENT needs one saved player profile, which joins,
+and gets a made-up game key when it has none. Both programs run in a network of their own, so no port
 of this computer is used. The input commands are in `docs/macos-c-input-script.md`; `play.py` adds
 `include NAME N`, the lines of the script NAME beside it N times, and after `--seconds` it writes
 `TIME IS OVER` to the client's log, for a script to wait on.
@@ -119,5 +121,8 @@ in ten minutes.
 - An object that only this client knows, such as a tree or a shell case, is left out of the objects.
   It is in the list of drawn things.
 - The own row says which three weapons are in hand; their rounds and heat are in the weapon rows.
+- `read.py compare` matches things by the client's own ids and compares the names in their order, so it
+  suits two files with the same ids. Two different clients number their objects differently: read both
+  with `states()` and match objects and weapons by `network`.
 - Two sessions with the same script are not equal. Bots and the network's timing differ. Compare
   another client by giving it the received packets of the recording.

@@ -518,7 +518,8 @@ void bf2ClientRecordFrame()
     r->frames.add(row.bytes(r->listDrawn ? &drawn : nullptr));
 
     const unsigned int tick = static_cast<unsigned int>(WorldPref::getTickCount());
-    r->listDrawn = tick >= r->nextDrawnTick;
+    // A level that loads sets the count of ticks back to zero.
+    r->listDrawn = tick >= r->nextDrawnTick || tick + kTicksPerDrawnFrame < r->nextDrawnTick;
     if (r->listDrawn)
         r->nextDrawnTick = tick - tick % kTicksPerDrawnFrame + kTicksPerDrawnFrame;
 }

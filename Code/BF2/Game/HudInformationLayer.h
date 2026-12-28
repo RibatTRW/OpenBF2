@@ -9,6 +9,7 @@
 #include "IEventListener.h"
 #include <map>
 #include <string>
+namespace clientrecord { class HudValues; }
 namespace dice { namespace hfe {
 namespace hud { class HudBlinkManager; }
 namespace world { class IObject; class KitTemplate; class WeaponHudCompTemplate; }
@@ -64,6 +65,7 @@ public:
     void handleEvent(EventCategory, unsigned int, EventNode*, void*) override;
 
 private:
+    friend class ::clientrecord::HudValues; // [CHOSEN, not recovered] Code/ClientRecord/README.md
     template<class T> struct Storage {
         std::map<int, T*> values;
         typename std::map<int, T*>::iterator current; // retail cached iterator

@@ -11,6 +11,7 @@
 #include "../RendDX9/RendDX9Math.h"   // rendmath::zeroVector
 
 #include "../../RendDX9Abi/ThunkAbi.h"
+#include "../../ClientRecord/Hooks.h"
 #include "ObjectDrawer.h"
 #include "GeometryInstanceData.h"             // the opacity pair and slot of a geometry instance
 #include "MeshTemplate.h"                     // meshBoundsFinalize (sub_101C5EB0) - slot +0x3C
@@ -218,6 +219,7 @@ void objectDrawerDrawObject(world::IObject* object)
     {
         return;
     }
+    CLIENT_RECORD(Drawn, object);                             // [CHOSEN, not recovered] Code/ClientRecord/README.md
 
     if (void* const decal = object->getDecalObject())            // PE +0xD8
     {

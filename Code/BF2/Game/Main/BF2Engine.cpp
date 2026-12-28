@@ -52,6 +52,9 @@
 #if DEDICATED && defined(BF2_BLOOD_BRIDGE)
 #include "../../../BloodBridge/BloodBridge.h"
 #endif
+#if !DEDICATED
+#include "../../../ClientRecord/Hooks.h"
+#endif
 #include "../../Animation/BoneAnimation/RagDollTemplate.h"   // dice::anim::RagDollTemplate singleton
 #include "../Python/PythonHost.h"           // python::pythonHost(); pulls <Python.h> - see the note
                                             // on BF2Engine.cpp's line in Code\Tests\syntaxcheck.cmd,
@@ -2541,6 +2544,7 @@ bool BF2Engine::mainLoop()
             frameInterpolator->postRender();
         if (heldCamera)
             heldCamera->setInterpolatedMode(false);                 // +0x14
+        CLIENT_RECORD(Frame);                                   // [CHOSEN, not recovered] Code/ClientRecord/README.md
     }
     if (!isDedicated() && !rendered)
         // ..0x40D413: `mov ecx, [esi+18h]` - this->bf2Render, NOT the held camera - and its
