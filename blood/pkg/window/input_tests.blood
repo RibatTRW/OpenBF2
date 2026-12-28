@@ -1,0 +1,129 @@
+/// Intent: the window reads live keys and mouse. These are SDL_Event bytes SDL 3.4 delivered while a
+/// virtual keyboard and pointer drove the test program under a Wayland compositor. No event's fields
+/// reach past byte 47; the union's padding after that held stale memory and is zeroed.
+namespace window
+
+// left button pressed at 480, 300
+priv const LEFT_DOWN: [u64; 16] = [
+    0x7FFF00000401, 0x77E380D0, 0x4, 0x43F000000B010101,
+    0x7FFF43960000, 0x7F8A534E496D, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+]
+
+// left button released
+priv const LEFT_UP: [u64; 16] = [
+    0x7FFF00000402, 0x77F2C310, 0x4, 0x43F000000B010001,
+    0x7FFF43960000, 0x7F8A534E496D, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+]
+
+// pointer moved 200 right
+priv const MOVE_RIGHT: [u64; 16] = [
+    0x7FFF00000400, 0x95C02810, 0x100000004, 0x442A000000000000,
+    0x4348000043960000, 0x7F8A00000000, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+]
+
+// pointer moved 60 up
+priv const MOVE_UP: [u64; 16] = [
+    0x7FFF00000400, 0xA1ABEA10, 0x100000004, 0x442A000000000000,
+    0x43700000, 0x7F8AC2700000, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+]
+
+// wheel turned 15 degrees toward the user
+priv const WHEEL_DOWN: [u64; 16] = [
+    0x7FFF00000403, 0xB9836E10, 0x100000004, 0xBFC0000000000000,
+    0x442A000000000000, 0x43700000, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+]
+
+// W pressed
+priv const W_DOWN: [u64; 16] = [
+    0x300, 0x5A5F530D, 0x100000003, 0x770000001A,
+    0x100010000, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+]
+
+// W still held, auto-repeat
+priv const W_REPEAT: [u64; 16] = [
+    0x55A300000300, 0x7F0ED16D, 0x100000003, 0x770000001A,
+    0x10100010000, 0xF2B90BC330FD6C00, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+]
+
+// W released
+priv const W_UP: [u64; 16] = [
+    0x7FCC00000301, 0x927C3FC1, 0x3, 0x770000001A,
+    0x0, 0xF2B90BC330FD6C00, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+]
+
+// another window took focus
+priv const FOCUS_LOST: [u64; 16] = [
+    0x20F, 0x927C4759, 0x3, 0x0,
+    0x7FFD1A91C950, 0x7FCCFF454849, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0,
+]
+
+test "a pressed key is down and newly pressed; auto-repeat is not a new press" {
+    let input = Input.new()
+    input.apply(W_DOWN)
+    assert input.down(KEY_W)
+    assert input.went_down(KEY_W)
+    input.next_frame()
+    input.apply(W_REPEAT)
+    assert input.down(KEY_W)
+    assert !input.went_down(KEY_W)
+    input.apply(W_UP)
+    assert !input.down(KEY_W)
+    assert input.went_up(KEY_W)
+    assert !input.down(KEY_S)
+}
+
+test "mouse motion adds up within a frame and is forgotten by the next" {
+    let input = Input.new()
+    input.apply(MOVE_RIGHT)
+    input.apply(MOVE_UP)
+    assert input.dx == 200.0
+    assert input.dy == 0.0f32 - 60.0f32
+    assert input.x == 680.0
+    assert input.y == 240.0
+    input.next_frame()
+    assert input.dx == 0.0
+    assert input.dy == 0.0
+}
+
+test "a click is held until released and the wheel reads downward as negative" {
+    let input = Input.new()
+    input.apply(LEFT_DOWN)
+    assert input.button(MOUSE_LEFT)
+    assert input.button_clicked(MOUSE_LEFT)
+    assert !input.button(MOUSE_RIGHT)
+    assert input.x == 480.0
+    assert input.y == 300.0
+    input.next_frame()
+    assert input.button(MOUSE_LEFT)
+    assert !input.button_clicked(MOUSE_LEFT)
+    input.apply(LEFT_UP)
+    assert !input.button(MOUSE_LEFT)
+    input.apply(WHEEL_DOWN)
+    assert input.wheel == 0.0f32 - 1.5f32
+}
+
+test "losing focus releases the mouse button" {
+    let input = Input.new()
+    input.apply(LEFT_DOWN)
+    input.apply(FOCUS_LOST)
+    assert !input.button(MOUSE_LEFT)
+    assert !input.focused
+}

@@ -1,0 +1,245 @@
+/// Shaders, indexed meshes and the depth, blend and cull state.
+namespace window
+
+@derive(Copy)
+pub struct Program { priv id: u32 }
+
+/// Interleaved f32 vertices with u32 indices. Attribute `n` of the layout is shader input `location = n`.
+@derive(Copy)
+pub struct Mesh {
+    priv vao: u32
+    priv vbo: u32
+    priv ebo: u32
+    index_count: u32
+}
+
+@derive(Copy, Eq)
+pub enum Blend { Off, Alpha, Additive }
+
+/// `Read` tests against the depth buffer without writing it, for blended surfaces.
+@derive(Copy, Eq)
+pub enum Depth { Off, Read, ReadWrite }
+
+@derive(Copy, Eq)
+pub enum Cull { Off, Back, Front }
+
+priv fn log_text(bytes: Vec<u8>, length: i32) -> str {
+    let used = if length > 0 { length.to_u64() } else { 0 }
+    let text = std.text.from_utf8_lossy(bytes.view_of()[0..used])
+    text.trim().clone()
+}
+
+priv fn compile(kind: u32, stage: str, source: str) -> u32 needs { Gl } fails { Error } {
+    let shader = Gl.create_shader(kind)
+    gl_check("glCreateShader")?
+    let readable = true
+    provide { std.mem.Arena } {
+        match try std.ffi.CStr.from_str(source) {
+            .Ok(text) => {
+                let pointers: [u64; 1] = [text.as_ptr()]
+                Gl.shader_source(shader, 1, pointers, .None)
+            },
+            .Err(_) => { readable = false },
+        }
+    }
+    if !readable { fail Error { call: "glShaderSource", detail: "the $stage shader holds a zero byte" } }
+    gl_check("glShaderSource")?
+    Gl.compile_shader(shader)
+    gl_check("glCompileShader")?
+    let ok: i32 = 0
+    Gl.shader_iv(shader, 0x8B81, mut ok)
+    gl_check("glGetShaderiv")?
+    if ok != 1 {
+        let bytes: Vec<u8> = Vec.filled(4096, 0u8)
+        let length: i32 = 0
+        Gl.shader_log(shader, 4096, mut length, mut bytes)
+        fail Error { call: "glCompileShader($stage)", detail: log_text(bytes, length) }
+    }
+    shader
+}
+
+/// Compiles and links a GLSL 3.30 vertex and fragment shader.
+pub fn program(vertex: str, fragment: str) -> Program needs { Gl } fails { Error } {
+    let vs = compile(0x8B31, "vertex", vertex)?
+    let fs = compile(0x8B30, "fragment", fragment)?
+    let id = Gl.create_program()
+    gl_check("glCreateProgram")?
+    Gl.attach_shader(id, vs)
+    gl_check("glAttachShader")?
+    Gl.attach_shader(id, fs)
+    gl_check("glAttachShader")?
+    Gl.link_program(id)
+    gl_check("glLinkProgram")?
+    let ok: i32 = 0
+    Gl.program_iv(id, 0x8B82, mut ok)
+    gl_check("glGetProgramiv")?
+    if ok != 1 {
+        let bytes: Vec<u8> = Vec.filled(4096, 0u8)
+        let length: i32 = 0
+        Gl.program_log(id, 4096, mut length, mut bytes)
+        fail Error { call: "glLinkProgram", detail: log_text(bytes, length) }
+    }
+    // The program keeps them until it is deleted.
+    Gl.delete_shader(vs)
+    gl_check("glDeleteShader")?
+    Gl.delete_shader(fs)
+    gl_check("glDeleteShader")?
+    Program { id }
+}
+
+pub fn Program.bind(p: Program) needs { Gl } fails { Error } {
+    Gl.use_program(p.id)
+    gl_check("glUseProgram")?
+}
+
+/// A uniform's location, or -1 when the linked program has none by that name. Look it up once and keep it.
+pub fn Program.location(p: Program, name: str) -> i32 needs { Gl } fails { Error } {
+    let at: i32 = 0 - 1
+    provide { std.mem.Arena } {
+        if (try std.ffi.CStr.from_str(name)) is .Ok(text) { at = Gl.uniform_location(p.id, text) }
+    }
+    gl_check("glGetUniformLocation")?
+    at
+}
+
+/// The setters bind the program and set the uniform at a location; location -1 is ignored by OpenGL.
+pub fn Program.set_i32(p: Program, at: i32, v: i32) needs { Gl } fails { Error } {
+    p.bind()?
+    Gl.uniform_i(at, v)
+    gl_check("glUniform1i")?
+}
+
+pub fn Program.set_f32(p: Program, at: i32, x: f32) needs { Gl } fails { Error } {
+    p.bind()?
+    Gl.uniform_1f(at, x)
+    gl_check("glUniform1f")?
+}
+
+pub fn Program.set_vec2(p: Program, at: i32, x: f32, y: f32) needs { Gl } fails { Error } {
+    p.bind()?
+    Gl.uniform_2f(at, x, y)
+    gl_check("glUniform2f")?
+}
+
+pub fn Program.set_vec3(p: Program, at: i32, x: f32, y: f32, z: f32) needs { Gl } fails { Error } {
+    p.bind()?
+    Gl.uniform_3f(at, x, y, z)
+    gl_check("glUniform3f")?
+}
+
+pub fn Program.set_vec4(p: Program, at: i32, x: f32, y: f32, z: f32, w: f32) needs { Gl } fails { Error } {
+    p.bind()?
+    Gl.uniform_4f(at, x, y, z, w)
+    gl_check("glUniform4f")?
+}
+
+/// One or more matrices of 16 f32 in the C++ engine's order (row vectors, translation in elements 12 to 14).
+/// They are uploaded as they are, so the shader multiplies `matrix * position`.
+pub fn Program.set_mat4(p: Program, at: i32, m: [f32]) needs { Gl } fails { Error } {
+    if m.len() == 0 || m.len() % 16 != 0 {
+        fail Error { call: "window.set_mat4", detail: "a matrix is 16 numbers, not ${m.len()}" }
+    }
+    p.bind()?
+    Gl.uniform_matrices(at, (m.len() / 16).to_i32(), 0, m)
+    gl_check("glUniformMatrix4fv")?
+}
+
+/// Uploads a mesh. `attributes` holds each attribute's component count in order, such as [3, 3, 2].
+/// Refuses data that would make the GPU read outside the vertices.
+pub fn mesh(vertices: [f32], attributes: [u32], indices: [u32]) -> Mesh needs { Gl } fails { Error } {
+    let stride: u64 = 0
+    for count in attributes {
+        if count < 1 || count > 4 { fail Error { call: "window.mesh", detail: "an attribute has 1 to 4 components, not $count" } }
+        stride += count.to_u64()
+    }
+    if stride == 0 || vertices.len() % stride != 0 {
+        fail Error { call: "window.mesh", detail: "${vertices.len()} numbers are not a whole number of $stride-number vertices" }
+    }
+    let count = vertices.len() / stride
+    for i in 0..indices.len() {
+        if indices[i].to_u64() >= count {
+            fail Error { call: "window.mesh", detail: "index ${indices[i]} at position $i is past the $count vertices" }
+        }
+    }
+    let vao: u32 = 0
+    let vbo: u32 = 0
+    let ebo: u32 = 0
+    Gl.gen_vertex_array(1, mut vao)
+    gl_check("glGenVertexArrays")?
+    Gl.bind_vertex_array(vao)
+    gl_check("glBindVertexArray")?
+    Gl.gen_buffer(1, mut vbo)
+    gl_check("glGenBuffers")?
+    Gl.bind_buffer(0x8892, vbo)
+    gl_check("glBindBuffer(vertex)")?
+    Gl.buffer_f32(0x8892, (vertices.len() * 4).to_i64(), vertices, 0x88E4)
+    gl_check("glBufferData(vertex)")?
+    Gl.gen_buffer(1, mut ebo)
+    gl_check("glGenBuffers")?
+    Gl.bind_buffer(0x8893, ebo)
+    gl_check("glBindBuffer(index)")?
+    Gl.buffer_u32(0x8893, (indices.len() * 4).to_i64(), indices, 0x88E4)
+    gl_check("glBufferData(index)")?
+    let offset: u64 = 0
+    for location in 0..attributes.len() {
+        Gl.attribute_pointer(location.to_u32(), attributes[location].to_i32(), 0x1406, 0, (stride * 4).to_i32(), offset * 4)
+        gl_check("glVertexAttribPointer")?
+        Gl.enable_attribute(location.to_u32())
+        gl_check("glEnableVertexAttribArray")?
+        offset += attributes[location].to_u64()
+    }
+    Gl.bind_vertex_array(0)
+    gl_check("glBindVertexArray(0)")?
+    Mesh { vao, vbo, ebo, index_count: indices.len().to_u32() }
+}
+
+/// Draws `count` indices from `first` as triangles with the bound program and textures.
+pub fn draw(m: Mesh, first: u32, count: u32) needs { Gl } fails { Error } {
+    if first.to_u64() + count.to_u64() > m.index_count.to_u64() {
+        fail Error { call: "window.draw", detail: "indices $first to ${first.to_u64() + count.to_u64()} are past the ${m.index_count} the mesh holds" }
+    }
+    Gl.bind_vertex_array(m.vao)
+    gl_check("glBindVertexArray")?
+    Gl.draw_elements(4, count.to_i32(), 0x1405, first.to_u64() * 4)
+    gl_check("glDrawElements")?
+}
+
+pub fn free_mesh(m: Mesh) needs { Gl } fails { Error } {
+    let vao = m.vao
+    let vbo = m.vbo
+    let ebo = m.ebo
+    Gl.delete_vertex_array(1, mut vao)
+    gl_check("glDeleteVertexArrays")?
+    Gl.delete_buffer(1, mut vbo)
+    gl_check("glDeleteBuffers")?
+    Gl.delete_buffer(1, mut ebo)
+    gl_check("glDeleteBuffers")?
+}
+
+pub fn set_depth(depth: Depth) needs { Gl } fails { Error } {
+    if depth == .Off { Gl.disable(0x0B71) } else { Gl.enable(0x0B71) }
+    gl_check("glEnable(GL_DEPTH_TEST)")?
+    Gl.depth_mask(if depth == .ReadWrite { 1 } else { 0 })
+    gl_check("glDepthMask")?
+}
+
+pub fn set_blend(blend: Blend) needs { Gl } fails { Error } {
+    if blend == .Off { Gl.disable(0x0BE2) } else { Gl.enable(0x0BE2) }
+    gl_check("glEnable(GL_BLEND)")?
+    if blend != .Off {
+        Gl.blend_func(0x0302, if blend == .Additive { 1 } else { 0x0303 })
+        gl_check("glBlendFunc")?
+    }
+}
+
+/// Direct3D meshes wind their front faces clockwise on screen.
+pub fn set_cull(cull: Cull, clockwise_is_front: bool) needs { Gl } fails { Error } {
+    if cull == .Off { Gl.disable(0x0B44) } else { Gl.enable(0x0B44) }
+    gl_check("glEnable(GL_CULL_FACE)")?
+    if cull != .Off {
+        Gl.cull_face(if cull == .Back { 0x0405 } else { 0x0404 })
+        gl_check("glCullFace")?
+        Gl.front_face(if clockwise_is_front { 0x0900 } else { 0x0901 })
+        gl_check("glFrontFace")?
+    }
+}

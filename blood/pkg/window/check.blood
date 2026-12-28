@@ -1,0 +1,543 @@
+/// The window's test program. It walks a textured, depth-tested yard with text over it, reads live keys and
+/// mouse, and with `--check` compares one saved frame with pixel values worked out from what it draws.
+namespace window.check
+
+priv struct Options {
+    check: bool = false
+    width: i32 = 960
+    height: i32 = 600
+    fullscreen: bool = false
+    capture: bool = false
+    seconds: u64 = 0
+    out: str = "."
+    damage: str = ""
+    record: str = ""
+}
+
+priv struct BadOption { text: str }
+
+priv fn options(args: Vec<str>) -> Options fails { BadOption } {
+    let o = Options { out: ".", damage: "", record: "" }
+    loop (i: u64 = 0) {
+        if i >= args.len() { break }
+        let name = args[i].clone()
+        if name == "--check" { o.check = true; continue(i + 1) }
+        if name == "--fullscreen" { o.fullscreen = true; continue(i + 1) }
+        if name == "--capture" { o.capture = true; continue(i + 1) }
+        if i + 1 >= args.len() { fail BadOption { text: name } }
+        let value = args[i + 1].clone()
+        if name == "--out" { o.out = value }
+        else if name == "--damage" { o.damage = value }
+        else if name == "--record" { o.record = value }
+        else if name == "--seconds" { o.seconds = std.num.parse_u64(value) catch { _ => { fail BadOption { text: name } } } }
+        else if name == "--width" { o.width = (std.num.parse_u64(value) catch { _ => { fail BadOption { text: name } } }).to_u32().to_i32() }
+        else if name == "--height" { o.height = (std.num.parse_u64(value) catch { _ => { fail BadOption { text: name } } }).to_u32().to_i32() }
+        else { fail BadOption { text: name } }
+        continue(i + 2)
+    }
+    o
+}
+
+const SHADER_VERTEX: str = """
+    #version 330 core
+    layout(location = 0) in vec3 position;
+    layout(location = 1) in vec2 uv;
+    layout(location = 2) in float light;
+    uniform mat4 mvp;
+    out vec2 v_uv;
+    out float v_light;
+    void main() {
+        v_uv = uv;
+        v_light = light;
+        gl_Position = mvp * vec4(position, 1.0);
+    }
+    """
+
+const SHADER_FRAGMENT: str = """
+    #version 330 core
+    in vec2 v_uv;
+    in float v_light;
+    uniform sampler2D image;
+    out vec4 frag;
+    void main() {
+        vec4 texel = texture(image, v_uv);
+        frag = vec4(texel.rgb * v_light, texel.a);
+    }
+    """
+
+// RGB565.
+const RED: u16 = 0xF800
+const GREEN: u16 = 0x07E0
+const BLUE: u16 = 0x001F
+const WHITE: u16 = 0xFFFF
+
+/// A BC1 block of one colour: both endpoints the same and every index 0.
+priv fn bc1_block(mut out: Vec<u8>, color: u16) {
+    for _ in 0..2u64 {
+        out.push(color.to_u8())
+        out.push((color >> 8).to_u8())
+    }
+    for _ in 0..4u64 { out.push(0) }
+}
+
+/// A BC2 block: 4 bits of alpha for each of 16 texels, then a colour block.
+priv fn bc2_block(mut out: Vec<u8>, color: u16, alpha4: u8) {
+    for _ in 0..8u64 { out.push(alpha4 | (alpha4 << 4)) }
+    bc1_block(mut out, color)
+}
+
+/// A BC3 block: two equal alpha endpoints and every index 0, then a colour block.
+priv fn bc3_block(mut out: Vec<u8>, color: u16, alpha: u8) {
+    out.push(alpha)
+    out.push(alpha)
+    for _ in 0..6u64 { out.push(0) }
+    bc1_block(mut out, color)
+}
+
+priv fn solid(format: window.PixelFormat, color: u16, alpha: u8) -> window.Texture needs { window.Gl } fails { window.Error } {
+    let bytes: Vec<u8> = []
+    match format {
+        .Bc2 => bc2_block(mut bytes, color, alpha),
+        .Bc3 => bc3_block(mut bytes, color, alpha),
+        _ => bc1_block(mut bytes, color),
+    }
+    let mips: [u64; 1] = [0]
+    window.texture(4, 4, format, mips, bytes)?
+}
+
+/// A 16x16 BC1 crate with its 8x8 and 4x4 mips: dark frame, light planks.
+priv fn crate_texture() -> window.Texture needs { window.Gl } fails { window.Error } {
+    let bytes: Vec<u8> = []
+    let mips: Vec<u64> = []
+    for level in 0..3u64 {
+        mips.push(bytes.len())
+        let side = 4u64 >> level
+        for row in 0..side {
+            for column in 0..side {
+                let edge = row == 0 || column == 0 || row + 1 == side || column + 1 == side
+                bc1_block(mut bytes, if edge { 0x5A45 } else if row % 2 == 0 { 0xBC4A } else { 0x9B88 })
+            }
+        }
+    }
+    window.texture(16, 16, .Bc1, mips, bytes)?
+}
+
+/// A 64x64 checkerboard of 8-texel squares with every mip down to 1x1, each texel the mean of four above it.
+priv fn ground_texture() -> window.Texture needs { window.Gl } fails { window.Error } {
+    let bytes: Vec<u8> = []
+    let mips: Vec<u64> = [0]
+    for y in 0..64u64 {
+        for x in 0..64u64 {
+            let light = (x / 8 + y / 8) % 2 == 0
+            bytes.push(if light { 200 } else { 96 })
+            bytes.push(if light { 184 } else { 128 })
+            bytes.push(if light { 120 } else { 64 })
+            bytes.push(255)
+        }
+    }
+    let side: u64 = 64
+    while side > 1 {
+        let from = mips[mips.len() - 1]
+        mips.push(bytes.len())
+        let half = side / 2
+        for y in 0..half {
+            for x in 0..half {
+                for c in 0..4u64 {
+                    let a = from + (y * 2 * side + x * 2) * 4 + c
+                    let b = a + side * 4
+                    let sum = bytes[a].to_u32() + bytes[a + 4].to_u32() + bytes[b].to_u32() + bytes[b + 4].to_u32()
+                    bytes.push((sum / 4).to_u8())
+                }
+            }
+        }
+        side = half
+    }
+    let t = window.texture(64, 64, .Rgba8, mips, bytes)?
+    t.set_sampling(window.Sampling { linear: false })?
+    t
+}
+
+priv struct Geometry { vertices: Vec<f32>, indices: Vec<u32> }
+
+/// Four corners in order round the face, textured corner to corner `repeat` times.
+priv fn face(mut g: Geometry, corners: [f32; 12], repeat: f32, light: f32) {
+    let base = (g.vertices.len() / 6).to_u32()
+    for k in 0..4u64 {
+        g.vertices.push(corners[k * 3])
+        g.vertices.push(corners[k * 3 + 1])
+        g.vertices.push(corners[k * 3 + 2])
+        g.vertices.push(if k == 1 || k == 2 { repeat } else { 0.0f32 })
+        g.vertices.push(if k >= 2 { repeat } else { 0.0f32 })
+        g.vertices.push(light)
+    }
+    g.indices.push(base)
+    g.indices.push(base + 1)
+    g.indices.push(base + 2)
+    g.indices.push(base)
+    g.indices.push(base + 2)
+    g.indices.push(base + 3)
+}
+
+priv fn box_at(mut g: Geometry, x: f32, z: f32, side: f32) {
+    let a = x - side / 2.0
+    let b = x + side / 2.0
+    let c = z - side / 2.0
+    let d = z + side / 2.0
+    face(mut g, [a, side, c, b, side, c, b, 0.0, c, a, 0.0, c], 1.0, 0.8)
+    face(mut g, [b, side, d, a, side, d, a, 0.0, d, b, 0.0, d], 1.0, 0.6)
+    face(mut g, [a, side, d, a, side, c, a, 0.0, c, a, 0.0, d], 1.0, 0.7)
+    face(mut g, [b, side, c, b, side, d, b, 0.0, d, b, 0.0, c], 1.0, 0.7)
+    face(mut g, [a, side, d, b, side, d, b, side, c, a, side, c], 1.0, 1.0)
+}
+
+/// A screen-space square given in clip coordinates, for the pixels the check reads.
+priv fn panel(mut g: Geometry, left: f32, right: f32, z: f32) {
+    face(mut g, [left, 0.9, z, right, 0.9, z, right, 0.5, z, left, 0.5, z], 1.0, 1.0)
+}
+
+priv fn upload(g: Geometry) -> window.Mesh needs { window.Gl } fails { window.Error } {
+    let layout: [u32; 3] = [3, 2, 1]
+    window.mesh(g.vertices, layout, g.indices)?
+}
+
+@derive(Copy)
+priv struct Camera { x: f32, y: f32, z: f32, yaw: f32, pitch: f32 }
+
+/// View times projection, in the C++ engine's row-vector order: left-handed, Y up, 70 degrees high.
+priv fn view_projection(c: Camera, aspect: f32) -> [f32; 16] {
+    let sy = std.f32.sin(c.yaw)
+    let cy = std.f32.cos(c.yaw)
+    let sp = std.f32.sin(c.pitch)
+    let cp = std.f32.cos(c.pitch)
+    let right: [f32; 3] = [cy, 0.0, 0.0f32 - sy]
+    let up: [f32; 3] = [0.0f32 - sy * sp, cp, 0.0f32 - cy * sp]
+    let forward: [f32; 3] = [sy * cp, sp, cy * cp]
+    let view: [f32; 16] = [
+        right[0], up[0], forward[0], 0.0,
+        right[1], up[1], forward[1], 0.0,
+        right[2], up[2], forward[2], 0.0,
+        0.0f32 - (c.x * right[0] + c.y * right[1] + c.z * right[2]),
+        0.0f32 - (c.x * up[0] + c.y * up[1] + c.z * up[2]),
+        0.0f32 - (c.x * forward[0] + c.y * forward[1] + c.z * forward[2]),
+        1.0,
+    ]
+    let near: f32 = 0.1
+    let far: f32 = 200.0
+    let tall: f32 = 1.428148
+    let projection: [f32; 16] = [
+        tall / aspect, 0.0, 0.0, 0.0,
+        0.0, tall, 0.0, 0.0,
+        0.0, 0.0, (far + near) / (far - near), 1.0,
+        0.0, 0.0, 0.0f32 - 2.0 * far * near / (far - near), 0.0,
+    ]
+    let out: [f32; 16] = [0.0; 16]
+    for row in 0..4u64 {
+        for column in 0..4u64 {
+            for k in 0..4u64 { out[row * 4 + column] = out[row * 4 + column] + view[row * 4 + k] * projection[k * 4 + column] }
+        }
+    }
+    out
+}
+
+priv struct Yard {
+    shader: window.Program
+    mvp: i32
+    ground: window.Mesh
+    boxes: window.Mesh
+    panels: window.Mesh
+    ground_texture: window.Texture
+    crate_texture: window.Texture
+    near_green: window.Texture
+    far_red: window.Texture
+    glass_blue: window.Texture
+    haze_white: window.Texture
+}
+
+priv fn yard(damage: str) -> Yard needs { window.Gl } fails { window.Error } {
+    let shader = window.program(SHADER_VERTEX, if damage == "shader" { "#version 330 core\nvoid main() { frag = 1.0; }" } else { SHADER_FRAGMENT })?
+    let mvp = shader.location("mvp")?
+    let ground = Geometry { vertices: [], indices: [] }
+    face(mut ground, [-20.0, 0.0, 30.0, 20.0, 0.0, 30.0, 20.0, 0.0, -10.0, -20.0, 0.0, -10.0], 10.0, 1.0)
+    if damage == "index" { ground.indices.push(4) }
+    let boxes = Geometry { vertices: [], indices: [] }
+    box_at(mut boxes, 0.6, 4.0, 1.5)
+    box_at(mut boxes, 1.8, 6.0, 1.0)
+    box_at(mut boxes, -2.5, 8.0, 2.0)
+    let panels = Geometry { vertices: [], indices: [] }
+    // The green square is nearer and drawn first: only the depth test keeps the red one behind it.
+    panel(mut panels, -0.9, -0.5, -0.95)
+    panel(mut panels, -0.7, -0.3, -0.90)
+    panel(mut panels, -0.1, 0.2, -0.90)
+    panel(mut panels, 0.4, 0.7, -0.90)
+    // Damage "colour" puts blue in the block the check expects to be green.
+    let near_green = solid(.Bc1, if damage == "colour" { BLUE } else { GREEN }, 255)?
+    let glass_blue = if damage == "short-texture" {
+        let short: [u8; 9] = [0; 9]
+        let mips: [u64; 1] = [0]
+        window.texture(4, 4, .Bc2, mips, short)?
+    } else {
+        solid(.Bc2, BLUE, 8)?
+    }
+    Yard {
+        shader, mvp,
+        ground: upload(ground)?,
+        boxes: upload(boxes)?,
+        panels: upload(panels)?,
+        ground_texture: ground_texture()?,
+        crate_texture: crate_texture()?,
+        near_green,
+        far_red: solid(.Bc1, RED, 255)?,
+        glass_blue,
+        haze_white: solid(.Bc3, WHITE, 51)?,
+    }
+}
+
+priv fn draw_yard(y: Yard, camera: Camera, aspect: f32, damage: str) needs { window.Gl } fails { window.Error } {
+    window.set_depth(.ReadWrite)?
+    window.set_blend(.Off)?
+    let matrix = view_projection(camera, aspect)
+    y.shader.set_mat4(y.mvp, matrix)?
+    window.bind_texture(y.ground_texture, if damage == "gl" { 1000 } else { 0 })?
+    window.draw(y.ground, 0, y.ground.index_count)?
+    window.bind_texture(y.crate_texture, 0)?
+    window.draw(y.boxes, 0, y.boxes.index_count)?
+
+    let identity: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    y.shader.set_mat4(y.mvp, identity)?
+    if damage == "depth" { window.set_depth(.Off)? }
+    window.bind_texture(y.near_green, 0)?
+    window.draw(y.panels, 0, 6)?
+    window.bind_texture(y.far_red, 0)?
+    window.draw(y.panels, 6, 6)?
+    window.set_blend(.Alpha)?
+    window.bind_texture(y.glass_blue, 0)?
+    window.draw(y.panels, 12, 6)?
+    window.bind_texture(y.haze_white, 0)?
+    window.draw(y.panels, 18, 6)?
+    window.set_blend(.Off)?
+}
+
+priv fn label(mut hud: window.Draw2d, x: f32, y: f32, text: str) {
+    let wide = (text.len()).to_f32() * 16.0
+    hud.rect(window.Rect { x: x - 4.0, y: y - 4.0, w: wide + 8.0, h: 24.0 }, 0x000000A0)
+    hud.text(x, y, 2.0, 0xFFFFFFFF, text)
+}
+
+/// One pixel the check reads, at a place given either in clip coordinates or in pixels.
+priv struct Sample { name: str, x: u64, y: u64, red: u8, green: u8, blue: u8, slack: u8 }
+
+priv fn close_to(a: u8, b: u8, slack: u8) -> bool {
+    let gap = if a > b { a - b } else { b - a }
+    gap <= slack
+}
+
+priv fn at_clip(size: window.Size, x: f32, y: f32) -> (u64, u64) {
+    (((x + 1.0) / 2.0 * size.width.to_f32()).to_u64(), ((1.0f32 - y) / 2.0 * size.height.to_f32()).to_u64())
+}
+
+priv fn clip_sample(size: window.Size, name: str, x: f32, y: f32, red: u8, green: u8, blue: u8, slack: u8) -> Sample {
+    let at = at_clip(size, x, y)
+    Sample { name: name.clone(), x: at.0, y: at.1, red, green, blue, slack }
+}
+
+priv fn samples(size: window.Size) -> Vec<Sample> {
+    let out: Vec<Sample> = [
+        clip_sample(size, "BC1 near square alone", -0.8, 0.7, 0, 255, 0, 1),
+        clip_sample(size, "depth: near square over a later far one", -0.6, 0.7, 0, 255, 0, 1),
+        clip_sample(size, "BC1 far square alone", -0.4, 0.7, 255, 0, 0, 1),
+        // Sky (64, 128, 191) under blue at alpha 8/15.
+        clip_sample(size, "BC2 explicit alpha blended over sky", 0.05, 0.7, 30, 60, 225, 2),
+        // Sky under white at alpha 51/255.
+        clip_sample(size, "BC3 interpolated alpha blended over sky", 0.55, 0.7, 102, 153, 204, 2),
+        clip_sample(size, "clear colour", 0.9, 0.7, 64, 128, 191, 1),
+    ]
+    // The 2D marks are placed in pixels, so they are read in pixels.
+    let width = size.width.to_u64()
+    let height = size.height.to_u64()
+    out.push(Sample { name: "2D rectangle", x: width - 25, y: height - 25, red: 255, green: 204, blue: 0, slack: 0 })
+    // The glyph 'I' at 8 times size: its stem covers the middle columns and its left column is empty.
+    out.push(Sample { name: "text: stem of I", x: width - 116 + 3 * 8 + 4, y: height - 80 + 3 * 8 + 4, red: 255, green: 0, blue: 255, slack: 0 })
+    out.push(Sample { name: "text: beside the stem", x: width - 116 + 4, y: height - 80 + 3 * 8 + 4, red: 0, green: 0, blue: 0, slack: 0 })
+    out
+}
+
+priv fn draw_check_marks(mut hud: window.Draw2d, size: window.Size) {
+    let width = size.width.to_f32()
+    let height = size.height.to_f32()
+    hud.rect(window.Rect { x: width - 40.0, y: height - 40.0, w: 30.0, h: 30.0 }, 0xFFCC00FF)
+    hud.rect(window.Rect { x: width - 120.0, y: height - 84.0, w: 72.0, h: 72.0 }, 0x000000FF)
+    hud.text(width - 116.0, height - 80.0, 8.0, 0xFF00FFFF, "I")
+}
+
+/// Compares the frame with every sample and says which differ. Returns the number that differ.
+priv fn compare(size: window.Size, rgb: [u8]) -> u64 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let wrong: u64 = 0
+    let list = samples(size)
+    for s in list {
+        let at = (s.y * size.width.to_u64() + s.x) * 3
+        let red = rgb[at]
+        let green = rgb[at + 1]
+        let blue = rgb[at + 2]
+        let good = close_to(red, s.red, s.slack) && close_to(green, s.green, s.slack) && close_to(blue, s.blue, s.slack)
+        if !good { wrong += 1 }
+        let verdict: str = if good { "ok  " } else { "FAIL" }
+        std.sys.Stdio.write_out("$verdict ${s.name} at ${s.x},${s.y}: got $red,$green,$blue want ${s.red},${s.green},${s.blue}\n")?
+    }
+    // The floor in front is one of the checkerboard's two colours, nearest filtered.
+    let floor = at_clip(size, 0.5, -0.7)
+    let at = (floor.1 * size.width.to_u64() + floor.0) * 3
+    let red = rgb[at]
+    let green = rgb[at + 1]
+    let blue = rgb[at + 2]
+    let good = (close_to(red, 200, 1) && close_to(green, 184, 1) && close_to(blue, 120, 1)) || (close_to(red, 96, 1) && close_to(green, 128, 1) && close_to(blue, 64, 1))
+    if !good { wrong += 1 }
+    let verdict: str = if good { "ok  " } else { "FAIL" }
+    std.sys.Stdio.write_out("$verdict textured floor in perspective at ${floor.0},${floor.1}: got $red,$green,$blue want 200,184,120 or 96,128,64\n")?
+    std.sys.Stdio.write_out("check: ${list.len() + 1 - wrong} of ${list.len() + 1} pixels right in a ${size.width}x${size.height} frame\n")?
+    wrong
+}
+
+priv fn run(o: Options) -> u8 needs { window.Gfx, std.sys.Stdio, std.sys.Fs } fails { window.Error, std.sys.IoError } {
+    let screen = window.open(window.Config { title: "OpenBF2 Blood window test", width: o.width, height: o.height, fullscreen: o.fullscreen, vsync: true })?
+    let what = window.gl_description()?
+    std.sys.Stdio.write_out("opened: $what\n")?
+    let scene = yard(o.damage)?
+    let hud = window.Draw2d.new()?
+    let input = window.Input.new()
+    let clock = window.Clock.new()
+    let camera = Camera { x: 0.0, y: 1.7, z: -2.0, yaw: 0.0, pitch: -0.12 }
+    let captured = false
+    let full = o.fullscreen
+    let record: Vec<u64> = []
+    let moved_x: f32 = 0.0
+    let moved_y: f32 = 0.0
+    let said_ns: f64 = 0.0
+    let size = screen.pixel_size()?
+    std.sys.Stdio.write_out("frame ${size.width}x${size.height}\n")?
+    if o.capture {
+        screen.set_mouse_capture(true)?
+        captured = true
+        std.sys.Stdio.write_out("capture on\n")?
+    }
+    let status: u8 = 0
+    loop (running: bool = true) {
+        if !running { break }
+        if o.record.len() > 0 { window.poll_recording(mut input, mut record) } else { window.poll(mut input) }
+        clock.tick()
+        if clock.frames > 1 && clock.dt > 0.1 { std.sys.Stdio.write_out("slow frame ${clock.frames}: ${clock.dt * 1000.0} ms\n")? }
+        let leave = input.quit || input.went_down(window.KEY_ESCAPE) || (o.seconds > 0 && clock.seconds() >= o.seconds.to_f64())
+        for key in 0..512u32 {
+            if input.went_down(key) { std.sys.Stdio.write_out("key down $key\n")? }
+            if input.went_up(key) { std.sys.Stdio.write_out("key up $key\n")? }
+        }
+        if input.clicked != 0 { std.sys.Stdio.write_out("click mask ${input.clicked} at ${input.x},${input.y}\n")? }
+        if input.wheel != 0.0 { std.sys.Stdio.write_out("wheel ${input.wheel}\n")? }
+        if input.button_clicked(window.MOUSE_LEFT) && !captured {
+            screen.set_mouse_capture(true)?
+            captured = true
+            std.sys.Stdio.write_out("capture on\n")?
+        }
+        if input.went_down(window.KEY_TAB) && captured {
+            screen.set_mouse_capture(false)?
+            captured = false
+            std.sys.Stdio.write_out("capture off\n")?
+        }
+        if input.went_down(window.KEY_F11) {
+            full = !full
+            screen.set_fullscreen(full)?
+            let settled = screen.sync()
+            std.sys.Stdio.write_out("fullscreen $full, settled $settled\n")?
+        }
+        if input.resized {
+            let now = screen.pixel_size()?
+            std.sys.Stdio.write_out("resized to ${now.width}x${now.height}\n")?
+        }
+        if captured {
+            camera.yaw = camera.yaw + input.dx * 0.0025
+            camera.pitch = std.num.clamp(camera.pitch - input.dy * 0.0025, -1.5, 1.5)
+            moved_x = moved_x + input.dx
+            moved_y = moved_y + input.dy
+        }
+        if clock.seconds() - said_ns >= 0.25 && (moved_x != 0.0 || moved_y != 0.0) {
+            std.sys.Stdio.write_out("motion $moved_x,$moved_y yaw ${camera.yaw} pitch ${camera.pitch}\n")?
+            said_ns = clock.seconds()
+            moved_x = 0.0
+            moved_y = 0.0
+        }
+        // A long stall must not throw the walker across the yard.
+        let dt = if clock.dt > 0.05 { 0.05f32 } else { clock.dt }
+        let speed = dt * (if input.down(window.KEY_SHIFT) { 9.0f32 } else { 4.0 })
+        let forward = (if input.down(window.KEY_W) { speed } else { 0.0f32 }) - (if input.down(window.KEY_S) { speed } else { 0.0f32 })
+        let side = (if input.down(window.KEY_D) { speed } else { 0.0f32 }) - (if input.down(window.KEY_A) { speed } else { 0.0f32 })
+        camera.x = camera.x + std.f32.sin(camera.yaw) * forward + std.f32.cos(camera.yaw) * side
+        camera.z = camera.z + std.f32.cos(camera.yaw) * forward - std.f32.sin(camera.yaw) * side
+
+        let frame = screen.begin_frame(0.25, 0.5, 0.75)?
+        draw_yard(scene, camera, frame.width.to_f32() / frame.height.to_f32(), o.damage)?
+        let height = frame.height.to_f32()
+        if o.check {
+            // Short fixed text: the same frame every run, clear of every pixel the check reads.
+            label(mut hud, 12.0, height - 28.0, "check frame")
+        } else {
+            label(mut hud, 12.0, height - 112.0, "WASD walk  shift run  esc quit")
+            label(mut hud, 12.0, height - 84.0, "click: capture mouse  tab: release")
+            label(mut hud, 12.0, height - 56.0, "F11 full screen  P save frame")
+            let held: str = ""
+            for key in 0..512u32 {
+                if input.down(key) { held.push(" $key") }
+            }
+            let state: str = if captured { "captured" } else { "free" }
+            label(mut hud, 12.0, height - 28.0, "${clock.fps.to_u64()} fps  mouse $state  keys$held")
+        }
+        draw_check_marks(mut hud, frame)
+        hud.flush(frame)?
+
+        // Full screen and the final size arrive some time after the window appears (135 ms seen), so the check waits.
+        let checking = o.check && clock.seconds() >= 0.5
+        if checking || input.went_down(window.KEY_P) {
+            let rgb = window.read_frame(frame)?
+            let png_path = std.path.join(o.out, "frame.png")
+            window.save_png(png_path, frame, rgb)?
+            window.save_raw(std.path.join(o.out, "frame.raw"), rgb)?
+            std.sys.Stdio.write_out("saved $png_path\n")?
+            if checking {
+                if compare(frame, rgb)? != 0 { status = 1 }
+            }
+        }
+        screen.swap()?
+        continue(!(leave || checking))
+    }
+    if o.record.len() > 0 {
+        let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+        for word in record { bytes.push_u64_le(word) }
+        std.sys.Fs.write(o.record, std.bytes.Bytes.into_vec(move bytes))?
+    }
+    let seconds = clock.seconds()
+    std.sys.Stdio.write_out("${clock.frames} frames in $seconds s, longest ${clock.longest * 1000.0} ms, camera ${camera.x},${camera.z} yaw ${camera.yaw}\n")?
+    window.close(move screen)?
+    std.sys.Stdio.write_out("closed cleanly\n")?
+    status
+}
+
+/// `--check` compares a frame and exits 1 if a pixel is wrong; 2 means a call or an option failed.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    provide { window.Gfx } {
+        try {
+            let o = options(std.os.args())?
+            run(o)?
+        } catch {
+            window.Error { call, detail } => {
+                std.sys.Stdio.eprintln("error: $call: $detail")
+                2
+            },
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("error: could not write $path")
+                2
+            },
+            BadOption { text } => {
+                std.sys.Stdio.eprintln("error: unknown option, or no usable value for it: $text")
+                2
+            },
+        }
+    }
+}

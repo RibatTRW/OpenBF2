@@ -1,0 +1,152 @@
+/// Keyboard and mouse state, built from SDL events.
+namespace window
+
+// SDL scancodes: a key's position, whatever the keyboard layout prints on it.
+pub const KEY_A: u32 = 4
+pub const KEY_D: u32 = 7
+pub const KEY_E: u32 = 8
+pub const KEY_F: u32 = 9
+pub const KEY_P: u32 = 19
+pub const KEY_Q: u32 = 20
+pub const KEY_R: u32 = 21
+pub const KEY_S: u32 = 22
+pub const KEY_W: u32 = 26
+pub const KEY_1: u32 = 30
+pub const KEY_ENTER: u32 = 40
+pub const KEY_ESCAPE: u32 = 41
+pub const KEY_TAB: u32 = 43
+pub const KEY_SPACE: u32 = 44
+pub const KEY_F11: u32 = 68
+pub const KEY_CTRL: u32 = 224
+pub const KEY_SHIFT: u32 = 225
+
+pub const MOUSE_LEFT: u32 = 1
+pub const MOUSE_MIDDLE: u32 = 2
+pub const MOUSE_RIGHT: u32 = 3
+
+/// `keys` and `buttons` are what is held now. `pressed`, `released`, `clicked`, `dx`, `dy`, `wheel`
+/// and `resized` cover only the events since the last `poll`.
+pub struct Input {
+    keys: [bool; 512]
+    pressed: [bool; 512]
+    released: [bool; 512]
+    /// Bit `n` is mouse button `n`.
+    buttons: u32
+    clicked: u32
+    /// Pointer position in window units; meaningless while the mouse is captured.
+    x: f32
+    y: f32
+    dx: f32
+    dy: f32
+    wheel: f32
+    resized: bool
+    focused: bool
+    /// Set once the window was asked to close, and stays set.
+    quit: bool
+}
+
+pub fn Input.new() -> Input {
+    Input {
+        keys: [false; 512], pressed: [false; 512], released: [false; 512], buttons: 0, clicked: 0,
+        x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, wheel: 0.0, resized: false, focused: false, quit: false,
+    }
+}
+
+pub fn Input.down(i: Input, key: u32) -> bool { key < 512 && i.keys[key] }
+pub fn Input.went_down(i: Input, key: u32) -> bool { key < 512 && i.pressed[key] }
+pub fn Input.went_up(i: Input, key: u32) -> bool { key < 512 && i.released[key] }
+pub fn Input.button(i: Input, button: u32) -> bool { button < 32 && (i.buttons & (1u32 << button)) != 0 }
+pub fn Input.button_clicked(i: Input, button: u32) -> bool { button < 32 && (i.clicked & (1u32 << button)) != 0 }
+
+/// Forgets what belonged to the previous frame.
+pub fn Input.next_frame(mut i: Input) {
+    for k in 0..512u64 {
+        i.pressed[k] = false
+        i.released[k] = false
+    }
+    i.clicked = 0
+    i.dx = 0.0
+    i.dy = 0.0
+    i.wheel = 0.0
+    i.resized = false
+}
+
+priv fn float_at(word: u64) -> f32 { std.f32.from_bits(word.to_u32()) }
+
+/// Applies one SDL_Event, given as its 128 bytes. The offsets are SDL3's, which are part of its stable ABI.
+pub fn Input.apply(mut i: Input, event: [u64; 16]) {
+    let kind = event[0].to_u32()
+    // Quit, or the window's close button.
+    if kind == 0x100 || kind == 0x210 { i.quit = true }
+    // Resized, or the drawable's pixel size changed.
+    if kind == 0x206 || kind == 0x207 { i.resized = true }
+    if kind == 0x20E { i.focused = true }
+    if kind == 0x20F {
+        i.focused = false
+        // SDL sends key-up events itself before this; buttons are cleared here so none can stay held.
+        i.buttons = 0
+    }
+    // Key down and up: scancode at byte 24, repeat flag at byte 37.
+    if kind == 0x300 || kind == 0x301 {
+        let code = event[3].to_u32()
+        if code < 512 {
+            let down = kind == 0x300
+            let repeat = (event[4] >> 40).to_u8() != 0
+            if down && !repeat { i.pressed[code] = true }
+            if !down { i.released[code] = true }
+            i.keys[code] = down
+        }
+    }
+    // Motion: x, y at bytes 28 and 32, relative motion at bytes 36 and 40.
+    if kind == 0x400 {
+        i.x = float_at(event[3] >> 32)
+        i.y = float_at(event[4])
+        i.dx = i.dx + float_at(event[4] >> 32)
+        i.dy = i.dy + float_at(event[5])
+    }
+    // Button down and up: button at byte 24, x, y at bytes 28 and 32.
+    if kind == 0x401 || kind == 0x402 {
+        let button = event[3].to_u8().to_u32()
+        i.x = float_at(event[3] >> 32)
+        i.y = float_at(event[4])
+        if button < 32 {
+            let bit = 1u32 << button
+            if kind == 0x401 {
+                i.buttons = i.buttons | bit
+                i.clicked = i.clicked | bit
+            } else {
+                i.buttons = i.buttons & (bit ^ 0xFFFF_FFFF)
+            }
+        }
+    }
+    // Wheel: vertical amount at byte 28, direction at byte 32 (1 is flipped).
+    if kind == 0x403 {
+        let amount = float_at(event[3] >> 32)
+        i.wheel = i.wheel + (if event[4].to_u32() == 1 { 0.0f32 - amount } else { amount })
+    }
+}
+
+priv fn take_event(mut input: Input, mut event: [u64; 16]) -> bool needs { Sdl } {
+    if !Sdl.poll(mut event) { return false }
+    input.apply(event)
+    true
+}
+
+/// Reads every waiting event into `input`. Call once per frame.
+pub fn poll(mut input: Input) needs { Sdl } {
+    input.next_frame()
+    let event: [u64; 16] = [0; 16]
+    while take_event(mut input, mut event) {}
+}
+
+/// `poll` that also appends the window, keyboard and mouse events to `trace`, 16 words each, to record real input.
+pub fn poll_recording(mut input: Input, mut trace: Vec<u64>) needs { Sdl } {
+    input.next_frame()
+    let event: [u64; 16] = [0; 16]
+    while take_event(mut input, mut event) {
+        let kind = event[0].to_u32()
+        if kind >= 0x200 && kind <= 0x403 {
+            for word in event { trace.push(word) }
+        }
+    }
+}

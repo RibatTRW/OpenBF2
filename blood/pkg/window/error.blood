@@ -1,0 +1,41 @@
+/// Every failed SDL, OpenGL or zlib call becomes an Error naming the call.
+namespace window
+
+pub struct Error {
+    call: str
+    detail: str
+}
+
+pub fn Error.message(e: Error) -> str { "${e.call}: ${e.detail}" }
+
+priv fn sdl_error(call: str) -> Error needs { Sdl } {
+    Error { call: call.clone(), detail: Sdl.error().to_str() ?? "SDL gave no readable message" }
+}
+
+priv fn sdl_ok(ok: bool, call: str) needs { Sdl } fails { Error } {
+    if !ok { fail sdl_error(call) }
+}
+
+pub fn gl_error_name(code: u32) -> str {
+    let name: str = match code {
+        0x0500 => "GL_INVALID_ENUM",
+        0x0501 => "GL_INVALID_VALUE",
+        0x0502 => "GL_INVALID_OPERATION",
+        0x0503 => "GL_STACK_OVERFLOW",
+        0x0504 => "GL_STACK_UNDERFLOW",
+        0x0505 => "GL_OUT_OF_MEMORY",
+        0x0506 => "GL_INVALID_FRAMEBUFFER_OPERATION",
+        _ => "unknown GL error",
+    }
+    "$name ($code)"
+}
+
+/// Called right after each OpenGL call, so the error it reports belongs to that call.
+/// The first flag is reported and the rest are drained, so they are not blamed on a later call.
+priv fn gl_check(call: str) needs { Gl } fails { Error } {
+    let code = Gl.get_error()
+    if code != 0 {
+        for _ in 0..32u64 { if Gl.get_error() == 0 { break } }
+        fail Error { call: call.clone(), detail: gl_error_name(code) }
+    }
+}

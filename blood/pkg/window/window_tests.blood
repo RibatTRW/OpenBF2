@@ -1,0 +1,76 @@
+/// Intent: textures, meshes and saved frames, and errors that name the call, without needing a display.
+namespace window
+
+priv fn refusal_of_texture(width: u32, height: u32, format: PixelFormat, mips: [u64], bytes: [u8]) -> str needs { Gl } {
+    try {
+        let _ = texture(width, height, format, mips, bytes)?
+        "accepted"
+    } catch {
+        Error { call, detail } => "$call: $detail",
+    }
+}
+
+priv fn refusal_of_mesh(vertices: [f32], attributes: [u32], indices: [u32]) -> str needs { Gl } {
+    try {
+        let _ = mesh(vertices, attributes, indices)?
+        "accepted"
+    } catch {
+        Error { call, detail } => "$call: $detail",
+    }
+}
+
+// Sizes from the S3TC format: 4x4 blocks of 8 bytes (BC1) or 16 (BC2, BC3), a partial block counting whole.
+test "a mip level's size is its blocks" {
+    let bc1: PixelFormat = .Bc1
+    let bc2: PixelFormat = .Bc2
+    let bc3: PixelFormat = .Bc3
+    let plain: PixelFormat = .Rgba8
+    assert bc1.level_bytes(4, 4) == 8
+    assert bc1.level_bytes(5, 5) == 32
+    assert bc1.level_bytes(1, 1) == 8
+    assert bc2.level_bytes(8, 8) == 64
+    assert bc3.level_bytes(256, 128) == 32768
+    assert plain.level_bytes(3, 2) == 24
+}
+
+// Both refusals happen before any OpenGL call, so no window is needed.
+test "a texture whose data ends before its last mip is refused by name" {
+    provide { Gl } {
+        // An 8x8 BC1 texture: level 0 is 32 bytes, level 1 starts at 32 and needs 8 more.
+        let cut: [u8; 36] = [0; 36]
+        let mips: [u64; 2] = [0, 32]
+        assert refusal_of_texture(8, 8, .Bc1, mips, cut) == "window.texture: mip 1 needs 8 bytes at offset 32, the data holds 36"
+    }
+}
+
+test "a mesh that would read past its vertices is refused by name" {
+    provide { Gl } {
+        let triangle: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        let layout: [u32; 1] = [3]
+        let indices: [u32; 3] = [0, 1, 3]
+        assert refusal_of_mesh(triangle, layout, indices) == "window.mesh: index 3 at position 2 is past the 3 vertices"
+        let ragged: [u32; 1] = [2]
+        assert refusal_of_mesh(triangle, ragged, indices) == "window.mesh: 9 numbers are not a whole number of 2-number vertices"
+    }
+}
+
+// The PNG specification fixes the signature, the IHDR layout and the CRC of the empty IEND chunk.
+test "a saved frame is a PNG that unpacks to the same pixels" {
+    provide { Zlib } {
+        let rgb: [u8; 12] = [255, 0, 0, 0, 255, 0, 0, 0, 255, 10, 20, 30]
+        let file = png(Size { width: 2, height: 2 }, rgb)?
+        let start: [u8; 24] = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 2]
+        for i in 0..24u64 { assert file[i] == start[i] }
+        let end: [u8; 12] = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
+        for i in 0..12u64 { assert file[file.len() - 12 + i] == end[i] }
+        // IHDR is 25 bytes after the signature; IDAT's length is at 33 and its data at 41.
+        let length = (file[35].to_u64() << 8) | file[36].to_u64()
+        let lines: Vec<u8> = Vec.filled(64, 0u8)
+        let got: u64 = 64
+        let code = Zlib.uncompress(mut lines, mut got, file.view_of()[41..41 + length], length)
+        assert code == 0
+        assert got == 14
+        let want: [u8; 14] = [0, 255, 0, 0, 0, 255, 0, 0, 0, 0, 255, 10, 20, 30]
+        for i in 0..14u64 { assert lines[i] == want[i] }
+    }
+}
