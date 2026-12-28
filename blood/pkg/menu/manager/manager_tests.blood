@@ -1,0 +1,82 @@
+/// Unit tests for the Blood display manager (Code/BF2/Menu/BF2HudManager*).
+namespace menu.manager
+
+test "manager starts with the shipped constructor defaults" {
+    let m = Manager.new()
+    assert get_mode(m) == 0 && get_previous_mode(m) == 0
+    assert get_maximum_nr_of_cps(m) == 10
+    assert get_paint(m) && get_update(m)
+    assert !is_pointer_enabled(m) && !is_menu_loading(m)
+    let a = get_satellite_availability(m)
+    assert a == 0.0
+    let v = get_vehicle_drop_availability(m)
+    assert v == 1.0
+    assert get_edit_data(m, 1) == 2881u32 && get_edit_data(m, 2) == 3585u32 && get_edit_data(m, 3) == 2882u32
+    assert get_string_data(m, 1) == 2689u32 && get_string_data(m, 2) == 3521u32 && get_string_data(m, 3) == 2690u32
+}
+
+test "mode changes record previous modes and the adapter only on a change" {
+    let m = Manager.new()
+    m.adapter = 1u32
+    set_mode(mut m, 4, true)
+    assert get_mode(m) == 4 && get_previous_mode(m) == 0 && m.adapter_mode_calls == 1u32 && m.adapter_hud_mode == 4
+    set_mode(mut m, 4, true)
+    assert m.adapter_mode_calls == 1u32
+    set_mode(mut m, 9, false)
+    assert get_mode(m) == 9 && get_previous_mode(m) == 0 && m.adapter_mode_calls == 2u32
+    toggle_hud_mode(mut m, 9)
+    assert get_mode(m) == 0 && get_previous_mode(m) == 9
+    toggle_mode(mut m, 3, 4)
+    assert get_mode(m) == 3
+    toggle_mode(mut m, 3, 4)
+    assert get_mode(m) == 4 && is_squad_mode(m) == false
+    set_mode(mut m, 17, true)
+    assert is_squad_mode(m) && is_order_mode(m) == false
+    set_mode(mut m, 21, true)
+    assert is_order_mode(m)
+    set_mode(mut m, 9, true)
+    assert is_scoreboard_mode(m) && is_commander_mode(m, 12)
+    set_mode(mut m, 15, true)
+    assert was_commander_mode(m) == false
+    set_mode(mut m, 27, true)
+    assert is_commander_mode(m, 27) && was_commander_mode(m)
+    set_mode(mut m, 15, false)
+    set_spotted_menu_active(mut m)
+    assert get_mode(m) == 6 && get_previous_mode(m) == 15
+}
+
+test "radios toggle, reset and restore their modes" {
+    let m = Manager.new()
+    m.radio_infantry = 1u32
+    let r = activate_radio(mut m, 1u32)
+    assert r && m.radios[0].active && !m.radios[0].enabled
+    set_mode(mut m, 4, true)
+    set_mode(mut m, 30, true)
+    assert update_radio_mode(mut m) == false
+    m.radios[0].active = false
+    set_mode(mut m, 30, true)
+    assert update_radio_mode(mut m) == true
+    assert get_mode(m) == 4 && get_previous_mode(m) == 30
+    reset_radio(mut m, 1u32)
+    assert get_mode(m) == 0 && m.radios[0].enabled && !m.radios[0].active
+    assert activate_radio(mut m, 0u32) == false
+}
+
+test "event registration keeps the shipped order and names" {
+    let m = Manager.new()
+    let _ = register_hud_events(mut m)
+    assert m.events.len() == 68u64
+    assert m.events[0] == "2:1:ECHudHECloseToControlPoint"
+    assert m.events[67] == "2:82:ECHudHEUAVVehicleDestroyed"
+}
+
+test "viewport fit and bitmap scale" {
+    let v = fit(1920u32, 1080u32)
+    assert v.x == 240u32 && v.y == 0u32 && v.w == 1440u32 && v.h == 1080u32
+    assert bitmap_scale(1920u32, 1080u32) == 1u32
+    let w = fit(2560u32, 1440u32)
+    assert w.x == 320u32 && w.y == 0u32 && w.w == 1920u32 && w.h == 1440u32
+    assert bitmap_scale(2560u32, 1440u32) == 2u32
+    let e = fit(800u32, 600u32)
+    assert e.x == 0u32 && e.y == 0u32 && e.w == 800u32 && e.h == 600u32
+}

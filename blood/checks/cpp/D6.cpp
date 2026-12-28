@@ -104,7 +104,7 @@ struct Recorder : EventManager
     bool registerEvent(EventCategory c, unsigned int id, const std::string& name) override
     {
         calls.push_back(Call{int(c), id, name});
-        return EventManager::registerEvent(c, id, name);
+        return true;
     }
 };
 unsigned bitsf(float f) { unsigned u; std::memcpy(&u, &f, 4); return u; }
@@ -413,11 +413,11 @@ int main(int argc, char** argv)
             else if (f == "getScoreboard") i(d.tok(m->getScoreboard()));
             else if (f == "getVoip") i(d.tok(m->getVoip()));
             else if (f == "getVoteMap") i(d.tok(m->getVoteMap()));
-            else if (f == "getSquadRadio") i(d.ownerTok(m->getSquadRadio()));
-            else if (f == "getVehicleRadio") i(d.ownerTok(m->getVehicleRadio()));
-            else if (f == "getInfantryRadio") i(d.ownerTok(m->getInfantryRadio()));
-            else if (f == "getSquadLeaderRadio") i(d.ownerTok(m->getSquadLeaderRadio()));
-            else if (f == "getCommanderRadio") i(d.ownerTok(m->getCommanderRadio()));
+            else if (f == "getSquadRadio") i(d.radioTok(m->getSquadRadio()));
+            else if (f == "getVehicleRadio") i(d.radioTok(m->getVehicleRadio()));
+            else if (f == "getInfantryRadio") i(d.radioTok(m->getInfantryRadio()));
+            else if (f == "getSquadLeaderRadio") i(d.radioTok(m->getSquadLeaderRadio()));
+            else if (f == "getCommanderRadio") i(d.radioTok(m->getCommanderRadio()));
             else if (f == "getKitSelection") i(d.tok(m->getKitSelection()));
             else if (f == "getInformationAdapter") i(d.adapterTok());
             else if (f == "getAmmo") i(d.tok(m->getAmmo()));
