@@ -13,8 +13,8 @@ Options:
   --seconds N             quit after N seconds
   --script                let a scripted player play, and say at the end what it could do
   --pictures DIR          with --script, save pictures of what it does
-  --log                   print seconds, frames, longest frame in ms, memory in KiB, soldiers and
-                          the ticks behind, every second
+  --log                   print every second: seconds, frames, longest frame in ms, memory in KiB,
+                          soldiers drawn, ticks behind; then the player's x, z, yaw, health and rounds
 
 The server's socket comes from BF2_BLOOD_BRIDGE.
 """
@@ -93,30 +93,41 @@ fn memory_kib() -> u64 needs { std.sys.Fs } {
 
 const WHAT_IS_WHAT: str = "The client is in Blood. The server and its bots are in C++."
 
+const KEYS: [[str; 4]; 7] = [
+    ["W A S D", "move", "Mouse", "look, fire"],
+    ["Right button", "aim", "R", "reload"],
+    ["Shift", "sprint", "Space", "jump"],
+    ["Ctrl", "crouch", "Z", "lie down"],
+    ["1 to 9, wheel", "weapon", "E", "use"],
+    ["G", "drop the kit", "K", "give up"],
+    ["F11", "full screen", "Esc", "free the mouse, quit"],
+]
+
 /// The whole-window screen before the round can be drawn.
 fn title_screen(screen: window.Window, mut d: window.Draw2d, line: str) needs { window.Gfx } fails { window.Error } {
     let size = screen.begin_frame(0.055, 0.065, 0.075)?
     let k = std.f32.floor(std.num.max(size.height.to_f32() / 360.0, 1.0))
     let mid = size.width.to_f32() * 0.5
     let y = size.height.to_f32() * 0.16
-    let rows: [(str, f32, u32); 12] = [
+    let rows: [(str, f32, u32); 5] = [
         ("PROJECT REALITY IN BLOOD", 2.0, 0xFFFFFFFF),
         (WHAT_IS_WHAT, 1.0, 0xE8C060FF),
         ("Gaza, you and 16 bots", 1.0, 0xC8D0D8FF),
         ("", 1.0, 0),
         (line.clone(), 1.0, 0xFFFFFFFF),
-        ("", 1.0, 0),
-        ("W A S D  move        Mouse  look, fire", 1.0, 0x98A4B0FF),
-        ("Right button  aim    R  reload", 1.0, 0x98A4B0FF),
-        ("Shift  sprint        Space  jump", 1.0, 0x98A4B0FF),
-        ("Ctrl  crouch         Z  lie down", 1.0, 0x98A4B0FF),
-        ("1 to 9, wheel  weapon   E  use   G  drop kit", 1.0, 0x98A4B0FF),
-        ("Esc  free the mouse, then quit   F11  full screen", 1.0, 0x98A4B0FF),
     ]
     for r in rows {
         let scale = r.1 * k
         d.text(mid - r.0.len().to_f32() * 4.0 * scale, y, scale, r.2, r.0)
         y += 8.0 * scale + 8.0 * k
+    }
+    for r in KEYS {
+        y += 16.0 * k
+        for side in 0..2u64 {
+            let from = mid + if side == 0 { -152.0 * k } else { 72.0 * k }
+            d.text(from - r[side * 2].len().to_f32() * 8.0 * k, y, k, 0xC8D0D8FF, r[side * 2])
+            d.text(from + 16.0 * k, y, k, 0x98A4B0FF, r[side * 2 + 1])
+        }
     }
     d.flush(size)?
     screen.swap()?
@@ -237,7 +248,7 @@ fn zeroed() -> bridge.State {
     }
 }
 
-fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, window.Gfx, bridge.Sock }
+fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, window.Gfx, bridge.Sock, sound.Al, sound.Ogg }
     fails { Refused, window.Error, scene.Error, std.sys.IoError } {
     let game = if o.game.is_empty() { std.sys.Env.var("BF2_BLOOD_DATA") ?? "" } else { o.game.clone() }
     if game.is_empty() { fail Refused { why: "no game folder: set BF2_BLOOD_DATA or pass --game DIR" } }
@@ -246,6 +257,7 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
         title: "Project Reality in Blood", width: o.width, height: o.height, vsync: o.vsync, fullscreen: o.fullscreen,
     })?
     std.sys.Stdio.eprintln(window.gl_description()?)
+    if !screen.paced { std.sys.Stdio.eprintln("warning: the driver refuses to keep step with the screen, so the picture may tear") }
     let letters = window.Draw2d.new()?
     let input = window.Input.new()
     window.poll(mut input)
@@ -258,12 +270,15 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
     let actors = Actors.new(game, LEVEL, s)?
     let pictures = load_pictures(game, actors.files, level)?
     for name in ["idfrif_mtar21mepro", "chrif_type56_1"] { let _ = actors.weapon(name, false)? }
+    let ears = Ears.new(std.sys.Env.var("BF2_BLOOD_SOUNDS") ?? "", actors.files)
     let fog = fog_of(s)
     let path = bridge.default_path()
 
     let g = Game.new(o.script)
     let clock = window.Clock.new()
     let looking = false
+    // The click that spawns the player or takes the mouse back must not also fire his weapon.
+    let pressed_before = false
     let full = o.fullscreen
     let frames: u64 = 0
     let since: u64 = 0
@@ -300,6 +315,8 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
         if g.paused && input.button_clicked(window.MOUSE_LEFT) { g.paused = false; input.clicked = 0 }
         if !input.focused && !o.script { g.paused = true }
         let wanted = alive && !g.paused && !o.script
+        if wanted && !looking { pressed_before = true }
+        if !input.button(window.MOUSE_LEFT) && !input.button_clicked(window.MOUSE_LEFT) { pressed_before = false }
         if wanted != looking { looking = wanted; screen.set_mouse_capture(looking)?; input.dx = 0.0; input.dy = 0.0 }
 
         let window_size = screen.window_size()?
@@ -310,6 +327,7 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
             wish_of(input, looking, angle / PLAIN_ANGLE, g.slot, g.slots, pixels)
         }
         if g.paused && alive { wish = no_wish(); wish.weapon_slot = g.slot }
+        if pressed_before { wish.buttons = wish.buttons & (0xFFFFFFFF ^ bridge.FIRE) }
         g.take(wish, level, drawable, mut actors, now)
         if !g.send(now) { g.lose(now) }
         g.move_on(mut actors, level, now, dt)?
@@ -318,6 +336,9 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
         let size = screen.begin_frame(haze.x / 255.0, haze.y / 255.0, haze.z / 255.0)?
         let aspect = size.width.to_f32() / std.num.max(size.height, 1).to_f32()
         let view = g.camera(s, angle, now, dt)
+        ears.prepare(actors)
+        let own_noises = g.own_noises(actors, view.camera.eye)
+        ears.frame(mut actors, move own_noises, view.camera.eye, view.yaw, view.pitch)
         let _ = painter.frame(s, view.camera, size)?
         let shown = actors.draw(g.playback, view.camera, aspect, fog, g.state.own.entity, view.own_eyes)?
         if view.own_eyes { actors.draw_arms(view.camera.eye, view.yaw, view.pitch, aspect, fog, g.aimed(actors, now))? }
@@ -340,7 +361,7 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
         if clock.dt > 0.0205 { slow += 1 }
         if now >= next_log {
             if o.log {
-                std.sys.Stdio.eprintln("log ${tenths(now)} $since ${tenths(worst * 1000.0)} ${memory_kib()} $shown ${tenths(g.playback.behind())}")
+                std.sys.Stdio.eprintln("log ${tenths(now)} $since ${tenths(worst * 1000.0)} ${memory_kib()} $shown ${tenths(g.playback.behind())} ${g.whereabouts()}")
             }
             next_log = now + 1.0
             since = 0
@@ -352,6 +373,9 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
     std.sys.Stdio.eprintln("$frames frames in ${tenths(took)} s, $slow of them longer than 20.5 ms, ${memory_kib()} KiB, ${g.lost_ticks} ticks lost, ${g.damaged} messages damaged")
     for r in actors.refused { std.sys.Stdio.eprintln("  not loaded: $r") }
     for r in actors.pictures.missing { std.sys.Stdio.eprintln("  missing picture $r") }
+    for r in ears.refused { std.sys.Stdio.eprintln("  $r") }
+    std.sys.Stdio.eprintln("${ears.played} sounds played")
+    sound.close(mut ears.engine)
     if o.script && !g.player.verdict() { ok = false }
     window.close(move screen)?
     ok
@@ -370,7 +394,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             return 2
         },
     }
-    provide { window.Gfx, bridge.Sock } {
+    provide { window.Gfx, bridge.Sock, sound.Al, sound.Ogg } {
         let ok = try { run(o)? } catch {
             Refused { why } => { std.sys.Stdio.eprintln("blood-play: $why"); return 1 },
             window.Error { call, detail } => { std.sys.Stdio.eprintln("blood-play: $call: $detail"); return 1 },

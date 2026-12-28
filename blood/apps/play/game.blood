@@ -48,6 +48,8 @@ struct Game {
     eye_height: f32
     eye_yaw: f32
     has_lived: bool
+    /// What the player's own weapon and body did, by the weapon's name, not heard yet.
+    noises: Vec<(str, str)>
     lost_ticks: u64
     damaged: u64
 }
@@ -59,7 +61,7 @@ fn Game.new(script: bool) -> Game {
         playback: Playback.new(), reported: 0, look: Look.new(), display: hud.Hud.new(), script, player: Player.new(),
         kit: bridge.NO_KIT, spawn_point: 0, buttons: 0, tapped: 0, forward: 0.0, sideways: 0.0, slot: 0, slots: [], to_load: [],
         paused: false, zoomed: false, zoom_at: 0.0, angle_now: PLAIN_ANGLE, hurt_until: 0.0,
-        eye: scene.v3(0.0, 0.0, 0.0), eye_height: 0.47, eye_yaw: 0.0, has_lived: false, lost_ticks: 0, damaged: 0,
+        eye: scene.v3(0.0, 0.0, 0.0), eye_height: 0.47, eye_yaw: 0.0, has_lived: false, noises: [], lost_ticks: 0, damaged: 0,
     }
 }
 
@@ -93,7 +95,16 @@ priv fn Game.hear(mut g: Game, move s: bridge.State, now: f64) needs { std.sys.S
         else if s.own.alive { g.look.answer(me.rotation.x, me.rotation.y) }
         if me.flags & bridge.RELOADING != 0 { g.zoomed = false }
     }
-    if s.own.alive && old.alive && s.own.health < old.health { g.hurt_until = now + HURT_TIME }
+    if s.own.alive && old.alive && s.own.health < old.health { g.hurt_until = now + HURT_TIME; g.noises.push((FLESH, "")) }
+    if s.own.alive && old.alive {
+        let name = bridge.name_of(g.links[0].tables, s.own.weapon)
+        if s.own.weapon != old.weapon { g.noises.push(("deploy1p", name)) }
+        else if s.own.magazine < old.magazine { g.noises.push(("fire1p_outdoor", name)) }
+        if entity_in(s, s.own.entity) is .Some(me) {
+            let before = if entity_in(g.state, old.entity) is .Some(was) { was.flags } else { 0 }
+            if me.flags & bridge.RELOADING != 0 && before & bridge.RELOADING == 0 { g.noises.push(("reload1p", bridge.name_of(g.links[0].tables, s.own.weapon))) }
+        }
+    }
     if s.own.weapon != old.weapon || !s.own.alive { g.zoomed = false }
     if s.own.alive && !old.alive { g.slot = 0; g.paused = false }
     g.has_lived = g.has_lived || s.own.alive
@@ -120,6 +131,29 @@ priv fn Game.tell(mut g: Game, e: bridge.Event, level: hud.Level) {
     }
     if e.own & bridge.DID_IT != 0 && e.own & bridge.DIED == 0 { g.player.kills += 1 }
     g.display.notice(text, if e.victim_team == g.display.team { hud.ENEMY } else { hud.FRIENDLY }, g.state.tick)
+}
+
+/// What the player's own weapon and body did since the last call, heard at `eye`.
+fn Game.own_noises(mut g: Game, actors: Actors, eye: scene.V3) -> Vec<Heard> {
+    let out: Vec<Heard> = []
+    let at = bridge.Vec3 { x: eye.x, y: eye.y, z: eye.z }
+    for n in std.mem.take(mut g.noises) {
+        let weapon = actors.weapon_index.get_cloned(plain(n.1)) ?? NOTHING
+        let kind = n.0.clone()
+        // A weapon without a sound of its own for outdoors has one for everywhere.
+        if weapon != NOTHING && kind == "fire1p_outdoor" && !actors.weapons[weapon].noises.any({ x => x.kind == "fire1p_outdoor" }) { kind = "fire1p" }
+        out.push(Heard { weapon, kind, at })
+    }
+    out
+}
+
+/// The player's x, z, yaw, health and rounds in the weapon, or that he is not alive, for the log.
+fn Game.whereabouts(g: Game) -> str {
+    let own: view bridge.Own = g.state.own
+    if !own.alive { return "not alive" }
+    let .Some(me) = entity_in(g.state, own.entity) else { return "not alive" }
+    let p: view bridge.Vec3 = me.position
+    "${tenths(p.x.to_f64())} ${tenths(p.z.to_f64())} ${tenths(me.rotation.x.to_f64())} ${tenths(own.health.to_f64())} ${own.magazine}"
 }
 
 /// Lets go of the server.
@@ -163,6 +197,7 @@ fn Game.take(mut g: Game, w: Wish, level: hud.Level, size: window.Size, mut acto
         // The engine's aiming is a switch: each press changes it.
         g.zoomed = !g.zoomed
         g.zoom_at = now
+        g.noises.push(("zoom", actors.weapons[actors.arms[0].weapon].name.clone()))
     }
 }
 

@@ -1,0 +1,156 @@
+/// What the player hears: every weapon's own sounds, steps, hits and the town.
+namespace play
+
+/// One sound of a weapon's scripts.
+struct Noise { kind: str, clip: str, volume: f32, near: f32 }
+
+/// Something that made a sound in the round. `weapon` is an index into `Actors.weapons`.
+struct Heard { weapon: u64, kind: str, at: bridge.Vec3 }
+
+/// The kinds a weapon's scripts name and this program plays.
+const KINDS: [str; 7] = ["fire1p_outdoor", "fire1p", "fire3p", "reload1p", "reload3p", "deploy1p", "zoom"]
+const STEP: str = "step"
+const FLESH: str = "flesh"
+/// Metres a soldier covers with one step.
+const STRIDE: f32 = 1.5
+const VOICES: u64 = 32
+/// Voices kept free for the player's own sounds.
+const OWN_VOICES: u64 = 8
+
+/// Reads the sounds of a weapon's script. Where a sound has several files, the first counts.
+fn noises_of(text: str) -> Vec<Noise> {
+    let out: Vec<Noise> = []
+    let inside = false
+    for line in text.lines() {
+        let l = plain(line).trim()
+        if l.starts_with("objecttemplate.activesafe ") || l.starts_with("objecttemplate.create ") {
+            inside = false
+            for kind in KINDS {
+                if l.contains(" sound ") && l.ends_with("_$kind") { inside = true; out.push(Noise { kind: kind.clone(), clip: "", volume: 1.0, near: 1.0 }); break }
+            }
+            continue
+        }
+        if !inside { continue }
+        let last = out.len() - 1
+        let value = l[(l.find(" ") ?? l.len())..l.len()].trim()
+        if l.starts_with("objecttemplate.soundfilename ") { out[last].clip = value[0..(value.find(",") ?? value.len())].trim().clone() }
+        if l.starts_with("objecttemplate.volume ") { out[last].volume = first_number([value.clone()], 1.0) }
+        if l.starts_with("objecttemplate.mindistance ") { out[last].near = first_number([value.clone()], 1.0) }
+    }
+    out
+}
+
+/// The sounds a soldier made in the `dt` seconds up to this report. The player's own shots and
+/// reloads are not among them: they are told from his magazine, which is exact.
+fn Body.noises(mut b: Body, e: bridge.Entity, own: bool, shot_time: f32, dt: f32, mut out: Vec<Heard>) {
+    let x = e.position.x - b.place.x
+    let z = e.position.z - b.place.z
+    let moved = std.f32.sqrt(x * x + z * z)
+    b.place = e.position
+    let old = b.flags
+    b.flags = e.flags
+    if e.health <= 0.0 { return }
+    // A longer way in one tick is somebody spawning elsewhere.
+    if moved < 2.0 && e.flags & (bridge.IN_AIR | bridge.PRONE) == 0 { b.walked += moved }
+    if b.walked >= STRIDE { b.walked = 0.0; out.push(Heard { weapon: NOTHING, kind: STEP, at: e.position }) }
+    if own { return }
+    if e.flags & bridge.RELOADING != 0 && old & bridge.RELOADING == 0 { out.push(Heard { weapon: b.weapon, kind: "reload3p", at: e.position }) }
+    b.until_shot -= dt
+    if e.flags & bridge.FIRING == 0 { b.until_shot = std.num.max(b.until_shot, 0.0); return }
+    if old & bridge.FIRING == 0 { b.until_shot = 0.0 }
+    if b.until_shot <= 0.0 {
+        out.push(Heard { weapon: b.weapon, kind: "fire3p", at: e.position })
+        b.until_shot += shot_time
+    }
+}
+
+struct Ears {
+    engine: sound.Engine
+    /// An empty folder of this program's own, for the files on their way out of the archives.
+    folder: str
+    /// Whether each clip asked for so far could be loaded.
+    clips: Map<str, bool>
+    refused: Vec<str>
+    played: u64
+}
+
+const TOWN: str = "common/sound/levelambients/gulf_of_oman/gulf_of_oman_global_ambient.ogg"
+const FLESH_CLIP: str = "common/material/impact/flesh/flesh_impact_01.wav"
+const STEPS: u64 = 4
+
+priv fn step_clip(n: u64) -> str { "objects/soldiers/common/sound/walk_dirt_0${n % STEPS + 1}.wav" }
+
+/// Opens the sound device. Without one, or without a folder, the match is silent and says so.
+fn Ears.new(folder: str, files: archives.Archives) -> Ears needs { sound.Al, sound.Ogg, std.sys.Fs } {
+    let e = Ears { engine: sound.open_named(c"", VOICES), folder: folder.clone(), clips: Map.new(), refused: [], played: 0 }
+    if folder.is_empty() { e.refused.push("no sound: BF2_BLOOD_SOUNDS names no folder"); return e }
+    if sound.last_message(e.engine) is .Some(why) { e.refused.push(why); return e }
+    for i in 0..STEPS { let _ = e.has(files, step_clip(i)) }
+    let _ = e.has(files, FLESH_CLIP)
+    if e.has(files, TOWN) { let _ = sound.play(mut e.engine, TOWN, 0.0, 0.0, 0.0, 0.35, true) }
+    e
+}
+
+/// Loads a clip from the game's archives the first time it is asked for.
+fn Ears.has(mut e: Ears, files: archives.Archives, clip: str) -> bool needs { sound.Al, sound.Ogg, std.sys.Fs } {
+    if e.clips.get_cloned(clip) is .Some(known) { return known }
+    if e.folder.is_empty() || clip.is_empty() { return false }
+    let name = "${e.clips.len()}${if clip.ends_with(".ogg") { ".ogg" } else { ".wav" }}"
+    let ok = try {
+        std.sys.Fs.write("${e.folder}/$name", files.read(clip)?)?
+        sound.load(mut e.engine, clip, name, e.folder)
+    } catch { _ => false }
+    let _ = try { std.sys.Fs.remove("${e.folder}/$name")? } catch { _ => {} }
+    if !ok { e.refused.push("sound $clip") }
+    e.clips.insert(clip.clone(), ok)
+    ok
+}
+
+/// Loads at most one clip that the round's weapons will need, so that no frame waits for many.
+fn Ears.prepare(mut e: Ears, a: Actors) needs { sound.Al, sound.Ogg, std.sys.Fs } {
+    if e.folder.is_empty() { return }
+    for w in a.weapons {
+        for n in w.noises {
+            if e.clips.get_cloned(n.clip) is .None && !n.clip.is_empty() { let _ = e.has(a.files, n.clip); return }
+        }
+    }
+}
+
+/// OpenAL's axes are a mirror image of the game's, so Z changes sign.
+priv fn Ears.play(mut e: Ears, a: Actors, clip: str, at: bridge.Vec3, volume: f32, near: f32) needs { sound.Al, sound.Ogg, std.sys.Fs } {
+    if !e.has(a.files, clip) { return }
+    let voice = sound.play(mut e.engine, clip, at.x, at.y, 0.0 - at.z, volume, false)
+    if voice == 0 { return }
+    sound.set_near(e.engine, voice, near)
+    e.played += 1
+}
+
+/// Plays what happened since the last frame, for ears at `eye`.
+fn Ears.frame(mut e: Ears, mut a: Actors, move own: Vec<Heard>, eye: scene.V3, yaw: f32, pitch: f32)
+    needs { sound.Al, sound.Ogg, std.sys.Fs } {
+    let others = std.mem.take(mut a.heard)
+    if e.folder.is_empty() { return }
+    sound.set_listener(mut e.engine, eye.x, eye.y, 0.0 - eye.z, yaw, 0.0 - pitch)
+    let busy = sound.playing(mut e.engine)
+    for h in others {
+        if busy + OWN_VOICES >= VOICES { break }
+        let far = std.f32.sqrt((h.at.x - eye.x) * (h.at.x - eye.x) + (h.at.z - eye.z) * (h.at.z - eye.z))
+        if h.kind == STEP {
+            if far > 40.0 { continue }
+            // `S_Walk_Dirt` in common/material/impactsounds.con.
+            e.play(a, step_clip(e.played), h.at, 0.11, 3.0)
+        } else { e.weapon(a, h) }
+        busy += 1
+    }
+    for h in own {
+        // `S_Impact_Flesh` in the same file.
+        if h.kind == FLESH { e.play(a, FLESH_CLIP, h.at, 1.0, 3.0) } else { e.weapon(a, h) }
+    }
+}
+
+priv fn Ears.weapon(mut e: Ears, a: Actors, h: Heard) needs { sound.Al, sound.Ogg, std.sys.Fs } {
+    if h.weapon == NOTHING { return }
+    for n in a.weapons[h.weapon].noises {
+        if n.kind == h.kind { e.play(a, n.clip, h.at, n.volume, n.near); return }
+    }
+}
