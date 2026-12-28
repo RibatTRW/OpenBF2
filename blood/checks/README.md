@@ -54,4 +54,6 @@ the same place. Never raise it to make a check pass.
 | game | how much two C++ rounds differ, tick by tick; Blood has no game logic beyond walking yet |
 | pictures | the Blood viewer against the C++ client at its spawn screen camera |
 | network | soldier positions the Blood client receives against the server's log; there is no Blood server yet |
+| objects | made-up scripts of creating, linking, moving, ticking and deleting, with events, network ids and players: every call and field against `ObjectManager.cpp`, `Object.cpp`, `Bundle.cpp`, `EventManager.cpp`, `NetworkManager.cpp` and `PlayerManager.cpp`; the part's own tests |
+| ammunition | made-up weapons, every field after every call, against `AmmoComp.cpp` and its two kinds |
 | hud, sound, window | their own checks: they have no C++ counterpart |
