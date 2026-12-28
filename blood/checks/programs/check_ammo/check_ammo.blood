@@ -1,0 +1,103 @@
+/// Plays a script of calls on the ammunition of weapons and prints every field after each call.
+/// checks/cpp/ammo.cpp plays the same script with the C++ classes and must print the same.
+///
+/// Usage: check_ammo <script>
+namespace check_ammo
+
+priv fn num(s: str) -> f32 { (std.num.parse_f64(s) catch { _ => 0.0 }).to_f32() }
+priv fn whole(s: str) -> i32 { (std.num.parse_i64(s) catch { _ => 0 }).to_i32() }
+priv fn bit(b: bool) -> str { if b { "1" } else { "0" } }
+
+priv fn show(w: game.World, said: str) -> str {
+    let out = said.clone()
+    for g in w.weapons.guns {
+        let a = g.ammo
+        out = "$out |"
+        for m in a.magazines { out = "$out $m" }
+        let link = match a.linked { .Some(id) => id.at.to_i64(), .None => -1 }
+        let flags = "${bit(a.swapped)}${bit(a.ran_dry)}${bit(a.signal_done)}${bit(a.signal)}${bit(a.auto_pending)}"
+        out = "$out ; 0 ${a.accept_fire} ${a.change_mag} ${a.reload_done} ${a.last_fire} ${a.auto_start} ${a.last_refill} ${std.f32.to_bits(a.carry)} ${a.left} ${a.total} ${game.weapons.state_number(a.state)} $flags $link ${bit(g.awake)}"
+        if a.kind is .Replenishing { stopped, release_required, .. } { out = "$out ${bit(stopped)}${bit(release_required)}" }
+    }
+    out
+}
+
+priv fn add_gun(mut w: game.World, f: [str]) {
+    let kind: game.weapons.Kind = if f[1] == "1" { .Replenishing { cost: num(f[18]), only_while_firing: f[19] == "1", stopped: false, release_required: false } } else { .Default }
+    let t = game.weapons.AmmoTemplate {
+        mags: whole(f[4]), size: whole(f[5]), amount: whole(f[6]), automatic: f[7] == "1", instant: f[8] == "1"
+        toggle_when_empty: f[9] == "1", reload_without_player: f[10] == "1", reload_time: num(f[11])
+        reload_ticks: game.weapons.ticks_of(num(f[11])), first_ticks: game.weapons.ticks_of(num(f[12])), last_ticks: game.weapons.ticks_of(num(f[13]))
+        least_time: num(f[14]), least_ticks: game.weapons.ticks_of(num(f[14])), change_at: num(f[15]), link: if f[3] == "-" { "" } else { f[3].clone() }
+    }
+    let id = game.weapons.GunId { at: w.weapons.guns.len(), generation: 0 }
+    let holder: Option<u64> = if f[16] == "-1" { .None } else { .Some(whole(f[16]).to_u64()) }
+    if holder is .Some(h) {
+        while w.weapons.holders.len() <= h { w.weapons.holders.push(game.weapons.Holder { soldier: f[17] == "1", guns: [] }) }
+        w.weapons.holders[h].guns.push(id)
+    }
+    w.weapons.guns.push(game.weapons.Gun { generation: 0, name: f[2].clone(), holder, ammo: game.weapons.Ammo.new(move t, move kind), deploy_done: 0, heat: 0.0, awake: false })
+}
+
+priv fn call(mut w: game.World, op: str, id: game.weapons.GunId, f: [str]) -> str {
+    let now = w.tick
+    match op {
+        "init" => game.weapons.init(mut w, id)
+        "update" => game.weapons.update(mut w, id)
+        "enable" => game.weapons.enable(mut w, id)
+        "disable" => game.weapons.disable(mut w, id)
+        "reload" => game.weapons.reload(mut w, id)
+        "queue" => game.weapons.queue_reload(mut w.weapons.guns[id.at].ammo)
+        "want" => return bit(game.weapons.request_reload(mut w.weapons.guns[id.at].ammo, f[2] == "1"))
+        "mayfire" => return bit(game.weapons.request_fire(mut w.weapons.guns[id.at].ammo))
+        "fire" => {
+            if w.weapons.guns[id.at].ammo.kind is .Default && w.weapons.guns[id.at].ammo.magazines[0] == 0 { return "empty" }
+            game.weapons.post_fire(mut w, id, whole(f[2]))
+        }
+        "stop" => game.weapons.fire_stop(mut w.weapons.guns[id.at].ammo)
+        "fired" => game.weapons.fire_complete(mut w.weapons.guns[id.at].ammo, whole(f[2]).to_u32(), now)
+        "refill" => return "${std.f32.to_bits(game.weapons.refill_percent(mut w, id, num(f[2]), f[3] == "1"))}"
+        "give" => return "${game.weapons.refill_absolute(mut w, id, whole(f[2]).to_u32(), f[3] == "1")}"
+        "signal" => return bit(game.weapons.take_signal(mut w.weapons.guns[id.at].ammo, now))
+        "done" => return bit(game.weapons.take_done(mut w.weapons.guns[id.at].ammo))
+        "ask" => {
+            let a = w.weapons.guns[id.at].ammo
+            let six = "${bit(game.weapons.is_selectable(a))}${bit(game.weapons.should_reload(a))}${bit(game.weapons.needs_reload(a))}${bit(game.weapons.busy(a))}${bit(game.weapons.is_reloading(a))}${bit(game.weapons.can_be_refilled(a))}"
+            let counts = "${game.weapons.mag_count(a)} ${game.weapons.max_mags(a)}"
+            let delay = std.f32.to_bits(game.weapons.accept_delay(a))
+            return "$six $counts ${game.weapons.ammo_len(mut w, id)} $delay"
+        }
+        "left" => {
+            let a = w.weapons.guns[id.at].ammo
+            return "${std.f32.to_bits(game.weapons.time_left(w, a))} ${std.f32.to_bits(game.weapons.total_time_left(w, a))} ${std.f32.to_bits(game.weapons.longest_reload(a))}"
+        }
+        "deploy" => w.weapons.guns[id.at].deploy_done = whole(f[2]).to_u32()
+        "heat" => w.weapons.guns[id.at].heat = num(f[2])
+        "sleep" => w.weapons.guns[id.at].awake = false
+        _ => return "what"
+    }
+    ""
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${args[0]}"); return 2 } }
+    let w = game.World.new()
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let f = line.split(" ")
+        if f[0] == "new" {
+            w = game.World.new()
+        } else if f[0] == "gun" {
+            add_gun(mut w, f)
+        } else if f[0] == "tick" {
+            w.tick = whole(f[1]).to_u32()
+        } else {
+            let said = call(mut w, f[0], game.weapons.GunId { at: whole(f[1]).to_u64(), generation: 0 }, f)
+            out.push(show(w, said))
+        }
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}
