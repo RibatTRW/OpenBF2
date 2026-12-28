@@ -1,0 +1,518 @@
+/// Plays a script of calls on the projectile parts and prints their state after each call.
+/// parts/check/check.cpp plays the same script with the C++ components and must print the same.
+namespace check_parts
+
+priv fn num(s: str) -> f32 { (std.num.parse_f64(s) catch { _ => 0.0 }).to_f32() }
+priv fn int(s: str) -> i64 { std.num.parse_i64(s) catch { _ => 0 } }
+priv fn bits(x: f32) -> u32 { std.f32.to_bits(x) }
+priv fn bit(b: bool) -> str { if b { "1" } else { "0" } }
+priv fn vec3(a: str, b: str, c: str) -> game.Vec3 { game.Vec3 { x: num(a), y: num(b), z: num(c) } }
+
+struct Inst {
+    id: game.objects.ObjectId
+    col_kind: i32 = 0
+    det_kind: i32 = 0
+    fol_kind: i32 = 0
+    seek_kind: i32 = 0
+    ric: bool = false
+    pen: bool = false
+}
+
+fn target_index(targets: [game.objects.ObjectId], weak: Option<game.objects.WeakId>, w: game.World) -> i32 {
+    if weak is .Some(id) {
+        if game.objects.find_weak(w, id) is .Some(o) {
+            for i in 0..targets.len() { if targets[i] == o { return i.to_i32() } }
+        }
+    }
+    -1
+}
+
+fn show_vec(out: str, v: game.Vec3) -> str {
+    let b0 = bits(v.x)
+    let b1 = bits(v.y)
+    let b2 = bits(v.z)
+    "$out $b0 $b1 $b2"
+}
+
+fn show(mut w: game.World, targets: [game.objects.ObjectId], insts: Vec<Inst>, op: str, said: str) -> str {
+    let out = op.clone()
+    if said != "" { out = "$out$said" }
+    for i in 0..insts.len() {
+        let ins = insts[i]
+        let id = ins.id
+        let pos = game.objects.position(mut w, id)
+        let p = game.weapons.projectiles.get(w, id)
+        let speed = match p.flight { .Some(f) => f.speed, .None => game.NOWHERE }
+        let dmg = bits(p.damage)
+        let st = p.start
+        let ltick = p.launch_tick.to_i64()
+        let ltime = bits(p.launched_at)
+        out = "$out | P$i"
+        out = show_vec(out, pos)
+        out = show_vec(out, speed)
+        out = "$out $dmg"
+        out = show_vec(out, st)
+        out = "$out $ltick $ltime 0"
+        if ins.col_kind != 0 {
+            out = "$out col=${ins.col_kind}"
+            match p.parts.collision {
+                .Some(.Default(c)) => {
+                    out = "$out b=${bit(c.is_bouncing)} e=${bit(c.has_collision_effect)} h=${bit(c.collision_handled)}"
+                }
+                .Some(.Sticky(c)) => {
+                    let hi = target_index(targets, c.host, w)
+                    out = "$out host=$hi pend=${bit(c.pending_stick)} phys=${bit(c.physics_disabled)} ang=${bits(c.max_stick_angle)} ter=${bit(c.stick_to_terrain)} sta=${bit(c.stick_to_static_objects)} veh=${bit(c.stick_to_vehicles)} b=${bit(c.is_bouncing)} e=${bit(c.has_collision_effect)} tr="
+                    let t = c.stick_transform
+                    for k in 0..16 {
+                        if k > 0 { out = "$out," }
+                        out = "$out${bits(t.m[k])}"
+                    }
+                }
+                .Some(.Replenish(c)) => {
+                    let ty: i32 = match c.replenishing_type { .Heal => 0, .Ammo => 1 }
+                    out = "$out rt=$ty rs=${bits(c.replenishing_strength)} b=${bit(c.is_bouncing)} e=${bit(c.has_collision_effect)}"
+                }
+                .Some(.Resurrect(c)) => {
+                    out = "$out rd=${bits(c.resurrect_damage)} rh=${bits(c.restore_hp)} b=${bit(c.is_bouncing)} e=${bit(c.has_collision_effect)}"
+                }
+                _ => ()
+            }
+        }
+        if ins.det_kind != 0 {
+            out = "$out det=${ins.det_kind}"
+            match p.parts.detonation {
+                .Some(.Default(c)) => {
+                    let t = target_index(targets, c.target, w)
+                    out = "$out done=${bit(c.detonate)} tgt=$t poll=${bits(c.poll_timer)} f28=${bits(c.float28)} b2c=${bit(c.byte2c)} until=${bits(c.time_left)}"
+                }
+                .Some(.Replenish(r)) => {
+                    let c = r.base
+                    let t = target_index(targets, c.target, w)
+                    let rt = target_index(targets, r.replenish_target, w)
+                    let ty: i32 = match r.replenishing_type { .Heal => 0, .Ammo => 1 }
+                    out = "$out done=${bit(c.detonate)} tgt=$t poll=${bits(c.poll_timer)} f28=${bits(c.float28)} b2c=${bit(c.byte2c)} until=${bits(c.time_left)} rtarget=$rt rtick=${r.replenish_tick} rstr=${bits(r.replenishing_strength)} rtype=$ty"
+                }
+                _ => ()
+            }
+        }
+        if ins.fol_kind == 1 {
+            out = "$out fol=1"
+            match p.parts.follow {
+                .Some(.Default(c)) => {
+                    let t = target_index(targets, c.target, w)
+                    out = "$out yaw=${bits(c.yaw_turn)} pitch=${bits(c.pitch_turn)} tgt=$t delay=${c.delay_tick} init=${bits(c.initial_speed_magnitude)} first=${bit(c.first_follow)} prev="
+                    out = show_vec(out, c.previous_speed)
+                    out = "$out term=${bit(c.terminal)} kill=${bit(c.kill_distance_reached)}"
+                }
+                _ => ()
+            }
+        } else if ins.fol_kind == 2 {
+            out = "$out fol=2"
+            match p.parts.follow {
+                .Some(.PreDestined(c)) => {
+                    let t = target_index(targets, c.target, w)
+                    out = "$out tgt=$t delay=${c.delay_tick} first=${bit(c.first_follow)} ls="
+                    out = show_vec(out, c.launch_speed)
+                    out = "$out lwt=${bits(c.launch_world_time)} pts=${c.debug_points.len()} cnt=${c.debug_point_counter}"
+                }
+                _ => ()
+            }
+        }
+        if ins.seek_kind == 1 {
+            out = "$out seek=1"
+            match p.parts.seek {
+                .Some(.Fixed(c)) => {
+                    let t = target_index(targets, c.target, w)
+                    let ty: i32 = game.weapons.projectiles.parts.TargetType.number(c.target_type)
+                    out = "$out tgt=$t delay=${c.tracking_delay_tick} type=$ty"
+                }
+                _ => ()
+            }
+        } else if ins.seek_kind == 2 {
+            out = "$out seek=2"
+            match p.parts.seek {
+                .Some(.Closest(c)) => {
+                    let t = target_index(targets, c.target, w)
+                    let l = target_index(targets, c.locked_vehicle, w)
+                    let pv = target_index(targets, c.pending_vehicle, w)
+                    out = "$out tgt=$t lock=$l pend=${bit(c.re_lock_pending)} forced=${bit(c.forced_target)} pveh=$pv start=${c.re_lock_start_tick} ign=${bits(c.ignore_friendly_elapsed)} delay=${c.tracking_delay_tick}"
+                }
+                _ => ()
+            }
+        }
+    }
+    out.clone()
+}
+
+fn seed_materials(mut w: game.World) {
+    let m0 = w.weapons.projectiles.materials.create("default") ?? 0u32
+    let m1 = w.weapons.projectiles.materials.create("water") ?? 1u32
+    let m2 = w.weapons.projectiles.materials.create("rock") ?? 2u32
+    let m3 = w.weapons.projectiles.materials.create("wire") ?? 3u32
+    let r1 = w.weapons.projectiles.materials.list.find(m1.to_u64()) ?? 1
+    w.weapons.projectiles.materials.list.rows[r1].is_water = true
+    w.weapons.projectiles.materials.list.rows[r1].damage_loss = 0.5
+    w.weapons.projectiles.materials.list.rows[r1].least_damage_loss = 0.1
+    w.weapons.projectiles.materials.list.rows[r1].most_damage_loss = 0.5
+    w.weapons.projectiles.materials.list.rows[r1].deviation = 0.1
+    let r2 = w.weapons.projectiles.materials.list.find(m2.to_u64()) ?? 2
+    w.weapons.projectiles.materials.list.rows[r2].damage_loss = 0.7
+    w.weapons.projectiles.materials.list.rows[r2].least_damage_loss = 0.2
+    w.weapons.projectiles.materials.list.rows[r2].most_damage_loss = 0.6
+    w.weapons.projectiles.materials.list.rows[r2].deviation = 0.2
+    let r3 = w.weapons.projectiles.materials.list.find(m3.to_u64()) ?? 3
+    w.weapons.projectiles.materials.list.rows[r3].damage_loss = 0.4
+    w.weapons.projectiles.materials.list.rows[r3].least_damage_loss = 0.1
+    w.weapons.projectiles.materials.list.rows[r3].most_damage_loss = 0.3
+    w.weapons.projectiles.materials.list.rows[r3].is_one_sided = true
+    let _ = m0
+}
+
+fn put_projectile(mut w: game.World, id: game.objects.ObjectId, dmg: f32, min: f32, from: f32, to: f32, launch_tick: i32, launch_time: f32, exact: f32) {
+    let p = game.weapons.projectiles.at(w, id)
+    w.weapons.projectiles.list[p].flight = .Some(game.weapons.projectiles.Flight { speed: game.NOWHERE, enabled: true })
+    w.weapons.projectiles.list[p].damage = dmg
+    w.weapons.projectiles.list[p].start = game.NOWHERE
+    w.weapons.projectiles.list[p].launch_tick = launch_tick.to_u32()
+    w.weapons.projectiles.list[p].launched_at = launch_time
+    w.weapons.projectiles.list[p].launched_exactly = exact
+    w.weapons.projectiles.list[p].guess = true
+    let row = game.weapons.projectiles.row(mut w, w.weapons.projectiles.list[p].template)
+    w.weapons.projectiles.templates.rows[row].damage = dmg
+    w.weapons.projectiles.templates.rows[row].min_damage = min
+    w.weapons.projectiles.templates.rows[row].loses_damage_from = from
+    w.weapons.projectiles.templates.rows[row].loses_damage_to = to
+    w.weapons.projectiles.templates.rows[row].time_to_live = game.weapons.projectiles.Spread { draw: .Fixed, value: 3.0 }
+    w.weapons.projectiles.templates.rows[row].material = 0
+    w.weapons.projectiles.templates.rows[row].other_collision_lod = -1
+}
+
+fn edit_collision(mut w: game.World, id: game.objects.ObjectId, name: str, v: f32) {
+    let p = game.weapons.projectiles.get(w, id)
+    match p.parts.collision {
+        .Some(.Default(c)) => {
+            let o = c
+            if name == "bounce" { o.is_bouncing = v != 0.0 }
+            game.weapons.projectiles.parts.put_collision(mut w, id, .Default(o))
+        }
+        .Some(.Sticky(c)) => {
+            let o = c
+            if name == "bounce" { o.is_bouncing = v != 0.0 }
+            if name == "maxangle" { o.set_max_stick_angle(v) }
+            if name == "stickterrain" { o.stick_to_terrain = v != 0.0 }
+            if name == "stickstatic" { o.stick_to_static_objects = v != 0.0 }
+            if name == "stickveh" { o.stick_to_vehicles = v != 0.0 }
+            game.weapons.projectiles.parts.put_collision(mut w, id, .Sticky(o))
+        }
+        .Some(.Replenish(c)) => {
+            let o = c
+            if name == "bounce" { o.is_bouncing = v != 0.0 }
+            if name == "reptype" { o.replenishing_type = if v == 0.0 { .Heal } else { .Ammo } }
+            if name == "repstr" { o.replenishing_strength = v }
+            game.weapons.projectiles.parts.put_collision(mut w, id, .Replenish(o))
+        }
+        .Some(.Resurrect(c)) => {
+            let o = c
+            if name == "bounce" { o.is_bouncing = v != 0.0 }
+            if name == "resdmg" { o.resurrect_damage = v }
+            if name == "restore" { o.restore_hp = v }
+            game.weapons.projectiles.parts.put_collision(mut w, id, .Resurrect(o))
+        }
+        _ => ()
+    }
+}
+
+fn edit_detonation(mut w: game.World, id: game.objects.ObjectId, name: str, v: f32) {
+    let p = game.weapons.projectiles.get(w, id)
+    let part = p.parts.detonation.clone()
+    match part {
+        .Some(.Default(c)) => {
+            let o = c
+            if name == "targetdist" { o.detonate_distance_to_target = v }
+            if name == "trigger" { o.trigger_radius = v }
+            if name == "until" { o.time_left = v }
+            if name == "ftrigger" { o.float28 = v }
+            game.weapons.projectiles.parts.put_detonation(mut w, id, .Default(o))
+        }
+        .Some(.Replenish(r)) => {
+            let o = r
+            if name == "targetdist" { o.base.detonate_distance_to_target = v }
+            if name == "trigger" { o.base.trigger_radius = v }
+            if name == "until" { o.base.time_left = v }
+            if name == "ftrigger" { o.base.float28 = v }
+            game.weapons.projectiles.parts.put_detonation(mut w, id, .Replenish(o))
+        }
+        _ => ()
+    }
+}
+
+fn edit_follow(mut w: game.World, id: game.objects.ObjectId, name: str, v: f32) {
+    let p = game.weapons.projectiles.get(w, id)
+    match p.parts.follow {
+        .Some(.Default(c)) => {
+            let o = c
+            if name == "maxyaw" { o.max_yaw = v }
+            if name == "maxpitch" { o.max_pitch = v }
+            if name == "changeyaw" { o.change_yaw = v }
+            if name == "changepitch" { o.change_pitch = v }
+            if name == "mindist" { o.min_dist = v }
+            game.weapons.projectiles.parts.put_follow(mut w, id, .Default(o))
+        }
+        _ => ()
+    }
+}
+
+fn edit_seek(mut w: game.World, id: game.objects.ObjectId, name: str, v: f32) {
+    let p = game.weapons.projectiles.get(w, id)
+    match p.parts.seek {
+        .Some(.Fixed(c)) => {
+            let o = c
+            if name == "delay" { o.tracking_delay_tick = v.to_i32() }
+            if name == "tt" { o.target_type = game.weapons.projectiles.parts.TargetType.from_number(v.to_i32()) }
+            game.weapons.projectiles.parts.put_seek(mut w, id, .Fixed(o))
+        }
+        .Some(.Closest(c)) => {
+            let o = c
+            if name == "delay" { o.tracking_delay_tick = v.to_i32() }
+            if name == "dist" { o.max_target_distance = v }
+            if name == "tt" { o.target_type = game.weapons.projectiles.parts.TargetType.from_number(v.to_i32()) }
+            if name == "ang" { o.max_angle_lock = v * 0.017453292f32 }
+            if name == "rldelay" { o.re_lock_delay_tick = v.to_i32() }
+            game.weapons.projectiles.parts.put_seek(mut w, id, .Closest(o))
+        }
+        _ => ()
+    }
+}
+
+fn edit_penetrate(mut w: game.World, id: game.objects.ObjectId, name: str, v: f32) {
+    let p = game.weapons.projectiles.get(w, id)
+    match p.parts.pierce {
+        .Some(.Default(c)) => {
+            let o = c
+            if name == "canwater" { o.can_penetrate_water = v != 0.0 }
+            if name == "cansolid" { o.can_penetrate_solid = v != 0.0 }
+            game.weapons.projectiles.parts.put_pierce(mut w, id, .Default(o))
+        }
+        _ => ()
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    if args.len() == 0 { std.sys.Stdio.eprintln("give a script file"); return 2 }
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${args[0]}"); return 2 } }
+    let w = game.World.new()
+    w.objects.use_pool = false
+    seed_materials(mut w)
+    let insts: Vec<Inst> = []
+    let targets: Vec<game.objects.ObjectId> = []
+    let out: Vec<str> = []
+    for line in text.lines() {
+        if line.len() == 0 { continue }
+        let f = line.split(" ")
+        let op = f[0]
+        if op == "new" {
+            w = game.World.new()
+            w.objects.use_pool = false
+            seed_materials(mut w)
+            insts.clear()
+            targets.clear()
+        } else if op == "tick" {
+            w.tick = int(f[1]).to_u32()
+        } else if op == "target" {
+            let j = int(f[1]).to_u32()
+            let cls = int(f[2]).to_i32()
+            let klass = if cls == 38035 { game.objects.Class.Soldier }
+                else if cls == 50370 { game.objects.Class.PlayerControlObject }
+                else if cls == 50397 { game.objects.Class.DestroyableWindow }
+                else if cls == 50396 { game.objects.Class.DestroyableWindowsBundle }
+                else if cls == 40019 { game.objects.Class.UAVVehicle }
+                else { game.objects.Class.Simple }
+            let tpl = game.objects.add_template(mut w, game.objects.Template { name: "t", number: j + 1, class: klass, kind: .Simple })
+            let id = game.objects.construct(mut w, tpl)
+            game.objects.set_position(mut w, id, vec3(f[3], f[4], f[5]))
+            while targets.len() <= j { targets.push(id) }
+            targets[j] = id
+        } else if op == "proj" {
+            let idx = int(f[1]).to_u32()
+            let tpl = game.objects.add_template(mut w, game.objects.Template { name: "test_shell", number: 1, class: .GenericProjectile, kind: .Bundle })
+            let id = game.objects.construct(mut w, tpl)
+            put_projectile(mut w, id, num(f[2]), num(f[3]), num(f[4]), num(f[5]), int(f[7]).to_i32(), num(f[8]), num(f[9]))
+            let ins = check_parts.Inst { id: id }
+            while insts.len() <= idx { insts.push(check_parts.Inst { id: id }) }
+            insts[idx] = ins
+        } else {
+            let i = int(f[1]).to_u64()
+            let ins = insts[i]
+            let id = ins.id
+            let said = ""
+            if op == "pos" {
+                game.objects.set_position(mut w, id, vec3(f[2], f[3], f[4]))
+            } else if op == "speed" {
+                game.weapons.projectiles.set_speed(mut w, id, vec3(f[2], f[3], f[4]))
+            } else if op == "start" {
+                let p = game.weapons.projectiles.at(w, id)
+                w.weapons.projectiles.list[p].start = vec3(f[2], f[3], f[4])
+            } else if op == "damage" {
+                let p = game.weapons.projectiles.at(w, id)
+                w.weapons.projectiles.list[p].damage = num(f[2])
+            } else if op == "launch" {
+                let p = game.weapons.projectiles.at(w, id)
+                w.weapons.projectiles.list[p].launch_tick = int(f[2]).to_u32()
+                w.weapons.projectiles.list[p].launched_at = num(f[3])
+                w.weapons.projectiles.list[p].launched_exactly = num(f[4])
+            } else if op == "part" {
+                let kind = f[2]
+                let variant = f[3]
+                if kind == "collision" {
+                    let code: i32 = 0
+                    if variant == "default" {
+                        code = 1
+                        game.weapons.projectiles.parts.put_collision(mut w, id, .Default(game.weapons.projectiles.parts.DefaultCollision {}))
+                    } else if variant == "sticky" {
+                        code = 2
+                        game.weapons.projectiles.parts.put_collision(mut w, id, .Sticky(game.weapons.projectiles.parts.StickyCollision {}))
+                    } else if variant == "replenish" {
+                        code = 3
+                        game.weapons.projectiles.parts.put_collision(mut w, id, .Replenish(game.weapons.projectiles.parts.ReplenishCollision {}))
+                    } else if variant == "resurrect" {
+                        code = 4
+                        game.weapons.projectiles.parts.put_collision(mut w, id, .Resurrect(game.weapons.projectiles.parts.ResurrectCollision {}))
+                    }
+                    insts[i].col_kind = code
+                } else if kind == "detonation" {
+                    let code: i32 = 0
+                    if variant == "default" {
+                        code = 1
+                        let d = game.weapons.projectiles.parts.DefaultDetonation {}
+                        game.weapons.projectiles.parts.put_detonation(mut w, id, .Default(d.runtime_from_template()))
+                    } else {
+                        code = 2
+                        let d = game.weapons.projectiles.parts.DefaultDetonation {}
+                        let dd = d.runtime_from_template()
+                        game.weapons.projectiles.parts.put_detonation(mut w, id, .Replenish(game.weapons.projectiles.parts.ReplenishDetonation { base: dd }))
+                    }
+                    insts[i].det_kind = code
+                } else if kind == "follow" {
+                    let code: i32 = 0
+                    if variant == "default" {
+                        code = 1
+                        game.weapons.projectiles.parts.put_follow(mut w, id, .Default(game.weapons.projectiles.parts.DefaultFollow {}))
+                    } else {
+                        code = 2
+                        game.weapons.projectiles.parts.put_follow(mut w, id, .PreDestined(game.weapons.projectiles.parts.PreDestinedFollow {}))
+                    }
+                    insts[i].fol_kind = code
+                } else if kind == "seek" {
+                    let code: i32 = 0
+                    if variant == "fixed" {
+                        code = 1
+                        game.weapons.projectiles.parts.put_seek(mut w, id, .Fixed(game.weapons.projectiles.parts.FixedTarget {}))
+                    } else {
+                        code = 2
+                        game.weapons.projectiles.parts.put_seek(mut w, id, .Closest(game.weapons.projectiles.parts.SeekClosestTarget {}))
+                    }
+                    insts[i].seek_kind = code
+                } else if kind == "ricochet" {
+                    game.weapons.projectiles.parts.put_ricochet(mut w, id, .Default(game.weapons.projectiles.parts.DefaultRicochet {}))
+                    insts[i].ric = true
+                } else if kind == "penetrate" {
+                    game.weapons.projectiles.parts.put_pierce(mut w, id, .Default(game.weapons.projectiles.parts.DefaultPenetrate {}))
+                    insts[i].pen = true
+                }
+            } else if op == "cfg" {
+                let name = f[2]
+                let v = num(f[3])
+                if ins.det_kind != 0 { edit_detonation(mut w, id, name, v) }
+                if ins.col_kind != 0 { edit_collision(mut w, id, name, v) }
+                if ins.fol_kind == 1 { edit_follow(mut w, id, name, v) }
+                if ins.seek_kind != 0 { edit_seek(mut w, id, name, v) }
+                if ins.pen { edit_penetrate(mut w, id, name, v) }
+            } else if op == "hit" {
+                let ti = int(f[2]).to_i32()
+                let other: Option<game.objects.ObjectId> = if ti >= 0 { .Some(targets[ti.to_u64()]) } else { .None }
+                let h = game.weapons.projectiles.parts.Hit {
+                    other: other, speed: vec3(f[3], f[4], f[5]), normal: vec3(f[6], f[7], f[8])
+                    offset: vec3(f[9], f[10], f[11]), number: 0
+                    material: int(f[12]).to_i32()
+                }
+                let yes = game.weapons.projectiles.parts.hit(mut w, id, h, 0)
+                said = bit(yes)
+            } else if op == "ctype" {
+                said = "${game.weapons.projectiles.parts.collision_type(w, id, int(f[2]).to_i32())}"
+            } else if op == "bounces" {
+                said = bit(game.weapons.projectiles.parts.bounces(w, id))
+            } else if op == "cupdate" {
+                game.weapons.projectiles.parts.update_collision(mut w, id, num(f[2]))
+            } else if op == "cactivate" {
+                game.weapons.projectiles.parts.activate_collision(mut w, id)
+            } else if op == "creset" {
+                game.weapons.projectiles.parts.reset_collision(mut w, id, f[2] != "0")
+            } else if op == "stick" {
+                let hi = int(f[2]).to_i32()
+                let host: Option<game.objects.ObjectId> = if hi >= 0 { .Some(targets[hi.to_u64()]) } else { .None }
+                game.weapons.projectiles.parts.stick(mut w, id, host, game.IDENTITY)
+            } else if op == "det_update" {
+                game.weapons.projectiles.parts.update_detonation(mut w, id, num(f[2]))
+            } else if op == "det_activate" {
+                game.weapons.projectiles.parts.activate_detonation(mut w, id)
+            } else if op == "det_target" {
+                let ti = int(f[2]).to_i32()
+                let t: Option<game.objects.ObjectId> = if ti >= 0 { .Some(targets[ti.to_u64()]) } else { .None }
+                game.weapons.projectiles.parts.set_detonation_target(mut w, id, t)
+            } else if op == "det_done" {
+                said = bit(game.weapons.projectiles.parts.has_detonated(w, id))
+            } else if op == "det_set_done" {
+                game.weapons.projectiles.parts.set_detonated(mut w, id, f[2] != "0")
+            } else if op == "det_time" {
+                let t0 = game.weapons.projectiles.parts.detonation_wait(w, id)
+                said = "${bits(t0)}"
+            } else if op == "fol_update" {
+                game.weapons.projectiles.parts.update_follow(mut w, id, num(f[2]))
+            } else if op == "fol_activate" {
+                game.weapons.projectiles.parts.activate_follow(mut w, id)
+            } else if op == "fol_from" {
+                game.weapons.projectiles.parts.set_follow_from(mut w, id, int(f[2]).to_u32())
+            } else if op == "fol_target" {
+                let ti = int(f[2]).to_i32()
+                let t: Option<game.objects.ObjectId> = if ti >= 0 { .Some(targets[ti.to_u64()]) } else { .None }
+                game.weapons.projectiles.parts.set_followed(mut w, id, t)
+            } else if op == "seek_update" {
+                game.weapons.projectiles.parts.update_seek(mut w, id, num(f[2]))
+            } else if op == "seek_activate" {
+                game.weapons.projectiles.parts.activate_seek(mut w, id)
+            } else if op == "seek_target" {
+                let ti = int(f[2]).to_i32()
+                let forced = f.len() > 3 && f[3] == "1"
+                let t: Option<game.objects.ObjectId> = if ti >= 0 { .Some(targets[ti.to_u64()]) } else { .None }
+                if ins.seek_kind == 1 {
+                    game.weapons.projectiles.parts.set_sought(mut w, id, t)
+                } else if t is .Some(tid) {
+                    let p = game.weapons.projectiles.get(w, id)
+                    match p.parts.seek {
+                        .Some(.Closest(c)) => {
+                            let o = c
+                            o.target = .Some(game.objects.weak(w, tid))
+                            o.locked_vehicle = .Some(game.objects.weak(w, game.objects.root_of(mut w, tid)))
+                            if forced { o.forced_target = true }
+                            game.weapons.projectiles.parts.put_seek(mut w, id, .Closest(o))
+                        }
+                        _ => ()
+                    }
+                }
+            } else if op == "seek_got" {
+                let found = game.weapons.projectiles.parts.sought(w, id)
+                let weak: Option<game.objects.WeakId> = if found is .Some(o) { .Some(game.objects.weak(w, o)) } else { .None }
+                said = "${target_index(targets, weak, w)}"
+            } else {
+                out.push("what $op")
+                continue
+            }
+            if op == "pos" || op == "speed" || op == "start" || op == "damage" || op == "launch" || op == "part" || op == "cfg" { continue }
+            out.push(show(mut w, targets, insts, op, said))
+        }
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}
