@@ -1,0 +1,87 @@
+/// Collision components. DefaultCollisionComp is complete; the three special kinds keep their template
+/// values and getters, and their collision bodies remain to be written (see the report).
+namespace game.weapons.projectiles.parts
+
+/// What a collision did. `handled` is what handleCollision returns; `window` means the target took the
+/// collision itself; `damage_animation` asks for Soldier::playDamageAnimations.
+pub struct CollisionResult {
+    handled: bool
+    window: bool
+    damage_animation: bool
+}
+
+pub fn DefaultCollision.has_collision_effect(c: DefaultCollision) -> bool { c.has_collision_effect }
+pub fn DefaultCollision.is_bouncing(c: DefaultCollision) -> bool { c.is_bouncing }
+pub fn DefaultCollision.activate(mut c: DefaultCollision) {}
+pub fn DefaultCollision.reset(mut c: DefaultCollision) { c.collision_handled = false }
+
+/// getDefaultCollisionType: only a bouncing projectile against a non-water material answers 1.
+pub fn DefaultCollision.default_collision_type(c: DefaultCollision, collision_type: i32, material: Material) -> i32 {
+    if !c.is_bouncing { return 0 }
+    if material.has_water_physics { 0 } else { 1 }
+}
+
+const CID_DESTROYABLE_WINDOW_TEMPLATE: u32 = 38275
+const CID_DESTROYABLE_WINDOWS_BUNDLE_TEMPLATE: u32 = 38276
+const CID_UAV_VEHICLE_TEMPLATE: u32 = 38277
+const CID_SOLDIER_TEMPLATE: u32 = 3733
+
+/// handleCollision: windows answer for themselves; a UAV hears the call and still takes the normal
+/// path; a hit on the firing root during the first second is refused; then game logic handles it.
+pub fn DefaultCollision.handle_collision(mut c: DefaultCollision, mut shot: Shot, target_present: bool,
+                                         velocity: game.Vec3, normal: game.Vec3, collision_offset: game.Vec3,
+                                         collision_type: i32, b: i32, collision_type_override: i32) -> CollisionResult {
+    let out = CollisionResult { handled: false, window: false, damage_animation: false }
+    if target_present {
+        if shot.target_class_id == CID_DESTROYABLE_WINDOW_TEMPLATE
+            || shot.target_class_id == CID_DESTROYABLE_WINDOWS_BUNDLE_TEMPLATE {
+            out.handled = true
+            out.window = true
+            return out
+        }
+        if shot.target_class_id == CID_UAV_VEHICLE_TEMPLATE {
+            // The result is discarded; normal handling follows.
+            out.window = true
+        }
+        let firing_root = shot.launcher_vehicle
+        if firing_root is .Some(root) && shot.target_is_firing_root && shot.time.to_f32() - shot.launch_time < 1.0 {
+            return out
+        }
+    }
+    let mut_type = collision_type
+    if collision_type_override != -1 { mut_type = collision_type_override }
+    // The PE normalizer, including its zero-length result.
+    let length = normal.x * normal.x + normal.y * normal.y + normal.z * normal.z
+    let mut_unit = normal
+    if !(std.f32.abs(length - 1.0) < 1.1920929e-7) {
+        if std.f32.abs(length) < 1.1920929e-7 {
+            mut_unit = game.NOWHERE
+        } else {
+            let inverse = 1.0f32 / std.f32.sqrt(length)
+            mut_unit = game.Vec3 { x: normal.x * inverse, y: normal.y * inverse, z: normal.z * inverse }
+        }
+    }
+    if !c.collision_handled && shot.damage > 0.0 && target_present && shot.target_soldier {
+        out.damage_animation = true
+    }
+    c.collision_handled = true
+    // gameLogic->handleCollisionForProjectile returns true unconditionally in the shipped body.
+    out.handled = true
+    out
+}
+
+pub fn StickyCollision.has_collision_effect(c: StickyCollision) -> bool { c.has_collision_effect }
+pub fn StickyCollision.is_bouncing(c: StickyCollision) -> bool { c.is_bouncing }
+pub fn StickyCollision.max_stick_angle(c: StickyCollision) -> f32 { c.max_stick_angle }
+pub fn StickyCollision.activate(mut c: StickyCollision) { c.pending_stick = false }
+pub fn StickyCollision.set_pending_stick(mut c: StickyCollision, on: bool) { c.pending_stick = on }
+
+pub fn ReplenishCollision.has_collision_effect(c: ReplenishCollision) -> bool { c.has_collision_effect }
+pub fn ReplenishCollision.is_bouncing(c: ReplenishCollision) -> bool { c.is_bouncing }
+pub fn ReplenishCollision.strength(c: ReplenishCollision) -> f32 { c.replenishing_strength }
+pub fn ReplenishCollision.kind(c: ReplenishCollision) -> ReplenishingType { c.replenishing_type }
+pub fn ReplenishCollision.activate(mut c: ReplenishCollision) {}
+
+pub fn ResurrectCollision.has_collision_effect(c: ResurrectCollision) -> bool { c.has_collision_effect }
+pub fn ResurrectCollision.is_bouncing(c: ResurrectCollision) -> bool { c.is_bouncing }
+pub fn ResurrectCollision.activate(mut c: ResurrectCollision) {}

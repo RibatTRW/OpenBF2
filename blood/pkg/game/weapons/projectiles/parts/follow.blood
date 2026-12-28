@@ -1,0 +1,45 @@
+/// Follow components. PreDestinedFollowComp is complete for the client; DefaultFollowComp's steering
+/// remains to be written (see the report).
+namespace game.weapons.projectiles.parts
+
+/// PreDestinedFollowComp: a debug ballistic sampler, not a homing solver. The target only gates it.
+/// Returns whether it ran. `shot.debug_missiles` is GameLogic::getDebugMissiles(); the debug point
+/// list and counter are the component's.
+pub fn PreDestinedFollow.follow_target(mut c: PreDestinedFollow, mut shot: Shot, target_present: bool, seconds: f32) -> bool {
+    if !target_present { return false }
+    let gravity = shot.gravity * shot.gravity_modifier
+    if c.first_follow {
+        c.first_follow = false
+        c.launch_world_time = shot.time.to_f32()
+        c.launch_speed = shot.speed
+        if !shot.debug_missiles { return true }
+        c.debug_points.clear()
+    } else {
+        if !shot.debug_missiles { return true }
+        c.debug_point_counter += 1
+        if c.debug_point_counter > 5 {
+            c.debug_point_counter = 0
+            c.debug_points.push(shot.position)
+        }
+    }
+    if shot.debug_missiles {
+        // The client keeps these queries in order and discards their values.
+        shot.probe_found = true
+        if gravity > -1.0e30 { shot.exact_time = shot.exact_time }
+    }
+    true
+}
+
+/// updateComponent for PreDestinedFollow: after the delay, a live target runs the sampler.
+pub fn PreDestinedFollow.update(mut c: PreDestinedFollow, mut shot: Shot, seconds: f32, flags: u32) {
+    if shot.target_present && c.delay_tick <= shot.tick {
+        let _ = c.follow_target(mut shot, true, seconds)
+    }
+}
+
+pub fn PreDestinedFollow.activate(mut c: PreDestinedFollow) {
+    c.target = .None
+    c.first_follow = true
+}
+pub fn PreDestinedFollow.set_target(mut c: PreDestinedFollow, target: Option<game.objects.WeakId>) { c.target = target }
+pub fn PreDestinedFollow.set_delay_tick(mut c: PreDestinedFollow, tick: u32) { c.delay_tick = tick }

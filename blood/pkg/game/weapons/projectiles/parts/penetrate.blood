@@ -1,0 +1,156 @@
+/// PenetrateComponents/DefaultPenetrateComp.cpp, client arm (DEDICATED=0).
+namespace game.weapons.projectiles.parts
+
+/// What penetrate writes through its three reference arguments and what the caller must pass on.
+pub struct PenetrateResult {
+    penetrated: bool
+    /// The new time-to-live, posted as message 29.
+    remaining_time: f32
+    out_time: f32
+    out_position: game.Vec3
+    out_damage: f32
+    /// True when the geometry probe found an exit face: the caller reports doImpact with these.
+    impact: bool
+    impact_material: i32
+    hit_position: game.Vec3
+    hit_normal: game.Vec3
+    impact_direction: game.Vec3
+    /// The random state after the two draws.
+    random_state: i32
+}
+
+priv fn p_normalise(v: game.Vec3) -> game.Vec3 {
+    let length = v.x * v.x + v.y * v.y + v.z * v.z
+    if std.f32.abs(length - 1.0) < 1.1920929e-7 { return v }
+    if std.f32.abs(length) < 1.1920929e-7 { return game.NOWHERE }
+    let inverse = 1.0f32 / std.f32.sqrt(length)
+    game.Vec3 { x: v.x * inverse, y: v.y * inverse, z: v.z * inverse }
+}
+
+priv fn p_cross3(a: game.Vec3, b: game.Vec3) -> game.Vec3 {
+    game.Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+/// penetrate(target, direction, a, collisionType, damageScale, minDamage, timeScale,
+///           outTime, outPosition, outDamage).
+///
+/// `target_present` is whether the C++ target pointer is non-null. `material` is
+/// materialManager->getMaterialPtr(collisionType); `probe` holds the target's mesh answers.
+pub fn penetrate(mut shot: Shot, c: Penetrate, target_present: bool, direction: game.Vec3,
+                 a: i32, collision_type: i32, damage_scale: f32, min_damage: f32, time_scale: f32,
+                 material: Material, probe: Probe) -> PenetrateResult {
+    let out = PenetrateResult {
+        penetrated: false, remaining_time: 0.0, out_time: shot.exact_time, out_position: game.NOWHERE
+        out_damage: 0.0, impact: false, impact_material: collision_type, hit_position: game.NOWHERE
+        hit_normal: game.NOWHERE, impact_direction: game.NOWHERE, random_state: 0
+    }
+
+    if !target_present && !material.has_water_physics { return out }
+
+    if !material.override_never_penetrate {
+        if material.has_water_physics && !c.can_penetrate_water { return out }
+        if material.has_water_physics && c.can_penetrate_water { out.penetrated = true; return out }
+        if !material.has_water_physics && !c.can_penetrate_solid { return out }
+    }
+
+    if material.damage_loss == -1.0 { return out }
+
+    let current = shot.position
+    let mut_damage = shot.damage_here * damage_scale
+    out.out_damage = mut_damage
+    if out.out_damage < min_damage * 0.1 { return out }
+
+    let entry = game.Vec3 {
+        x: direction.x + current.x, y: direction.y + current.y, z: direction.z + current.z
+    }
+    let transform = shot.transform
+    let speed = std.f32.sqrt(shot.speed.x * shot.speed.x + shot.speed.z * shot.speed.z + shot.speed.y * shot.speed.y)
+    let deviation = material.penetration_deviation
+
+    let first = random_step((shot.tick % 0x3FF).to_i32())
+    let second = random_step(first)
+    let da = random_deviation_scaled(first, deviation)
+    let db = random_deviation_scaled(second, deviation)
+
+    let perturbed = game.Vec3 {
+        x: (transform.m[8] + transform.m[0] * da) + transform.m[4] * db
+        y: (transform.m[9] + transform.m[1] * da) + transform.m[5] * db
+        z: (transform.m[10] + transform.m[2] * da) + transform.m[6] * db
+    }
+    let forward = p_normalise(perturbed)
+
+    let mut_up = game.Vec3 { x: transform.m[4], y: transform.m[5], z: transform.m[6] }
+    let right = p_normalise(cross3(mut_up, forward))
+    let up = p_normalise(cross3(forward, right))
+
+    let frame = transform
+    frame.m[0] = right.x; frame.m[1] = right.y; frame.m[2] = right.z
+    frame.m[4] = up.x; frame.m[5] = up.y; frame.m[6] = up.z
+    frame.m[8] = forward.x; frame.m[9] = forward.y; frame.m[10] = forward.z
+    let exit_velocity = game.Vec3 { x: forward.x * speed, y: forward.y * speed, z: forward.z * speed }
+    shot.transform = frame
+    shot.speed = exit_velocity
+
+    let hit_normal = probe.hit_normal
+    let hit_position = probe.hit_position
+    let mut_hit_material = probe.hit_material
+    let face = probe.face
+    let mut_probed = false
+    let has_geometry = target_present
+    let mut_exit: game.Vec3 = game.NOWHERE
+
+    if !target_present {
+        mut_exit = game.Vec3 { x: forward.x * 0.1 + entry.x, y: forward.y * 0.1 + entry.y, z: forward.z * 0.1 + entry.z }
+    } else {
+        let mut_lod: i32 = 1
+        if shot.other_collision_lod >= 0 { mut_lod = shot.other_collision_lod }
+        if !probe.has_lod { return out }
+        let half_extent = probe.bounding_radius * 2.0999999
+        let extent = game.Vec3 { x: half_extent * forward.x, y: half_extent * forward.y, z: half_extent * forward.z }
+        let mut_damage = out.out_damage
+        if material.one_sided {
+            let cost = material.min_damage_loss
+            mut_exit = game.Vec3 { x: forward.x * 0.050000001 + entry.x, y: forward.y * 0.050000001 + entry.y, z: forward.z * 0.050000001 + entry.z }
+            mut_damage -= cost
+        } else if probe.found {
+            let thickness = std.f32.abs(half_extent + probe.hit_distance) * material.damage_loss
+            let mut_clamped = material.max_damage_loss
+            if mut_clamped > thickness { mut_clamped = thickness }
+            let mut_cost = material.min_damage_loss
+            if mut_cost <= mut_clamped { mut_cost = mut_clamped }
+            mut_probed = true
+            mut_exit = game.Vec3 { x: forward.x * 0.0099999998 + hit_position.x, y: forward.y * 0.0099999998 + hit_position.y, z: forward.z * 0.0099999998 + hit_position.z }
+            mut_damage -= mut_cost
+        } else {
+            let cost = material.max_damage_loss
+            mut_exit = game.Vec3 { x: forward.x * 0.050000001 + entry.x, y: forward.y * 0.050000001 + entry.y, z: forward.z * 0.050000001 + entry.z }
+            mut_damage -= cost
+        }
+        out.out_damage = mut_damage
+    }
+
+    if min_damage * 0.1 > out.out_damage { return out }
+
+    let frame2 = shot.transform
+    frame2.m[12] = mut_exit.x; frame2.m[13] = mut_exit.y; frame2.m[14] = mut_exit.z
+    shot.transform = frame2
+    shot.position = mut_exit
+    out.out_position = mut_exit
+
+    let total = time_scale * damage_scale + shot.launch_time
+    out.remaining_time = total - shot.time.to_f32()
+    out.out_time = shot.exact_time
+    out.penetrated = true
+    out.random_state = second
+
+    if mut_probed && has_geometry {
+        out.impact = true
+        out.impact_direction = game.Vec3 { x: forward.x * -1.0, y: forward.y * -1.0, z: forward.z * -1.0 }
+        out.impact_material = if mut_hit_material == -1 { collision_type } else { mut_hit_material }
+        out.hit_position = hit_position
+        out.hit_normal = hit_normal
+        // The C++ passes a zero rotation to doImpact; face is the opaque CollisionFaceInfo storage.
+        if face != 0 { out.hit_normal = hit_normal }
+    }
+    out
+}

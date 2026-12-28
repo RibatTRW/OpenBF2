@@ -1,0 +1,112 @@
+// What the projectile component state and client algorithms promise on their own.
+namespace game
+
+priv fn shot_at(x: f32) -> game.weapons.projectiles.parts.Shot {
+    let s = game.weapons.projectiles.parts.Shot.new(game.objects.ObjectId { at: 0, generation: 0 })
+    s.position = game.Vec3 { x, y: 0.0, z: 0.0 }
+    s
+}
+
+test "FixedTarget drops an inactive target only once launch tick plus delay is reached" {
+    let c = game.weapons.projectiles.parts.FixedTarget {}
+    c.tracking_delay = 0.2
+    c.tracking_delay_tick = 6
+    c.set_target(.Some(game.objects.WeakId { id: game.objects.ObjectId { at: 0, generation: 0 }, stamp: 0 }), false)
+    let s = shot_at(0.0)
+    s.launch_tick = 10
+    s.has_target = true
+    s.target_active = false
+    s.tick = 15
+    c.update(mut s, 0.033, 0)
+    assert s.has_target
+    s.tick = 16
+    c.update(mut s, 0.033, 0)
+    assert s.target.is_none()
+    assert c.target.is_none()
+}
+
+test "ricochet refuses a weak hit but still writes the reduced damage" {
+    let s = shot_at(2.0)
+    s.damage_here = 0.5
+    let r = game.weapons.projectiles.parts.ricochet(mut s, game.NOWHERE, game.Vec3 { x: 0.0, y: 0.0, z: 1.0 },
+        game.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, 0.5, 10.0, 3.0, 0.0, 0.0)
+    assert !r.bounced
+    assert r.current_damage == 0.25
+}
+
+test "ricochet keeps the speed length and starts from the impact point" {
+    let s = shot_at(2.0)
+    s.position = game.Vec3 { x: 2.0, y: 0.0, z: 4.0 }
+    s.damage_here = 100.0
+    s.tick = 123
+    s.launch_time = 1.0
+    s.time = 1.5
+    s.transform.m[4] = 0.0
+    s.transform.m[5] = 1.0
+    s.transform.m[6] = 0.0
+    s.speed = game.Vec3 { x: 0.0, y: -3.0, z: 4.0 }
+    let r = game.weapons.projectiles.parts.ricochet(mut s,
+        game.Vec3 { x: 0.0, y: 0.0, z: -0.5 }, game.Vec3 { x: 0.0, y: -3.0, z: 4.0 },
+        game.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, 0.5, 10.0, 4.0, 0.0, 0.0)
+    assert r.bounced
+    assert s.position.z == 3.5
+    let speed = std.f32.sqrt(s.speed.x * s.speed.x + s.speed.y * s.speed.y + s.speed.z * s.speed.z)
+    assert std.f32.abs(speed - 5.0) < 0.0001
+    assert r.random_state != 0
+}
+
+test "penetration passes water straight through or refuses it by template" {
+    let s = shot_at(0.0)
+    let water = game.weapons.projectiles.parts.Material { has_water_physics: true, damage_loss: 0.5 }
+    let probe = game.weapons.projectiles.parts.Probe {}
+    let deny = game.weapons.projectiles.parts.Penetrate { can_penetrate_solid: true, can_penetrate_water: false }
+    let r = game.weapons.projectiles.parts.penetrate(mut s, deny, false, game.NOWHERE, 0, 0, 1.0, 0.0, 1.0, water, probe)
+    assert !r.penetrated
+    let allow = game.weapons.projectiles.parts.Penetrate {}
+    let r2 = game.weapons.projectiles.parts.penetrate(mut s, allow, false, game.NOWHERE, 0, 0, 1.0, 0.0, 1.0, water, probe)
+    assert r2.penetrated
+    let rock = game.weapons.projectiles.parts.Material {}
+    let r3 = game.weapons.projectiles.parts.penetrate(mut s, allow, false, game.NOWHERE, 0, 0, 1.0, 0.0, 1.0, rock, probe)
+    assert !r3.penetrated
+}
+
+test "default collision lets a window answer and refuses a fresh hit on the firing root" {
+    let c = game.weapons.projectiles.parts.DefaultCollision {}
+    let s = shot_at(0.0)
+    s.target_present = true
+    s.target_class_id = 38275
+    let r = c.handle_collision(mut s, true, game.NOWHERE, game.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, game.NOWHERE, 0, 0, -1)
+    assert r.handled && r.window
+    s.target_class_id = 3733
+    s.target_soldier = true
+    s.damage = 10.0
+    let wid = game.objects.WeakId { id: game.objects.ObjectId { at: 1, generation: 0 }, stamp: 0 }
+    s.launcher_vehicle = .Some(wid)
+    s.target_is_firing_root = true
+    s.launch_time = 10.0
+    s.time = 10.5
+    let r2 = c.handle_collision(mut s, true, game.NOWHERE, game.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, game.NOWHERE, 0, 0, -1)
+    assert !r2.handled
+    s.time = 11.5
+    let r3 = c.handle_collision(mut s, true, game.NOWHERE, game.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, game.NOWHERE, 0, 0, -1)
+    assert r3.handled
+    assert r3.damage_animation
+}
+
+test "PreDestined follow samples only after the first follow and keeps its launch speed" {
+    let c = game.weapons.projectiles.parts.PreDestinedFollow {}
+    c.set_delay_tick(3)
+    let s = shot_at(1.0)
+    s.speed = game.Vec3 { x: 1.0, y: 2.0, z: 3.0 }
+    s.launch_tick = 1
+    s.time = 2.0
+    s.target_present = true
+    s.tick = 2
+    c.update(mut s, 0.033, 0)
+    assert c.first_follow
+    s.tick = 4
+    c.update(mut s, 0.033, 0)
+    assert !c.first_follow
+    assert c.launch_world_time == 2.0
+    assert c.launch_speed.z == 3.0
+}

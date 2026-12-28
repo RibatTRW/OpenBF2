@@ -1,0 +1,116 @@
+/// Seek components: FixedTargetComp and SeekClosestTargetComp.
+namespace game.weapons.projectiles.parts
+
+/// A target is gone when its object is no longer there or TargetObject::getTargetActive() is false.
+pub fn FixedTarget.set_target(mut c: FixedTarget, target: Option<game.objects.WeakId>, ignored: bool) {
+    c.target = target
+}
+
+pub fn FixedTarget.target_of(c: FixedTarget, w: game.World) -> Option<game.objects.ObjectId> {
+    if c.target is .Some(id) { game.objects.find_weak(w, id) } else { .None }
+}
+
+/// checkTarget: a non-null weak target whose object says it is inactive is dropped.
+priv fn check(mut shot: Shot, mut c: FixedTarget) {
+    if shot.has_target && !shot.target_active { shot.target = .None; c.target = shot.target }
+}
+
+/// One tick. The launch tick plus the delay is compared unsigned, as in the C++.
+pub fn FixedTarget.update(mut c: FixedTarget, mut shot: Shot, seconds: f32, flags: u32) {
+    let delay = c.tracking_delay_tick.to_u32()
+    if shot.launch_tick + delay <= shot.tick {
+        if shot.has_target && !shot.target_active {
+            shot.target = .None
+            c.target = .None
+        }
+    }
+}
+
+pub fn FixedTarget.activate(mut c: FixedTarget) { c.target = .None }
+pub fn FixedTarget.tracking_delay_tick(c: FixedTarget) -> i32 { c.tracking_delay_tick }
+pub fn FixedTarget.max_target_distance(c: FixedTarget) -> f32 { 9999.0 }
+pub fn FixedTarget.max_target_angle(c: FixedTarget) -> f32 { 0.7853981852531433 }
+pub fn FixedTarget.target_type(c: FixedTarget) -> TargetType { c.target_type }
+
+/// The nearest-target seek. Acquisition itself is the game logic's; `shot.candidate` is its answer,
+/// already filtered. This runs the retail target, lock and delayed re-lock decisions.
+pub fn SeekClosestTarget.set_max_target_distance(mut c: SeekClosestTarget, v: f32) { c.max_target_distance = v }
+pub fn SeekClosestTarget.max_target_angle(c: SeekClosestTarget) -> f32 { c.max_angle_lock }
+pub fn SeekClosestTarget.tracking_delay_tick(c: SeekClosestTarget) -> i32 { c.tracking_delay_tick }
+pub fn SeekClosestTarget.target_type(c: SeekClosestTarget) -> TargetType { c.target_type }
+pub fn SeekClosestTarget.target_of(c: SeekClosestTarget, w: game.World) -> Option<game.objects.ObjectId> {
+    if c.target is .Some(id) { game.objects.find_weak(w, id) } else { .None }
+}
+pub fn SeekClosestTarget.target_network_id(c: SeekClosestTarget, shot: Shot) -> i32 {
+    if c.target is .Some(_) { shot.target_object_id } else { -1 }
+}
+
+pub fn SeekClosestTarget.activate(mut c: SeekClosestTarget) {
+    c.target = .None
+    c.re_lock_pending = false
+    c.pending_vehicle = .None
+    c.forced_target = false
+    c.ignore_friendly_elapsed = 0.0
+}
+
+/// setTargetObject(target, forced): a forced latch is only cleared by activate or a finished re-lock.
+pub fn SeekClosestTarget.set_target(mut c: SeekClosestTarget, mut shot: Shot, target: Option<game.objects.WeakId>, forced: bool) {
+    c.target = target
+    shot.target = target
+    let root = shot.target_root
+    c.lock_vehicle(mut shot, root)
+    if forced { c.forced_target = true }
+}
+
+pub fn SeekClosestTarget.lock_vehicle(mut c: SeekClosestTarget, mut shot: Shot, vehicle: Option<game.objects.WeakId>) {
+    let old = c.locked_vehicle
+    if vehicle.is_none() && old.is_none() { return }
+    if vehicle == old { return }
+    if old is .Some(_) {
+        if vehicle != old { shot.probe_found = true }
+    }
+    if vehicle is .Some(v) { c.locked_vehicle = .Some(v) } else { c.locked_vehicle = .None }
+}
+
+priv fn same_weak(a: Option<game.objects.WeakId>, b: Option<game.objects.WeakId>) -> bool {
+    if a is .Some(x) && b is .Some(y) { x == y } else { a.is_none() && b.is_none() }
+}
+
+/// updateComponent: after the tracking delay the target is validated, then the best target is
+/// considered. The friendly-ignore timer only advances once the delay has passed.
+pub fn SeekClosestTarget.update(mut c: SeekClosestTarget, mut shot: Shot, seconds: f32, flags: u32) {
+    let delay = c.tracking_delay_tick.to_u32()
+    if shot.launch_tick + delay <= shot.tick {
+        if shot.has_target && !shot.target_active {
+            shot.target = .None
+            c.target = .None
+        }
+        c.seek_for_best_target(mut shot)
+        if IGNORE_FRIENDLY_TIMER > c.ignore_friendly_elapsed { c.ignore_friendly_elapsed += seconds }
+    }
+}
+
+priv fn SeekClosestTarget.seek_for_best_target(mut c: SeekClosestTarget, mut shot: Shot) {
+    let ordinary = c.target_type != .Unique
+    let candidate = shot.candidate
+    let candidate_vehicle = shot.candidate_root
+    if c.re_lock_delay_tick != 0 && candidate_vehicle is .Some(_) && c.forced_target {
+        if c.target is .Some(_) {
+            c.set_target(mut shot, candidate, false)
+            return
+        }
+        if !c.re_lock_pending && !same_weak(c.pending_vehicle, candidate_vehicle) {
+            c.re_lock_pending = true
+            c.pending_vehicle = candidate_vehicle
+            c.re_lock_start_tick = shot.tick
+        }
+        if c.re_lock_pending && c.re_lock_start_tick + c.re_lock_delay_tick.to_u32() < shot.tick {
+            c.target = candidate
+            shot.target = candidate
+            c.re_lock_pending = false
+            c.forced_target = false
+        }
+        return
+    }
+    c.set_target(mut shot, candidate, false)
+}
