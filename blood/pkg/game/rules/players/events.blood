@@ -3,11 +3,12 @@
 /// `hear`.
 ///
 /// Joining, leaving and inviting are only ever told to the server; the client learns the outcome from the next update.
+/// Radio messages and the table at the end of a round have a part of their own.
 namespace game.rules.players
 
 // What the display is told, in the C++ numbers.
-const SEEN_FROM_ABOVE: u32 = 31
-const UNLOCKED: u32 = 31
+/// The spawn screen is out of date: other kits, or the commander's view changed.
+const SCREEN_CHANGED: u32 = 31
 const PROMOTED: u32 = 38
 const MEDAL: u32 = 39
 const MUTED: u32 = 59
@@ -34,9 +35,6 @@ pub enum FromServer {
     Muted { player: i32, by: i32, muted: bool }
     /// Whether another player has voice.
     Voice { player: i32, on: bool }
-    /// `channel` and `kind` say where the text appears.
-    Radio { message: i32, player: i32, team: i32, channel: i32, kind: i32 }
-    Results { bytes: Vec<u8> }
 }
 
 pub fn hear(mut w: game.World, event: FromServer) {
@@ -64,7 +62,7 @@ pub fn hear(mut w: game.World, event: FromServer) {
         }
         .Unlocks { player, levels } => if from_number(w, player) is .Some(id) {
             set_unlocks(mut w, id, levels)
-            let _ = game.events.post(mut w, .Hud, UNLOCKED, .Nothing, 0.0)
+            let _ = game.events.post(mut w, .Hud, SCREEN_CHANGED, .Nothing, 0.0)
         }
         .Medal { player, medal, grade } => {
             w.players.medals.push(Medal { player, medal, grade })
@@ -74,10 +72,6 @@ pub fn hear(mut w: game.World, event: FromServer) {
         .Voice { player, on } => if from_number(w, player) is .Some(id) && w.players.local is .Some(local) && local != id {
             w.players.list[at(w, id)].voice_on = on
         }
-        .Radio { message, player, team, channel, kind } => {
-            let _ = game.rules.players.voices.hear(mut w, message, player, team, channel, kind)
-        }
-        .Results { bytes } => { let _ = game.rules.players.results.read(mut w, bytes) }
     }
 }
 
