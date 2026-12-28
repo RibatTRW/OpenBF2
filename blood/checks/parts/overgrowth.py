@@ -86,7 +86,8 @@ def unpack_level(ctx, name):
         for entry in z.namelist():
             lower = entry.lower()
             if lower in ("overgrowth/overgrowth.con", "overgrowth/overgrowth.raw",
-                         "overgrowth/overgrowthshadowmap.raw", "staticobjects.con"):
+                         "overgrowth/overgrowthshadowmap.raw", "staticobjects.con") \
+                    or (lower.startswith("heightmap") and lower.endswith(".raw")):
                 target = out / lower
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(z.read(entry))
@@ -126,8 +127,8 @@ def blood_program(ctx, damaged):
     return program
 
 
-def run_side(ctx, program, data, cells, out, label):
-    r = ctx.run([program, data, cells, out])
+def run_side(ctx, program, data, cells, out, label, extra=()):
+    r = ctx.run([program, data, *extra, cells, out])
     lines = r.stdout.strip().splitlines()
     total = lines[-1].split() if lines else []
     if not total or total[0] != "TOTAL":
@@ -161,7 +162,7 @@ def check(ctx, damaged):
         cells = data / "cells.txt"
         tag = "damaged" if damaged else "clean"
         out_cpp, out_blood = ctx.work / "overgrowth" / f"{name}-{tag}-cpp.bin", ctx.work / "overgrowth" / f"{name}-{tag}-blood.bin"
-        instances = run_side(ctx, engine, data, cells, out_cpp, f"{name} C++")
+        instances = run_side(ctx, engine, data, cells, out_cpp, f"{name} C++", (data / "objects.txt",))
         run_side(ctx, port, data, cells, out_blood, f"{name} Blood")
         d = compare(out_cpp.read_bytes(), out_blood.read_bytes())
         rows.append(common.Row(NAME, f"static overgrowth, {name}", count, d, None, None,
