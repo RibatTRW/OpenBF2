@@ -12,9 +12,9 @@ It needs Blood 0.0.25, g++, python3 and the game folder (`--data` or `BF2_BLOOD_
 
 ## Live checks
 
-`--live` also runs the C++ game: one round on the C++ server for the network and whole-game checks, the C++
-client twice for recorded inputs and pictures, and the two checks that open a window. Run it alone and
-under a memory limit; windows open on workspace 4 under Hyprland without taking focus:
+`--live` also runs the C++ game: two rounds on the C++ server for the network and whole-game checks, the C++
+client twice for recorded inputs and pictures, the Blood viewer offscreen and the window check. Run it alone
+and under a memory limit; windows open on workspace 4 under Hyprland without taking focus:
 
     flock <heavy lock> systemd-run --user --scope -p MemoryMax=8G blood/checks/parity.py --live --work <folder>
 

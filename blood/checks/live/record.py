@@ -10,18 +10,21 @@ import common
 from live import desktop
 
 CALLS = 20000
-# The two Enter presses close Project Reality's notices and leave the spawn screen up.
+# The click is the briefing room's Join Game button in a 1280 by 800 window; only after it does the camera
+# take the level's spawn screen view. The button is not always ready for the first click, and on the spawn
+# screen the second one lands below every control. Hiding the HUD takes the spawn menu off the picture, and
+# the last wait lets the bots move, so more of the game's height calls are recorded.
 SCRIPT = """timeout 200
 wait-log [PLAY]
 wait-ms 8000
-key enter
-wait-ms 1500
-key enter
-wait-ms 6000
+click 1100 778
+wait-ms 4000
+click 1100 778
+wait-ms 4000
 console renderer.drawHud 0
 wait-ms 4000
 capture spawn
-wait-ms 4000
+wait-ms 15000
 quit
 end
 """
