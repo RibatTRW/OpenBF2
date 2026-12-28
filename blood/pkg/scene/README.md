@@ -38,6 +38,8 @@ pitch looks down. A matrix is 16 f32 in row-vector order.
 - Coarser detail takes over about a tenth nearer, because the C++ client scales the distance by its zoom.
 - Not drawn: grass and small stones on the ground, smoke, fire and other effects, sun glare, vehicle
   aerials (skinned meshes), soldiers.
+- Vehicles that the game brings later in the round stand on the map from the start. Gaza's big rounds have
+  three; its default round has none.
 - A spawned vehicle rests with its lowest point on the ground instead of on its springs.
 - Where the weights of the close-up ground textures do not add up to one, they are scaled to one.
 
