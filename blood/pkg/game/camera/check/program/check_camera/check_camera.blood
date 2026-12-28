@@ -1,0 +1,282 @@
+/// Plays a script of camera steps on pkg/game/camera and prints every compared field after each step.
+/// checks/cpp/camera.cpp plays the same script with the C++ classes and must print the same.
+namespace check_camera
+
+priv fn whole(s: str) -> i32 { (std.num.parse_i64(s) catch { _ => 0 }).to_i32() }
+priv fn fbits(s: str) -> f32 { std.f32.from_bits(whole(s).to_u32()) }
+priv fn bit(b: bool) -> str { if b { "1" } else { "0" } }
+priv fn fb(x: f32) -> str { "${std.f32.to_bits(x)}" }
+priv fn vb(v: game.Vec3) -> str {
+    "${std.f32.to_bits(v.x)},${std.f32.to_bits(v.y)},${std.f32.to_bits(v.z)}"
+}
+priv fn mb(m: game.Mat4) -> str {
+    let out = ""
+    for i in 0..16 {
+        if i > 0 { out = "$out," }
+        out = "$out${std.f32.to_bits(m.m[i])}"
+    }
+    out
+}
+priv fn vec_at(f: [str], at: u64) -> game.Vec3 {
+    game.Vec3 { x: fbits(f[at]), y: fbits(f[at + 1]), z: fbits(f[at + 2]) }
+}
+priv fn mat_at(f: [str], at: u64) -> game.Mat4 {
+    let m = [0.0f32; 16]
+    m[0] = 1.0; m[5] = 1.0; m[10] = 1.0; m[15] = 1.0
+    for k in 0..12 { m[k / 3 * 4 + k % 3] = fbits(f[at + k]) }
+    game.Mat4 { m }
+}
+
+priv fn empty_template() -> game.camera.Template { game.camera.Template.new("t") }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${args[0]}"); return 2 } }
+    let w = game.World.new()
+    w.objects.use_pool = false
+    let tpl = game.camera.Template.new("t")
+    let has_cam = false
+    let has_free = false
+    let has_over = false
+    let has_root = false
+    let cam = game.camera.CameraId { at: 0, generation: 0 }
+    let free = game.camera.CameraId { at: 0, generation: 0 }
+    let over = game.camera.CameraId { at: 0, generation: 0 }
+    let root = game.objects.ObjectId { at: 0, generation: 0 }
+    let child = game.objects.ObjectId { at: 0, generation: 0 }
+    let has_child = false
+    let root_tpl: u64 = 0
+    let child_tpl: u64 = 0
+    let cam_tpl: u64 = 0
+    let spring_a = game.camera.Spring {}
+    let spring_b = game.camera.Spring {}
+    let out: Vec<str> = []
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        let f = line.split(" ")
+        let op = f[0]
+        let lead = ""
+        if op == "new" {
+            w = game.World.new()
+            w.objects.use_pool = false
+            tpl = game.camera.Template.new("t")
+            tpl.cvm_inside = true; tpl.cvm_chase = true; tpl.cvm_fly_by = true
+            tpl.cvm_trace = false; tpl.cvm_extern_trace = false; tpl.cvm_front_chase = true; tpl.cvm_nose = false
+            tpl.world_fov = 1.2; tpl.inside_fov = 1.2
+            tpl.follow_stiffness = 1.0; tpl.chase_distance = -1.0; tpl.chase_angle = 0.30000001
+            tpl.chase_offset = game.NOWHERE; tpl.nose_pos = game.NOWHERE
+            tpl.shake_sensitivity = 0.1; tpl.shake_start_speed = 0.0; tpl.shake_max_speed = 0.0
+            tpl.toggle_mouse_look = false
+            w.camera.ground = 0.0; w.camera.water = 0.0; w.camera.overhead_limit = 0.0
+            w.camera.allow_nose_cam = true; w.camera.allow_external_views = true
+            has_cam = false; has_free = false; has_over = false; has_root = false; has_child = false
+            spring_a = game.camera.Spring {}
+            spring_b = game.camera.Spring {}
+        } else if op == "tset" {
+            let name = f[1]
+            if name == "inside" { tpl.cvm_inside = f[2] == "1" }
+            else if name == "chase" { tpl.cvm_chase = f[2] == "1" }
+            else if name == "flyby" { tpl.cvm_fly_by = f[2] == "1" }
+            else if name == "trace" { tpl.cvm_trace = f[2] == "1" }
+            else if name == "extern" { tpl.cvm_extern_trace = f[2] == "1" }
+            else if name == "front" { tpl.cvm_front_chase = f[2] == "1" }
+            else if name == "nose" { tpl.cvm_nose = f[2] == "1" }
+            else if name == "worldfov" { tpl.world_fov = fbits(f[2]) }
+            else if name == "insidefov" { tpl.inside_fov = fbits(f[2]) }
+            else if name == "stiff" { tpl.follow_stiffness = fbits(f[2]) }
+            else if name == "cdist" { tpl.chase_distance = fbits(f[2]) }
+            else if name == "cangle" { tpl.chase_angle = fbits(f[2]) }
+            else if name == "coffset" { tpl.chase_offset = vec_at(f, 2) }
+            else if name == "nosepos" { tpl.nose_pos = vec_at(f, 2) }
+            else if name == "mouselook" { tpl.toggle_mouse_look = f[2] == "1" }
+            else if name == "sensitivity" { tpl.shake_sensitivity = fbits(f[2]) }
+            else if name == "shakestart" { tpl.shake_start_speed = fbits(f[2]) }
+            else if name == "shakemax" { tpl.shake_max_speed = fbits(f[2]) }
+            else if name == "exacttime" { w.camera.exact_time = fbits(f[2]).to_f64() }
+            else if name == "allownose" { w.camera.allow_nose_cam = f[2] == "1" }
+            else if name == "allowexternal" { w.camera.allow_external_views = f[2] == "1" }
+            else if name == "ground" { w.camera.ground = fbits(f[2]) }
+            else if name == "water" { w.camera.water = fbits(f[2]) }
+            else if name == "mapdim" {
+                let dim = whole(f[2])
+                w.camera.overhead_limit = if dim > 80 { (dim - 80).to_f32() } else { 0.0 }
+            }
+        } else if op == "root" {
+            let m = mat_at(f, 1)
+            root_tpl = game.objects.add_template(mut w, game.objects.Template { name: "camera_root", number: 1, class: .Plain, kind: .Plain })
+            root = game.objects.create(mut w, root_tpl, 0, .None)
+            game.objects.set_mesh(mut w, root, .Some(fbits(f[13])))
+            game.objects.set_placement(mut w, root, m)
+            has_root = true
+        } else if op == "child" {
+            let m = mat_at(f, 1)
+            child_tpl = game.objects.add_template(mut w, game.objects.Template { name: "camera_child", number: 2, class: .Plain, kind: .Plain })
+            child = game.objects.create(mut w, child_tpl, 0, .None)
+            game.objects.add_child(mut w, root, child)
+            game.objects.set_placement_within(mut w, child, m)
+            has_child = true
+        } else if op == "cam" {
+            cam_tpl = game.objects.add_template(mut w, game.objects.Template { name: "camera_object", number: 3, class: .Plain, kind: .Plain })
+            let parent_id = if has_child { child } else { root }
+            if f[1] == "vehicle" {
+                let o = game.objects.create(mut w, cam_tpl, 0, .None)
+                game.objects.add_child(mut w, parent_id, o)
+                game.objects.set_placement_within(mut w, o, game.IDENTITY)
+                cam = game.camera.create(mut w, tpl.clone(), .Vehicle, .Some(o))
+                has_cam = true
+            } else if f[1] == "free" {
+                let o = game.objects.create(mut w, cam_tpl, 0, .None)
+                game.objects.add_child(mut w, root, o)
+                game.objects.set_placement_within(mut w, o, game.IDENTITY)
+                free = game.camera.create(mut w, game.camera.Template.new_free("f"), .Free, .Some(o))
+                has_free = true
+            } else if f[1] == "overhead" {
+                let o = game.objects.create(mut w, cam_tpl, 0, .None)
+                game.objects.add_child(mut w, root, o)
+                game.objects.set_placement_within(mut w, o, game.IDENTITY)
+                let t = game.camera.Template.new_overhead("o")
+                t.world_fov = 2.3; t.inside_fov = 2.3
+                over = game.camera.create(mut w, t, .Overhead, .Some(o))
+                has_over = true
+            }
+        } else if op == "mode" {
+            let n = whole(f[1])
+            let force = f[2] == "1"
+            if has_cam {
+                lead = "$lead mode=${bit(game.camera.set_view_mode(mut w, cam, game.camera.view_mode_of(n), force))}"
+            }
+            if has_free {
+                w.camera.cameras[free.at].view_mode = game.camera.view_mode_of(n)
+            }
+            if has_over { let _ = game.camera.set_view_mode(mut w, over, game.camera.view_mode_of(n), force) }
+        } else if op == "trans" {
+            let dt = fbits(f[1])
+            if has_cam { lead = "$lead trans=${mb(game.camera.get_transformation(mut w, cam, dt))}" }
+            if has_free { lead = "$lead trans=${mb(game.camera.get_transformation(mut w, free, dt))}" }
+            if has_over { lead = "$lead trans=${mb(game.camera.get_transformation(mut w, over, dt))}" }
+        } else if op == "fov" {
+            if has_cam { lead = "$lead fov=${fb(game.camera.get_active_fov(w, cam))}" }
+            if has_free { lead = "$lead fov=${fb(game.camera.get_active_fov(w, free))}" }
+            if has_over { lead = "$lead fov=${fb(game.camera.get_active_fov(w, over))}" }
+        } else if op == "recoil" {
+            game.camera.add_recoil_impulse(mut w, cam, fbits(f[1]), fbits(f[2]))
+        } else if op == "explode" {
+            game.camera.handle_explosion(mut w, cam, fbits(f[1]))
+        } else if op == "shake" {
+            game.camera.update_camera_shake(mut w, cam, fbits(f[1]), f[2] == "1", vec_at(f, 3))
+        } else if op == "updateview" {
+            game.camera.update_camera_view(mut w, cam, f[1] == "1")
+        } else if op == "follow" {
+            let n = whole(f[4])
+            let players: Vec<game.camera.PlayerChoice> = []
+            let k = 0
+            while k < n {
+                let base = 5 + k * 4
+                players.push(game.camera.PlayerChoice {
+                    id: whole(f[base.to_u64()]), team: whole(f[(base + 1).to_u64()]), alive: f[(base + 2).to_u64()] == "1", ai: f[(base + 3).to_u64()] == "1"
+                })
+                k += 1
+            }
+            game.camera.follow_next_player_from(mut w, free, players, whole(f[2]), whole(f[3]))
+        } else if op == "closestrength" {
+            let own = vec_at(f, 1)
+            let other = vec_at(f, 4)
+            let cs = fb(game.camera.close_vehicle_strength(own, other))
+            lead = "$lead close=$cs"
+        } else if op == "ru" || op == "rupdate" {
+            game.camera.update_camera_recoil(mut w, cam, fbits(f[1]))
+        } else if op == "setframe" {
+            w.camera.cameras[cam.at].frame_time = fbits(f[1])
+        } else if op == "writeframe" {
+            game.camera.write_frame(mut w, cam, vec_at(f, 1), fbits(f[4]))
+        } else if op == "readframe" {
+            lead = "$lead read=${vb(game.camera.read_frame(mut w, cam))}"
+        } else if op == "viewframe" {
+            game.camera.view_frame(mut w, cam)
+        } else if op == "recording" {
+            game.camera.set_recording_valid(mut w, cam, f[1] == "1")
+        } else if op == "resetview" {
+            game.camera.reset_camera_view(mut w, cam, f[1] == "1")
+        } else if op == "extern" {
+            game.camera.set_extern_camera_trans(mut w, cam, mat_at(f, 1))
+        } else if op == "shakefields" {
+            game.camera.set_close_vehicle_shakes(mut w, cam, fbits(f[1]), fbits(f[2]))
+            w.camera.cameras[cam.at].close_vehicle_check_time = fbits(f[3])
+        } else if op == "freefields" {
+            w.camera.cameras[free.at].death_direction = game.Vec3 { x: fbits(f[1]), y: fbits(f[2]), z: fbits(f[3]) }
+            w.camera.cameras[free.at].death_wanted_radius = fbits(f[4])
+            w.camera.cameras[free.at].death_target = game.Vec3 { x: fbits(f[5]), y: fbits(f[6]), z: fbits(f[7]) }
+        } else if op == "freeview" {
+            w.camera.cameras[free.at].view_mode = game.camera.view_mode_of(whole(f[1]))
+        } else if op == "resettrace" {
+            game.camera.reset_trace_camera(mut w, free)
+        } else if op == "overfields" {
+            w.camera.cameras[over.at].speed_scale = fbits(f[1])
+            w.camera.cameras[over.at].default_team = whole(f[2])
+        } else if op == "overinput" {
+            game.camera.overhead_handle_input(mut w, over, fbits(f[1]), fbits(f[2]), f[3] == "1", fbits(f[4]), f[5] == "1")
+        } else if op == "overpan" {
+            game.camera.overhead_pan(mut w, over, fbits(f[1]), fbits(f[2]), fbits(f[3]))
+        } else if op == "springset" {
+            let s = if f[1] == "a" { spring_a } else { spring_b }
+            let name = f[2]
+            if name == "amplitude" { s.amplitude = vec_at(f, 3) }
+            else if name == "zoom" { s.zoom_damping = vec_at(f, 3) }
+            else if name == "stiff" { s.stiffness = vec_at(f, 3) }
+            else if name == "move" { s.move_v = vec_at(f, 3) }
+            else if name == "hit" { s.hit = vec_at(f, 3) }
+            else if name == "fire" { s.fire = vec_at(f, 3) }
+            else if name == "look" { s.look_x = fbits(f[3]); s.look_y = fbits(f[4]) }
+            if f[1] == "a" { spring_a = s } else { spring_b = s }
+        } else if op == "springmerge" {
+            game.camera.spring_merge(mut spring_a, spring_b)
+            lead = "$lead spring=${spring_show(spring_a)}"
+        } else if op == "springshow" {
+            let s = if f[1] == "a" { spring_a } else { spring_b }
+            lead = "$lead spring=${spring_show(s)}"
+        }
+            let state = show_state(mut w, has_cam, cam, has_free, free, has_over, over, has_root, root)
+        out.push("$lead$state")
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}
+
+priv fn spring_show(s: game.camera.Spring) -> str {
+    "${vb(s.amplitude)}|${vb(s.zoom_damping)}|${vb(s.stiffness)}|${vb(s.move_v)}|${vb(s.hit)}|${vb(s.fire)}|${fb(s.look_x)},${fb(s.look_y)}"
+}
+
+priv fn show_state(mut w: game.World, has_cam: bool, cam: game.camera.CameraId, has_free: bool, free: game.camera.CameraId,
+                   has_over: bool, over: game.camera.CameraId, has_root: bool, root: game.objects.ObjectId) -> str {
+    let s = ""
+    if has_cam {
+        let c = w.camera.cameras[cam.at]
+        s = "cam view=${game.camera.view_mode_number(c.view_mode)} prev=${game.camera.view_mode_number(c.previous_view_mode)} saved=${c.saved_view_mode} fov=${fb(game.camera.get_active_fov(w, cam))} chase=${vb(game.Vec3 { x: c.chase_rotation.x, y: c.chase_rotation.y, z: c.chase_rotation.z })} cdist=${fb(c.chase_distance)} ftime=${fb(c.frame_time)} frames=${c.trace_buffer.len()} def=${mb(c.default_transformation)} ahead=${vb(c.trace_ahead)} origin=${vb(c.trace_origin)}"
+        let d200 = c.dword200
+        let d204 = c.dword204
+        let f208 = fb(c.float208)
+        let rec = bit(c.recording_valid)
+        let ext = mb(c.extern_camera_trans)
+        s = "$s d200=$d200 d204=$d204 f208=$f208 rec=$rec extern=$ext recoil=${fb(c.camera_recoil_x)},${fb(c.camera_recoil_y)},${bit(c.update_camera_recoil)},${fb(c.recoil_impulse_speed)},${fb(c.recoil_impulse_size)} expl=${fb(c.explosion_shake_peak)},${fb(c.explosion_shake_time_remaining)},${fb(c.explosion_shake_magnitude)},${fb(c.explosion_shake_roll)} speed=${fb(c.speed_shake_time)},${fb(c.speed_shake_roll)} sol=${fb(c.soldier_shake_x)},${fb(c.soldier_shake_y)},${fb(c.soldier_shake_roll)},${fb(c.soldier_shake_pitch)} phases=${fb(c.close_vehicle_shake_phase_x)},${fb(c.close_vehicle_shake_phase_y)}"
+        if !c.trace_buffer.is_empty() {
+            let front = c.trace_buffer[0]
+            let back = c.trace_buffer[c.trace_buffer.len() - 1]
+            s = "$s frame0=${vb(front.position)},${fb(front.time)} frameN=${vb(back.position)},${fb(back.time)}"
+        }
+    }
+    if has_free {
+        let c = w.camera.cameras[free.at]
+        s = "$s free view=${game.camera.view_mode_number(c.view_mode)} follow=${c.followed_player_id} deathdir=${vb(c.death_direction)} radius=${fb(c.death_radius)} rot=${vb(game.Vec3 { x: c.death_rotation.x, y: c.death_rotation.y, z: c.death_rotation.z })} target=${vb(c.death_target)} anchor=${vb(c.death_anchor)} wanted=${fb(c.death_wanted_radius)} trans=${mb(c.transformation)}"
+        let b1f0 = bit(c.bool1f0)
+        s = "$s b1f0=$b1f0 w=${fb(c.death_rotation.w)} fov=${fb(game.camera.get_active_fov(w, free))}"
+    }
+    if has_over {
+        let c = w.camera.cameras[over.at]
+        let trans = match c.object { .Some(o) => game.objects.placement(mut w, o), .None => game.IDENTITY }
+        s = "$s over view=${c.overhead_view_mode} active=${bit(c.is_active)} pan=${vb(c.pan_state)} defaultTeam=${c.default_team} speed=${fb(game.camera.get_max_speed(w, over))} fov=${fb(game.camera.get_active_fov(w, over))} trans=${mb(trans)}"
+        if has_root {
+            s = "$s root=${mb(game.objects.placement(mut w, root))}"
+        }
+    }
+    s
+}
