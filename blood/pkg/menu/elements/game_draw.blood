@@ -1,0 +1,531 @@
+/// Game HUD drawing, effects and Bf2Style text layout.
+namespace menu
+
+pub fn g_override_effect_color(mut g: GSystem, ctx_idx: i32, color: Color) -> Color {
+    let cur = g.base.ctx_stack[ctx_idx.to_u64()]
+    if cur.effect.is_none() { return Color.white() }
+    let idx = cur.effect.idx.to_u64()
+    if idx == 0 || idx > g.effects.len() { return Color.white() }
+    let ha = false; let av = ""; let hr = false; let rv = ""; let gv = ""; let bv = ""
+    let base = Color.white()
+    let __k1 = g.effects[idx - 1].kind.clone()
+    match __k1 {
+        GEffectKind.Color { r, g: gg, b, a, has_alpha, alpha_var, has_rgb, red_var, green_var, blue_var } => {
+            base = Color { r, g: gg, b, a }
+            ha = has_alpha; av = alpha_var.clone(); hr = has_rgb
+            rv = red_var.clone(); gv = green_var.clone(); bv = blue_var.clone()
+        },
+        _ => return Color.white(),
+    }
+    g.effects[idx - 1].kind = GEffectKind.Color {
+        r: color.r, g: color.g, b: color.b, a: color.a,
+        has_alpha: ha, alpha_var: av, has_rgb: hr, red_var: rv, green_var: gv, blue_var: bv
+    }
+    base
+}
+
+pub fn g_restore_effect_color(mut g: GSystem, ctx_idx: i32, saved: Color) {
+    let cur = g.base.ctx_stack[ctx_idx.to_u64()]
+    if cur.effect.is_none() { return }
+    g_set_effect_color(mut g, cur.effect, saved)
+}
+
+pub fn g_effect_base_color(g: GSystem, eff_id: Id) -> Color {
+    let idx = eff_id.idx.to_u64()
+    if idx == 0 || idx > g.effects.len() { return Color.white() }
+    let __k2 = g.effects[idx - 1].kind.clone()
+    match __k2 {
+        GEffectKind.Color { r, g: gg, b, a, .. } => Color { r, g: gg, b, a },
+        _ => Color.white(),
+    }
+}
+
+pub fn g_sample_effect_color(g: GSystem, eff_id: Id) -> Color {
+    let idx = eff_id.idx.to_u64()
+    if idx == 0 || idx > g.effects.len() { return Color.white() }
+    let __k3 = g.effects[idx - 1].kind.clone()
+    match __k3 {
+        GEffectKind.Color { r, g: gg, b, a, has_alpha, alpha_var, has_rgb, red_var, green_var, blue_var } => {
+            let c = Color { r, g: gg, b, a }
+            if has_alpha {
+                let v = g_get_float(g, alpha_var)
+                if v >= 0.0 { c.a = mulf(c.a, v) }
+            }
+            if has_rgb {
+                let rv = g_get_float(g, red_var)
+                let gv = g_get_float(g, green_var)
+                let bv = g_get_float(g, blue_var)
+                if rv >= 0.0 { c.r = rv }
+                if gv >= 0.0 { c.g = gv }
+                if bv >= 0.0 { c.b = bv }
+            }
+            c
+        },
+        _ => Color.white(),
+    }
+}
+
+pub fn g_set_effect_color(mut g: GSystem, eff_id: Id, color: Color) {
+    let idx = eff_id.idx.to_u64()
+    if idx == 0 || idx > g.effects.len() { return }
+    let eha = false; let eav = ""; let ehr = false; let erv = ""; let egv = ""; let ebv = ""
+    let __k4 = g.effects[idx - 1].kind.clone()
+    match __k4 {
+        GEffectKind.Color { has_alpha, alpha_var, has_rgb, red_var, green_var, blue_var, .. } => {
+            eha = has_alpha; eav = alpha_var.clone(); ehr = has_rgb
+            erv = red_var.clone(); egv = green_var.clone(); ebv = blue_var.clone()
+        },
+        _ => return,
+    }
+    g.effects[idx - 1].kind = GEffectKind.Color {
+        r: color.r, g: color.g, b: color.b, a: color.a,
+        has_alpha: eha, alpha_var: eav, has_rgb: ehr, red_var: erv, green_var: egv, blue_var: ebv
+    }
+}
+
+priv fn g_apply_effect_to_quad(mut g: GSystem, ctx: RenderContext, eff_id: Id, mut quad: Quad) {
+    let idx = eff_id.idx.to_u64()
+    if idx == 0 || idx > g.effects.len() { return }
+    let kind = g.effects[idx - 1].kind
+    match kind {
+        GEffectKind.Color { .. } => {
+            let color = g_sample_effect_color(g, eff_id)
+            color_quad(mut quad, color)
+        },
+        GEffectKind.BlendFunc { src, dst } => {
+            quad.src_blend = src
+            quad.dst_blend = dst
+        },
+        GEffectKind.AlphaFade => {
+            let i = 0u64
+            while i < 4 {
+                quad.corners[i].color.a = mulf(ctx.field18, quad.corners[i].color.a)
+                i += 1
+            }
+        },
+        GEffectKind.Move { dir_data, len_data } => {
+            let rad = if dir_data.is_some() { g_eval_float(g, dir_data) } else { 0.0 }
+            let dist = if len_data.is_some() { g_eval_float(g, len_data) } else { 0.0 }
+            let remaining = mulf(subf(1.0, ctx.field18), dist)
+            let dx = -mulf(std.f64.cos(rad.to_f64()).to_f32(), remaining)
+            let dy = mulf(std.f64.sin(rad.to_f64()).to_f32(), remaining)
+            translate_quad(mut quad, dx, dy, 0.0)
+            if quad.has_clip {
+                quad.clip.x = addf(quad.clip.x, dx)
+                quad.clip.y = addf(quad.clip.y, dy)
+            }
+        },
+        GEffectKind.SinMove { dir_data, len_data } => {
+            let rad = if dir_data.is_some() { g_eval_float(g, dir_data) } else { 0.0 }
+            let dist = if len_data.is_some() { g_eval_float(g, len_data) } else { 0.0 }
+            let phase = mulf(subf(1.0, ctx.field18), 1.5707963267948966)
+            let remaining = mulf(std.f64.sin(phase.to_f64()).to_f32(), dist)
+            let dx = -mulf(std.f64.cos(rad.to_f64()).to_f32(), remaining)
+            let dy = mulf(std.f64.sin(rad.to_f64()).to_f32(), remaining)
+            translate_quad(mut quad, dx, dy, 0.0)
+            if quad.has_clip {
+                quad.clip.x = addf(quad.clip.x, dx)
+                quad.clip.y = addf(quad.clip.y, dy)
+            }
+        },
+    }
+}
+
+pub fn g_draw_texture(
+    mut g: GSystem,
+    ctx_idx: i32,
+    node_name: str,
+    texture_name: str,
+    bounds: Rect,
+    mut quad: Quad,
+    _unused0: bool,
+    _unused1: Color,
+    _unused2: bool,
+) {
+    let cur = ctx_idx
+    while cur >= 0 {
+        let c = g.base.ctx_stack[cur.to_u64()]
+        if c.effect.is_some() {
+            g_apply_effect_to_quad(mut g, c, c.effect, mut quad)
+            g_draw_texture(mut g, c.parent, node_name, texture_name, bounds, mut quad, false, Color.white(), false)
+            return
+        }
+        cur = c.parent
+    }
+    g.base.emit_draw(DrawKind.Picture, node_name, texture_name, 0, bounds, quad)
+}
+
+pub fn g_draw_list(
+    mut g: GSystem,
+    ctx_idx: i32,
+    node_name: str,
+    bounds: Rect,
+    mut quad: Quad,
+) {
+    let cur = ctx_idx
+    while cur >= 0 {
+        let c = g.base.ctx_stack[cur.to_u64()]
+        if c.effect.is_some() {
+            g_apply_effect_to_quad(mut g, c, c.effect, mut quad)
+            g_draw_list(mut g, c.parent, node_name, bounds, mut quad)
+            return
+        }
+        cur = c.parent
+    }
+    g.base.emit_draw(DrawKind.List, node_name, "", 0, bounds, quad)
+}
+
+pub fn g_draw_character(
+    mut g: GSystem,
+    ctx_idx: i32,
+    node_name: str,
+    character: i32,
+    mut quad: Quad,
+) {
+    let cur = ctx_idx
+    while cur >= 0 {
+        let c = g.base.ctx_stack[cur.to_u64()]
+        if c.effect.is_some() {
+            g_apply_effect_to_quad(mut g, c, c.effect, mut quad)
+            g_draw_character(mut g, c.parent, node_name, character, mut quad)
+            return
+        }
+        cur = c.parent
+    }
+    let c0 = quad.corners[0]
+    let c1 = quad.corners[1]
+    let c3 = quad.corners[3]
+    let bounds = Rect {
+        x: c0.x, y: c0.y
+        w: subf(c1.x, c0.x)
+        h: subf(c3.y, c0.y)
+        z: c0.z
+    }
+    g.base.emit_draw(DrawKind.Character, node_name, "", character, bounds, quad)
+}
+
+fn char_at(text: str, index: i32) -> i32 {
+    if index < 0 { return 0 }
+    let i = index.to_u64()
+    if i >= text.len() { return 0 }
+    let b = text.byte(i).to_i32()
+    if b >= 128 { b - 256 } else { b }
+}
+
+fn is_section_sign(ch: i32) -> bool { ch == 167 || ch == -89 }
+
+pub fn g_draw_styled_text(
+    mut g: GSystem,
+    ctx_idx: i32,
+    node_name: str,
+    align: i32,
+    text: str,
+    bounds: Rect,
+    has_clip: bool,
+    clip: Rect,
+    has_style: bool,
+    shadow_font: bool,
+    shadow_dx: f32,
+    shadow_dy: f32,
+) {
+    if !has_style { return }
+    if align == 0 {
+        g_draw_center(mut g, ctx_idx, node_name, text, bounds, has_clip, clip, shadow_font, shadow_dx, shadow_dy)
+    } else if align == 1 {
+        g_draw_right(mut g, ctx_idx, node_name, text, bounds, has_clip, clip, shadow_font, shadow_dx, shadow_dy)
+    } else {
+        g_draw_left(mut g, ctx_idx, node_name, text, bounds, has_clip, clip, shadow_font, shadow_dx, shadow_dy)
+    }
+}
+
+fn g_paint_glyph(
+    mut g: GSystem,
+    ctx_idx: i32,
+    node_name: str,
+    character: i32,
+    mut glyph_quad: Quad,
+    highlight: bool,
+    shadow: bool,
+    shadow_dx: f32,
+    shadow_dy: f32,
+) {
+    if shadow {
+        let cur = g.base.ctx_stack[ctx_idx.to_u64()]
+        let eff = cur.effect
+        let saved = Color.white()
+        if eff.is_some() {
+            saved = g_effect_base_color(g, eff)
+            g_set_effect_color(mut g, eff, Color.black())
+        }
+        let shadow_quad = glyph_quad
+        color_quad(mut shadow_quad, Color.black())
+        translate_quad(mut shadow_quad, shadow_dx, shadow_dy, 0.0)
+        g_draw_character(mut g, ctx_idx, node_name, character, mut shadow_quad)
+        if eff.is_some() {
+            let cur2 = g.base.ctx_stack[ctx_idx.to_u64()]
+            if cur2.effect.is_some() { g_set_effect_color(mut g, cur2.effect, saved) }
+        }
+    }
+    let cur = g.base.ctx_stack[ctx_idx.to_u64()]
+    let eff = cur.effect
+    let saved = Color.white()
+    if highlight && eff.is_some() {
+        saved = g_effect_base_color(g, eff)
+        g_set_effect_color(mut g, eff, Color { r: 0.82744142, g: 0.81960791, b: 0.70196080, a: 1.0 })
+    }
+    g_draw_character(mut g, ctx_idx, node_name, character, mut glyph_quad)
+    if highlight && eff.is_some() {
+        let cur2 = g.base.ctx_stack[ctx_idx.to_u64()]
+        if cur2.effect.is_some() { g_set_effect_color(mut g, cur2.effect, saved) }
+    }
+    let _ = glyph_quad
+}
+
+fn g_draw_left(
+    mut g: GSystem,
+    ctx_idx: i32,
+    node_name: str,
+    text: str,
+    bounds: Rect,
+    has_clip: bool,
+    clip: Rect,
+    shadow_font: bool,
+    shadow_dx: f32,
+    shadow_dy: f32,
+) {
+    let pen_x = bounds.x
+    let right = addf(bounds.x, bounds.w)
+    let pen_y = bounds.y
+    let bottom = addf(bounds.y, bounds.h)
+    let line_height = 12.0f32
+    let glyph_rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0, z: bounds.z }
+    let position = 0i32
+    let highlight = false
+    let character = char_at(text, position)
+    if character == 0 { return }
+    let guard = 0i32
+    while guard < 100000 {
+        guard += 1
+        let draw_this = false
+        let advance = true
+        if character == 32 {
+            let probe_start = position + 1
+            let probe = probe_start
+            let probe_x = pen_x
+            let wrapped = false
+            let probe_char = char_at(text, probe)
+            let pguard = 0i32
+            while probe_char != 0 && pguard < 100000 {
+                pguard += 1
+                if probe_char == -89 {
+                    let code = char_at(text, probe + 1)
+                    if code == 67 || code == 99 {
+                        probe += 6
+                        probe_char = char_at(text, probe)
+                        continue
+                    }
+                }
+                let pm = default_glyph_metrics(probe_char)
+                probe_x = addf(addf(addf(pm.left_bearing, probe_x), pm.right_bearing), pm.width)
+                if probe_x >= right {
+                    pen_y = addf(pen_y, line_height)
+                    pen_x = bounds.x
+                    if pen_y >= bottom { return }
+                    position = probe_start
+                    wrapped = true
+                    break
+                }
+                if probe_char == 10 || probe_char == 13 || probe_char == 32 { break }
+                probe += 1
+                probe_char = char_at(text, probe)
+            }
+            if wrapped { advance = false } else { draw_this = true }
+        } else if character == 13 {
+            pen_x = bounds.x
+        } else if character == 10 {
+            pen_y = addf(pen_y, line_height)
+            if pen_y >= bottom { return }
+        } else if is_section_sign(character) {
+            position += 1
+            let code = char_at(text, position)
+            if code == 67 || code == 99 {
+                highlight = !highlight
+                let i = 0i32
+                while i < 4 {
+                    position += 1
+                    let _ = char_at(text, position)
+                    i += 1
+                }
+            } else if code == 76 || code == 108 {
+                pen_x = bounds.x
+                pen_y = addf(pen_y, line_height)
+                if !(pen_y < bottom) { return }
+            }
+        } else {
+            draw_this = true
+        }
+        if draw_this {
+            let m = default_glyph_metrics(character)
+            pen_x = addf(pen_x, m.left_bearing)
+            glyph_rect.h = m.height
+            glyph_rect.w = m.width
+            glyph_rect.x = pen_x
+            glyph_rect.y = addf(m.vertical_offset, pen_y)
+            let glyph_quad = quad_from_rect(glyph_rect, has_clip, clip, Color.white())
+            let shadow = shadow_font || (shadow_dx != 0.0 && shadow_dy != 0.0)
+            g_paint_glyph(mut g, ctx_idx, node_name, character, mut glyph_quad, highlight, shadow, shadow_dx, shadow_dy)
+            pen_x = addf(pen_x, addf(m.right_bearing, m.width))
+            if pen_x >= right {
+                pen_x = bounds.x
+                pen_y = addf(pen_y, line_height)
+                if pen_y >= bottom { return }
+            }
+        }
+        if advance { position += 1 }
+        character = char_at(text, position)
+        if character == 0 { return }
+    }
+}
+
+fn g_draw_right(
+    mut g: GSystem,
+    ctx_idx: i32,
+    node_name: str,
+    text: str,
+    bounds: Rect,
+    has_clip: bool,
+    clip: Rect,
+    shadow_font: bool,
+    shadow_dx: f32,
+    shadow_dy: f32,
+) {
+    let right = addf(bounds.x, bounds.w)
+    let pen_x = right
+    let pen_y = bounds.y
+    let bottom = addf(bounds.y, bounds.h)
+    let left = bounds.x
+    let line_height = 12.0f32
+    let length = text.len().to_i32()
+    let glyph_rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0, z: bounds.z }
+    let highlight = false
+    let index = length - 1
+    if index < 0 { return }
+    let guard = 0i32
+    while index >= 0 && guard < 100000 {
+        guard += 1
+        let character = char_at(text, index)
+        if character == 13 {
+            pen_x = right
+        } else if character == 10 {
+            pen_y = addf(pen_y, line_height)
+            if !(pen_y < bottom) { return }
+        } else if is_section_sign(character) {
+            index += 1
+            let code = char_at(text, index)
+            if code == 67 || code == 99 {
+                highlight = !highlight
+                let i = 0i32
+                while i < 4 {
+                    index += 1
+                    let _ = char_at(text, index)
+                    i += 1
+                }
+            } else if code == 76 || code == 108 {
+                pen_x = right
+                pen_y = addf(pen_y, line_height)
+                if !(pen_y < bottom) { return }
+            }
+        } else {
+            let m = default_glyph_metrics(character)
+            glyph_rect.h = m.height
+            glyph_rect.w = m.width
+            pen_x = subf(pen_x, addf(m.right_bearing, m.width))
+            glyph_rect.x = pen_x
+            glyph_rect.y = addf(m.vertical_offset, pen_y)
+            let glyph_quad = quad_from_rect(glyph_rect, has_clip, clip, Color.white())
+            let shadow = shadow_font || (shadow_dx != 0.0 && shadow_dy != 0.0)
+            g_paint_glyph(mut g, ctx_idx, node_name, character, mut glyph_quad, highlight, shadow, shadow_dx, shadow_dy)
+            pen_x = subf(pen_x, m.left_bearing)
+            if pen_x.to_i32().to_f32() < left {
+                pen_x = right
+                pen_y = addf(pen_y, line_height)
+                if !(pen_y < bottom) { return }
+            }
+        }
+        index -= 1
+    }
+}
+
+fn g_draw_center(
+    mut g: GSystem,
+    ctx_idx: i32,
+    node_name: str,
+    text: str,
+    bounds: Rect,
+    has_clip: bool,
+    clip: Rect,
+    shadow_font: bool,
+    shadow_dx: f32,
+    shadow_dy: f32,
+) {
+    let line_height = 12.0f32
+    let pen_y = bounds.y
+    let glyph_rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0, z: bounds.z }
+    let highlight = false
+    let line_width = 0.0f32
+    let line_start = 0i32
+    let scan = 0i32
+    let guard = 0i32
+    while guard < 100000 {
+        guard += 1
+        let character = 0i32
+        let inner = 0i32
+        while inner < 100000 {
+            inner += 1
+            character = char_at(text, scan)
+            if character == 0 || character == 10 { break }
+            if character == 13 { scan += 1; continue }
+            if is_section_sign(character) {
+                scan += 1
+                let code = char_at(text, scan)
+                if code == 67 || code == 99 {
+                    highlight = !highlight
+                    let i = 0i32
+                    while i < 4 {
+                        scan += 1
+                        let _ = char_at(text, scan)
+                        i += 1
+                    }
+                }
+                scan += 1
+                continue
+            }
+            let m = default_glyph_metrics(character)
+            scan += 1
+            line_width = addf(line_width, addf(addf(m.right_bearing, m.width), m.left_bearing))
+        }
+        let centered = addf(mulf(subf(bounds.w, line_width), 0.5), bounds.x)
+        let pen_x = std.f64.ceil(centered.to_f64()).to_f32()
+        let index = line_start
+        while index < scan {
+            let glyph = char_at(text, index)
+            if glyph == 13 || glyph == 10 { index += 1; continue }
+            let m = default_glyph_metrics(glyph)
+            pen_x = addf(pen_x, m.left_bearing)
+            glyph_rect.h = m.height
+            glyph_rect.w = m.width
+            glyph_rect.x = pen_x
+            glyph_rect.y = addf(m.vertical_offset, pen_y)
+            let glyph_quad = quad_from_rect(glyph_rect, has_clip, clip, Color.white())
+            let shadow = shadow_font || (shadow_dx != 0.0 && shadow_dy != 0.0)
+            g_paint_glyph(mut g, ctx_idx, node_name, glyph, mut glyph_quad, highlight, shadow, shadow_dx, shadow_dy)
+            pen_x = addf(pen_x, addf(m.right_bearing, m.width))
+            index += 1
+        }
+        if character == 0 { return }
+        pen_y = addf(pen_y, line_height)
+        line_start = scan
+        line_width = 0.0
+        scan += 1
+    }
+}

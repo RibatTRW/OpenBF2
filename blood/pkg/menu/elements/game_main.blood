@@ -1,0 +1,55 @@
+/// Game HUD parity runner: reads display-script commands, builds the Bf2 node graph,
+/// updates, paints, and writes TSV draw records in the shared comparison format.
+namespace menu
+
+pub fn run_game_runner(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let in_path = args[0].clone()
+    let out_path = args[1].clone()
+    let delta = if args.len() >= 3 { parse_f32_simple(args[2].clone()) } else { 1.0 }
+    let all_vis = if args.len() >= 4 { parse_i32_simple(args[3].clone()) != 0 } else { false }
+
+    let raw = std.sys.Fs.read(in_path)?
+    let content = std.text.from_utf8_lossy(std.bytes.Bytes.from_vec(raw))
+
+    let g = gsystem_new()
+    let builder = GBuilder.new()
+    builder.init_root(mut g, "IngameHud")
+    builder.exec_script(mut g, content)
+
+    if all_vis {
+        let i = 0u64
+        while i < g.nodes.len() {
+            let __k1 = g.nodes[i].kind.clone()
+            match __k1 {
+                GKind.Cull { data, in_time, out_time, .. } => {
+                    g.nodes[i].kind = GKind.Cull { data, in_time, out_time, fade: 1.0 }
+                },
+                _ => {},
+            }
+            i += 1
+        }
+    } else {
+        gupdate(mut g, delta)
+    }
+    gpaint(mut g)
+
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < g.base.draws.len() {
+        let d = g.base.draws[i]
+        let k = match d.kind {
+            DrawKind.Picture => "pic",
+            DrawKind.Character => "chr",
+            DrawKind.Box => "box",
+            DrawKind.List => "lst",
+        }
+        let b = d.bounds
+        let c0 = d.quad.corners[0]
+        let c2 = d.quad.corners[2]
+        let hc: i32 = if d.quad.has_clip { 1 } else { 0 }
+        let cl = d.quad.clip
+        out.push_str("${d.order}\t${k}\t${d.node_name}\t${b.x}\t${b.y}\t${b.w}\t${b.h}\t${b.z}\t${c0.x}\t${c0.y}\t${c2.x}\t${c2.y}\t${c0.color.r}\t${c0.color.g}\t${c0.color.b}\t${c0.color.a}\t${d.quad.src_blend}\t${d.quad.dst_blend}\t${hc}\t${cl.x}\t${cl.y}\t${cl.w}\t${cl.h}\n")
+        i += 1
+    }
+    std.sys.Fs.write(out_path, std.bytes.Bytes.into_vec(move out))?
+}

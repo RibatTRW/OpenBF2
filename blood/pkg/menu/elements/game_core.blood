@@ -1,0 +1,854 @@
+/// Game HUD display layer following Code/BF2/Menu (Bf2HudBuilder and the Bf2* nodes/effects,
+/// Bf2Style, Bf2PictureNode, Bf2BarNode, Bf2TextNode, Bf2CullNode, Bf2TransformNode,
+/// Bf2TransformListNode, Bf2TileNode, Bf2HoverNode, Bf2EffectNode, Bf2ColorEffect,
+/// Bf2BlendFuncEffect, Bf2MoveEffect, Bf2CullNode and Bf2Style alignment classes).
+namespace menu
+
+pub struct GNode {
+    id: Id
+    name: str
+    next: Id
+    kind: GKind
+    bar_fill_loaded: bool
+}
+
+pub enum GKind {
+    Split { child: Id },
+    Transform {
+        child: Id
+        pos_x: f32
+        pos_y: f32
+        size_w: f32
+        size_h: f32
+        offset_x: i32
+        offset_y: i32
+        has_bx: bool
+        bind_x: str
+        has_by: bool
+        bind_y: str
+        state: NodeState
+    },
+    Picture {
+        texture: str
+        has_var_texture: bool
+        var_texture: str
+        rot_deg: f32
+        has_rot_var: bool
+        rot_var: str
+        center_specified: bool
+        center_x: f32
+        center_y: f32
+        border_enabled: bool
+        border_left: i32
+        border_right: i32
+        border_top: i32
+        border_bottom: i32
+        border_r: f32
+        border_g: f32
+        border_b: f32
+        border_a: f32
+    },
+    Bar {
+        direction: i32
+        texture: str
+        has_var_texture: bool
+        var_texture: str
+        fill_texture: str
+        has_fill_var: bool
+        fill_var: str
+        fill_top: i32
+        fill_bottom: i32
+        fill_left: i32
+        fill_right: i32
+        snap: i32
+        snap_end: bool
+        has_val_var: bool
+        val_var: str
+    },
+    Text {
+        align: i32
+        has_style: bool
+        shadow_font: bool
+        shadow_dx: f32
+        shadow_dy: f32
+        literal: str
+        has_var: bool
+        var_name: str
+        type_gate: i32
+    },
+    Cull {
+        data: Id
+        in_time: f32
+        out_time: f32
+        fade: f32
+    },
+    Effect { effect: Id },
+    ShowEffect { effect: Id },
+    Tile {
+        count: i32
+        thickness: i32
+        horizontal: i32
+    },
+    TransformList {
+        children: Vec<Id>
+        count: i32
+        offset_x: i32
+        offset_y: i32
+        pos_x: f32
+        pos_y: f32
+        has_bx: bool
+        bind_x: str
+        has_by: bool
+        bind_y: str
+    },
+    Hover {
+        max_value: f32
+        width: f32
+        length: f32
+        middle_x: i32
+        middle_y: i32
+    },
+    Widget { kind_name: str },
+    ListPlaceholder,
+}
+
+pub enum GEffectKind {
+    Color {
+        r: f32
+        g: f32
+        b: f32
+        a: f32
+        has_alpha: bool
+        alpha_var: str
+        has_rgb: bool
+        red_var: str
+        green_var: str
+        blue_var: str
+    },
+    BlendFunc { src: i32
+        dst: i32
+    },
+    AlphaFade,
+    Move { dir_data: Id
+        len_data: Id
+    },
+    SinMove { dir_data: Id
+        len_data: Id
+    },
+}
+
+pub struct GEffect {
+    id: Id
+    kind: GEffectKind
+}
+
+pub struct GSystem {
+    base: System
+    nodes: Vec<GNode>
+    effects: Vec<GEffect>
+    named_exact: Map<str, Id>
+    named_lower: Map<str, Id>
+}
+
+pub fn gsystem_new() -> GSystem {
+    GSystem {
+        base: System.new(800.0, 600.0)
+        nodes: []
+        effects: []
+        named_exact: Map.new()
+        named_lower: Map.new()
+    }
+}
+
+pub fn gsystem_alloc_node(mut g: GSystem, name: str, move kind: GKind) -> Id {
+    let idx = (g.nodes.len() + 1).to_u32()
+    let id = Id { idx, gen: 1 }
+    g.nodes.push(GNode { id, name: name.clone(), next: NONE_ID, kind: move kind, bar_fill_loaded: false })
+    id
+}
+
+pub fn gsystem_alloc_effect(mut g: GSystem, move kind: GEffectKind) -> Id {
+    let idx = (g.effects.len() + 1).to_u32()
+    let id = Id { idx, gen: 1 }
+    g.effects.push(GEffect { id, kind: move kind })
+    id
+}
+
+pub fn gsystem_node_valid(g: GSystem, id: Id) -> bool {
+    if id.is_none() { return false }
+    let idx = id.idx.to_u64()
+    idx >= 1 && idx <= g.nodes.len() && g.nodes[idx - 1].id.gen == id.gen
+}
+
+pub fn gsystem_register_name(mut g: GSystem, id: Id) {
+    if !gsystem_node_valid(g, id) { return }
+    let name = g.nodes[id.idx.to_u64() - 1].name.clone()
+    if name.len() == 0 { return }
+    g.named_exact.insert(name.clone(), id)
+    g.named_lower.insert(ascii_lower(name), id)
+}
+
+pub fn gsystem_find(g: GSystem, name: str) -> Id {
+    match g.named_exact.get_cloned(name.clone()) {
+        Option.Some(id) => return id,
+        Option.None => {},
+    }
+    match g.named_lower.get_cloned(ascii_lower(name)) {
+        Option.Some(id) => id,
+        Option.None => NONE_ID,
+    }
+}
+
+pub fn gsystem_get_child(g: GSystem, id: Id, index: i32) -> Id {
+    if !gsystem_node_valid(g, id) { return NONE_ID }
+    let slot = id.idx.to_u64() - 1
+    if index == 0 { return g.nodes[slot].next }
+    if index == 1 {
+        let __k1 = g.nodes[slot].kind.clone()
+        match __k1 {
+            GKind.Split { child } => return child,
+            GKind.Transform { child, .. } => return child,
+            _ => return NONE_ID,
+        }
+    }
+    NONE_ID
+}
+
+pub fn gsystem_get_child_count(g: GSystem, id: Id) -> i32 {
+    if !gsystem_node_valid(g, id) { return 0 }
+    let slot = id.idx.to_u64() - 1
+    let __k2 = g.nodes[slot].kind.clone()
+    match __k2 {
+        GKind.Split { .. } => 2,
+        GKind.Transform { .. } => 2,
+        _ => 1,
+    }
+}
+
+pub fn gsystem_set_child(mut g: GSystem, id: Id, index: i32, child_id: Id) {
+    if !gsystem_node_valid(g, id) { return }
+    let slot = id.idx.to_u64() - 1
+    if index == 0 {
+        g.nodes[slot].next = child_id
+        return
+    }
+    if index != 1 { return }
+    let __k3 = g.nodes[slot].kind.clone()
+    match __k3 {
+        GKind.Split { .. } => {
+            g.nodes[slot].kind = GKind.Split { child: child_id }
+        },
+        GKind.Transform { pos_x, pos_y, size_w, size_h, offset_x, offset_y, has_bx, bind_x, has_by, bind_y, state, .. } => {
+            g.nodes[slot].kind = GKind.Transform {
+                child: child_id, pos_x, pos_y, size_w, size_h, offset_x, offset_y,
+                has_bx, bind_x, has_by, bind_y, state
+            }
+        },
+        _ => {},
+    }
+}
+
+/// Variable type rule shared with the C++ comparison oracle: integer HUD registers observed in
+/// the display scripts' equality tests are int; every other logic operand is a bool register.
+pub fn is_int_var(name: str) -> bool {
+    let n = ascii_lower(name)
+    n == "guiindex" || n == "clienttoservericon" || n == "servertoclienticon"
+        || n == "hudstate" || n == "tutorial_image_size"
+}
+
+pub fn g_get_float(g: GSystem, name: str) -> f32 { g.base.get_var_float(name) }
+pub fn g_get_string(g: GSystem, name: str) -> str { g.base.get_var_string(name) }
+pub fn g_eval_float(g: GSystem, id: Id) -> f32 {
+    if id.is_none() { return 0.0 }
+    eval_data_float(g.base, id)
+}
+
+pub fn g_alloc_float_data(mut g: GSystem, v: f32) -> Id {
+    g.base.alloc_data("", move DataKind.Float { value: v })
+}
+pub fn g_alloc_int_data(mut g: GSystem, v: i32) -> Id {
+    g.base.alloc_data("", move DataKind.Int { value: v })
+}
+pub fn g_alloc_var_data(mut g: GSystem, name: str) -> Id {
+    g.base.alloc_data("", move DataKind.NamedVar { var_name: name.clone() })
+}
+pub fn g_set_var_float(mut g: GSystem, name: str, v: f32) { g.base.set_var_float(name, v) }
+
+pub fn addf(a: f32, b: f32) -> f32 { (a.to_f64() + b.to_f64()).to_f32() }
+pub fn subf(a: f32, b: f32) -> f32 { (a.to_f64() - b.to_f64()).to_f32() }
+pub fn mulf(a: f32, b: f32) -> f32 { (a.to_f64() * b.to_f64()).to_f32() }
+pub fn divf(a: f32, b: f32) -> f32 { (a.to_f64() / b.to_f64()).to_f32() }
+
+// ---------------------------------------------------------------------------
+// Update
+// ---------------------------------------------------------------------------
+
+pub fn gupdate(mut g: GSystem, delta: f32) -> bool {
+    if g.nodes.len() == 0 { return true }
+    let root = Id { idx: 1, gen: 1 }
+    if !gsystem_node_valid(g, root) { return true }
+    let b = g.base.bounds
+    let st = g.base.interaction_state
+    gupdate_node(mut g, root, st, b, delta)
+}
+
+pub fn gupdate_node(mut g: GSystem, id: Id, state: NodeState, bounds: Rect, delta: f32) -> bool {
+    if !gsystem_node_valid(g, id) { return true }
+    let slot = id.idx.to_u64() - 1
+    let next = g.nodes[slot].next
+    let tag = 0i32
+    let ch1 = NONE_ID
+    let id0 = NONE_ID
+    let f0 = 0.0f32; let f1 = 0.0f32; let f2 = 0.0f32; let f3 = 0.0f32
+    let i0 = 0i32; let i1 = 0i32
+    let st0 = NodeState.default_on()
+    let has0 = false; let has1 = false; let s0 = ""; let s1 = ""
+    let tl_kids: Vec<Id> = []
+    let __k4 = g.nodes[slot].kind.clone()
+    match __k4 {
+        GKind.Split { child } => { tag = 2; ch1 = child },
+        GKind.Transform { child, pos_x, pos_y, size_w, size_h, offset_x, offset_y, has_bx, bind_x, has_by, bind_y, state: own_state } => {
+            tag = 1; ch1 = child; f0 = pos_x; f1 = pos_y; f2 = size_w; f3 = size_h
+            i0 = offset_x; i1 = offset_y; has0 = has_bx; s0 = bind_x.clone(); has1 = has_by; s1 = bind_y.clone(); st0 = own_state
+        },
+        GKind.Cull { data, in_time, out_time, fade } => {
+            tag = 3; id0 = data; f0 = in_time; f1 = out_time; f2 = fade
+        },
+        GKind.TransformList { children, count, offset_x, offset_y, pos_x, pos_y, has_bx, bind_x, has_by, bind_y } => {
+            tag = 4; f0 = pos_x; f1 = pos_y; i0 = offset_x; i1 = offset_y
+            has0 = has_bx; s0 = bind_x.clone(); has1 = has_by; s1 = bind_y.clone(); f2 = count.to_f32()
+            let k = 0u64
+            while k < children.len() { tl_kids.push(children[k]); k += 1 }
+        },
+        GKind.Bar { .. } => { tag = 5 },
+        _ => { tag = 0 },
+    }
+    if tag == 1 {
+        let px = f0
+        let py = f1
+        if has0 { px = g_get_float(g, s0) }
+        if has1 { py = g_get_float(g, s1) }
+        px = addf(px, i0.to_f32())
+        py = addf(py, i1.to_f32())
+        let transformed = layout_transform_bounds(bounds, px, py, f2, f3)
+        let inside = false
+        if state.target < 0.0 {
+            inside = !(g.base.pointer_x < transformed.x) && !(g.base.pointer_y < transformed.y)
+                && sum_not_less(transformed.w, transformed.x, g.base.pointer_x)
+                && sum_not_less(transformed.h, transformed.y, g.base.pointer_y)
+        }
+        let enabled = !(decoded_state(state.target) < 1.0)
+        let new_state = update_node_state(st0, g.base.lock_count, delta, inside, enabled)
+        let __k5 = g.nodes[slot].kind.clone()
+        match __k5 {
+            GKind.Transform { child, size_w, size_h, offset_x, offset_y, has_bx, bind_x, has_by, bind_y, .. } => {
+                g.nodes[slot].kind = GKind.Transform {
+                    child, pos_x: px, pos_y: py, size_w, size_h, offset_x, offset_y,
+                    has_bx, bind_x, has_by, bind_y, state: new_state
+                }
+            },
+            _ => {},
+        }
+        if ch1.is_some() && !gupdate_node(mut g, ch1, new_state, transformed, delta) { return false }
+        if next.is_some() { return gupdate_node(mut g, next, state, bounds, delta) }
+        return true
+    }
+    if tag == 2 {
+        if ch1.is_some() && !gupdate_node(mut g, ch1, state, bounds, delta) { return false }
+        if next.is_some() { return gupdate_node(mut g, next, state, bounds, delta) }
+        return true
+    }
+    if tag == 3 {
+        if next.is_none() { return true }
+        let new_fade = f2
+        if id0.is_some() && g_eval_float(g, id0) == 0.0 {
+            if new_fade > 0.0 {
+                new_fade = if f1 == 0.0 { 0.0 } else { decrease_fade(new_fade, delta, f1) }
+            }
+        } else if new_fade < 1.0 {
+            new_fade = if f0 == 0.0 { 1.0 } else { increase_fade(new_fade, delta, f0) }
+        }
+        let __k6 = g.nodes[slot].kind.clone()
+        match __k6 {
+            GKind.Cull { data, in_time, out_time, .. } => {
+                g.nodes[slot].kind = GKind.Cull { data, in_time, out_time, fade: new_fade }
+            },
+            _ => {},
+        }
+        if new_fade != 0.0 { return gupdate_node(mut g, next, state, bounds, delta) }
+        return true
+    }
+    if tag == 4 {
+        let lx = f0
+        let ly = f1
+        if has0 { lx = g_get_float(g, s0) }
+        if has1 { ly = g_get_float(g, s1) }
+        lx = addf(lx, i0.to_f32())
+        ly = addf(ly, i1.to_f32())
+        let gap_y = f2
+        let gap_x = 0.0f32
+        let w = 0.0f32
+        let h = 0.0f32
+        let k0 = 0u64
+        while k0 < tl_kids.len() {
+            let kid = tl_kids[k0]
+            if gsystem_node_valid(g, kid) {
+                let kslot = kid.idx.to_u64() - 1
+                let __k7 = g.nodes[kslot].kind.clone()
+                match __k7 {
+                    GKind.Transform { size_w, size_h, .. } => {
+                        w = addf(w, size_w)
+                        if h < size_h { h = size_h }
+                        w = addf(w, gap_x)
+                        h = addf(h, gap_y)
+                    },
+                    _ => {},
+                }
+            }
+            k0 += 1
+        }
+        let right = addf(w, lx)
+        let bottom = addf(h, ly)
+        let half_w = divf(g.base.bounds.w, 2.0)
+        let half_h = divf(g.base.bounds.h, 2.0)
+        let near_x = addf(half_w, bounds.x)
+        if near_x > lx { lx = near_x }
+        let far_x = addf(near_x, bounds.w)
+        if far_x < right { lx = subf(far_x, w) }
+        let near_y = addf(half_h, bounds.y)
+        if near_y > ly { ly = near_y }
+        let far_y = addf(addf(half_h, bounds.h), bounds.y)
+        if far_y < bottom { ly = subf(far_y, h) }
+        let x = lx
+        let y = ly
+        let k1 = 0u64
+        while k1 < tl_kids.len() {
+            let kid = tl_kids[k1]
+            if gsystem_node_valid(g, kid) {
+                let kslot = kid.idx.to_u64() - 1
+                let ok = false
+                let kw = 0.0f32; let kh = 0.0f32
+                let __k8 = g.nodes[kslot].kind.clone()
+                match __k8 {
+                    GKind.Transform { size_w, size_h, .. } => { ok = true; kw = size_w; kh = size_h },
+                    _ => {},
+                }
+                if ok {
+                    let __k9 = g.nodes[kslot].kind.clone()
+                    match __k9 {
+                        GKind.Transform { child, size_w, size_h, offset_x, offset_y, has_bx, bind_x, has_by, bind_y, state: ks } => {
+                            g.nodes[kslot].kind = GKind.Transform {
+                                child, pos_x: x, pos_y: y, size_w, size_h, offset_x, offset_y,
+                                has_bx, bind_x, has_by, bind_y, state: ks
+                            }
+                        },
+                        _ => {},
+                    }
+                    x = addf(addf(mulf(0.0, kw), x), gap_x)
+                    y = addf(addf(mulf(1.0, kh), y), gap_y)
+                }
+            }
+            k1 += 1
+        }
+        let __k10 = g.nodes[slot].kind.clone()
+        match __k10 {
+            GKind.TransformList { children, count, offset_x, offset_y, has_bx, bind_x, has_by, bind_y, .. } => {
+                g.nodes[slot].kind = GKind.TransformList {
+                    children, count, offset_x, offset_y, pos_x: lx, pos_y: ly,
+                    has_bx, bind_x, has_by, bind_y
+                }
+            },
+            _ => {},
+        }
+        if next.is_some() { return gupdate_node(mut g, next, state, bounds, delta) }
+        return true
+    }
+    if tag == 5 {
+        // Mirror Bf2BarNode::updateSelf's texture load: the fill texture handle stays
+        // zero when update never ran (e.g. all-visible) or no fill name is set.
+        let loaded = false
+        let __kb = g.nodes[slot].kind.clone()
+        match __kb {
+            GKind.Bar { texture, has_var_texture, var_texture, fill_texture, has_fill_var, fill_var, .. } => {
+                let main_name = if has_var_texture { g_get_string(g, var_texture) } else { texture }
+                let fill_name = if has_fill_var { g_get_string(g, fill_var) } else { fill_texture }
+                if main_name.len() > 0 && fill_name.len() > 0 { loaded = true }
+            },
+            _ => {},
+        }
+        if loaded { g.nodes[slot].bar_fill_loaded = true }
+    }
+    if next.is_some() { return gupdate_node(mut g, next, state, bounds, delta) }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Paint
+// ---------------------------------------------------------------------------
+
+pub fn gpaint(mut g: GSystem) -> bool {
+    g.base.draws = []
+    g.base.ctx_stack = []
+    if g.nodes.len() == 0 { return true }
+    let ctx_idx = g.base.push_ctx(RenderContext.root())
+    let root = Id { idx: 1, gen: 1 }
+    let b = g.base.bounds
+    let st = g.base.interaction_state
+    gpaint_node(mut g, root, st, b, false, b, ctx_idx)
+    g.base.pop_ctx()
+    true
+}
+
+pub fn gpaint_node(
+    mut g: GSystem,
+    id: Id,
+    state: NodeState,
+    bounds: Rect,
+    has_clip: bool,
+    clip: Rect,
+    ctx_idx: i32,
+) {
+    if !gsystem_node_valid(g, id) { return }
+    let slot = id.idx.to_u64() - 1
+    let name = g.nodes[slot].name.clone()
+    let next = g.nodes[slot].next
+    let tag = 0i32
+    let ch1 = NONE_ID
+    let id0 = NONE_ID
+    let f0 = 0.0f32; let f1 = 0.0f32; let f2 = 0.0f32; let f3 = 0.0f32
+    let i0 = 0i32; let i1 = 0i32; let i2 = 0i32; let i3 = 0i32
+    let b0 = false; let b1 = false; let b2 = false; let b3 = false
+    let s0 = ""; let s1 = ""
+    let st0 = NodeState.default_on()
+    let __k11 = g.nodes[slot].kind.clone()
+    match __k11 {
+        GKind.Split { child } => { tag = 2; ch1 = child },
+        GKind.Transform { child, pos_x, pos_y, size_w, size_h, offset_x, offset_y, has_bx, bind_x, has_by, bind_y, state: own_state } => {
+            tag = 1; ch1 = child; f0 = pos_x; f1 = pos_y; f2 = size_w; f3 = size_h
+            i0 = offset_x; i1 = offset_y; b0 = has_bx; s0 = bind_x.clone(); b1 = has_by; s1 = bind_y.clone(); st0 = own_state
+        },
+        GKind.Picture { texture, has_var_texture, var_texture, rot_deg, has_rot_var, rot_var, center_specified, center_x, center_y, border_enabled, border_left, border_right, border_top, border_bottom, border_r, border_g, border_b, border_a } => {
+            tag = 3; s0 = texture.clone(); b0 = has_var_texture; s1 = var_texture.clone()
+            f0 = rot_deg; b1 = has_rot_var; f1 = center_x; f2 = center_y
+            b2 = center_specified; b3 = border_enabled
+            i0 = border_left; i1 = border_right; i2 = border_top; i3 = border_bottom
+        },
+        GKind.Bar { direction, fill_top, fill_bottom, fill_left, fill_right, snap, snap_end, .. } => {
+            tag = 4; i0 = direction; i1 = fill_top; i2 = fill_bottom; i3 = fill_left
+            f0 = fill_right.to_f32(); f1 = snap.to_f32(); b1 = snap_end
+        },
+        GKind.Text { align, has_style, shadow_font, shadow_dx, shadow_dy, literal, has_var, var_name, type_gate } => {
+            tag = 5; i0 = align; b0 = has_style; b1 = shadow_font; f0 = shadow_dx; f1 = shadow_dy
+            s0 = literal.clone(); b2 = has_var; s1 = var_name.clone(); i1 = type_gate
+        },
+        GKind.Cull { data, fade, .. } => { tag = 6; id0 = data; f0 = fade },
+        GKind.Effect { effect } => { tag = 7; id0 = effect },
+        GKind.ShowEffect { effect } => { tag = 8; id0 = effect },
+        GKind.Tile { count, thickness, horizontal } => { tag = 9; i0 = count; i1 = thickness; i2 = horizontal },
+        GKind.Hover { .. } => { tag = 0 },
+        GKind.TransformList { .. } => { tag = 10 },
+        GKind.Widget { kind_name } => { tag = 11; s0 = kind_name.clone() },
+        GKind.ListPlaceholder => { tag = 12 },
+    }
+
+    if tag == 1 {
+        // Paint uses the position resolved by update; bindings are not re-read here.
+        let transformed = layout_transform_bounds(bounds, f0, f1, f2, f3)
+        if ch1.is_some() {
+            let cur_ctx = g.base.ctx_stack[ctx_idx.to_u64()]
+            if cur_ctx.effect.is_some() {
+                let child_ctx = RenderContext {
+                    parent: ctx_idx, effect: NONE_ID, field08: cur_ctx.field08, field0c: cur_ctx.field0c,
+                    field10: state_rate(st0), field14: decoded_state(st0.current), field18: 1.0
+                }
+                let cidx = g.base.push_ctx(child_ctx)
+                gpaint_node(mut g, ch1, st0, transformed, has_clip, clip, cidx)
+                g.base.pop_ctx()
+            } else {
+                gpaint_node(mut g, ch1, st0, transformed, has_clip, clip, ctx_idx)
+            }
+        }
+        if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 2 {
+        if ch1.is_some() { gpaint_node(mut g, ch1, state, bounds, has_clip, clip, ctx_idx) }
+        if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 3 {
+        let tex_name = if b0 { g_get_string(g, s1) } else { s0.clone() }
+        let cx = addf(mulf(bounds.w, 0.5), bounds.x)
+        let cy = addf(mulf(bounds.h, 0.5), bounds.y)
+        if b2 { cx = f1; cy = f2 }
+        let rad = 0.0f32
+        let use_rad = false
+        if f0 != 0.0 {
+            rad = mulf(f0, 0.017453292)
+            if addf(rad, 3.1415927) < 0.0 { rad = addf(rad, 6.2831855) }
+            use_rad = true
+        } else if b1 {
+            rad = g_get_float(g, s1)
+            use_rad = true
+        }
+        let q = quad_from_rect(bounds, has_clip, clip, Color.white())
+        if use_rad && rad != 0.0 { rotate_quad(mut q, cx, cy, rad) }
+        g_draw_texture(mut g, ctx_idx, name.clone(), tex_name, bounds, mut q, false, Color.white(), false)
+        if b3 {
+            let border_color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+            let _ = border_color
+        }
+        // Border colors were loaded into locals; reread from node kind when enabled.
+        if b3 {
+            let br = 0.0f32; let bg = 0.0f32; let bb = 0.0f32; let ba = 1.0f32
+            let __k12 = g.nodes[slot].kind.clone()
+            match __k12 {
+                GKind.Picture { border_r, border_g, border_b, border_a, .. } => { br = border_r; bg = border_g; bb = border_b; ba = border_a },
+                _ => {},
+            }
+            let bc = Color { r: br, g: bg, b: bb, a: ba }
+            let saved = g_override_effect_color(mut g, ctx_idx, bc)
+            let left = bounds.x
+            let top = bounds.y
+            let right = addf(left, bounds.w)
+            let bottom = addf(top, bounds.h)
+            let top_inset = addf(top, i2.to_f32())
+            g_draw_strip(mut g, ctx_idx, name.clone(), bounds, left, top, right, top, right, top_inset, left, top_inset, cx, cy, rad, use_rad, bc)
+            let right_inset = subf(right, i1.to_f32())
+            let right_top = addf(top, i2.to_f32())
+            g_draw_strip(mut g, ctx_idx, name.clone(), bounds, right_inset, right_top, right, right_top, right, bottom, right_inset, bottom, cx, cy, rad, use_rad, bc)
+            let bottom_inset = subf(bottom, i3.to_f32())
+            let bottom_right = subf(right, i1.to_f32())
+            g_draw_strip(mut g, ctx_idx, name.clone(), bounds, left, bottom_inset, bottom_right, bottom_inset, bottom_right, bottom, left, bottom, cx, cy, rad, use_rad, bc)
+            let left_top = addf(top, i2.to_f32())
+            let left_inset = addf(left, i0.to_f32())
+            g_draw_strip(mut g, ctx_idx, name.clone(), bounds, left, left_top, left_inset, left_top, left_inset, bottom, left, bottom, cx, cy, rad, use_rad, bc)
+            g_restore_effect_color(mut g, ctx_idx, saved)
+        }
+        if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 4 {
+        let direction = 0i32
+        let main_tex = ""
+        let fill_tex = ""
+        let value = 0.0f32
+        let snap = 1i32
+        let snap_end = false
+        let ftop = 0i32; let fbottom = 0i32; let fleft = 0i32; let fright = 0i32
+        let __k13 = g.nodes[slot].kind.clone()
+        match __k13 {
+            GKind.Bar { direction: d, texture, has_var_texture, var_texture, fill_texture, has_fill_var, fill_var, fill_top, fill_bottom, fill_left, fill_right, snap: sn, snap_end: se, has_val_var, val_var } => {
+                direction = d
+                main_tex = if has_var_texture { g_get_string(g, var_texture) } else { texture }
+                fill_tex = if has_fill_var { g_get_string(g, fill_var) } else { fill_texture }
+                if has_val_var { value = g_get_float(g, val_var) } else { value = 0.0 }
+                snap = sn; snap_end = se
+                ftop = fill_top; fbottom = fill_bottom; fleft = fill_left; fright = fill_right
+            },
+            _ => {},
+        }
+        if value > 1.0 { value = 1.0 } else if value < 0.0 { value = 0.0 }
+        let background = bounds
+        let fill = Rect {
+            x: addf(bounds.x, fleft.to_f32())
+            y: addf(bounds.y, ftop.to_f32())
+            w: subf(subf(bounds.w, fright.to_f32()), fleft.to_f32())
+            h: subf(subf(bounds.h, fbottom.to_f32()), ftop.to_f32())
+            z: 0.0
+        }
+        let dir_u = direction.to_u32()
+        if dir_u == 0 {
+            let len = if value > 0.0 { snap_length(fill.h, value, snap, snap_end) } else { fill.h.to_i32() }
+            let lf = len.to_f32()
+            fill.y = addf(fill.y, lf)
+            fill.h = subf(fill.h, lf)
+        } else if dir_u == 1 {
+            let len = if value > 0.0 { snap_length(fill.h, value, snap, false) } else { fill.h.to_i32() }
+            fill.h = subf(fill.h, len.to_f32())
+        } else if dir_u == 2 {
+            let len = if value > 0.0 { snap_length(fill.w, value, snap, false) } else { fill.w.to_i32() }
+            let lf = len.to_f32()
+            fill.x = addf(fill.x, lf)
+            fill.w = subf(fill.w, lf)
+        } else if dir_u == 3 {
+            let len = if value > 0.0 { snap_length(fill.w, value, snap, false) } else { fill.w.to_i32() }
+            fill.w = subf(fill.w, len.to_f32())
+        }
+        if fill_tex.len() > 0 && g.nodes[slot].bar_fill_loaded {
+            let q = quad_from_rect(background, true, background, Color.white())
+            g_draw_texture(mut g, ctx_idx, name.clone(), fill_tex, background, mut q, false, Color.white(), false)
+        } else {
+            let saved = g_override_effect_color(mut g, ctx_idx, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 })
+            let q = quad_from_rect(background, true, background, Color.white())
+            g_draw_texture(mut g, ctx_idx, name.clone(), "", background, mut q, false, Color.white(), false)
+            g_restore_effect_color(mut g, ctx_idx, saved)
+        }
+        let q = quad_from_rect(background, true, fill, Color.white())
+        g_draw_texture(mut g, ctx_idx, name.clone(), main_tex, background, mut q, false, Color.white(), false)
+        if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 5 {
+        if i1 != 0 {
+            if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx) }
+            return
+        }
+        let b = bounds
+        b.y = addf(b.y, 1.0)
+        let txt = if b2 { g_get_string(g, s1) } else { s0.clone() }
+        if txt.len() > 0 {
+            g_draw_styled_text(mut g, ctx_idx, name.clone(), i0, txt, b, has_clip, clip, b0, b1, f0, f1)
+        }
+        if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 6 {
+        if next.is_none() { return }
+        if f0 >= 1.0 {
+            gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx)
+            return
+        }
+        if f0 > 0.0 {
+            let cur_ctx = g.base.ctx_stack[ctx_idx.to_u64()]
+            let dir = if id0.is_some() && g_eval_float(g, id0) == 0.0 { -1.0f32 } else { 1.0f32 }
+            let faded = RenderContext {
+                parent: ctx_idx, effect: NONE_ID, field08: cur_ctx.field08, field0c: cur_ctx.field0c * f0,
+                field10: dir, field14: cur_ctx.field14, field18: 1.0
+            }
+            let fidx = g.base.push_ctx(faded)
+            gpaint_node(mut g, next, state, bounds, has_clip, clip, fidx)
+            g.base.pop_ctx()
+        }
+        return
+    }
+    if tag == 7 {
+        if id0.is_none() {
+            if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx) }
+            return
+        }
+        let cur_ctx = g.base.ctx_stack[ctx_idx.to_u64()]
+        if cur_ctx.effect.is_some() {
+            let nested = RenderContext {
+                parent: ctx_idx, effect: id0, field08: cur_ctx.field08, field0c: cur_ctx.field0c,
+                field10: cur_ctx.field10, field14: cur_ctx.field14, field18: 1.0
+            }
+            let nidx = g.base.push_ctx(nested)
+            if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, nidx) }
+            g.base.pop_ctx()
+        } else {
+            g.base.ctx_stack[ctx_idx.to_u64()].effect = id0
+            g.base.ctx_stack[ctx_idx.to_u64()].field18 = 1.0
+            if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx) }
+            g.base.ctx_stack[ctx_idx.to_u64()].effect = NONE_ID
+        }
+        return
+    }
+    if tag == 8 {
+        if id0.is_some() {
+            let cur_ctx = g.base.ctx_stack[ctx_idx.to_u64()]
+            if cur_ctx.field0c != 1.0 {
+                let shown = RenderContext {
+                    parent: ctx_idx, effect: id0, field08: cur_ctx.field08, field0c: cur_ctx.field0c,
+                    field10: cur_ctx.field10, field14: cur_ctx.field14, field18: cur_ctx.field0c
+                }
+                let sidx = g.base.push_ctx(shown)
+                if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, sidx) }
+                g.base.pop_ctx()
+                return
+            }
+        }
+        if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 9 {
+        if i0 != 0 && i0 > 0 {
+            let count = i0
+            let width = bounds.w
+            let height = bounds.h
+            let dir_x = 0.0f32
+            let dir_y = 1.0f32
+            let step = 0i32
+            if i2 == 0 {
+                step = divf(bounds.h, count.to_f32()).to_i32()
+                dir_x = 0.0; dir_y = 1.0
+                height = i1.to_f32()
+            } else {
+                step = divf(bounds.w, count.to_f32()).to_i32()
+                dir_x = 1.0; dir_y = 0.0
+                width = i1.to_f32()
+            }
+            let offset = 0i32
+            let n = 0i32
+            while n < count {
+                let tile = Rect {
+                    x: addf(mulf(dir_x, offset.to_f32()), bounds.x)
+                    y: addf(offset.to_f32(), 0.0).to_f64().to_f32() * 1.0
+                    w: width
+                    h: height
+                    z: bounds.z
+                }
+                let ty = addf(mulf(offset.to_f32(), dir_y), bounds.y)
+                let tile2 = Rect { x: tile.x, y: ty, w: width, h: height, z: bounds.z }
+                let zero = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0, z: 0.0 }
+                let q = quad_from_rect(tile2, false, zero, Color.white())
+                g_draw_texture(mut g, ctx_idx, name.clone(), "", bounds, mut q, false, Color.white(), false)
+                offset += step
+                n += 1
+            }
+        }
+        if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 10 {
+        if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 11 {
+        let q = quad_from_rect(bounds, has_clip, clip, Color.white())
+        g_draw_texture(mut g, ctx_idx, name.clone(), s0.clone(), bounds, mut q, false, Color.white(), false)
+        if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 12 {
+        let q = quad_from_rect(bounds, has_clip, clip, Color.white())
+        g_draw_list(mut g, ctx_idx, name.clone(), bounds, mut q)
+        if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if next.is_some() { gpaint_node(mut g, next, state, bounds, has_clip, clip, ctx_idx) }
+}
+
+pub fn snap_length(span: f32, value: f32, snap: i32, towards_end: bool) -> i32 {
+    let unfilled = divf(subf(span, mulf(span, value)), snap.to_f32())
+    let rounded = if towards_end {
+        std.f64.ceil(unfilled.to_f64()).to_i32()
+    } else {
+        std.f64.floor(unfilled.to_f64()).to_i32()
+    }
+    rounded * snap
+}
+
+pub fn g_draw_strip(
+    mut g: GSystem,
+    ctx_idx: i32,
+    node_name: str,
+    bounds: Rect,
+    x0: f32, y0: f32, x1: f32, y1: f32,
+    x2: f32, y2: f32, x3: f32, y3: f32,
+    cx: f32, cy: f32, rad: f32, use_rad: bool,
+    color: Color,
+) {
+    let q = quad_from_rect(bounds, false, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0, z: 0.0 }, color)
+    let xs = [x0, x1, x2, x3]
+    let ys = [y0, y1, y2, y3]
+    let k = 0u64
+    while k < 4 {
+        q.corners[k].x = xs[k]
+        q.corners[k].y = ys[k]
+        q.corners[k].z = 0.0
+        k += 1
+    }
+    if use_rad && rad != 0.0 { rotate_quad(mut q, cx, cy, rad) }
+    g_draw_texture(mut g, ctx_idx, node_name, "0", bounds, mut q, false, color, true)
+}
