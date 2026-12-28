@@ -5,11 +5,14 @@
 #include "BloodBridge.h"
 #include "Wire.h"
 
+#include "../BF2/AI/AIDLL/AI/Main/CommonSingletonServer.h"
+#include "../BF2/AI/AIInterface/BFKnowledge/BFCollisionHandler.h"
 #include "../BF2/Core/EventManager.h"
 #include "../BF2/Core/Ids.h"
 #include "../BF2/Game/Common/PlayerAction.h"
 #include "../BF2/Game/GameEvents/CreatePlayerEvent.h"
 #include "../BF2/Game/GameLogic/ActionBuffer.h"
+#include "../BF2/Game/GameLogic/GameLogicCollision.h"
 #include "../BF2/Game/GameLogic/ScoreSystem/ScoreManager.h"
 #include "../BF2/Game/GameLogic/ServerGameLogic.h"
 #include "../BF2/Game/GameLogic/SpawnSystem/SpawnGroup.h"
@@ -26,6 +29,7 @@
 #include "../BF2/Game/Objects/IWeaponObject.h"
 #include "../BF2/Game/Objects/ObjectLayoutAccess.h"
 #include "../BF2/Game/Objects/ObjectTemplate.h"
+#include "../BF2/Game/Objects/Projectiles/GenericProjectile.h"
 #include "../BF2/Game/Python/PyRef.h"
 #include "../BF2/Game/Python/PythonHost.h"
 #include "../BF2/Game/Utility/Vars.h"
@@ -34,8 +38,11 @@
 #include "../BF2/IO/Network/INetworkable.h"
 #include "../BF2/IO/Network/NetworkManager.h"
 #include "../BF2/Math/Mat4.h"
+#include "../BF2/Physics/HeightmapCluster.h"
+#include "../BF2/Physics/IPhysicsNode.h"
 #include "../BF2/Physics/SoldierResponse.h"
 #include "../BF2/Scene/Object/ObjectManager.h"
+#include "../BF2/Scene/Object/ObjectPredicator.h"
 #include "../BF2/Scene/Object/ObjectTypes/Game/IPlayerControlObject.h"
 #include "../BF2/Scene/Object/ObjectUtil.h"
 #include "../BF2/Scene/Object/PlayerManager.h"
@@ -59,7 +66,7 @@
 namespace dice {
 namespace hfe {
 extern IBase* spawnManager;
-namespace world { extern IBase* scoreManager; }
+namespace world { extern IBase* scoreManager; extern IBase* heightmapCluster; }
 } // namespace hfe
 } // namespace dice
 
@@ -78,6 +85,7 @@ const unsigned int kInObjectCache = 0x20;
 
 // More than a tick can hold; past it the client is not reading, and old news helps nobody.
 const std::size_t kEventsKept = 64;
+const std::size_t kImpactsKept = 256;
 
 struct Event
 {
@@ -89,6 +97,27 @@ struct Event
     std::uint16_t killer;
     std::uint16_t victim;
     std::uint16_t weapon;
+};
+
+struct Impact
+{
+    std::uint32_t tick;
+    ImpactKind kind;
+    std::uint8_t how;
+    std::uint16_t round;
+    std::uint16_t own;
+    std::uint16_t other;
+    Vec3 at;
+    Vec3 normal;
+    Vec3 direction;
+};
+
+// A round with a network id, which is one that may blow up: a grenade or a rocket.
+struct Flight
+{
+    std::uint16_t name;
+    std::uint16_t explosive;
+    Vec3 at;
 };
 
 struct Bridge
@@ -125,6 +154,11 @@ struct Bridge
 
     std::vector<Event> events;
     bool roundEnded = false;
+
+    std::vector<Impact> impacts;
+    std::map<std::uint16_t, Flight> flights;
+    const world::IObject* lastRound = nullptr;
+    unsigned int lastRoundTick = 0;
 
     unsigned long rejected = 0;
 };
@@ -453,6 +487,8 @@ void writeOwnPlayer(Bridge& b, Writer& w, world::IPlayer* player)
     w.f32(wait > 0.0f ? wait : 0.0f);
 }
 
+void noteEndings(Bridge& b, std::map<std::uint16_t, Flight>& now);
+
 void sendState(Bridge& b)
 {
     ServerGameLogic* logic = static_cast<ServerGameLogic*>(gameLogic);
@@ -482,6 +518,7 @@ void sendState(Bridge& b)
             occupants.insert(std::make_pair(world::getRootParent(vehicle), *it));
     }
 
+    std::map<std::uint16_t, Flight> flights;
     const std::size_t count = w.reserveU16();
     std::uint16_t n = 0;
     const std::map<unsigned short, world::IObject*>& objects = io::networkManager->getObjectMap();
@@ -505,8 +542,18 @@ void sendState(Bridge& b)
         const std::map<world::IObject*, world::IPlayer*>::const_iterator who = occupants.find(object);
         writeEntity(b, w, it->first, kind, object, who == occupants.end() ? nullptr : who->second);
         ++n;
+        if (kind == kProjectile)
+        {
+            const Flight f = { nameOf(b, object->getTemplate()->getName()),
+                               static_cast<std::uint16_t>(static_cast<world::GenericProjectile*>(
+                                   static_cast<world::IProjectileObject*>(object->queryInterface(world::IID_IProjectileObject)))
+                                   ->getExplosionMaterial()),
+                               object->getAbsolutePosition() };
+            flights[it->first] = f;
+        }
     }
     w.setU16(count, n);
+    noteEndings(b, flights);
 
     if (sendNewNames(b))
         send(b, w.bytes());
@@ -643,6 +690,213 @@ void sendEvents(Bridge& b)
     }
     b.events.erase(b.events.begin(), b.events.begin() + static_cast<std::ptrdiff_t>(sent));
 }
+
+// Impacts
+
+bool wantsImpacts(const Bridge& b)
+{
+    return b.linked && b.haveInput && b.input.buttons & kButtonSendImpacts;
+}
+
+// Lets a ray meet one object alone, or everything but one.
+struct RayFilter : world::ObjectPredicator
+{
+    const world::IObject* only = nullptr;
+    const world::IObject* except = nullptr;
+    bool predicate(world::IObject* object) override { return object != except && (!only || object == only); }
+    unsigned int getFlags() const override { return 0; }
+    bool performCulling(world::IObject*) override { return true; }
+};
+
+struct Surface
+{
+    Vec3 normal;
+    int material;
+};
+
+// The collision handler is told where a round struck and what, but not the surface. A ray of a metre
+// through the point asks the same collision meshes again; it starts outside, since they have one side.
+Surface surfaceAt(const Vec3& at, const Vec3& direction, RayFilter& filter, bool terrain)
+{
+    Surface s = { { 0.0f, 1.0f, 0.0f }, 0 };
+    const Vec3 from = { at.x - direction.x * 0.5f, at.y - direction.y * 0.5f, at.z - direction.z * 0.5f };
+    world::IObject* hit = nullptr;
+    Vec3 point, normal;
+    int part = -1;
+    if (world::objectManager->intersectLine(hit, point, normal, part, from, direction, &filter, true, false, false,
+                                            true, 0) && hit)
+    {
+        s.normal = normal;
+        // The ray leaves a soldier's part as it was.
+        s.material = part < 0 ? hit->getMaterial() : part;
+    }
+    else if (terrain && world::heightmapCluster)
+    {
+        unsigned char ground = 0;
+        static_cast<world::IHeightmapCluster*>(world::heightmapCluster)
+            ->getHeightAndNormalInWorldCoords(at.x, at.z, s.normal, ground);
+        s.material = ground;
+    }
+    return s;
+}
+
+Vec3 unit(const Vec3& v)
+{
+    const float size = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    const Vec3 down = { 0.0f, -1.0f, 0.0f };
+    const Vec3 out = { v.x / size, v.y / size, v.z / size };
+    return size > 0.001f && std::isfinite(size) ? out : down;
+}
+
+void noteLanding(Bridge& b, world::IObject* object, world::IObject* hit, const Vec3& at)
+{
+    if (!wantsImpacts(b) || b.impacts.size() >= kImpactsKept || !object)
+        return;
+    world::IObject* const root = world::getRootParent(object);
+    world::GenericProjectile* const round = root
+        ? static_cast<world::GenericProjectile*>(
+              static_cast<world::IProjectileObject*>(root->queryInterface(world::IID_IProjectileObject)))
+        : nullptr;
+    const unsigned int tick = static_cast<unsigned int>(WorldPref::getTickCount());
+    // The engine marks the round when it plays the impact, and plays none for ten ticks after that.
+    if (!round || round->getPlayedImpactEffectAtTick() != tick || (b.lastRound == root && b.lastRoundTick == tick))
+        return;
+    b.lastRound = root;
+    b.lastRoundTick = tick;
+    const world::IPhysicsNode* const node =
+        static_cast<world::IPhysicsNode*>(world::object_detail::LayoutAccess::physicsNode(root));
+    const Vec3 still = { 0.0f, 0.0f, 0.0f };
+    const Vec3 direction = unit(node ? node->getPositionalSpeed() : still);
+    RayFilter filter;
+    filter.only = hit;
+    filter.except = root;
+    const Surface s = surfaceAt(at, direction, filter, !hit);
+    const int own = root->getMaterial();
+    // As serverHandleCollisionForProjectile decides it: 0 goes in, 1 bounces off.
+    int how = round->getDefaultCollisionType(s.material);
+    float lost = 0.0f;
+    if (!how)
+        how = world::GameLogicCollision::calculateCollisionType(s.normal, direction, own, s.material, lost) ? 1 : 0;
+    const Impact i = { tick, kLanded, static_cast<std::uint8_t>(how), nameOf(b, root->getTemplate()->getName()),
+                       static_cast<std::uint16_t>(own), static_cast<std::uint16_t>(s.material), at, s.normal, direction };
+    b.impacts.push_back(i);
+}
+
+// Called with the rounds in flight after a tick. One that was there a tick ago has blown up or burnt out;
+// its template tells the client which effect that has.
+void noteEndings(Bridge& b, std::map<std::uint16_t, Flight>& now)
+{
+    for (std::map<std::uint16_t, Flight>::const_iterator it = b.flights.begin(); it != b.flights.end(); ++it)
+    {
+        const std::map<std::uint16_t, Flight>::const_iterator still = now.find(it->first);
+        if ((still != now.end() && still->second.name == it->second.name) || b.impacts.size() >= kImpactsKept)
+            continue;
+        const Flight& f = it->second;
+        const Vec3 down = { 0.0f, -1.0f, 0.0f };
+        RayFilter filter;
+        const Surface s = surfaceAt(f.at, down, filter, true);
+        const Impact i = { static_cast<std::uint32_t>(WorldPref::getTickCount()), kBlewUp, 0, f.name, f.explosive,
+                           static_cast<std::uint16_t>(s.material), f.at, s.normal, down };
+        b.impacts.push_back(i);
+    }
+    b.flights.swap(now);
+}
+
+void sendImpacts(Bridge& b)
+{
+    std::size_t sent = 0;
+    while (sent < b.impacts.size() && wantsImpacts(b) && sendNewNames(b))
+    {
+        const Impact& i = b.impacts[sent];
+        Writer w(kImpact);
+        w.u32(i.tick);
+        w.u8(i.kind);
+        w.u8(i.how);
+        w.u16(i.round);
+        w.u16(i.own);
+        w.u16(i.other);
+        position(w, i.at);
+        position(w, i.normal);
+        position(w, i.direction);
+        if (!send(b, w.bytes()))
+            break;
+        ++sent;
+    }
+    // An impact that waited is over; the next tick has its own.
+    b.impacts.clear();
+}
+
+// Stands in front of the engine's own handler for the length of a step and passes everything on. The
+// engine deletes whatever handler is set when the bots shut down, so this one takes the other with it.
+class Watch : public ai::IBFCollisionHandler
+{
+public:
+    explicit Watch(ai::IBFCollisionHandler* inner) : m_inner(inner) { ai::CommonSingletonServer::m_iBFCollisionHandler = this; }
+    ~Watch() override
+    {
+        if (ai::CommonSingletonServer::m_iBFCollisionHandler == this)
+            ai::CommonSingletonServer::m_iBFCollisionHandler = m_inner;
+        delete m_inner;
+        if (standing == this)
+            standing = nullptr;
+    }
+
+    static void begin()
+    {
+        if (!standing)
+            if (void* const now = ai::CommonSingletonServer::m_iBFCollisionHandler)
+                standing = new Watch(static_cast<ai::IBFCollisionHandler*>(now));
+    }
+    static void end()
+    {
+        Watch* const w = standing;
+        if (!w)
+            return;
+        if (ai::CommonSingletonServer::m_iBFCollisionHandler == w)
+            ai::CommonSingletonServer::m_iBFCollisionHandler = w->m_inner;
+        w->m_inner = nullptr;
+        delete w;
+    }
+
+    void handleCollision(world::IObject* a, world::IObject* o, const Vec3& at) override
+    {
+        if (Bridge* const b = bridge())
+            noteLanding(*b, a, o, at);
+        m_inner->handleCollision(a, o, at);
+    }
+    int handleProjectileMiss(int a, world::IObject* object, int id, const Vec3& at) override
+    {
+        if (Bridge* const b = bridge())
+            noteLanding(*b, object, nullptr, at);
+        return m_inner->handleProjectileMiss(a, object, id, at);
+    }
+
+    void removeAllProjectiles() override { m_inner->removeAllProjectiles(); }
+    int handleProjectileTimeout(world::IProjectileObject* p, world::IObject* o) override { return m_inner->handleProjectileTimeout(p, o); }
+    int handleProjectileFire(const Vec3& from, world::IProjectileObject* p, world::IObject* w, world::IPlayer* by) override { return m_inner->handleProjectileFire(from, p, w, by); }
+    void handleProjectileFire(world::IProjectileObject* p, world::IObject* w) override { m_inner->handleProjectileFire(p, w); }
+    void handleProjectileDamage(world::IObject* t, float amount, int type, unsigned int id, Vec3 at) override { m_inner->handleProjectileDamage(t, amount, type, id, at); }
+    void handleExplosionDamage(world::IObject* t, float amount, int type, unsigned int id, Vec3 at) override { m_inner->handleExplosionDamage(t, amount, type, id, at); }
+    int handleIndirectProjectileHit(world::IPlayer* p, ai::IAIObject* o, const Vec3& at, int a) override { return m_inner->handleIndirectProjectileHit(p, o, at, a); }
+    int handleIndirectProjectileHit(world::IPlayer* p, ai::IAIObject* o, int a, const Vec3& at, int c) override { return m_inner->handleIndirectProjectileHit(p, o, a, at, c); }
+    int handleIndirectProjectileHit(world::IPlayer* p, ai::IAIObject* o, world::IProjectileObject* r, world::IObject* w, int a) override { return m_inner->handleIndirectProjectileHit(p, o, r, w, a); }
+    void reset() override { m_inner->reset(); }
+    void updateBotProjectiles() override { m_inner->updateBotProjectiles(); }
+    void addBotProjectile(int id, world::IObject* o, const Vec3& at) override { m_inner->addBotProjectile(id, o, at); }
+    void removeBotProjectile(int id) override { m_inner->removeBotProjectile(id); }
+    bool botProjectilePassedPoint(int id) const override { return m_inner->botProjectilePassedPoint(id); }
+    void botProjectilePrePostPoints(int id, Vec3& pre, Vec3& post) override { m_inner->botProjectilePrePostPoints(id, pre, post); }
+    const Vec3& botProjectilePrePoint(int id) override { return m_inner->botProjectilePrePoint(id); }
+    const Vec3& botProjectilePostPoint(int id) override { return m_inner->botProjectilePostPoint(id); }
+    const Vec3& botProjectileTargetPoint(int id) override { return m_inner->botProjectileTargetPoint(id); }
+    float botProjectileMaxHeight(int id) override { return m_inner->botProjectileMaxHeight(id); }
+
+private:
+    static Watch* standing;
+    ai::IBFCollisionHandler* m_inner;
+};
+
+Watch* Watch::standing = nullptr;
 
 void logSoldier(Bridge& b, world::IObject* soldier, const char* who)
 {
@@ -915,10 +1169,12 @@ Step::Step(int ticks)
     if (b->haveInput)
         choose(*b, player);
     queueInput(*b, player, ticks);
+    Watch::begin();
 }
 
 Step::~Step()
 {
+    Watch::end();
     Bridge* b = bridge();
     // The step can end the round's level, so the game is looked at again.
     if (!b || !inGame())
@@ -934,6 +1190,7 @@ Step::~Step()
         b->tablesTick = tick;
     }
     sendState(*b);
+    sendImpacts(*b);
     sendEvents(*b);
 }
 

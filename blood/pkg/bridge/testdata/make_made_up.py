@@ -14,6 +14,7 @@ FLAG_NAMES = [f"flag_{word}" for word in ("amber", "birch", "cedar", "dune", "em
 KIT_NAMES = [f"{side}_{role}" for side in ("red", "blue")
              for role in ("captain", "runner", "scout", "gunner", "fixer", "healer", "breaker")]
 WEAPON_NAMES = ["toy_rifle", "toy_pistol"]
+ROUND_NAMES = ["toy_pellet", "toy_popper"]
 SOLDIER_NAMES = ["doll_blue", "doll_red_1", "doll_red_2", "doll_red_3"]
 PLAYER_NAME = "Tester"
 
@@ -67,6 +68,10 @@ def event(tick, what, mine, team, victim_team, killer, victim, weapon):
     return message(6, struct.pack("<IBBBBHHH", tick, what, mine, team, victim_team, killer, victim, weapon))
 
 
+def impact(tick, what, how, name, mine, other, position, normal, direction):
+    return message(8, struct.pack("<IBBHHH9f", tick, what, how, name, mine, other, *position, *normal, *direction))
+
+
 def own_team(team):
     return message(7, struct.pack("<B", team))
 
@@ -83,6 +88,7 @@ def main():
     weapons_at = len(FLAG_NAMES) + len(KIT_NAMES)
     soldiers_at = weapons_at + len(WEAPON_NAMES)
     player_at = soldiers_at + len(SOLDIER_NAMES)
+    rounds_at = player_at + 1
     tables = [names(0, FLAG_NAMES), names(len(FLAG_NAMES), KIT_NAMES)]
 
     # Three soldiers the test looks up by id, then fourteen more of every kind, some with state bits.
@@ -113,6 +119,10 @@ def main():
         names(weapons_at, WEAPON_NAMES),
         names(soldiers_at, SOLDIER_NAMES),
         names(player_at, [PLAYER_NAME]),
+        names(rounds_at, ROUND_NAMES),
+        # A pellet glances off a wall, and a popper blows up on level ground.
+        impact(60, 0, 1, rounds_at, 3001, 41, (75.125, 26.5, 4.25), (-1.0, 0.0, 0.0), (0.6, 0.0, -0.8)),
+        impact(75, 1, 0, rounds_at + 1, 3002, 7, (-12.5, 3.75, 80.0), (0.0, 1.0, 0.0), (0.0, -1.0, 0.0)),
         # The player gives up: he is killer and victim, and no weapon did it.
         event(90, 2, 3, 2, 2, player_at, player_at, NONE),
         # The round's time runs out and side 1 wins.

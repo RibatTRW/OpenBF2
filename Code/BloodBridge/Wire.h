@@ -24,6 +24,7 @@ enum MessageType : std::uint8_t
     kKits = 5,
     kEvent = 6,
     kOwnTeam = 7,
+    kImpact = 8,
     kInput = 16,
 };
 
@@ -40,6 +41,8 @@ enum EntityFlag : std::uint16_t
 };
 
 enum EventKind : std::uint8_t { kHit = 1, kKill = 2, kRoundEnd = 3 };
+
+enum ImpactKind : std::uint8_t { kLanded = 0, kBlewUp = 1 };
 
 enum OwnPart : std::uint8_t { kDidIt = 1 << 0, kDied = 1 << 1 };
 
@@ -58,6 +61,7 @@ enum Button : std::uint32_t
     kButtonSwitchTeam = 1 << 10,
     kButtonSendTables = 1 << 11,
     kButtonSendEvents = 1 << 12,
+    kButtonSendImpacts = 1 << 13,
 };
 
 const std::uint16_t kNoId = 0xFFFF;

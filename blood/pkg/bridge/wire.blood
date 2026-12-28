@@ -14,6 +14,7 @@ pub const SPAWN_POINTS: u8 = 4
 pub const KITS: u8 = 5
 pub const EVENT: u8 = 6
 pub const OWN_TEAM: u8 = 7
+pub const IMPACT: u8 = 8
 pub const INPUT: u8 = 16
 
 pub const SOLDIER: u8 = 0
@@ -45,6 +46,8 @@ pub const SEND_TABLES: u32 = 2048
 /// Held in every message, asks for events and the player's own team, which the server otherwise
 /// does not send.
 pub const SEND_EVENTS: u32 = 4096
+/// Held in every message, asks for the places where rounds land and grenades blow up.
+pub const SEND_IMPACTS: u32 = 8192
 
 /// What an `Event` tells: the player hit somebody, somebody died, the round ended.
 pub const HIT: u8 = 1
@@ -54,6 +57,10 @@ pub const ROUND_END: u8 = 3
 /// The bits of `Event.own`: the player did it, the player died.
 pub const DID_IT: u8 = 1
 pub const DIED: u8 = 2
+
+/// What an `Impact` tells: a round reached something, a grenade or shell blew up.
+pub const LANDED: u8 = 0
+pub const BLEW_UP: u8 = 1
 
 /// An index that names nothing, and an entity id when there is no entity.
 pub const NONE: u16 = 0xFFFF
@@ -135,6 +142,27 @@ pub struct Event {
     weapon: u16
 }
 
+/// Where a round landed or a grenade blew up, sent once. The two materials are the numbers by which
+/// the game's material table picks what is seen there.
+@derive(Copy, Eq, Show)
+pub struct Impact {
+    tick: u32
+    kind: u8
+    /// 0 the round went in, 1 it bounced off.
+    how: u8
+    /// The round's template, as an index into `Tables.names`.
+    round: u16
+    /// The round's material, or that of its explosion.
+    own: u16
+    /// What it landed on.
+    other: u16
+    position: Vec3
+    /// Away from what it landed on, one metre long.
+    normal: Vec3
+    /// The way the round flew, one metre long.
+    direction: Vec3
+}
+
 /// What changes rarely. Each message replaces its own part.
 @derive(Eq, Show)
 pub struct Tables {
@@ -146,12 +174,17 @@ pub struct Tables {
     own_team: u8
     /// What happened since `take_events`, oldest first.
     events: Vec<Event>
+    /// What landed since `take_impacts`, oldest first.
+    impacts: Vec<Impact>
 }
 
-pub fn no_tables() -> Tables { Tables { names: [], flags: [], spawn_points: [], kits: [], own_team: 0, events: [] } }
+pub fn no_tables() -> Tables { Tables { names: [], flags: [], spawn_points: [], kits: [], own_team: 0, events: [], impacts: [] } }
 
 /// The events that came since the last call.
 pub fn take_events(mut t: Tables) -> Vec<Event> { std.mem.take(mut t.events) }
+
+/// The impacts that came since the last call.
+pub fn take_impacts(mut t: Tables) -> Vec<Impact> { std.mem.take(mut t.impacts) }
 
 /// A name from the table, or an empty one for an index it does not hold.
 pub fn name_of(t: Tables, index: u16) -> str { t.names.get_cloned(index.to_u64()) ?? "" }
@@ -338,6 +371,20 @@ pub fn read_table(b: [u8], mut t: Tables) fails { Damaged } {
         }
         finish(b, r)?
         t.events.push(e)
+    } else if kind == IMPACT {
+        let i = Impact {
+            tick: take_u32(b, mut r)?
+            kind: take_u8(b, mut r)?
+            how: take_u8(b, mut r)?
+            round: take_u16(b, mut r)?
+            own: take_u16(b, mut r)?
+            other: take_u16(b, mut r)?
+            position: take_vec3(b, mut r)?
+            normal: take_vec3(b, mut r)?
+            direction: take_vec3(b, mut r)?
+        }
+        finish(b, r)?
+        t.impacts.push(i)
     } else if kind == OWN_TEAM {
         let team = take_u8(b, mut r)?
         finish(b, r)?

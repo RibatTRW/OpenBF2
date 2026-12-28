@@ -123,6 +123,28 @@ test "what happened in a round reads in order, and only once" {
     }
 }
 
+test "where rounds landed and a grenade blew up reads as the server told it, and only once" {
+    provide { std.sys.Host } {
+        let tables = no_tables()
+        let damaged: u64 = 0
+        for m in messages(ROUND)? { let _ = absorb(mut tables, mut damaged, m) }
+        assert damaged == 0
+        let all = take_impacts(mut tables)
+        assert all.len() == 2
+        assert all[0] == Impact {
+            tick: 60, kind: LANDED, how: 1, round: all[0].round, own: 3001, other: 41,
+            position: at(75.125, 26.5, 4.25), normal: at(-1.0, 0.0, 0.0), direction: at(0.6, 0.0, -0.8),
+        }
+        assert name_of(tables, all[0].round) == "toy_pellet"
+        assert all[1] == Impact {
+            tick: 75, kind: BLEW_UP, how: 0, round: all[1].round, own: 3002, other: 7,
+            position: at(-12.5, 3.75, 80.0), normal: at(0.0, 1.0, 0.0), direction: at(0.0, -1.0, 0.0),
+        }
+        assert name_of(tables, all[1].round) == "toy_popper"
+        assert take_impacts(mut tables).is_empty()
+    }
+}
+
 test "a message cut short anywhere, or one byte too long, is refused" {
     provide { std.sys.Host } {
         for path in [MATCH, ROUND] {

@@ -115,6 +115,15 @@ know them never sees them.
   not there is 65535 and a team that is not there is 0. Somebody who falls wounded counts as dead, as
   on the game's own score board.
 
+One more comes only to a client that holds button 8192.
+
+- **Impact, type 8, 50 bytes.** Once for each round that reached something, after the state of that tick.
+  tick `u32`, what `u8`, how `u8`, round `u16`, own material `u16`, other material `u16`, position,
+  normal and direction 3 `f32` each. What is 0 for a round that landed and 1 for one that blew up, whose
+  own material is that of its charge. How is 0 for a round that goes in and 1 for one that bounces off. The
+  round is its template's name, and the two materials pick the effect in the game's
+  `materialmanagersettings.con`.
+
 ## Client to server
 
 **Input, type 16, 30 bytes.** sequence `u32`, buttons `u32`, forward `f32`, sideways `f32`, yaw
@@ -122,7 +131,7 @@ know them never sees them.
 
 - Buttons: 1 fire, 2 alternate fire, 4 jump, 8 crouch, 16 lie down, 32 sprint, 64 reload, 128 use,
   256 drop, 512 give up, 1024 switch team, 2048 send the tables again, 4096 send events and the own
-  team too. A tap shorter than a tick still counts.
+  team too, 8192 send impacts too. A tap shorter than a tick still counts.
 - Yaw and pitch are running totals of how far the player has turned. The server turns the soldier by
   the change since the last message, through the engine's mouse input. A lost message therefore loses
   no movement, and recoil stays the server's. The view to draw is the own entity's rotation.

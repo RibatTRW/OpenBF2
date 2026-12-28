@@ -55,6 +55,8 @@ struct Totals {
     kills: u64
     own_deaths: u64
     round_ends: u64
+    landed: u64
+    blown_up: u64
 }
 
 priv fn distance(a: Vec3, b: Vec3) -> f32 {
@@ -277,7 +279,7 @@ priv fn play(seconds: u64, record_to: str, positions_to: str) -> bool needs { So
         step: .Join, since_us: start, input: idle(0), from: zero, looked: zero, turned_wrong: false, walked: 0.0, magazine: 0, fired: 0,
         deaths: 0, spawns: 0, was_alive: false, stuck_us: start, detour_us: start, last: zero,
     }
-    let total = Totals { states: 0, first_tick: 0, last_tick: 0, missed_ticks: 0, longest_gap_us: 0, most_bots: 0, hits: 0, kills: 0, own_deaths: 0, round_ends: 0 }
+    let total = Totals { states: 0, first_tick: 0, last_tick: 0, missed_ticks: 0, longest_gap_us: 0, most_bots: 0, hits: 0, kills: 0, own_deaths: 0, round_ends: 0, landed: 0, blown_up: 0 }
     let recording = std.bytes.Bytes.new()
     start_recording(mut recording)
     let positions = std.bytes.Bytes.new()
@@ -289,7 +291,7 @@ priv fn play(seconds: u64, record_to: str, positions_to: str) -> bool needs { So
             sequence += 1
             p.input.sequence = sequence
             let sent = p.input
-            sent.buttons = sent.buttons | SEND_EVENTS
+            sent.buttons = sent.buttons | SEND_EVENTS | SEND_IMPACTS
             if send_input(link, sent) == .Gone { lost = "the server closed the link" }
             next_send += TICK_US
             if now > next_send + 100_000 { next_send = now }
@@ -311,6 +313,7 @@ priv fn play(seconds: u64, record_to: str, positions_to: str) -> bool needs { So
                 act(mut p, s, link.tables, came)
             }
             for e in take_events(mut link.tables) { tell(mut total, e, link.tables) }
+            for i in take_impacts(mut link.tables) { if i.kind == BLEW_UP { total.blown_up += 1 } else { total.landed += 1 } }
         }
         let after = now_us()
         // After a round the server loads the level again, and does nothing else meanwhile.
@@ -326,6 +329,7 @@ priv fn play(seconds: u64, record_to: str, positions_to: str) -> bool needs { So
     say("${total.states} states, ticks ${total.first_tick} to ${total.last_tick}, ${total.missed_ticks} missed, longest gap ${total.longest_gap_us / 1000} ms, $damaged damaged")
     say("most bots alive at once ${total.most_bots}; player spawned ${p.spawns} times, died ${p.deaths} times")
     say("told of ${total.hits} hits, ${total.kills} kills, ${total.own_deaths} of them the player's, and ${total.round_ends} round ends; the player is on team $team")
+    say("told where ${total.landed} rounds landed and ${total.blown_up} grenades blew up")
     if !lost.is_empty() { say("stopped: $lost"); return false }
     if p.deaths > 0 && total.own_deaths == 0 { say("stopped: the server did not tell of the player's death"); return false }
     if p.turned_wrong { say("stopped: the server did not turn the soldier as asked"); return false }
