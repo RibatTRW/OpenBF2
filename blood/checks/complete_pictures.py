@@ -32,9 +32,14 @@ def allowed_difference(one, two):
 
 def view_differences(one, two, blood):
     """How many pixels of a Blood picture exceed the allowance measured from two C++ pictures."""
-    if not (len(one) == len(two) == len(blood)):
-        raise ValueError("the pictures of one view differ in size")
+    if not one or not (len(one) == len(two) == len(blood)):
+        raise ValueError("the pictures of one view are empty or differ in size")
+    pair = distances(one, two)
+    if max(pair) >= 255:
+        raise ValueError("the two C++ pictures span the full range and give no usable allowance")
     allowed = allowed_difference(one, two)
+    if allowed >= 255:
+        raise ValueError("the two C++ pictures give the full-range allowance")
     to_one, to_two = distances(blood, one), distances(blood, two)
     return sum(min(a, b) > allowed for a, b in zip(to_one, to_two)), allowed
 
@@ -46,17 +51,23 @@ def evaluate(pictures_dir):
                 "note": f"needs views.tsv listing 20 places and 20 moments and two C++ pictures and one Blood picture "
                         f"for each; none found under {folder}"}
     views, problems = [], 0
+    seen_views, seen_names = set(), set()
     for line in (folder / MANIFEST).read_text(encoding="utf-8").splitlines():
         if not line.strip() or line.startswith("#"):
             continue
         words = line.split("\t")
-        if len(words) != 2 or words[0] not in ("place", "moment"):
+        if len(words) != 2 or words[0] not in ("place", "moment") or not words[1]:
             problems += 1
             continue
-        views.append((words[0], words[1]))
+        view = (words[0], words[1])
+        if view in seen_views or words[1] in seen_names:
+            problems += 1
+        seen_views.add(view)
+        seen_names.add(words[1])
+        views.append(view)
     places = sum(kind == "place" for kind, _ in views)
     moments = sum(kind == "moment" for kind, _ in views)
-    if places != PLACES or moments != MOMENTS:
+    if places != PLACES or moments != MOMENTS or len(views) != PLACES + MOMENTS:
         problems += 1
     reference_missing = [name for _, name in views
                          if not (folder / f"cpp-{name}-1.png").is_file() or not (folder / f"cpp-{name}-2.png").is_file()]
@@ -70,10 +81,17 @@ def evaluate(pictures_dir):
                         f"(the Blood capture at these views is not built)"}
     differences = problems
     for _, name in views:
-        _, _, one = png.read(folder / f"cpp-{name}-1.png")
-        _, _, two = png.read(folder / f"cpp-{name}-2.png")
-        _, _, blood = png.read(folder / f"blood-{name}.png")
-        differing, _ = view_differences(one, two, blood)
+        w1, h1, one = png.read(folder / f"cpp-{name}-1.png")
+        w2, h2, two = png.read(folder / f"cpp-{name}-2.png")
+        wb, hb, blood = png.read(folder / f"blood-{name}.png")
+        if w1 <= 0 or h1 <= 0 or (w1, h1) != (w2, h2) or (w1, h1) != (wb, hb):
+            differences += 1
+            continue
+        try:
+            differing, _ = view_differences(one, two, blood)
+        except ValueError:
+            differences += 1
+            continue
         differences += differing
     note = (f"{places} places and {moments} moments; allowance measured from each view's two C++ pictures; "
             f"{differences} differing pixels")

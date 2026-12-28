@@ -1,17 +1,16 @@
 """The Files row: every file of the C++ client build in a client system is followed in Blood or excepted.
 
-The client file list is complete-files.tsv beside this file, copied from client_sizes.py's client
-systems (1,763 files, 362,373 lines without blanks and comments). complete-coverage.tsv says which of
-those files Blood follows and which the client plan's exception list names. A followed
-file is only covered while its Blood file exists and its anchor line occurs exactly once there, so
-breaking that line makes the row report the file as no longer covered.
+complete-files.tsv beside this file is the client file list (1,824 files, 378,917 lines without blanks
+and comments): the exported client list plus client files its sizing rules left out. complete-coverage.tsv
+says which files Blood follows and which the exception list names. A followed file is covered only while
+its Blood file exists and its anchor declaration occurs once at the start of a code line, so breaking
+that line makes the row report the file as no longer covered.
 """
 import pathlib
+import re
 
 MANIFEST = "complete-files.tsv"
 COVERAGE = "complete-coverage.tsv"
-EXPECTED_FILES = 1763
-EXPECTED_LINES = 362373
 
 EXCEPTIONS = {
     "voice-chat": "voice chat",
@@ -22,6 +21,21 @@ EXCEPTIONS = {
     "hosting-in-client-process": "hosting inside the client's own process (Blood starts the C++ server beside itself)",
     "direct3d-metal": "Direct3D and Metal (Blood draws with OpenGL)",
 }
+
+# Each category names only the paths it may cover; an arbitrary file cannot claim it.
+EXCEPTION_PATHS = {
+    "voice-chat": re.compile(r"^(Game/(Voip|Voice)|VoipServer|.*(Voip|Haptic|Rumble)).*"),
+    "internet-server-list": re.compile(r"^(Menu/Internet|Game/(MatchMaking|AutoPatch|Persistence|ProfileManager)).*"),
+    "punkbuster": re.compile(r"^(.*/)?PunkBuster[A-Za-z0-9_]*\.(h|cpp|inl)$"),
+    "rumble": re.compile(r".*(Rumble|Haptic).*"),
+    "editor-lightmap-tools": re.compile(
+        r"^(.*/)?(.*Editor.*|.*Lightmap.*|.*LightMap.*|.*Debug.*|.*StatsMonitor.*|.*ToolObject.*|"
+        r".*PerformanceLogging.*|GeomMisc/DrawPrimitives.*)$"),
+    "hosting-in-client-process": re.compile(r"^(Menu/.*Host.*|Game/.*Hosting.*|Game/GameServerSettings.*)$"),
+    "direct3d-metal": re.compile(r"^(RendDX9|RendMisc|.*Direct3D.*|.*Metal.*)$"),
+}
+
+DECLARATION = re.compile(r"^(?:pub\s+|priv\s+)?(?:fn|struct|enum|const|let)\s+")
 
 # One real Blood code line the Files row covers, changed in a scratch copy by the Broken copy row.
 DAMAGE = ("pkg/walk/mesh.blood", "pub fn read_mesh(data: [u8]) -> Mesh fails { BadMesh } {",
@@ -34,6 +48,29 @@ def _lines(path):
         if line.strip() and not line.startswith("#"):
             out.append(line.split("\t"))
     return out
+
+
+def anchor_count(text, anchor):
+    """Count code declarations at line start outside comments that begin with `anchor`."""
+    if not DECLARATION.match(anchor):
+        return 0
+    count = 0
+    in_block = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if in_block:
+            if "*/" in line:
+                in_block = False
+            continue
+        if line.startswith("/*"):
+            if "*/" not in line:
+                in_block = True
+            continue
+        if not line or line.startswith("//") or line.startswith("#"):
+            continue
+        if raw.startswith(anchor) and DECLARATION.match(raw):
+            count += 1
+    return count
 
 
 def read_manifest(checks_dir):
@@ -54,11 +91,9 @@ def read_manifest(checks_dir):
             problems += 1
             files[path][2] = followed
         else:
-            files[path] = (system, number, followed)
+            files[path] = [system, number, followed]
             order.append(path)
     total = sum(value[1] for value in files.values())
-    if len(files) != EXPECTED_FILES or total != EXPECTED_LINES:
-        problems += 1
     return files, total, problems
 
 
@@ -97,6 +132,10 @@ def evaluate(checks_dir, blood_root, client_list=None):
     differences = manifest_problems + coverage_problems
     followed = exceptions = unnamed = broken = invalid = stale = 0
     bad_claims = []
+    anchor_uses = {}
+    for path, (kind, target, anchor) in claims.items():
+        if kind == "followed" and path in manifest:
+            anchor_uses.setdefault((target, anchor), []).append(path)
     for path, (system, lines, was_followed) in manifest.items():
         claim = claims.get(path)
         if claim is None:
@@ -104,20 +143,25 @@ def evaluate(checks_dir, blood_root, client_list=None):
             continue
         kind, target, anchor = claim
         if kind == "exception":
-            if target in EXCEPTIONS:
+            allowed = EXCEPTION_PATHS.get(target)
+            if target in EXCEPTIONS and allowed is not None and allowed.match(path):
                 exceptions += 1
             else:
                 invalid += 1
-                bad_claims.append(f"{path}: unknown exception {target}")
+                bad_claims.append(f"{path}: exception {target} does not cover this path")
         elif kind == "followed":
             file = (blood_root / target).resolve()
             within = blood_root.resolve() in file.parents
             if not within or not file.is_file():
                 broken += 1
                 bad_claims.append(f"{path}: no Blood file {target}")
-            elif file.read_text(encoding="utf-8").count(anchor) != 1:
+            elif anchor_count(file.read_text(encoding="utf-8"), anchor) != 1:
                 broken += 1
-                bad_claims.append(f"{path}: anchor not found once in {target}")
+                bad_claims.append(f"{path}: anchor declaration not found once in {target}")
+            elif len(anchor_uses.get((target, anchor), [])) > 1:
+                invalid += 1
+                others = ", ".join(p for p in anchor_uses[(target, anchor)] if p != path)
+                bad_claims.append(f"{path}: anchor in {target} is shared with {others}")
             else:
                 followed += 1
         else:
@@ -135,10 +179,10 @@ def evaluate(checks_dir, blood_root, client_list=None):
         extra = sorted(set(manifest) - set(listed))
         mismatched = [path for path in set(listed) & set(manifest)
                       if listed[path] != (manifest[path][1], manifest[path][2])]
-        differences += len(missing) + len(extra) + len(mismatched)
+        differences += len(missing) + len(mismatched)
         list_note = (f"; against the client list in {pathlib.Path(client_list).name}: "
-                     f"{len(missing)} missing, {len(extra)} extra, {len(mismatched)} with another system, "
-                     f"count or followed flag")
+                     f"{len(missing)} missing, {len(mismatched)} with another system, count or followed flag, "
+                     f"{len(extra)} extra client files added by this check")
     note = (f"{len(manifest):,} client files ({total:,} lines): {followed:,} followed in Blood, "
             f"{exceptions:,} on the exception list, {unnamed:,} unnamed; "
             f"{broken:,} followed claims broken, {invalid:,} bad exception claims, {stale:,} stale claims"

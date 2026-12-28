@@ -1,225 +1,172 @@
-"""Reads, writes and compares recordings of the C++ client (BF2CLIEN, version 1).
+"""Compares recordings of the C++ client and the Blood client (BF2CLIEN, version 1).
 
-The byte layout follows Code/ClientRecord/Format.h and its README: little-endian, no padding, every
-tick and every group carrying a CRC-32. A Blood replay produces the same layout from the same received
-packets and actions, so complete.py can compare the two recordings tick by tick. make_recording() writes
-made-up recordings for the check's own tests; no recording of a real game session is kept here.
+Reading and state assembly come from Code/ClientRecord/read.py: complete_record imports its states()
+and differences(), and keeps only a writer for made-up recordings used by the check's own tests.
+Objects and weapons are matched by network id, or by template and parent when there is no network id;
+client-local object ids are mapped to those keys before values are compared. A recording without its
+end mark is read up to its last whole tick and its missing mark is reported. make_recording() writes
+made-up recordings for tests; no recording of a real game session is kept here.
 """
+import importlib.util
 import pathlib
 import struct
+import tempfile
 import zlib
 
-MAGIC = b"BF2CLIEN"
-VERSION = 1
-NOBODY = 0xFFFFFFFF
-NO_NAME = 0xFFFF
-GROUPS = ("names", "received", "actions", "sent", "objects", "own", "weapons", "players", "squads",
-          "round", "effects", "sounds", "display", "frames")
-KINDS = ("soldier", "vehicle", "part", "projectile", "other")
+CHECKS = pathlib.Path(__file__).resolve().parent
+REPO = CHECKS.parents[1]
+_READER_PATH = REPO / "Code/ClientRecord/read.py"
+_spec = importlib.util.spec_from_file_location("clientrecord_read", _READER_PATH)
+if _spec is None or _spec.loader is None:
+    raise ImportError(f"cannot load the recording reader at {_READER_PATH}")
+read = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(read)
 
-
-class Damaged(Exception):
-    """The file is not a whole recording: cut short, wrong version, wrong checksum or bad layout."""
+MAGIC, VERSION = read.MAGIC, read.VERSION
+NOBODY, NO_NAME = read.NOBODY, read.NO_NAME
+GROUPS = read.GROUPS
+KINDS = read.KINDS
+Damaged = read.Damaged
+MIN_TICKS = 2
 
 
 class WideText(str):
     """A display text stored as UTF-32 code units (display type 4) rather than latin-1 bytes."""
 
 
-class Record:
-    """One fixed-layout row. "name:N" is an index into the file's names; "text" is a length and bytes."""
-
-    def __init__(self, layout):
-        self.fields, code = [], "<"
-        for item in layout.split():
-            name, kind = item.split(":")
-            code += kind.replace("N", "H")
-            count = int(kind[:-1]) if len(kind) > 1 else 1
-            self.fields += [(name, kind) if count == 1 else (f"{name}[{i}]", kind[-1]) for i in range(count)]
-        self.struct = struct.Struct(code)
-
-    def read(self, cursor, names):
-        values = self.struct.unpack_from(cursor.data, cursor.take(self.struct.size))
-        return {name: names[value] if kind == "N" and value != NO_NAME else value
-                for (name, kind), value in zip(self.fields, values)}
-
-
-PLACE = "place:12f"
-ACTION = Record("index:i axis:6h buttons_low:I buttons_high:I flag:B")
-OBJECT = Record(f"kind:B network:H template:N parent:I flags:I {PLACE} speed:3f turning:3f hit_points:f state:B")
-OWN = Record("player:I soldier:I vehicle:I seat:i weapon:3I item:i stamina:f first_person:B opening_angle:f")
-WEAPON = Record("network:H template:N parent:I rounds:i magazines:i flags:B fire_at_tick:i heat:f deviation:f zoom:i")
-PLAYER = Record("name:N team:B squad:B flags:H kit:i spawn_group:i spawn_at_tick:I ping:I soldier:I vehicle:I "
-                "score:i counts:6i rank:i")
-SQUAD = Record("locked:B leader:i spawn_group:i")
-ROUND = Record("status:B begin:B next_change:f winner:B victory:B tickets:2i flags:B")
-FLAG = Record("id:I team:B state:B counter:f")
-EFFECT = Record(f"object:I template:N parent:I {PLACE}")
-SOUND = Record("file:N sample:i placed:B place:3f")
-FRAME = Record(f"microseconds:I {PLACE} opening_angle:f aspect:f near:f far:f listed:B")
-DRAWN = Record(f"object:I network:H template:N {PLACE}")
-
-
-class Cursor:
-    def __init__(self, data):
-        self.data, self.at = data, 0
-
-    def take(self, size):
-        start = self.at
-        if start + size > len(self.data):
-            raise Damaged("ends early")
-        self.at = start + size
-        return start
-
-    def number(self, code):
-        size = struct.calcsize(code)
-        return struct.unpack_from("<" + code, self.data, self.take(size))[0]
-
-    def block(self):
-        size = self.number("H")
-        start = self.take(size)
-        return self.data[start:start + size]
-
-
-def rows(cursor, names, record, extra=None):
-    out = []
-    for _ in range(cursor.number("I")):
-        row = record.read(cursor, names)
-        if extra:
-            extra(row)
-        out.append(row)
-    return out
-
-
-def display_value(cursor):
-    kind = cursor.number("B")
-    if kind == 0:
-        return bool(cursor.number("B"))
-    if kind in (1, 2):
-        return cursor.number("if"[kind - 1])
-    if kind == 3:
-        return cursor.block().decode("latin-1")
-    if kind == 4:
-        return cursor.block().decode("utf-32-le", "replace")
-    raise Damaged(f"a display variable of unknown type {kind}")
-
-
-def changes(cursor, read, name=None):
-    changed = {}
-    for _ in range(cursor.number("I")):
-        key = cursor.number("I")
-        changed[name(key) if name else key] = read()
-    gone = [cursor.number("I") for _ in range(cursor.number("I"))]
-    return changed, [name(key) if name else key for key in gone]
-
-
-def parse(group, data, names):
-    cursor = Cursor(data)
-    if group == "names":
-        value = [cursor.block().decode("latin-1") for _ in range(cursor.number("H"))]
-        names += value
-    elif group in ("received", "sent"):
-        value = [cursor.block() for _ in range(cursor.number("I"))]
-    elif group in ("actions", "effects", "sounds"):
-        value = rows(cursor, names, {"actions": ACTION, "effects": EFFECT, "sounds": SOUND}[group])
-    elif group in ("objects", "weapons", "players"):
-        record = {"objects": OBJECT, "weapons": WEAPON, "players": PLAYER}[group]
-        value = changes(cursor, lambda: record.read(cursor, names))
-    elif group == "squads":
-        value = changes(cursor, lambda: {"name": cursor.block().decode("latin-1"), **SQUAD.read(cursor, names)})
-    elif group == "display":
-        value = changes(cursor, lambda: display_value(cursor), lambda key: names[key])
-    elif group == "own":
-        value = OWN.read(cursor, names) if data else None
-    elif group == "round":
-        value = ROUND.read(cursor, names) if data else None
-        if value:
-            value["flags"] = [FLAG.read(cursor, names) for _ in range(value["flags"])]
-    else:
-        def drawn(frame):
-            frame["drawn"] = rows(cursor, names, DRAWN) if frame["listed"] else None
-        value = rows(cursor, names, FRAME, drawn)
-    if cursor.at != len(data):
-        raise Damaged(f"{len(data) - cursor.at} bytes are left over")
-    return value
-
-
-def ticks(path, strict=True):
-    """Yields each tick as a dictionary: tick, steps and every group by its name.
-
-    objects, weapons, players, squads and display are pairs: what changed since the tick before, and
-    the ids that are gone. With strict off a wrong checksum is let through, so a comparison can still
-    name the field."""
+def _prepare(path):
+    """Return (repaired_path_or_None, missing_end_mark, partial_last_tick)."""
+    path = pathlib.Path(path)
+    if not path.is_file():
+        raise Damaged(f"no recording file {path}")
     with open(path, "rb") as file:
-        if file.read(8) != MAGIC:
-            raise Damaged("this is not a recording of the client")
-        version = file.read(2)
-        if version != struct.pack("<H", VERSION):
-            raise Damaged(f"version {int.from_bytes(version, 'little')} is not {VERSION}")
-        names, last = [], "the start"
-        while (head := file.read(4)) != b"\0\0\0\0":
+        header = file.read(10)
+        if len(header) < 10 or header[:8] != MAGIC or header[8:10] != struct.pack("<H", VERSION):
+            return None, False, False
+        at = last = 10
+        partial = False
+        while True:
+            head = file.read(4)
+            if head == b"\0\0\0\0":
+                return None, False, False
+            if len(head) == 0:
+                partial = at < path.stat().st_size
+                break
             if len(head) < 4:
-                raise Damaged(f"after {last}: the file ends without its end mark")
+                partial = True
+                break
             size = int.from_bytes(head, "little")
-            data = file.read(size)
-            if len(data) < size:
-                raise Damaged(f"after {last}: the file ends without its end mark")
-            if size < 9:
-                raise Damaged(f"after {last}: a tick of {size} bytes")
-            cursor = Cursor(data)
-            out = {"tick": cursor.number("I"), "steps": cursor.number("B")}
-            if cursor.number("I") != zlib.crc32(data[:5]) and strict:
-                raise Damaged(f"after {last}: the checksum of the tick number is wrong")
-            last = f"tick {out['tick']}"
-            for number, group in enumerate(GROUPS):
-                try:
-                    if cursor.number("B") != number:
-                        raise Damaged("another group stands in its place")
-                    length = cursor.number("I")
-                    start = cursor.take(length)
-                    content = data[start:start + length]
-                    if cursor.number("I") != zlib.crc32(content) and strict:
-                        raise Damaged("the checksum is wrong")
-                    out[group] = parse(group, content, names)
-                except (Damaged, IndexError, struct.error) as wrong:
-                    raise Damaged(f"{last}, {group}: {wrong}") from None
-            if cursor.at != size:
-                raise Damaged(f"{last}: {size - cursor.at} bytes are left over")
-            yield out
-        if file.read(1):
-            raise Damaged(f"after {last}: something follows the end mark")
+            body = file.read(size)
+            if len(body) < size:
+                partial = True
+                break
+            at += 4 + size
+            last = at
+    fd, temp_name = tempfile.mkstemp(prefix="complete-record-", suffix=".record")
+    with open(path, "rb") as source, open(fd, "wb") as target:
+        left = last
+        while left:
+            block = source.read(min(left, 1 << 20))
+            if not block:
+                break
+            target.write(block)
+            left -= len(block)
+        target.write(b"\0\0\0\0")
+    return pathlib.Path(temp_name), True, partial
 
 
-def states(path):
-    """Like ticks(), with objects, weapons, players, squads and display as everything the client held."""
-    held = {group: {} for group in ("objects", "weapons", "players", "squads", "display")}
-    for tick in ticks(path):
-        for group, all_of_them in held.items():
-            changed, gone = tick[group]
-            all_of_them.update(changed)
-            for key in gone:
-                all_of_them.pop(key, None)
-        yield {**tick, **held}
+class Recording:
+    """States from read.py, with a missing end mark repaired to the last whole tick for reading."""
+
+    def __init__(self, path):
+        self.path = pathlib.Path(path)
+        self.repaired, self.missing_mark, self.partial = _prepare(self.path)
+        self._gen = read.states(str(self.repaired or self.path))
+
+    def __iter__(self):
+        return self._gen
+
+    def close(self):
+        close = getattr(self._gen, "close", None)
+        if close:
+            close()
+        if self.repaired is not None:
+            self.repaired.unlink(missing_ok=True)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
 
 
-def differences(name, a, b):
-    """Yields (field, value, other value); floats by their bits so nothing is rounded away."""
-    if isinstance(a, dict) and isinstance(b, dict):
-        for key in [*a, *(key for key in b if key not in a)]:
-            yield from differences(f"{name} {key}", a.get(key), b.get(key))
-    elif isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
-        if len(a) != len(b):
-            yield f"{name} count", len(a), len(b)
-        for index, (one, other) in enumerate(zip(a, b)):
-            yield from differences(f"{name} {index}", one, other)
-    elif isinstance(a, bytes) and isinstance(b, bytes) and a != b:
-        at = next((i for i, (one, other) in enumerate(zip(a, b)) if one != other), min(len(a), len(b)))
-        yield f"{name} byte {at}", a[at:at + 1].hex() or "end", b[at:at + 1].hex() or "end"
-    elif isinstance(a, float) and isinstance(b, float):
-        if struct.pack("<d", a) != struct.pack("<d", b):
-            yield name, a, b
-    elif a != b:
-        yield name, a, b
+def _canonical_state(state):
+    """Objects and weapons keyed by network id, else template and parent; local ids become these keys."""
+    objects = state.get("objects") or {}
+    weapons = state.get("weapons") or {}
+    ref_by_id = {}
+    for group in (objects, weapons):
+        for oid, row in group.items():
+            network = row.get("network", NO_NAME)
+            if network != NO_NAME:
+                ref_by_id[oid] = ("network", int(network))
+    for group in (objects, weapons):
+        for oid, row in group.items():
+            if oid in ref_by_id:
+                continue
+            parent = row.get("parent", NOBODY)
+            parent_ref = ref_by_id.get(parent) if parent != NOBODY else None
+            ref_by_id[oid] = ("template_parent", row.get("template"), parent_ref)
+
+    def ref(value):
+        if value in (NOBODY, None):
+            return None
+        return ref_by_id.get(value)
+
+    out = {}
+    out["objects"] = {ref_by_id[oid]: {**row, "parent": ref(row.get("parent"))}
+                      for oid, row in objects.items()}
+    out["weapons"] = {ref_by_id[oid]: {**row, "parent": ref(row.get("parent"))}
+                      for oid, row in weapons.items()}
+    players = {}
+    for pid, row in (state.get("players") or {}).items():
+        players[pid] = {**row, "soldier": ref(row.get("soldier")), "vehicle": ref(row.get("vehicle"))}
+    out["players"] = players
+    out["squads"] = state.get("squads") or {}
+    out["round"] = state.get("round")
+    out["display"] = state.get("display") or {}
+    own = state.get("own")
+    if own:
+        changed = dict(own)
+        for key in ("soldier", "vehicle"):
+            if key in changed:
+                changed[key] = ref(changed[key])
+        for key in list(changed):
+            if key.startswith("weapon["):
+                changed[key] = ref(changed[key])
+        out["own"] = changed
+    else:
+        out["own"] = None
+    effects = []
+    for row in state.get("effects") or []:
+        effects.append({**row, "object": ref(row.get("object")), "parent": ref(row.get("parent"))})
+    out["effects"] = effects
+    out["sounds"] = state.get("sounds") or []
+    frames = []
+    for frame in state.get("frames") or []:
+        changed = dict(frame)
+        drawn = changed.get("drawn")
+        if drawn is not None:
+            changed["drawn"] = [{**item, "object": ref(item.get("object"))} for item in drawn]
+        frames.append(changed)
+    out["frames"] = frames
+    out["received"] = state.get("received") or []
+    out["steps"] = state.get("steps")
+    out["actions"] = state.get("actions") or []
+    out["sent"] = state.get("sent") or []
+    out["tick"] = state.get("tick")
+    return out
 
 
 class Comparison:
@@ -232,6 +179,7 @@ class Comparison:
         self.truncated = False
         self.first_tick = None
         self.samples = []
+        self.missing_end_mark = []
 
     def add(self, tick, field, value, other):
         self.count += 1
@@ -241,14 +189,17 @@ class Comparison:
             self.samples.append((tick, field, value, other))
         elif not self.truncated:
             self.truncated = True
-        return len(self.samples) < self.limit
 
     def add_all(self, tick, prefix, a, b):
-        for field, value, other in differences(prefix, a, b):
+        for field, value, other in read.differences(prefix, a, b):
             self.add(tick, field, value, other)
-            if self.truncated:
-                return False
-        return True
+
+
+def _note_missing(found, side, recording):
+    if recording.missing_mark:
+        found.missing_end_mark.append(side)
+        found.add(0, "end mark", f"{side} is missing its end mark",
+                  "an incomplete last tick is ignored" if recording.partial else "the ticks before it")
 
 
 def _camera(tick):
@@ -259,82 +210,98 @@ def _camera(tick):
     return {key: value for key, value in frame.items() if key not in ("microseconds", "listed", "drawn")}
 
 
-def replay_differences(cpp_path, blood_path, limit=20):
-    """Compares the values each client changes or holds on every tick, and the camera at the end of each tick."""
-    found = Comparison(limit)
-    one, other = ticks(cpp_path), ticks(blood_path)
-    missing = object()
+def _walk_pair(found, one, other):
+    """Yields matched ticks, counting cases and checking that tick numbers strictly rise."""
+    previous = [None, None]
     while True:
-        a, b = next(one, missing), next(other, missing)
-        if a is missing and b is missing:
-            break
-        if a is missing or b is missing:
-            which = "the C++ recording" if b is missing else "the Blood recording"
-            kept = b if a is missing else a
+        a, b = next(one, None), next(other, None)
+        if a is None and b is None:
+            return
+        if a is None or b is None:
+            kept = b if a is None else a
+            which = "the C++ recording" if b is None else "the Blood recording"
             found.add(kept["tick"], "ticks", f"{which} ends", "the other goes on")
-            break
+            return
         if a["tick"] != b["tick"]:
             found.add(a["tick"], "tick", a["tick"], b["tick"])
-            break
+            return
+        for index, state in enumerate((a, b)):
+            if previous[index] is not None and state["tick"] <= previous[index]:
+                found.add(state["tick"], "tick order", state["tick"], previous[index])
+            previous[index] = state["tick"]
         found.cases += 1
-        for group in ("objects", "own", "weapons", "players", "squads", "round", "effects", "sounds", "display"):
-            if not found.add_all(a["tick"], group, a[group], b[group]):
-                return found
-        if not found.add_all(a["tick"], "camera", _camera(a), _camera(b)):
-            return found
+        yield a, b
+
+
+def replay_differences(cpp_path, blood_path, limit=20):
+    """Compares steps, received packets, every held group and the camera on every tick."""
+    found = Comparison(limit)
+    seen = 0
+    with Recording(cpp_path) as cpp, Recording(blood_path) as blood:
+        _note_missing(found, "the C++ recording", cpp)
+        _note_missing(found, "the Blood recording", blood)
+        for a, b in _walk_pair(found, iter(cpp), iter(blood)):
+            seen += 1
+            ca, cb = _canonical_state(a), _canonical_state(b)
+            found.add_all(a["tick"], "steps", ca["steps"], cb["steps"])
+            found.add_all(a["tick"], "received", ca["received"], cb["received"])
+            for group in ("objects", "own", "weapons", "players", "squads", "round", "effects", "sounds", "display"):
+                found.add_all(a["tick"], group, ca[group], cb[group])
+            found.add_all(a["tick"], "camera", _camera(a), _camera(b))
+        if seen < MIN_TICKS:
+            found.add(0, "ticks", f"{seen} ticks compared", f"at least {MIN_TICKS} on each side")
+        if found.cases == 0:
+            found.add(0, "cases", 0, "something compared")
     return found
 
 
 def sent_differences(cpp_path, blood_path, limit=20):
     """Compares the actions given to each client and the bytes each client sent on every tick."""
     found = Comparison(limit)
-    one, other = ticks(cpp_path), ticks(blood_path)
-    missing = object()
-    while True:
-        a, b = next(one, missing), next(other, missing)
-        if a is missing and b is missing:
-            break
-        if a is missing or b is missing:
-            which = "the C++ recording" if b is missing else "the Blood recording"
-            kept = b if a is missing else a
-            found.add(kept["tick"], "ticks", f"{which} ends", "the other goes on")
-            break
-        if a["tick"] != b["tick"]:
-            found.add(a["tick"], "tick", a["tick"], b["tick"])
-            break
-        found.cases += 1
-        for group in ("actions", "sent"):
-            if not found.add_all(a["tick"], group, a[group], b[group]):
-                return found
+    seen = 0
+    with Recording(cpp_path) as cpp, Recording(blood_path) as blood:
+        _note_missing(found, "the C++ recording", cpp)
+        _note_missing(found, "the Blood recording", blood)
+        for a, b in _walk_pair(found, iter(cpp), iter(blood)):
+            seen += 1
+            found.add_all(a["tick"], "steps", a.get("steps"), b.get("steps"))
+            found.add_all(a["tick"], "actions", a.get("actions") or [], b.get("actions") or [])
+            found.add_all(a["tick"], "sent", a.get("sent") or [], b.get("sent") or [])
+        if seen < MIN_TICKS:
+            found.add(0, "ticks", f"{seen} ticks compared", f"at least {MIN_TICKS} on each side")
+        if found.cases == 0:
+            found.add(0, "cases", 0, "something compared")
     return found
 
 
 def drawn_differences(cpp_path, blood_path, limit=20):
     """Compares what drew at every listed frame. Returns (comparison, listed frames on each side)."""
     found = Comparison(limit)
-    one, other = ticks(cpp_path), ticks(blood_path)
-    missing = object()
+    seen = 0
     listed = [0, 0]
-    while True:
-        a, b = next(one, missing), next(other, missing)
-        if a is missing and b is missing:
-            break
-        if a is missing or b is missing:
-            which = "the C++ recording" if b is missing else "the Blood recording"
-            kept = b if a is missing else a
-            found.add(kept["tick"], "ticks", f"{which} ends", "the other goes on")
-            break
-        if a["tick"] != b["tick"]:
-            found.add(a["tick"], "tick", a["tick"], b["tick"])
-            break
-        found.cases += 1
-        lists = []
-        for tick in (a, b):
-            chosen = [frame["drawn"] or [] for frame in tick["frames"] if frame["listed"]]
-            listed[0 if tick is a else 1] += len(chosen)
-            lists.append(chosen)
-        if not found.add_all(a["tick"], "drawn", lists[0], lists[1]):
-            return found, listed[0], listed[1]
+    drawn_count = [0, 0]
+    with Recording(cpp_path) as cpp, Recording(blood_path) as blood:
+        _note_missing(found, "the C++ recording", cpp)
+        _note_missing(found, "the Blood recording", blood)
+        for a, b in _walk_pair(found, iter(cpp), iter(blood)):
+            seen += 1
+            lists = []
+            for index, state in enumerate((_canonical_state(a), _canonical_state(b))):
+                chosen = []
+                for frame in state["frames"]:
+                    if frame["listed"]:
+                        rows = frame.get("drawn") or []
+                        chosen.append(rows)
+                        drawn_count[index] += len(rows)
+                listed[index] += len(chosen)
+                lists.append(chosen)
+            found.add_all(a["tick"], "drawn", lists[0], lists[1])
+        if seen < MIN_TICKS:
+            found.add(0, "ticks", f"{seen} ticks compared", f"at least {MIN_TICKS} on each side")
+        if drawn_count[0] == 0 and drawn_count[1] == 0:
+            found.add(0, "drawn rows", 0, "at least one drawn row")
+        if found.cases == 0:
+            found.add(0, "cases", 0, "something compared")
     return found, listed[0], listed[1]
 
 
@@ -383,12 +350,10 @@ class Writer:
 
     def collect(self, ticks):
         for tick in ticks:
-            for group, layout in (("objects", OBJECT), ("weapons", WEAPON), ("players", PLAYER)):
+            for group in ("objects", "weapons", "players"):
                 changed, _ = _changes_of(tick, group)
                 for row in changed.values():
-                    if layout is OBJECT:
-                        self.name(row.get("template", NO_NAME))
-                    elif layout is WEAPON:
+                    if group in ("objects", "weapons"):
                         self.name(row.get("template", NO_NAME))
                     else:
                         self.name(row.get("name", NO_NAME))

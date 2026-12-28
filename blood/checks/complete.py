@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""The client completeness check of plan-client.md section 5, in one table.
+"""The client completeness check, in one table.
 
     blood/checks/complete.py [--recordings DIR] [--pictures DIR] [--client-list FILE] [--work DIR]
 
 Every row says same, different, not built or not checked:
-  Files         every client file of client_sizes.py is followed in Blood or on the exception list
+  Files         every client file is followed in Blood or on the documented exception list
   Replay        both recorded sessions into Blood hold the C++ client's values on every tick
   Sent          both clients send the same bytes for the same actions
   Values drawn  the drawn list at 40 chosen frames is the same
   Pictures      20 places and 20 moments differ no more than two C++ pictures of the same view
   Hands         one script presses every key and opens every menu, display and map page in both clients
   Live          30 minutes on Gaza and Gulf_of_Oman on the unchanged C++ server without the bridge
-  Broken copy   one Blood line broken per row makes that row say different
+  Broken copy   one Blood line broken per row makes that row say different; only Files has its line so far
 
 A row whose recording, reference pictures or Blood code is absent never says same: a missing recording
 says not checked, and a missing Blood side says not built. The command prints `complete` and exits 0
@@ -122,8 +122,6 @@ def find_sessions(folder):
     gaza, oman = find(r"gaza|on.?foot"), find(r"oman|gulf|vehicle")
     if gaza and oman and gaza != oman:
         return [("gaza_2", gaza), ("Gulf_of_Oman", oman)], ""
-    if len(files) == 2:
-        return [("session one", files[0]), ("session two", files[1])], ""
     if len(files) < 2:
         return None, f"needs the two recorded sessions of the C++ client; found {len(files)} under {folder}"
     return None, (f"needs the two recorded sessions of the C++ client (gaza_2 on foot and Gulf_of_Oman with "
@@ -153,6 +151,38 @@ def session_inputs(ctx):
     return sessions, blood, ""
 
 
+def newest_blood_source_mtime(blood_root):
+    """Newest modification time among the Blood client sources under pkg/ and apps/."""
+    root = pathlib.Path(blood_root)
+    newest = 0.0
+    for folder in (root / "pkg", root / "apps"):
+        if not folder.is_dir():
+            continue
+        for path in folder.rglob("*"):
+            if path.is_file() and path.suffix in (".blood", ".py"):
+                try:
+                    newest = max(newest, path.stat().st_mtime)
+                except OSError:
+                    pass
+    return newest
+
+
+def recording_problem(cpp, blood, blood_root):
+    """Why a Blood recording cannot be trusted as a fresh replay, or an empty string."""
+    cpp, blood = pathlib.Path(cpp), pathlib.Path(blood)
+    try:
+        if blood.resolve() == cpp.resolve() or blood.samefile(cpp):
+            return f"{blood.name} is the same file as the C++ recording"
+    except OSError:
+        pass
+    try:
+        if blood.stat().st_mtime < newest_blood_source_mtime(blood_root):
+            return f"{blood.name} is older than the Blood sources it is meant to check"
+    except OSError as error:
+        return f"{blood.name} cannot be read ({error})"
+    return ""
+
+
 def sample_note(comp):
     if comp.count == 0:
         return "0 differences"
@@ -160,7 +190,10 @@ def sample_note(comp):
     shown = f"{value!r}"[:60]
     shown_other = f"{other!r}"[:60]
     more = " (more not shown)" if comp.truncated else ""
-    return f"{comp.count} differences{more}; first at tick {tick}, {field}: {shown} != {shown_other}"
+    note = f"{comp.count} differences{more}; first at tick {tick}, {field}: {shown} != {shown_other}"
+    if comp.missing_end_mark:
+        note += f"; end mark missing in {', '.join(comp.missing_end_mark)}"
+    return note
 
 
 def replay_row(ctx):
@@ -169,16 +202,25 @@ def replay_row(ctx):
         return Row("Replay", damaged="not checked", result="not checked", note=why)
     if blood is None:
         return Row("Replay", damaged="not built", result="not built", note=why)
+    for label, cpp in sessions:
+        problem = recording_problem(cpp, blood[label], ctx.blood_root)
+        if problem:
+            return Row("Replay", damaged="not built", result="different", note=problem)
     total = cases = 0
     details = []
     for label, cpp in sessions:
-        comp = complete_record.replay_differences(cpp, blood[label])
+        try:
+            comp = complete_record.replay_differences(cpp, blood[label])
+        except Exception as error:
+            return Row("Replay", damaged="not built", result="different",
+                       note=f"{label}: recording could not be compared ({type(error).__name__}: {error})")
         total += comp.count
         cases += comp.cases
         details.append(f"{label}: {comp.cases} ticks, {sample_note(comp)}")
     note = "; ".join(details)
-    return Row("Replay", cases=cases, differences=total, damaged="not built",
-               result="same" if total == 0 else "different", note=note)
+    result = "same" if total == 0 and cases > 0 else "different"
+    return Row("Replay", cases=cases, differences=total if total else (0 if result == "same" else 1),
+               damaged="not built", result=result, note=note)
 
 
 def sent_row(ctx):
@@ -187,16 +229,25 @@ def sent_row(ctx):
         return Row("Sent", damaged="not checked", result="not checked", note=why)
     if blood is None:
         return Row("Sent", damaged="not built", result="not built", note=why)
+    for label, cpp in sessions:
+        problem = recording_problem(cpp, blood[label], ctx.blood_root)
+        if problem:
+            return Row("Sent", damaged="not built", result="different", note=problem)
     total = cases = 0
     details = []
     for label, cpp in sessions:
-        comp = complete_record.sent_differences(cpp, blood[label])
+        try:
+            comp = complete_record.sent_differences(cpp, blood[label])
+        except Exception as error:
+            return Row("Sent", damaged="not built", result="different",
+                       note=f"{label}: recording could not be compared ({type(error).__name__}: {error})")
         total += comp.count
         cases += comp.cases
         details.append(f"{label}: {comp.cases} ticks, {sample_note(comp)}")
     note = "; ".join(details)
-    return Row("Sent", cases=cases, differences=total, damaged="not built",
-               result="same" if total == 0 else "different", note=note)
+    result = "same" if total == 0 and cases > 0 else "different"
+    return Row("Sent", cases=cases, differences=total if total else (0 if result == "same" else 1),
+               damaged="not built", result=result, note=note)
 
 
 def drawn_row(ctx):
@@ -205,10 +256,18 @@ def drawn_row(ctx):
         return Row("Values drawn", damaged="not checked", result="not checked", note=why)
     if blood is None:
         return Row("Values drawn", damaged="not built", result="not built", note=why)
+    for label, cpp in sessions:
+        problem = recording_problem(cpp, blood[label], ctx.blood_root)
+        if problem:
+            return Row("Values drawn", damaged="not built", result="different", note=problem)
     total = cases = listed_total = 0
     details = []
     for label, cpp in sessions:
-        comp, listed_cpp, listed_blood = complete_record.drawn_differences(cpp, blood[label])
+        try:
+            comp, listed_cpp, listed_blood = complete_record.drawn_differences(cpp, blood[label])
+        except Exception as error:
+            return Row("Values drawn", damaged="not built", result="different",
+                       note=f"{label}: recording could not be compared ({type(error).__name__}: {error})")
         total += comp.count
         cases += comp.cases
         listed_total += listed_cpp
@@ -219,8 +278,9 @@ def drawn_row(ctx):
         total += 1
         details.append(f"only {listed_total} listed frames across both sessions; 40 are required")
     note = "; ".join(details)
-    return Row("Values drawn", cases=listed_total, differences=total, damaged="not built",
-               result="same" if total == 0 else "different", note=note)
+    result = "same" if total == 0 and cases > 0 else "different"
+    return Row("Values drawn", cases=listed_total, differences=total if total else (0 if result == "same" else 1),
+               damaged="not built", result=result, note=note)
 
 
 def pictures_row(ctx):
@@ -274,7 +334,7 @@ def main():
     parser.add_argument("--recordings", default=str(default_recordings),
                         help="folder holding the C++ recordings; Blood recordings sit beside them as blood-*.record")
     parser.add_argument("--pictures", help="folder holding views.tsv and the C++/Blood pictures; default <recordings>/pictures")
-    parser.add_argument("--client-list", help="client-files.txt from client_sizes.py, to check complete-files.tsv against")
+    parser.add_argument("--client-list", help="optional client files export, to check complete-files.tsv against")
     parser.add_argument("--blood-root", default=str(REPO / "blood"), help="Blood tree the Files row checks")
     parser.add_argument("--work", help="scratch folder outside the repository; default: a new temporary folder")
     parser.add_argument("--no-damage", action="store_true", help="skip the Broken copy row's scratch copies")

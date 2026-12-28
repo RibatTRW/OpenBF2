@@ -2,43 +2,53 @@
 
 ## Completeness check
 
-`complete.py` is the check of plan-client.md section 5: one table saying whether the client built in Blood
-is complete against the C++ client. It changes no game code.
+`complete.py` prints one table saying whether the client built in Blood is complete against the C++ client.
+It changes no game code.
 
     python3 blood/checks/complete.py [--recordings DIR] [--pictures DIR] [--client-list FILE] [--work DIR]
 
 | Row | What it compares |
 | --- | --- |
-| Files | every file of `client_sizes.py` in a client system is followed in Blood or on the exception list |
-| Replay | both recorded sessions into Blood: objects, own soldier and vehicle, weapons, players and squads, round, camera, effects, sounds and display on every tick |
-| Sent | the bytes both clients send for the same actions |
+| Files | every client file is followed in Blood or on the exception list |
+| Replay | both recorded sessions into Blood: steps, received packets, objects, own soldier and vehicle, weapons, players and squads, round, camera, effects, sounds and display on every tick |
+| Sent | the actions and bytes both clients send on every tick |
 | Values drawn | the list of drawn things at 40 chosen frames |
 | Pictures | 20 places and 20 moments of play: no more than two C++ pictures of the same view differ |
 | Hands | one script presses every key binding and opens every menu, display and map page in both clients |
 | Live | 30 minutes on Gaza and Gulf_of_Oman on the unchanged C++ server without the bridge |
-| Broken copy | one Blood line broken per row makes that row say different |
+| Broken copy | one Blood line broken per row makes that row say different; only Files has its damaged line so far |
 
 A row says `same`, `different`, `not built` or `not checked`. A row without its recording, reference pictures
 or Blood code never says `same`: a missing recording or picture says `not checked`, and a missing Blood side
 says `not built`. The command prints `complete` and exits 0 only when every row says `same`.
 
-`complete-files.tsv` is the client file list copied from `client_sizes.py` (1,763 files, 362,373 lines
-without blanks and comments); `--client-list` checks it against a `client-files.txt` exported by
-`client_sizes.py`. `complete-coverage.tsv` names the Blood file and anchor line that currently follows each
-covered client file, or the exception-list category; `complete_files.py` reads both. An unnamed file counts
-as a difference, and so does a followed claim whose Blood file is missing or whose anchor line no longer
-occurs exactly once. The exception list is the one plan-client.md section 5 names: voice chat; internet
-server list and accounts; PunkBuster; rumble; the editor, light map making and debug tools; hosting inside
-the client's own process; Direct3D and Metal.
+`complete-files.tsv` is the client file list (1,824 files, 378,917 lines without blanks and comments): the
+exported client list plus client files its sizing rules left out, such as DestroyableWindow, Module*.cpp
+property bindings, GameServerSettings, SpawnSystem, ScoreManager and input mapping. `--client-list` checks
+the manifest against an exported list: a listed file missing from the manifest, or with another count or
+followed flag, counts as a difference; extra manifest files are noted. `complete-coverage.tsv` names the
+Blood file and anchor declaration that follows each covered client file, or a bound exception-list category.
+`complete_files.py` reads both. An unnamed file counts as a difference, and so does a followed claim whose
+Blood file is missing, whose anchor declaration does not occur exactly once at the start of a code line
+outside comments, or whose anchor is shared with another claim. Each exception category allows only the
+paths it may cover: voice chat; internet server list and accounts; PunkBuster; rumble; the editor, light
+map making and debug tools; hosting inside the client's own process; Direct3D and Metal.
 
-`complete_record.py` reads and writes the recording format of `Code/ClientRecord` (BF2CLIEN version 1,
-tick and group CRC-32) and compares two recordings by tick and field. `--recordings DIR` expects the two C++
-sessions (names containing `gaza`/`on-foot` and `oman`/`gulf`/`vehicle`, or two `*.record` files) and each
-Blood replay recording beside them as `blood-<name>.record`. `--pictures DIR` reads `views.tsv` (20 `place`
-and 20 `moment` rows) with `cpp-<name>-1.png`, `cpp-<name>-2.png` and `blood-<name>.png` per view. Without
-these inputs the rows report `not checked` or `not built`; `Hands` and `Live` wait for the Blood menus and the
-game's own network code. The Broken copy row runs each built row's damaged line in a scratch copy under
-`--work`; rows whose Blood side or recording is not built yet say so.
+`complete_record.py` imports `states()` and `differences()` from `Code/ClientRecord/read.py` (BF2CLIEN
+version 1) and keeps a writer for made-up recordings used by the tests. Objects and weapons are matched by
+network id, or by template and parent when there is no network id; client-local object ids are mapped to
+those keys before values are compared. A recording without its end mark is read up to its last whole tick
+and reported as missing its end mark. A recording needs at least two strictly rising ticks and something
+compared before it can say `same`. `--recordings DIR` expects the two C++ sessions (names containing
+`gaza`/`on-foot` and `oman`/`gulf`/`vehicle`) and each Blood replay recording beside them as
+`blood-<name>.record`; two unrelated files are not taken as the two sessions. A Blood recording older than
+the Blood sources, or the same file as its C++ recording, is refused. `--pictures DIR` reads `views.tsv`
+(20 unique `place` and 20 unique `moment` rows) with `cpp-<name>-1.png`, `cpp-<name>-2.png` and
+`blood-<name>.png` per view; pictures must have real equal dimensions, and a C++ pair spanning the full
+0..255 range is refused. Without these inputs the rows report `not checked` or `not built`; `Hands` and
+`Live` wait for the Blood menus and the game's own network code. The Broken copy row runs the damaged line
+of each row that has one in a scratch copy under `--work`; currently only Files has one, and the others wait
+for their Blood code or recordings.
 
 The command's own tests are:
 
