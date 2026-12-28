@@ -1,0 +1,791 @@
+/// Game sound over the system OpenAL library: WAV and Ogg Vorbis clips, 3D
+/// positional playback, a listener, looping, volume and a cap on voices at once.
+///
+/// Units follow the engine: metres, Y up, left-handed, listener yaw and pitch in
+/// degrees. Yaw 0 looks along -Z; positive yaw turns right.
+namespace sound
+
+@repr(transparent) @derive(Copy)
+pub struct Device { priv raw: u64 }
+
+@repr(transparent) @derive(Copy)
+pub struct Context { priv raw: u64 }
+
+@repr(transparent) @derive(Copy)
+pub struct OggBuf { priv raw: u64 }
+
+extern service Al {
+    fn open_device(name: Option<std.ffi.CStr>) -> Option<Device> = "alcOpenDevice"
+    fn loopback_open(name: Option<std.ffi.CStr>) -> Option<Device> = "alcLoopbackOpenDeviceSOFT"
+    fn close_device(d: Device) -> i32 = "alcCloseDevice"
+    fn create_context(d: Device, @ptr attrs: [i32]) -> Option<Context> = "alcCreateContext"
+    fn make_current(c: Option<Context>) -> i32 = "alcMakeContextCurrent"
+    fn destroy_context(c: Context) = "alcDestroyContext"
+    fn render_samples(d: Device, @ptr mut out: [i16], samples: i32) = "alcRenderSamplesSOFT"
+    fn alc_error(d: Device) -> i32 = "alcGetError"
+
+    fn gen_buffers(n: i32, @ptr mut ids: [u32]) = "alGenBuffers"
+    fn delete_buffers(n: i32, @ptr ids: [u32]) = "alDeleteBuffers"
+    fn gen_sources(n: i32, @ptr mut ids: [u32]) = "alGenSources"
+    fn delete_sources(n: i32, @ptr ids: [u32]) = "alDeleteSources"
+    fn buffer_data(buffer: u32, format: i32, @ptr data: [u8], size: i32, rate: i32) = "alBufferData"
+    fn source_i(source: u32, param: i32, value: i32) = "alSourcei"
+    fn source_f(source: u32, param: i32, value: f32) = "alSourcef"
+    fn source_3f(source: u32, param: i32, x: f32, y: f32, z: f32) = "alSource3f"
+    fn source_play(source: u32) = "alSourcePlay"
+    fn source_stop(source: u32) = "alSourceStop"
+    fn source_rewind(source: u32) = "alSourceRewind"
+    fn get_source_i(source: u32, param: i32, mut value: i32) = "alGetSourcei"
+    fn listener_3f(param: i32, x: f32, y: f32, z: f32) = "alListener3f"
+    fn listener_f(param: i32, value: f32) = "alListenerf"
+    fn listener_fv(param: i32, @ptr values: [f32]) = "alListenerfv"
+    fn get_error() -> i32 = "alGetError"
+}
+
+extern service Ogg {
+    fn open(path: std.ffi.CStr) -> Option<OggBuf> = "snd_ogg_open"
+    fn bytes(b: OggBuf) -> i64 = "snd_ogg_bytes"
+    fn frames(b: OggBuf) -> i64 = "snd_ogg_frames"
+    fn rate(b: OggBuf) -> i32 = "snd_ogg_rate"
+    fn channels(b: OggBuf) -> i32 = "snd_ogg_channels"
+    fn copy(b: OggBuf, @ptr mut dst: [u8]) = "snd_ogg_copy"
+    fn free(b: OggBuf) = "snd_ogg_free"
+}
+
+pub const AL_FALSE: i32 = 0
+pub const AL_TRUE: i32 = 1
+pub const AL_SOURCE_RELATIVE: i32 = 0x202
+pub const AL_POSITION: i32 = 0x1004
+pub const AL_LOOPING: i32 = 0x1007
+pub const AL_BUFFER: i32 = 0x1009
+pub const AL_GAIN: i32 = 0x100A
+pub const AL_ORIENTATION: i32 = 0x100F
+pub const AL_SOURCE_STATE: i32 = 0x1010
+pub const AL_PLAYING: i32 = 0x1012
+pub const AL_REFERENCE_DISTANCE: i32 = 0x1020
+pub const AL_ROLLOFF_FACTOR: i32 = 0x1021
+pub const AL_MAX_DISTANCE: i32 = 0x1023
+pub const AL_FORMAT_MONO16: i32 = 0x1101
+pub const AL_FORMAT_STEREO16: i32 = 0x1103
+pub const AL_FORMAT_MONO8: i32 = 0x1100
+pub const AL_FORMAT_STEREO8: i32 = 0x1102
+
+pub const ALC_FREQUENCY: i32 = 0x1007
+pub const ALC_FORMAT_CHANNELS_SOFT: i32 = 0x1990
+pub const ALC_FORMAT_TYPE_SOFT: i32 = 0x1991
+pub const ALC_SHORT_SOFT: i32 = 0x1402
+pub const ALC_STEREO_SOFT: i32 = 0x1501
+pub const ALC_MONO_SOFT: i32 = 0x1500
+
+pub const DEFAULT_MAX_SOUNDS: u64 = 16
+pub const NO_SLOT: u64 = 18446744073709551615
+
+pub const IDF: u8 = 0
+pub const PALESTINE: u8 = 1
+
+/// Fire, bolt, trigger, fire-rate switch, reload, deploy and aim sounds in the
+/// order the object scripts declare them.
+pub const RIFLE_SOUND_COUNT: u64 = 11
+
+/// Script sound file names for the first Israeli and Palestinian rifles:
+/// the IDF rifleman's idfrif_mtar21mepro and the Hamas rifleman's chrif_type56_1.
+pub fn rifle_sound_name(side: u8, which: u64) -> Option<str> {
+    if side == IDF {
+        match which {
+            0 => .Some("objects/weapons/handheld/idfrif_tar21rf/sounds/tar21_fire_indoor_1p.wav"),
+            1 => .Some("objects/weapons/handheld/idfrif_tar21rf/sounds/tar21_fire_1p.wav"),
+            2 => .Some("objects/weapons/handheld/idfrif_tar21rf/sounds/tar21_fire_3p.wav"),
+            3 => .Some("objects/weapons/handheld/usrif_m4/sounds/mono/m4_boltclick.wav"),
+            4 => .Some("objects/weapons/handheld/usrif_m4/sounds/mono/ar15_trigger.wav"),
+            5 => .Some("objects/weapons/handheld/usrif_m4/sounds/mono/m4_fire_rate_switch.wav"),
+            6 => .Some("objects/weapons/handheld/idfrif_mtar21mars/sounds/mtar21_reload1p.ogg"),
+            7 => .Some("objects/weapons/handheld/idfrif_mtar21mars/sounds/mtar21_reload3p.ogg"),
+            8 => .Some("objects/weapons/handheld/idfrif_mtar21mars/sounds/mtar21_deploy_1p.ogg"),
+            9 => .Some("objects/weapons/handheld/idfrif_mtar21mars/sounds/mtar21_deploy_3p.ogg"),
+            10 => .Some("objects/weapons/common/sounds/ironsights/AR_aim.wav"),
+            _ => .None,
+        }
+    } else if side == PALESTINE {
+        match which {
+            0 => .Some("objects/weapons/handheld/rurif_ak47/sounds/ak47_fire_1p_indoor.wav"),
+            1 => .Some("objects/weapons/handheld/rurif_ak47/sounds/ak47_fire_1p_outdoor.wav"),
+            2 => .Some("objects/weapons/handheld/rurif_ak47/sounds/ak47_fire_3p.wav"),
+            3 => .Some("objects/weapons/handheld/rurif_gp30/sounds/gp30_bolt_click.wav"),
+            4 => .Some("objects/weapons/handheld/rurif_gp30/sounds/ak_trigger.wav"),
+            5 => .Some("objects/weapons/handheld/rurif_gp30/sounds/ak_firerate_switch.wav"),
+            6 => .Some("objects/weapons/handheld/rurif_ak47/sounds/ak47_reload_1p_new.wav"),
+            7 => .Some("objects/weapons/handheld/rurif_ak47/sounds/AK47_Reload_3p.wav"),
+            8 => .Some("objects/weapons/handheld/rurif_akms/sounds/akms_deploy_1p.wav"),
+            9 => .Some("objects/weapons/handheld/rurif_akms/sounds/akms_deploy_1p.wav"),
+            10 => .Some("objects/weapons/common/sounds/ironsights/ak_aim.wav"),
+            _ => .None,
+        }
+    } else {
+        .None
+    }
+}
+
+/// Footstep name from common/material/impactsounds.con's S_FootStep_Dirt set.
+pub fn footstep_name() -> str { "objects/soldiers/common/sound/Walk_dirt_01.wav" }
+
+/// Bullet hit name from common/material/impactsounds.con's S_Impact_Flesh set.
+pub fn hit_name() -> str { "Common/Material/Impact/Flesh/flesh_impact_01.wav" }
+
+/// Explosion name from objects/effects/impacts/explosions's wreck explosion set.
+pub fn explosion_name() -> str { "objects/effects/sounds/explosions/wreck_explosion_01.ogg" }
+
+/// Surroundings name from gaza_2's ambientobjects.con.
+pub fn surroundings_name() -> str { "common/sound/levelambients/gulf_of_oman/gulf_of_oman_global_ambient.ogg" }
+
+pub struct Clip {
+    pub name: str,
+    pub rate: u32,
+    pub channels: u32,
+    pub frames: u32,
+    pub buffer: u32,
+    pub loaded: bool,
+}
+
+struct Voice {
+    source: u32,
+    clip: u64,
+    active: bool,
+    looping: bool,
+    gain: f32,
+    order: u64,
+}
+
+pub struct Engine {
+    pub device: Option<Device>,
+    pub context: Option<Context>,
+    pub loopback: bool,
+    pub rate: u32,
+    pub channels: u32,
+    pub max_sounds: u64,
+    pub volume: f32,
+    pub messages: Vec<str>,
+    pub clips: Vec<Clip>,
+    voices: Vec<Voice>,
+    order: u64,
+}
+
+priv fn clamp01(v: f32) -> f32 {
+    if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+}
+
+pub fn clamp_volume(v: f32) -> f32 { clamp01(v) }
+
+/// Listener forward vector for yaw and pitch in degrees.
+pub fn listener_forward(yaw_deg: f32, pitch_deg: f32) -> [f32; 3] {
+    let k: f32 = 0.017453292519943295
+    let y = yaw_deg * k
+    let p = pitch_deg * k
+    let cp = std.f32.cos(p)
+    [std.f32.sin(y) * cp, std.f32.sin(p), -std.f32.cos(y) * cp]
+}
+
+priv fn add_message(mut e: Engine, move text: str) {
+    e.messages.push(move text)
+}
+
+pub fn last_message(e: Engine) -> Option<str> {
+    if e.messages.len() == 0 { .None } else { .Some(e.messages[e.messages.len() - 1].clone()) }
+}
+
+/// Open the default audio device. A missing device leaves the engine disabled
+/// with a message instead of failing.
+pub fn open() -> Engine needs { Al } {
+    open_with(.None, false, 0, 0, DEFAULT_MAX_SOUNDS)
+}
+
+/// Open a device by name, used to exercise the missing-device path.
+pub fn open_named(name: std.ffi.CStr, max_sounds: u64) -> Engine needs { Al } {
+    open_with(.Some(name), false, 0, 0, max_sounds)
+}
+
+/// Open OpenAL Soft's loopback device at a fixed rate and channel count so a
+/// check can render samples and measure them.
+pub fn open_loopback(rate: u32, channels: u32, max_sounds: u64) -> Engine needs { Al } {
+    open_with(.None, true, rate, channels, max_sounds)
+}
+
+priv fn open_with(name: Option<std.ffi.CStr>, loopback: bool, rate: u32, channels: u32, max_sounds: u64) -> Engine needs { Al } {
+    let cap = if max_sounds == 0 { 1 } else { max_sounds }
+    let e = Engine {
+        device: .None,
+        context: .None,
+        loopback: loopback,
+        rate: rate,
+        channels: channels,
+        max_sounds: cap,
+        volume: 1.0,
+        messages: [],
+        clips: [],
+        voices: [],
+        order: 0,
+    }
+    let device = if loopback {
+        Al.loopback_open(.None)
+    } else {
+        Al.open_device(name)
+    }
+    if device is .None {
+        add_message(mut e, "sound: no audio device available; playback disabled")
+        return e
+    }
+    let dev = match device { .Some(d) => d, .None => return e }
+    let context = if loopback {
+        let mono = if channels == 1 { ALC_MONO_SOFT } else { ALC_STEREO_SOFT }
+        let attrs: [i32; 7] = [ALC_FREQUENCY, rate.to_i32(), ALC_FORMAT_CHANNELS_SOFT, mono, ALC_FORMAT_TYPE_SOFT, ALC_SHORT_SOFT, 0]
+        Al.create_context(dev, attrs)
+    } else {
+        let attrs: [i32; 1] = [0]
+        Al.create_context(dev, attrs)
+    }
+    if context is .None {
+        let _ = Al.close_device(dev)
+        add_message(mut e, "sound: audio device did not give a context; playback disabled")
+        return e
+    }
+    let ctx = match context { .Some(c) => c, .None => return e }
+    if Al.make_current(.Some(ctx)) == 0 {
+        Al.destroy_context(ctx)
+        let _ = Al.close_device(dev)
+        add_message(mut e, "sound: audio context could not be made current; playback disabled")
+        return e
+    }
+    e.device = .Some(dev)
+    e.context = .Some(ctx)
+    let count = if cap > 64 { 64 } else { cap }
+    e.max_sounds = count
+    let slot: u64 = 0
+    while slot < count {
+        let one: [u32; 1] = [0; 1]
+        Al.gen_sources(1, mut one)
+        let src = one[0]
+        if src == 0 {
+            break
+        }
+        e.voices.push(Voice { source: src, clip: NO_SLOT, active: false, looping: false, gain: 1.0, order: 0 })
+        slot += 1
+    }
+    if e.voices.len() == 0 {
+        add_message(mut e, "sound: no OpenAL sources could be created; playback disabled")
+    }
+    e
+}
+
+/// Release OpenAL resources. Safe on a disabled engine.
+pub fn close(mut e: Engine) needs { Al } {
+    if e.context is .Some(c) {
+        let _ = Al.make_current(.Some(c))
+    }
+    for v in e.voices {
+        Al.source_stop(v.source)
+    }
+    let src_ids: [u32; 64] = [0; 64]
+    let n = e.voices.len()
+    for i in 0..n {
+        src_ids[i] = e.voices[i].source
+    }
+    if n > 0 {
+        Al.delete_sources(n.to_i32(), src_ids)
+    }
+    let buf_ids: [u32; 256] = [0; 256]
+    let nb = e.clips.len()
+    let m = if nb > 256 { 256 } else { nb }
+    for i in 0..m {
+        buf_ids[i] = e.clips[i].buffer
+    }
+    if m > 0 {
+        Al.delete_buffers(m.to_i32(), buf_ids)
+    }
+    if e.context is .Some(c) {
+        let _ = Al.make_current(.None)
+        Al.destroy_context(c)
+    }
+    if e.device is .Some(d) {
+        let _ = Al.close_device(d)
+    }
+    e.context = .None
+    e.device = .None
+}
+
+priv fn lower_ascii_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+priv fn ascii_eq_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if lower_ascii_byte(a.byte(i)) != lower_ascii_byte(b.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn ends_with_ci(text: str, suffix: str) -> bool {
+    let n = text.len()
+    let m = suffix.len()
+    if m > n { return false }
+    ascii_eq_ci(text[n - m..n], suffix)
+}
+
+priv fn join2(a: str, b: str) -> str {
+    if a.len() == 0 { b.clone() } else { "$a/$b" }
+}
+
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn resolve_exact(move dir: str, move rest: str) -> Option<str> needs { std.sys.Fs } {
+    if rest.len() == 0 { return if path_exists(dir) { .Some(dir) } else { .None } }
+    let slash = rest.find("/") catch { std.NotFound { .. } => rest.len() }
+    let seg = rest[0..slash].clone()
+    let tail = if slash < rest.len() { rest[slash + 1..rest.len()].clone() } else { "" }
+    let next = join2(dir, seg)
+    if path_exists(next) {
+        resolve_exact(next, tail)
+    } else {
+        .None
+    }
+}
+
+priv fn resolve_ci(move dir: str, move rest: str) -> Option<str> needs { std.sys.Fs } {
+    if rest.len() == 0 { return if path_exists(dir) { .Some(dir) } else { .None } }
+    let slash = rest.find("/") catch { std.NotFound { .. } => rest.len() }
+    let seg = rest[0..slash].clone()
+    let tail = if slash < rest.len() { rest[slash + 1..rest.len()].clone() } else { "" }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => [] }
+    for ent in entries {
+        if ascii_eq_ci(ent.name, seg) {
+            let got = resolve_ci(join2(dir, ent.name), tail.clone())
+            if got is .Some(p) { return .Some(p) }
+        }
+    }
+    .None
+}
+
+/// Find a script sound path under a data directory, exact case first and then
+/// case-insensitively because the archives mount names in any letter case.
+pub fn resolve(root: str, script_path: str) -> Option<str> needs { std.sys.Fs } {
+    let exact = resolve_exact(root.clone(), script_path.clone())
+    if exact is .Some(p) { return .Some(p) }
+    resolve_ci(root.clone(), script_path.clone())
+}
+
+priv fn u16le(data: [u8], at: u64) -> u32 {
+    data[at].to_u32() | (data[at + 1].to_u32() << 8)
+}
+
+priv fn u32le(data: [u8], at: u64) -> u32 {
+    let b0 = data[at].to_u32()
+    let b1 = data[at + 1].to_u32()
+    let b2 = data[at + 2].to_u32()
+    let b3 = data[at + 3].to_u32()
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+priv fn tag_is(data: [u8], at: u64, tag: str) -> bool {
+    if at + 4 > data.len() { return false }
+    for i in 0..4 {
+        if data[at + i] != tag.byte(i) { return false }
+    }
+    true
+}
+
+priv struct RawClip {
+    rate: u32,
+    channels: u32,
+    frames: u32,
+    format: i32,
+    pcm: Vec<u8>,
+}
+
+/// Parse a PCM RIFF/WAVE byte buffer. Returns None on malformed input.
+pub fn parse_wav(data: [u8]) -> Option<RawClip> {
+    if data.len() < 44 { return .None }
+    if !tag_is(data, 0, "RIFF") || !tag_is(data, 8, "WAVE") { return .None }
+    let fmt_found = false
+    let channels: u32 = 0
+    let rate: u32 = 0
+    let bits: u32 = 0
+    let audio_format: u32 = 0
+    let data_at: u64 = 0
+    let data_len: u64 = 0
+    let at: u64 = 12
+    while at + 8 <= data.len() {
+        let size = u32le(data, at + 4).to_u64()
+        let body = at + 8
+        if body + size > data.len() { break }
+        if tag_is(data, at, "fmt ") && size >= 16 {
+            audio_format = u16le(data, body)
+            channels = u16le(data, body + 2)
+            rate = u32le(data, body + 4)
+            bits = u16le(data, body + 14)
+            fmt_found = true
+        }
+        if tag_is(data, at, "data") {
+            data_at = body
+            data_len = size
+        }
+        at = body + size + (size & 1)
+    }
+    if !fmt_found || channels < 1 || channels > 2 || rate == 0 { return .None }
+    if audio_format != 1 && audio_format != 0xFFFE { return .None }
+    if bits != 8 && bits != 16 { return .None }
+    if data_len == 0 || data_at + data_len > data.len() { return .None }
+    let bytes_per_sample = (bits / 8).to_u64()
+    let frame_bytes = bytes_per_sample * channels.to_u64()
+    let frames = data_len / frame_bytes
+    if frames == 0 { return .None }
+    let pcm = Vec.with_capacity(frames * channels.to_u64() * 2)
+    if bits == 16 {
+        for i in 0..frames * frame_bytes {
+            pcm.push(data[data_at + i])
+        }
+    } else {
+        for i in 0..frames * channels.to_u64() {
+            let v = data[data_at + i].to_i32()
+            let s = (v - 128) * 256
+            let u = s.to_u32()
+            pcm.push((u & 255).to_u8())
+            pcm.push(((u >> 8) & 255).to_u8())
+        }
+    }
+    let format = if channels == 1 { AL_FORMAT_MONO16 } else { AL_FORMAT_STEREO16 }
+    .Some(RawClip { rate: rate, channels: channels, frames: frames.to_u32(), format: format, pcm: pcm })
+}
+
+priv fn is_ogg(name: str) -> bool {
+    ends_with_ci(name, ".ogg")
+}
+
+/// Decode an Ogg Vorbis file through libvorbisfile.
+priv fn load_ogg(path: str) -> Option<RawClip> needs { Ogg } {
+    provide { std.mem.Arena } {
+        let cstr = try { std.ffi.CStr.from_str(path)? } catch { std.Malformed { .. } => return .None }
+        let handle = match Ogg.open(cstr) { .Some(h) => h, .None => return .None }
+        let bytes = Ogg.bytes(handle)
+        let frames = Ogg.frames(handle)
+        let rate = Ogg.rate(handle)
+        let channels = Ogg.channels(handle)
+        if bytes <= 0 || frames <= 0 || rate <= 0 || channels < 1 || channels > 2 {
+            Ogg.free(handle)
+            return .None
+        }
+        let pcm = Vec.filled(bytes.to_u64(), 0u8)
+        Ogg.copy(handle, mut pcm)
+        Ogg.free(handle)
+        let format = if channels == 1 { AL_FORMAT_MONO16 } else { AL_FORMAT_STEREO16 }
+        .Some(RawClip {
+            rate: rate.to_u32(),
+            channels: channels.to_u32(),
+            frames: frames.to_u32(),
+            format: format,
+            pcm: pcm,
+        })
+    }
+}
+
+priv fn read_file(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn activate(e: Engine) needs { Al } {
+    if e.context is .Some(c) {
+        let _ = Al.make_current(.Some(c))
+    }
+}
+
+pub fn clip_count(e: Engine) -> u64 { e.clips.len() }
+
+pub fn clip(e: Engine, name: str) -> Option<Clip> {
+    for c in e.clips {
+        if c.name == name {
+            return .Some(Clip {
+                name: c.name.clone(),
+                rate: c.rate,
+                channels: c.channels,
+                frames: c.frames,
+                buffer: c.buffer,
+                loaded: c.loaded,
+            })
+        }
+    }
+    .None
+}
+
+priv fn find_clip(e: Engine, name: str) -> u64 {
+    for i in 0..e.clips.len() {
+        if e.clips[i].name == name { return i }
+    }
+    NO_SLOT
+}
+
+/// Load a sound named by a script path under `root`, caching it as one OpenAL
+/// buffer. A missing, unreadable or malformed file records a message and returns false.
+pub fn load(mut e: Engine, name: str, script_path: str, root: str) -> bool needs { Al, Ogg, std.sys.Fs } {
+    if find_clip(e, name) != NO_SLOT { return true }
+    if e.context is .None {
+        add_message(mut e, "sound: cannot load $name: no audio device")
+        return false
+    }
+    activate(e)
+    let resolved = match resolve(root, script_path) {
+        .Some(p) => p,
+        .None => {
+            add_message(mut e, "sound: missing file $script_path under $root")
+            return false
+        }
+    }
+    let bytes = match read_file(resolved) {
+        .Some(b) => b,
+        .None => {
+            add_message(mut e, "sound: cannot read $resolved")
+            return false
+        }
+    }
+    let raw = if is_ogg(script_path) {
+        match load_ogg(resolved) { .Some(r) => r, .None => {
+            add_message(mut e, "sound: cannot decode ogg $resolved")
+            return false
+        } }
+    } else {
+        match parse_wav(bytes) { .Some(r) => r, .None => {
+            add_message(mut e, "sound: cannot decode wav $resolved")
+            return false
+        } }
+    }
+    let _ = Al.get_error()
+    let ids: [u32; 1] = [0; 1]
+    Al.gen_buffers(1, mut ids)
+    let buf = ids[0]
+    if buf == 0 {
+        add_message(mut e, "sound: OpenAL refused a buffer for $name")
+        return false
+    }
+    Al.buffer_data(buf, raw.format, raw.pcm.view_of(), raw.pcm.len().to_i32(), raw.rate.to_i32())
+    let err = Al.get_error()
+    if err != 0 {
+        Al.delete_buffers(1, ids)
+        add_message(mut e, "sound: OpenAL error $err loading $name")
+        return false
+    }
+    e.clips.push(Clip {
+        name: name.clone(),
+        rate: raw.rate,
+        channels: raw.channels,
+        frames: raw.frames,
+        buffer: buf,
+        loaded: true,
+    })
+    true
+}
+
+/// Load all script sounds for one side's rifle (IDF or Palestine).
+pub fn load_rifle(mut e: Engine, side: u8, root: str) -> u64 needs { Al, Ogg, std.sys.Fs } {
+    let n: u64 = 0
+    for i in 0..RIFLE_SOUND_COUNT {
+        let opt = rifle_sound_name(side, i)
+        if opt is .Some(path) {
+            if load(mut e, rifle_key(side, i), path, root) { n += 1 }
+        }
+    }
+    n
+}
+
+pub fn rifle_key(side: u8, which: u64) -> str {
+    let prefix = if side == IDF { "idf_rifle" } else { "pal_rifle" }
+    "$prefix$which"
+}
+
+/// Load the footstep, hit, explosion and surroundings clips.
+pub fn load_effects(mut e: Engine, root: str) -> u64 needs { Al, Ogg, std.sys.Fs } {
+    let n: u64 = 0
+    if load(mut e, "footstep", footstep_name(), root) { n += 1 }
+    if load(mut e, "hit", hit_name(), root) { n += 1 }
+    if load(mut e, "explosion", explosion_name(), root) { n += 1 }
+    if load(mut e, "surroundings", surroundings_name(), root) { n += 1 }
+    n
+}
+
+pub fn set_volume(mut e: Engine, v: f32) needs { Al } {
+    activate(e)
+    e.volume = clamp01(v)
+    for i in 0..e.voices.len() {
+        if e.voices[i].active {
+            Al.source_f(e.voices[i].source, AL_GAIN, e.voices[i].gain * e.volume)
+        }
+    }
+}
+
+/// Place and aim the listener. Yaw 0 looks along -Z; positive yaw turns right.
+pub fn set_listener(mut e: Engine, x: f32, y: f32, z: f32, yaw_deg: f32, pitch_deg: f32) needs { Al } {
+    if e.context is .None { return }
+    activate(e)
+    Al.listener_3f(AL_POSITION, x, y, z)
+    Al.listener_f(AL_GAIN, 1.0)
+    let f = listener_forward(yaw_deg, pitch_deg)
+    let orient: [f32; 6] = [f[0], f[1], f[2], 0.0, 1.0, 0.0]
+    // alListenerfv takes six floats; route through a listener 3f pair is not
+    // possible, so the orientation array goes as an aligned flat pointer.
+    Al.listener_fv(AL_ORIENTATION, orient)
+}
+
+priv fn source_state(src: u32) -> i32 needs { Al } {
+    let state: i32 = 0
+    Al.get_source_i(src, AL_SOURCE_STATE, mut state)
+    state
+}
+
+/// Number of voices OpenAL reports playing right now.
+pub fn playing(mut e: Engine) -> u64 needs { Al } {
+    activate(e)
+    let n: u64 = 0
+    for i in 0..e.voices.len() {
+        if e.voices[i].active {
+            if source_state(e.voices[i].source) == AL_PLAYING {
+                n += 1
+            } else {
+                e.voices[i].active = false
+            }
+        }
+    }
+    n
+}
+
+pub fn active_voices(e: Engine) -> u64 {
+    let n: u64 = 0
+    for i in 0..e.voices.len() {
+        if e.voices[i].active { n += 1 }
+    }
+    n
+}
+
+priv fn acquire(mut e: Engine) -> u64 needs { Al } {
+    for i in 0..e.voices.len() {
+        if !e.voices[i].active { return i }
+    }
+    // All limited voices are busy: steal the oldest one.
+    let oldest: u64 = 0
+    for i in 1..e.voices.len() {
+        if e.voices[i].order < e.voices[oldest].order { oldest = i }
+    }
+    if e.voices.len() > 0 {
+        Al.source_stop(e.voices[oldest].source)
+    }
+    oldest
+}
+
+/// Play a loaded clip at a world position. Returns the source id, or 0 if the
+/// engine is disabled, the clip is missing, or the voice limit has no slot.
+pub fn play(mut e: Engine, name: str, x: f32, y: f32, z: f32, gain: f32, looping: bool) -> u32 needs { Al } {
+    if e.context is .None || e.voices.len() == 0 {
+        add_message(mut e, "sound: cannot play $name: no audio device")
+        return 0
+    }
+    activate(e)
+    let ci = find_clip(e, name)
+    if ci == NO_SLOT {
+        add_message(mut e, "sound: cannot play $name: clip not loaded")
+        return 0
+    }
+    let _ = Al.get_error()
+    let slot = acquire(mut e)
+    let src = e.voices[slot].source
+    Al.source_stop(src)
+    Al.source_i(src, AL_BUFFER, e.clips[ci].buffer.to_i32())
+    Al.source_i(src, AL_LOOPING, if looping { AL_TRUE } else { AL_FALSE })
+    Al.source_i(src, AL_SOURCE_RELATIVE, AL_FALSE)
+    Al.source_f(src, AL_ROLLOFF_FACTOR, 1.0)
+    Al.source_f(src, AL_REFERENCE_DISTANCE, 1.0)
+    Al.source_f(src, AL_MAX_DISTANCE, 100.0)
+    Al.source_3f(src, AL_POSITION, x, y, z)
+    let g = clamp01(gain) * e.volume
+    Al.source_f(src, AL_GAIN, g)
+    Al.source_play(src)
+    let err = Al.get_error()
+    if err != 0 {
+        add_message(mut e, "sound: OpenAL error $err playing $name")
+        return 0
+    }
+    e.order += 1
+    let ord = e.order
+    e.voices[slot].clip = ci
+    e.voices[slot].active = true
+    e.voices[slot].looping = looping
+    e.voices[slot].gain = clamp01(gain)
+    e.voices[slot].order = ord
+    src
+}
+
+pub fn stop_all(mut e: Engine) needs { Al } {
+    activate(e)
+    for i in 0..e.voices.len() {
+        Al.source_stop(e.voices[i].source)
+        e.voices[i].active = false
+    }
+}
+
+/// Render stereo 16-bit samples from a loopback engine and return the interleaved
+/// buffer; empty when the engine is not a loopback device.
+pub fn render_stereo(e: Engine, frames: u64) -> Vec<i16> needs { Al } {
+    let out = Vec.filled(frames * 2, 0i16)
+    if e.loopback && e.device is .Some(d) {
+        activate(e)
+        Al.render_samples(d, mut out, frames.to_i32())
+    }
+    out
+}
+
+// Sound calls used by gameplay.
+
+/// Fires a rifle: 3D fire sound at the shooter's position.
+pub fn weapon_fire(mut e: Engine, side: u8, x: f32, y: f32, z: f32) -> u32 needs { Al } {
+    play(mut e, rifle_key(side, 2), x, y, z, 1.0, false)
+}
+
+/// Reloads a rifle: 3D reload sound at the shooter's position.
+pub fn weapon_reload(mut e: Engine, side: u8, x: f32, y: f32, z: f32) -> u32 needs { Al } {
+    play(mut e, rifle_key(side, 7), x, y, z, 0.9, false)
+}
+
+pub fn footstep(mut e: Engine, x: f32, y: f32, z: f32) -> u32 needs { Al } {
+    play(mut e, "footstep", x, y, z, 0.55, false)
+}
+
+pub fn hit(mut e: Engine, x: f32, y: f32, z: f32) -> u32 needs { Al } {
+    play(mut e, "hit", x, y, z, 0.8, false)
+}
+
+pub fn explosion(mut e: Engine, x: f32, y: f32, z: f32) -> u32 needs { Al } {
+    play(mut e, "explosion", x, y, z, 1.0, false)
+}
+
+/// Starts the looped surroundings ambient at the listener.
+pub fn surroundings(mut e: Engine, x: f32, y: f32, z: f32) -> u32 needs { Al } {
+    play(mut e, "surroundings", x, y, z, 0.35, true)
+}
+
+test "listener forward points along -Z at yaw 0 and +X at yaw 90" {
+    let a = listener_forward(0.0, 0.0)
+    assert a[0] > -0.001 && a[0] < 0.001
+    assert a[2] < -0.999
+    let b = listener_forward(90.0, 0.0)
+    assert b[0] > 0.999
+    assert b[2] > -0.001 && b[2] < 0.001
+}
+
+test "volume clamps to 0..1" {
+    assert clamp_volume(-2.0) == 0.0
+    assert clamp_volume(0.25) == 0.25
+    assert clamp_volume(7.0) == 1.0
+}
+
+test "rifle names follow the object scripts" {
+    assert rifle_sound_name(IDF, 2) == .Some("objects/weapons/handheld/idfrif_tar21rf/sounds/tar21_fire_3p.wav")
+    assert rifle_sound_name(PALESTINE, 2) == .Some("objects/weapons/handheld/rurif_ak47/sounds/ak47_fire_3p.wav")
+    assert rifle_sound_name(PALESTINE, 6) == .Some("objects/weapons/handheld/rurif_ak47/sounds/ak47_reload_1p_new.wav")
+    assert rifle_sound_name(IDF, 11) == .None
+}
