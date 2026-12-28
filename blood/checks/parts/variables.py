@@ -29,6 +29,19 @@ SOURCES = [
 DAMAGE = ("pkg/menu/variables/vars.blood",
           'register_bool(mut h, "ChatListShow", true)',
           'register_bool(mut h, "ChatListShow", false)')
+COMPONENT_SOURCES = [
+    "Game/Objects/WarningHudCompTemplate.cpp",
+    "Game/Objects/AbilityHudCompTemplate.cpp",
+    "Game/Objects/HelpHudCompTemplate.cpp",
+    "Game/Objects/WeaponHudCompTemplate.cpp",
+    "Game/Objects/VehicleHudCompTemplate.cpp",
+    "Game/Objects/VehicleHudIcons.cpp",
+    "Math/Vec3.cpp",
+    "Core/StringUtil.cpp",
+]
+COMPONENT_DAMAGE = ("pkg/menu/variables/components.blood",
+                    "WarningHud { warning_type: 1, first_sound: \"\", second_sound: \"\", icon: \"\" }",
+                    "WarningHud { warning_type: 2, first_sound: \"\", second_sound: \"\", icon: \"\" }")
 
 
 def build_cpp(ctx):
@@ -110,6 +123,38 @@ def script(seed):
     return "\n".join(lines) + "\n"
 
 
+def build_components(ctx):
+    folder = ctx.work / NAME
+    folder.mkdir(parents=True, exist_ok=True)
+    engine = folder / "components_oracle"
+    if not engine.exists():
+        ctx.cxx_compile([common.CHECKS / "cpp/components.cpp", *(ENGINE / s for s in COMPONENT_SOURCES)], FLAGS, engine,
+                        includes=[ENGINE],
+                        link=["-Wl,--gc-sections", "-Wl,--unresolved-symbols=ignore-all", "-pthread"])
+    return engine
+
+
+def compare_components(ctx, damage):
+    folder = ctx.work / NAME
+    folder.mkdir(parents=True, exist_ok=True)
+    engine = build_components(ctx)
+    tag = "damaged" if damage else "clean"
+    port = folder / f"check_components-{tag}"
+    ctx.blood_build(ctx.workspace(f"{NAME}-components-{tag}", mutations=damage, programs=["check_components"]),
+                    "check_components.main", port)
+    files = [folder / f"components-cpp-{tag}.out", folder / f"components-blood-{tag}.out"]
+    seconds = [play(engine, (), files[0]), play(port, (), files[1])]
+    lines = different = 0
+    with open(files[0], "rb") as a, open(files[1], "rb") as b:
+        for x, y in itertools.zip_longest(a, b):
+            lines += 1
+            different += x != y
+    if not lines:
+        raise common.Failed(f"{NAME}: the component comparison printed nothing")
+    return common.Row(NAME, "components", lines, different, seconds[0] * 1e9 / lines, seconds[1] * 1e9 / lines,
+                      "HUD component templates: accessors, scripts and runtime sound calls")
+
+
 def compare(ctx, damage, seed=7331):
     folder = ctx.work / NAME
     folder.mkdir(parents=True, exist_ok=True)
@@ -137,4 +182,5 @@ def compare(ctx, damage, seed=7331):
 
 
 def check(ctx, damaged):
-    return [compare(ctx, [DAMAGE] if damaged else [])]
+    return [compare(ctx, [DAMAGE] if damaged else []),
+            compare_components(ctx, [COMPONENT_DAMAGE] if damaged else [])]

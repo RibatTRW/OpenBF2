@@ -1,0 +1,671 @@
+/// HUD component templates and their runtime state, following
+/// Code/BF2/Game/Objects/{Warning,Ability,Help,Weapon,Vehicle}HudCompTemplate.cpp.
+/// Object pointers, textures and the sound device stay outside this layer; sound calls are
+/// recorded as "P name" / "S name" entries so their order and arguments match the C++.
+namespace menu
+
+priv fn btxt(v: bool) -> str { if v { "1" } else { "0" } }
+
+// ---- WarningHudCompTemplate ----
+
+pub struct WarningHud {
+    warning_type: i32
+    first_sound: str
+    second_sound: str
+    icon: str
+}
+
+pub fn WarningHud.new() -> WarningHud {
+    WarningHud { warning_type: 1, first_sound: "", second_sound: "", icon: "" }
+}
+pub fn set_warning_type(mut w: WarningHud, v: i32) { w.warning_type = v }
+pub fn warning_type(w: WarningHud) -> i32 { w.warning_type }
+pub fn set_first_warning_sound(mut w: WarningHud, v: str) { w.first_sound = v.clone() }
+pub fn first_warning_sound(w: WarningHud) -> str { w.first_sound.clone() }
+pub fn set_second_warning_sound(mut w: WarningHud, v: str) { w.second_sound = v.clone() }
+pub fn second_warning_sound(w: WarningHud) -> str { w.second_sound.clone() }
+pub fn set_warning_icon(mut w: WarningHud, v: str) { w.icon = v.clone() }
+pub fn warning_icon(w: WarningHud) -> str { w.icon.clone() }
+
+pub fn warning_make_script(w: WarningHud) -> str {
+    let out = ""
+    if w.warning_type != 1 { out = "${out}ObjectTemplate.WarningHud.warningType ${w.warning_type}\n" }
+    if w.first_sound.len() > 0 { out = "${out}ObjectTemplate.WarningHud.firstWarningSound ${w.first_sound}\n" }
+    if w.second_sound.len() > 0 { out = "${out}ObjectTemplate.WarningHud.secondWarningSound ${w.second_sound}\n" }
+    if w.icon.len() > 0 { out = "${out}ObjectTemplate.WarningHud.warningIcon ${w.icon}\n" }
+    out
+}
+
+/// WarningHudComp: the template fields plus the warning state and the sound calls it makes.
+pub struct WarningComp {
+    template: WarningHud
+    state: i32
+    log: Vec<str>
+}
+
+pub fn WarningComp.new(t: WarningHud) -> WarningComp {
+    WarningComp { template: t.clone(), state: 0, log: [] }
+}
+pub fn warning_set_state(mut c: WarningComp, state: i32) {
+    let next = state
+    let current = c.state
+    if next == 0 && current != 0 {
+        c.log.push("S ${c.template.first_sound}")
+        c.log.push("S ${c.template.second_sound}")
+    } else if next == 2 && current != 2 {
+        c.log.push("S ${c.template.first_sound}")
+        c.log.push("P ${c.template.second_sound}")
+    } else if next == 1 && current != 1 {
+        c.log.push("S ${c.template.second_sound}")
+        c.log.push("P ${c.template.first_sound}")
+    }
+    c.state = state
+}
+pub fn warning_state(c: WarningComp) -> i32 { c.state }
+pub fn warning_hud_info(c: WarningComp) -> WarningHud { c.template.clone() }
+
+// ---- AbilityHudCompTemplate ----
+
+pub struct AbilityHud {
+    healing: str
+    repairing: str
+    ammo: str
+}
+
+pub fn AbilityHud.new() -> AbilityHud { AbilityHud { healing: "", repairing: "", ammo: "" } }
+pub fn set_healing_sound(mut a: AbilityHud, v: str) { a.healing = v.clone() }
+pub fn healing_sound(a: AbilityHud) -> str { a.healing.clone() }
+pub fn set_repairing_sound(mut a: AbilityHud, v: str) { a.repairing = v.clone() }
+pub fn repairing_sound(a: AbilityHud) -> str { a.repairing.clone() }
+pub fn set_ammo_sound(mut a: AbilityHud, v: str) { a.ammo = v.clone() }
+pub fn ammo_sound(a: AbilityHud) -> str { a.ammo.clone() }
+
+pub fn ability_make_script(a: AbilityHud) -> str {
+    let out = ""
+    if a.repairing.len() > 0 { out = "${out}ObjectTemplate.AbilityHud.repairingSound ${a.repairing}\n" }
+    if a.ammo.len() > 0 { out = "${out}ObjectTemplate.AbilityHud.ammoSound ${a.ammo}\n" }
+    if a.healing.len() > 0 { out = "${out}ObjectTemplate.AbilityHud.healingSound ${a.healing}\n" }
+    out
+}
+
+pub struct AbilityComp {
+    template: AbilityHud
+    is_playing_heal: bool
+    is_playing_repair: bool
+    is_playing_ammo: bool
+    get_heal: bool
+    get_repair: bool
+    get_ammo: bool
+    log: Vec<str>
+}
+
+pub fn AbilityComp.new(t: AbilityHud) -> AbilityComp {
+    AbilityComp { template: t.clone(), is_playing_heal: false, is_playing_repair: false,
+        is_playing_ammo: false, get_heal: false, get_repair: false, get_ammo: false, log: [] }
+}
+pub fn ability_set_healing_active(mut c: AbilityComp, active: bool) {
+    if active {
+        if !c.is_playing_heal { c.log.push("P ${c.template.healing}"); c.is_playing_heal = true }
+    } else if c.is_playing_heal {
+        c.log.push("S ${c.template.healing}"); c.is_playing_heal = false
+    }
+}
+pub fn ability_set_repairing_active(mut c: AbilityComp, active: bool) {
+    if active {
+        if !c.is_playing_repair { c.log.push("P ${c.template.repairing}"); c.is_playing_repair = true }
+    } else if c.is_playing_repair {
+        c.log.push("S ${c.template.repairing}"); c.is_playing_repair = false
+    }
+}
+pub fn ability_set_ammo_active(mut c: AbilityComp, active: bool) {
+    if active {
+        if !c.is_playing_ammo { c.log.push("P ${c.template.ammo}"); c.is_playing_ammo = true }
+    } else if c.is_playing_ammo {
+        c.log.push("S ${c.template.ammo}"); c.is_playing_ammo = false
+    }
+}
+pub fn ability_set_get_heal_active(mut c: AbilityComp, active: bool) {
+    if active {
+        if !c.get_heal { c.log.push("P ${c.template.healing}"); c.get_heal = true }
+    } else if c.get_heal {
+        c.log.push("S ${c.template.healing}"); c.get_heal = false
+    }
+}
+pub fn ability_set_get_repair_active(mut c: AbilityComp, active: bool) {
+    if active {
+        if !c.get_repair { c.log.push("P ${c.template.repairing}"); c.get_repair = true }
+    } else if c.get_repair {
+        c.log.push("S ${c.template.repairing}"); c.get_repair = false
+    }
+}
+pub fn ability_set_get_ammo_active(mut c: AbilityComp, active: bool) {
+    if active {
+        if !c.get_ammo { c.log.push("P ${c.template.ammo}"); c.get_ammo = true }
+    } else if c.get_ammo {
+        c.log.push("S ${c.template.ammo}"); c.get_ammo = false
+    }
+}
+pub fn is_playing_heal_sound(c: AbilityComp) -> bool { c.is_playing_heal }
+pub fn is_playing_repair_sound(c: AbilityComp) -> bool { c.is_playing_repair }
+pub fn is_playing_ammo_sound(c: AbilityComp) -> bool { c.is_playing_ammo }
+/// Clears only isPlayingRepairSound, getHealActive and getAmmoActive, in that order.
+pub fn ability_force_stop_all_sound(mut c: AbilityComp) {
+    c.log.push("S ${c.template.repairing}"); c.is_playing_repair = false
+    c.log.push("S ${c.template.healing}"); c.get_heal = false
+    c.log.push("S ${c.template.ammo}"); c.get_ammo = false
+}
+
+// ---- HelpHudCompTemplate and HelpHudComp (the component shares the template fields) ----
+
+pub struct HelpHud {
+    help_string: str
+    help_sound: str
+    alt_help_string: str
+    alt_help_sound: str
+    low_armor_string: str
+    low_armor_sound: str
+    low_ammo_string: str
+    low_ammo_sound: str
+    close_neutral_string: str
+    close_friendly_string: str
+    close_enemy_string: str
+    close_neutral_sound: str
+    close_friendly_sound: str
+    close_enemy_sound: str
+    is_active: bool
+    alt_is_active: bool
+    low_armor_is_active: bool
+    low_ammo_is_active: bool
+    close_neutral_active: bool
+    close_friendly_active: bool
+    close_enemy_active: bool
+    close_to_distance: i32
+}
+
+pub fn HelpHud.new() -> HelpHud {
+    HelpHud { help_string: "", help_sound: "", alt_help_string: "", alt_help_sound: "",
+        low_armor_string: "", low_armor_sound: "", low_ammo_string: "", low_ammo_sound: "",
+        close_neutral_string: "", close_friendly_string: "", close_enemy_string: "",
+        close_neutral_sound: "", close_friendly_sound: "", close_enemy_sound: "",
+        is_active: false, alt_is_active: false, low_armor_is_active: false, low_ammo_is_active: false,
+        close_neutral_active: false, close_friendly_active: false, close_enemy_active: false,
+        close_to_distance: 0 }
+}
+pub fn set_help_string_key(mut h: HelpHud, v: str) { h.help_string = v.clone(); h.is_active = true }
+pub fn help_string_key(h: HelpHud) -> str { h.help_string.clone() }
+pub fn set_help_sound_key(mut h: HelpHud, v: str) { h.help_sound = v.clone(); h.is_active = true }
+pub fn help_sound_key(h: HelpHud) -> str { h.help_sound.clone() }
+pub fn set_alt_help_string_key(mut h: HelpHud, v: str) { h.alt_help_string = v.clone(); h.alt_is_active = true }
+pub fn alt_help_string_key(h: HelpHud) -> str { h.alt_help_string.clone() }
+pub fn set_alt_help_sound_key(mut h: HelpHud, v: str) { h.alt_help_sound = v.clone(); h.alt_is_active = true }
+pub fn alt_help_sound_key(h: HelpHud) -> str { h.alt_help_sound.clone() }
+pub fn set_low_armor_help_sound_key(mut h: HelpHud, v: str) { h.low_armor_sound = v.clone(); h.low_armor_is_active = true }
+pub fn low_armor_help_sound_key(h: HelpHud) -> str { h.low_armor_sound.clone() }
+pub fn set_low_armor_help_string_key(mut h: HelpHud, v: str) { h.low_armor_string = v.clone(); h.low_armor_is_active = true }
+pub fn low_armor_help_string_key(h: HelpHud) -> str { h.low_armor_string.clone() }
+pub fn set_low_ammo_help_sound_key(mut h: HelpHud, v: str) { h.low_ammo_sound = v.clone(); h.low_ammo_is_active = true }
+pub fn low_ammo_help_sound_key(h: HelpHud) -> str { h.low_ammo_sound.clone() }
+pub fn set_low_ammo_help_string_key(mut h: HelpHud, v: str) { h.low_ammo_string = v.clone(); h.low_ammo_is_active = true }
+pub fn low_ammo_help_string_key(h: HelpHud) -> str { h.low_ammo_string.clone() }
+pub fn set_close_to_help_string_key_neutral(mut h: HelpHud, v: str) { h.close_neutral_string = v.clone(); h.close_neutral_active = true }
+pub fn close_to_help_string_key_neutral(h: HelpHud) -> str { h.close_neutral_string.clone() }
+pub fn set_close_to_help_sound_key_neutral(mut h: HelpHud, v: str) { h.close_neutral_sound = v.clone(); h.close_neutral_active = true }
+pub fn close_to_help_sound_key_neutral(h: HelpHud) -> str { h.close_neutral_sound.clone() }
+pub fn set_close_to_help_string_key_friendly(mut h: HelpHud, v: str) { h.close_friendly_string = v.clone(); h.close_friendly_active = true }
+pub fn close_to_help_string_key_friendly(h: HelpHud) -> str { h.close_friendly_string.clone() }
+pub fn set_close_to_help_sound_key_friendly(mut h: HelpHud, v: str) { h.close_friendly_sound = v.clone(); h.close_friendly_active = true }
+pub fn close_to_help_sound_key_friendly(h: HelpHud) -> str { h.close_friendly_sound.clone() }
+pub fn set_close_to_help_string_key_enemy(mut h: HelpHud, v: str) { h.close_enemy_string = v.clone(); h.close_enemy_active = true }
+pub fn close_to_help_string_key_enemy(h: HelpHud) -> str { h.close_enemy_string.clone() }
+pub fn set_close_to_help_sound_key_enemy(mut h: HelpHud, v: str) { h.close_enemy_sound = v.clone(); h.close_enemy_active = true }
+pub fn close_to_help_sound_key_enemy(h: HelpHud) -> str { h.close_enemy_sound.clone() }
+pub fn set_close_to_distance(mut h: HelpHud, v: i32) { h.close_to_distance = v }
+pub fn close_to_distance(h: HelpHud) -> i32 { h.close_to_distance }
+
+pub fn help_make_script(h: HelpHud) -> str {
+    let out = ""
+    if h.help_string.len() > 0 { out = "${out}ObjectTemplate.HelpHud.helpStringKey \"${h.help_string}\"\n" }
+    if h.help_sound.len() > 0 { out = "${out}ObjectTemplate.HelpHud.helpSoundKey \"${h.help_sound}\"\n" }
+    if h.alt_help_string.len() > 0 { out = "${out}ObjectTemplate.HelpHud.altHelpStringKey \"${h.alt_help_string}\"\n" }
+    if h.alt_help_sound.len() > 0 { out = "${out}ObjectTemplate.HelpHud.altHelpSoundKey \"${h.alt_help_sound}\"\n" }
+    if h.low_armor_sound.len() > 0 { out = "${out}ObjectTemplate.HelpHud.lowArmorHelpSoundKey \"${h.low_armor_sound}\"\n" }
+    if h.low_armor_string.len() > 0 { out = "${out}ObjectTemplate.HelpHud.lowArmorHelpStringKey \"${h.low_armor_string}\"\n" }
+    if h.low_ammo_sound.len() > 0 { out = "${out}ObjectTemplate.HelpHud.lowAmmoHelpSoundKey \"${h.low_ammo_sound}\"\n" }
+    if h.low_ammo_string.len() > 0 { out = "${out}ObjectTemplate.HelpHud.lowAmmoHelpStringKey \"${h.low_ammo_string}\"\n" }
+    if h.close_neutral_string.len() > 0 { out = "${out}ObjectTemplate.HelpHud.closeToHelpStringKeyNeutral \"${h.close_neutral_string}\"\n" }
+    if h.close_neutral_sound.len() > 0 { out = "${out}ObjectTemplate.HelpHud.closeToHelpSoundKeyNeutral \"${h.close_neutral_sound}\"\n" }
+    if h.close_friendly_string.len() > 0 { out = "${out}ObjectTemplate.HelpHud.closeToHelpStringKeyFriendly \"${h.close_friendly_string}\"\n" }
+    if h.close_friendly_sound.len() > 0 { out = "${out}ObjectTemplate.HelpHud.closeToHelpSoundKeyFriendly \"${h.close_friendly_sound}\"\n" }
+    if h.close_enemy_string.len() > 0 { out = "${out}ObjectTemplate.HelpHud.closeToHelpStringKeyEnemy \"${h.close_enemy_string}\"\n" }
+    if h.close_enemy_sound.len() > 0 { out = "${out}ObjectTemplate.HelpHud.closeToHelpSoundKeyEnemy \"${h.close_enemy_sound}\"\n" }
+    if h.close_to_distance > 0 { out = "${out}ObjectTemplate.HelpHud.closeToDistance ${h.close_to_distance}\n" }
+    out
+}
+
+pub fn help_set_is_active(mut h: HelpHud, v: bool) { h.is_active = v }
+pub fn help_set_alt_is_active(mut h: HelpHud, v: bool) { h.alt_is_active = v }
+pub fn help_set_low_armor_is_active(mut h: HelpHud, v: bool) { h.low_armor_is_active = v }
+pub fn help_set_low_ammo_is_active(mut h: HelpHud, v: bool) { h.low_ammo_is_active = v }
+pub fn help_set_close_to_is_active(mut h: HelpHud, reference_team: i32, other_team: i32, active: bool) {
+    if other_team == 0 { h.close_neutral_active = active }
+    else if other_team == reference_team { h.close_friendly_active = active }
+    else { h.close_enemy_active = active }
+}
+pub fn help_get_is_close_to_active(h: HelpHud, reference_team: i32, other_team: i32) -> bool {
+    if other_team == 0 { return h.close_neutral_active }
+    if other_team == reference_team { return h.close_friendly_active }
+    h.close_enemy_active
+}
+pub fn help_get_close_to_string_key(h: HelpHud, reference_team: i32, other_team: i32) -> str {
+    if other_team == 0 { return h.close_neutral_string.clone() }
+    if other_team == reference_team { return h.close_friendly_string.clone() }
+    h.close_enemy_string.clone()
+}
+pub fn help_get_close_to_sound_key(h: HelpHud, reference_team: i32, other_team: i32) -> str {
+    if other_team == 0 { return h.close_neutral_sound.clone() }
+    if other_team == reference_team { return h.close_friendly_sound.clone() }
+    h.close_enemy_sound.clone()
+}
+
+// ---- WeaponHudCompTemplate ----
+
+pub struct WeaponHud {
+    hud_name: str
+    hud_sid: str
+    first_lock: str
+    second_lock: str
+    overheat: str
+    gui_index: i32
+    alt_gui_index: i32
+    deviation_factor: i32
+    max_visual_deviation: i32
+    min_visual_deviation: i32
+    crosshair_icon_size: i32
+    show_on_cam_modes: Vec<i32>
+    show_info: bool
+    enable_mouse: bool
+    has_fire_rate: bool
+    has_mag: bool
+    has_range_finder: bool
+    switch_gui_on_camera: bool
+    show_ammo: bool
+    show_clips: bool
+    disable_on_sprint: bool
+    display_select_on_activation: bool
+    enable_post_processing_on_gui_index: i32
+    weapon_icon: str
+    alt_weapon_icon: str
+    special_ability_icon: str
+    select_icon: str
+    crosshair_icon: str
+    alt_crosshair_icon: str
+    ammo_bar_front_icon: str
+    ammo_bar_back_icon: str
+    clip_icon: str
+    ammo_icon: str
+}
+
+pub fn WeaponHud.new() -> WeaponHud {
+    WeaponHud { hud_name: " ", hud_sid: "", first_lock: "", second_lock: "", overheat: "",
+        gui_index: 5, alt_gui_index: -1, deviation_factor: 10, max_visual_deviation: 1000,
+        min_visual_deviation: 0, crosshair_icon_size: 32, show_on_cam_modes: [1],
+        show_info: true, enable_mouse: false, has_fire_rate: true, has_mag: true,
+        has_range_finder: false, switch_gui_on_camera: false, show_ammo: true, show_clips: true,
+        disable_on_sprint: false, display_select_on_activation: false,
+        enable_post_processing_on_gui_index: -1, weapon_icon: "", alt_weapon_icon: "",
+        special_ability_icon: "", select_icon: "", crosshair_icon: "", alt_crosshair_icon: "",
+        ammo_bar_front_icon: "", ammo_bar_back_icon: "", clip_icon: "", ammo_icon: "" }
+}
+pub fn set_gui_index(mut w: WeaponHud, v: i32) { w.gui_index = v }
+pub fn gui_index(w: WeaponHud) -> i32 { w.gui_index }
+pub fn set_alt_gui_index(mut w: WeaponHud, v: i32) { w.alt_gui_index = v }
+pub fn alt_gui_index(w: WeaponHud) -> i32 { w.alt_gui_index }
+pub fn set_hud_name(mut w: WeaponHud, v: str) { w.hud_name = v.clone(); w.hud_sid = v.clone() }
+pub fn set_hud_sid(mut w: WeaponHud, v: str) { set_hud_name(mut w, v) }
+pub fn hud_name(w: WeaponHud) -> str { w.hud_name.clone() }
+pub fn hud_sid(w: WeaponHud) -> str { w.hud_sid.clone() }
+pub fn set_enable_mouse(mut w: WeaponHud, v: bool) { w.enable_mouse = v }
+pub fn enable_mouse(w: WeaponHud) -> bool { w.enable_mouse }
+pub fn set_weapon_icon(mut w: WeaponHud, v: str) { w.weapon_icon = v.clone() }
+pub fn weapon_icon(w: WeaponHud) -> str { w.weapon_icon.clone() }
+pub fn set_alt_weapon_icon(mut w: WeaponHud, v: str) { w.alt_weapon_icon = v.clone() }
+pub fn alt_weapon_icon(w: WeaponHud) -> str { w.alt_weapon_icon.clone() }
+pub fn set_special_ability_icon(mut w: WeaponHud, v: str) { w.special_ability_icon = v.clone() }
+pub fn special_ability_icon(w: WeaponHud) -> str { w.special_ability_icon.clone() }
+pub fn set_select_icon(mut w: WeaponHud, v: str) { w.select_icon = v.clone() }
+pub fn select_icon(w: WeaponHud) -> str { w.select_icon.clone() }
+pub fn set_crosshair_icon(mut w: WeaponHud, v: str) { w.crosshair_icon = v.clone() }
+pub fn crosshair_icon(w: WeaponHud) -> str { w.crosshair_icon.clone() }
+pub fn set_crosshair_icon_size(mut w: WeaponHud, v: i32) { w.crosshair_icon_size = v }
+pub fn crosshair_icon_size(w: WeaponHud) -> i32 { w.crosshair_icon_size }
+pub fn set_alt_crosshair_icon(mut w: WeaponHud, v: str) { w.alt_crosshair_icon = v.clone() }
+pub fn alt_crosshair_icon(w: WeaponHud) -> str { w.alt_crosshair_icon.clone() }
+pub fn set_ammo_bar_front_icon(mut w: WeaponHud, v: str) { w.ammo_bar_front_icon = v.clone() }
+pub fn ammo_bar_front_icon(w: WeaponHud) -> str { w.ammo_bar_front_icon.clone() }
+pub fn set_ammo_bar_back_icon(mut w: WeaponHud, v: str) { w.ammo_bar_back_icon = v.clone() }
+pub fn ammo_bar_back_icon(w: WeaponHud) -> str { w.ammo_bar_back_icon.clone() }
+pub fn set_clip_icon(mut w: WeaponHud, v: str) { w.clip_icon = v.clone() }
+pub fn clip_icon(w: WeaponHud) -> str { w.clip_icon.clone() }
+pub fn set_ammo_icon(mut w: WeaponHud, v: str) { w.ammo_icon = v.clone() }
+pub fn ammo_icon(w: WeaponHud) -> str { w.ammo_icon.clone() }
+pub fn set_has_fire_rate(mut w: WeaponHud, v: bool) { w.has_fire_rate = v }
+pub fn has_fire_rate(w: WeaponHud) -> bool { w.has_fire_rate }
+pub fn set_has_mag(mut w: WeaponHud, v: bool) { w.has_mag = v }
+pub fn has_mag(w: WeaponHud) -> bool { w.has_mag }
+pub fn set_has_range_finder(mut w: WeaponHud, v: bool) { w.has_range_finder = v }
+pub fn has_range_finder(w: WeaponHud) -> bool { w.has_range_finder }
+pub fn set_switch_gui_on_camera(mut w: WeaponHud, v: bool) { w.switch_gui_on_camera = v }
+pub fn switch_gui_on_camera(w: WeaponHud) -> bool { w.switch_gui_on_camera }
+pub fn set_show_on_cam_mode(mut w: WeaponHud, mode: i32) {
+    w.show_on_cam_modes = []
+    w.show_on_cam_modes.push(mode)
+}
+pub fn add_show_on_cam_mode(mut w: WeaponHud, mode: i32) { w.show_on_cam_modes.push(mode) }
+pub fn get_show_on_cam_mode(w: WeaponHud, mode: i32) -> bool {
+    let i = 0u64
+    while i < w.show_on_cam_modes.len() {
+        if w.show_on_cam_modes[i] == mode { return true }
+        i += 1
+    }
+    false
+}
+pub fn set_show_ammo(mut w: WeaponHud, v: bool) { w.show_ammo = v }
+pub fn show_ammo(w: WeaponHud) -> bool { w.show_ammo }
+pub fn set_show_clips(mut w: WeaponHud, v: bool) { w.show_clips = v }
+pub fn show_clips(w: WeaponHud) -> bool { w.show_clips }
+pub fn set_deviation_factor(mut w: WeaponHud, v: i32) { w.deviation_factor = v }
+pub fn deviation_factor(w: WeaponHud) -> i32 { w.deviation_factor }
+pub fn set_max_visual_deviation(mut w: WeaponHud, v: i32) { w.max_visual_deviation = v }
+pub fn max_visual_deviation(w: WeaponHud) -> i32 { w.max_visual_deviation }
+pub fn set_min_visual_deviation(mut w: WeaponHud, v: i32) { w.min_visual_deviation = v }
+pub fn min_visual_deviation(w: WeaponHud) -> i32 { w.min_visual_deviation }
+pub fn set_enable_post_processing_on_gui_index(mut w: WeaponHud, v: i32) { w.enable_post_processing_on_gui_index = v }
+pub fn enable_post_processing_on_gui_index(w: WeaponHud) -> i32 { w.enable_post_processing_on_gui_index }
+pub fn set_first_lock_sound(mut w: WeaponHud, v: str) { w.first_lock = v.clone() }
+pub fn first_lock_sound(w: WeaponHud) -> str { w.first_lock.clone() }
+pub fn set_second_lock_sound(mut w: WeaponHud, v: str) { w.second_lock = v.clone() }
+pub fn second_lock_sound(w: WeaponHud) -> str { w.second_lock.clone() }
+pub fn set_overheat_sound(mut w: WeaponHud, v: str) { w.overheat = v.clone() }
+pub fn overheat_sound(w: WeaponHud) -> str { w.overheat.clone() }
+pub fn set_show_info(mut w: WeaponHud, v: bool) { w.show_info = v }
+pub fn show_info(w: WeaponHud) -> bool { w.show_info }
+pub fn set_disable_on_sprint(mut w: WeaponHud, v: bool) { w.disable_on_sprint = v }
+pub fn disable_on_sprint(w: WeaponHud) -> bool { w.disable_on_sprint }
+pub fn set_display_select_on_activation(mut w: WeaponHud, v: bool) { w.display_select_on_activation = v }
+pub fn display_select_on_activation(w: WeaponHud) -> bool { w.display_select_on_activation }
+
+pub fn weapon_make_script(w: WeaponHud) -> str {
+    let out = ""
+    if w.weapon_icon.len() > 0 { out = "${out}ObjectTemplate.weaponHud.weaponIcon ${w.weapon_icon}\n" }
+    if w.alt_weapon_icon.len() > 0 { out = "${out}ObjectTemplate.weaponHud.altWeaponIcon ${w.alt_weapon_icon}\n" }
+    if w.select_icon.len() > 0 { out = "${out}ObjectTemplate.weaponHud.selectIcon ${w.select_icon}\n" }
+    if w.special_ability_icon.len() > 0 { out = "${out}ObjectTemplate.weaponHud.specialAbilityIcon ${w.special_ability_icon}\n" }
+    if w.crosshair_icon.len() > 0 { out = "${out}ObjectTemplate.weaponHud.crosshairIcon ${w.crosshair_icon}\n" }
+    if w.crosshair_icon_size != 32 { out = "${out}ObjectTemplate.weaponHud.crosshairIconSize ${w.crosshair_icon_size}\n" }
+    if w.alt_crosshair_icon.len() > 0 { out = "${out}ObjectTemplate.weaponHud.altCrosshairIcon ${w.alt_crosshair_icon}\n" }
+    if w.hud_name != " " { out = "${out}ObjectTemplate.weaponHud.hudName \"${w.hud_sid}\"\n" }
+    if w.gui_index != 5 { out = "${out}ObjectTemplate.weaponHud.guiIndex ${w.gui_index}\n" }
+    if w.alt_gui_index != -1 { out = "${out}ObjectTemplate.weaponHud.altGuiIndex ${w.alt_gui_index}\n" }
+    if w.deviation_factor != 10 { out = "${out}ObjectTemplate.weaponHud.deviationFactor ${w.deviation_factor}\n" }
+    if w.max_visual_deviation != 1000 { out = "${out}ObjectTemplate.weaponHud.maxVisualDeviation ${w.max_visual_deviation}\n" }
+    if w.min_visual_deviation != 0 { out = "${out}ObjectTemplate.weaponHud.minVisualDeviation ${w.min_visual_deviation}\n" }
+    if !w.has_mag { out = "${out}ObjectTemplate.weaponHud.hasMag ${btxt(w.has_mag)}\n" }
+    if !w.has_fire_rate { out = "${out}ObjectTemplate.weaponHud.hasFireRate ${btxt(w.has_fire_rate)}\n" }
+    if w.has_range_finder { out = "${out}ObjectTemplate.weaponHud.hasRangeFinder ${btxt(w.has_range_finder)}\n" }
+    if w.switch_gui_on_camera { out = "${out}ObjectTemplate.weaponHud.switchGuiOnCamera ${btxt(w.switch_gui_on_camera)}\n" }
+    let first_mode = w.show_on_cam_modes[0]
+    if first_mode != 1 { out = "${out}ObjectTemplate.weaponHud.showOnCamMode ${first_mode}\n" }
+    let i = 1u64
+    while i < w.show_on_cam_modes.len() {
+        out = "${out}ObjectTemplate.weaponHud.addShowOnCamMode ${w.show_on_cam_modes[i]}\n"
+        i += 1
+    }
+    if w.enable_mouse { out = "${out}ObjectTemplate.weaponHud.enableMouse ${btxt(w.enable_mouse)}\n" }
+    if !w.show_ammo { out = "${out}ObjectTemplate.weaponHud.showAmmo ${btxt(w.show_ammo)}\n" }
+    if !w.show_clips { out = "${out}ObjectTemplate.weaponHud.showClips ${btxt(w.show_clips)}\n" }
+    if !w.show_info { out = "${out}ObjectTemplate.weaponHud.showInfo ${btxt(w.show_info)}\n" }
+    if w.disable_on_sprint { out = "${out}ObjectTemplate.weaponHud.disableOnSprint ${btxt(w.disable_on_sprint)}\n" }
+    if w.display_select_on_activation { out = "${out}ObjectTemplate.weaponHud.displaySelectOnActivation ${btxt(w.display_select_on_activation)}\n" }
+    if w.enable_post_processing_on_gui_index != -1 { out = "${out}ObjectTemplate.weaponHud.enablePostProcessingOnGuiIndex ${w.enable_post_processing_on_gui_index}\n" }
+    if w.first_lock.len() > 0 { out = "${out}ObjectTemplate.weaponHud.firstLockSound ${w.first_lock}\n" }
+    if w.second_lock.len() > 0 { out = "${out}ObjectTemplate.weaponHud.secondLockSound ${w.second_lock}\n" }
+    if w.overheat.len() > 0 { out = "${out}ObjectTemplate.weaponHud.overheatSound ${w.overheat}\n" }
+    out
+}
+
+/// WeaponHudComp with no object attached: the template plus lock state and sound calls.
+pub struct WeaponComp {
+    template: WeaponHud
+    lock_state: i32
+    log: Vec<str>
+}
+
+pub fn WeaponComp.new(t: WeaponHud) -> WeaponComp { WeaponComp { template: t.clone(), lock_state: 0, log: [] } }
+pub fn weapon_set_lock_state(mut c: WeaponComp, state: i32) {
+    if state == c.lock_state { return }
+    let next = state
+    let previous = c.lock_state
+    if next == 0 && previous != 0 {
+        c.log.push("S ${c.template.first_lock}")
+        c.log.push("S ${c.template.second_lock}")
+    } else if next == 2 && previous != 2 {
+        c.log.push("S ${c.template.first_lock}")
+        c.log.push("P ${c.template.second_lock}")
+    } else if next == 1 && previous != 1 {
+        c.log.push("S ${c.template.second_lock}")
+        c.log.push("P ${c.template.first_lock}")
+    }
+    c.lock_state = state
+}
+pub fn play_overheat_sound(mut c: WeaponComp) { c.log.push("P ${c.template.overheat}") }
+pub fn weapon_lock_state(c: WeaponComp) -> i32 { c.lock_state }
+
+// ---- VehicleHudCompTemplate ----
+
+pub struct VehicleHud {
+    mini_map_icon_leader_size_value: i32
+    mini_map_icon_leader_size: str
+    hud_name: str
+    hud_sid: str
+    panting_sound: str
+    injury_sound: str
+    has_turret_icon: bool
+    show_cross_hair: bool
+    show_info: bool
+    is_co_driver: bool
+    use_player_icon: bool
+    use_child_hud: bool
+    standard_help_enabled: bool
+    use_selection_icons: bool
+    display_selection_on_enter: bool
+    use_vehicle_comm_rose: bool
+    disable_on_sprint: bool
+    show_on_cam_modes: Vec<i32>
+    enable_post_processing_on_gui_index: i32
+    mini_map_icon_size: i32
+    spotted_icon_size: i32
+    gui_index: i32
+    max_climb_speed: i32
+    vehicle_type: i32
+    vehicle_icon_pos_x: f32
+    vehicle_icon_pos_y: f32
+    vehicle_icons: Vec<str>
+    ability_icons: Vec<str>
+    mini_map_icon: str
+    type_icon: str
+    spotted_icon: str
+}
+
+pub fn VehicleHud.new() -> VehicleHud {
+    VehicleHud { mini_map_icon_leader_size_value: 1, mini_map_icon_leader_size: "Medium",
+        hud_name: "", hud_sid: "", panting_sound: "", injury_sound: "",
+        has_turret_icon: false, show_cross_hair: true, show_info: true, is_co_driver: false,
+        use_player_icon: false, use_child_hud: false, standard_help_enabled: true,
+        use_selection_icons: true, display_selection_on_enter: false, use_vehicle_comm_rose: true,
+        disable_on_sprint: false, show_on_cam_modes: [1], enable_post_processing_on_gui_index: -1,
+        mini_map_icon_size: 16, spotted_icon_size: 16, gui_index: 0, max_climb_speed: 10,
+        vehicle_type: -1, vehicle_icon_pos_x: 0.0, vehicle_icon_pos_y: 0.0,
+        vehicle_icons: [""], ability_icons: [""], mini_map_icon: "", type_icon: "", spotted_icon: "" }
+}
+pub fn set_vehicle_gui_index(mut v: VehicleHud, x: i32) { v.gui_index = x }
+pub fn vehicle_gui_index(v: VehicleHud) -> i32 { v.gui_index }
+pub fn set_vehicle_hud_name(mut v: VehicleHud, x: str) { v.hud_name = x.clone(); v.hud_sid = x.clone() }
+pub fn set_vehicle_hud_sid(mut v: VehicleHud, x: str) { set_vehicle_hud_name(mut v, x) }
+pub fn vehicle_hud_name(v: VehicleHud) -> str { v.hud_name.clone() }
+pub fn vehicle_hud_sid(v: VehicleHud) -> str { v.hud_sid.clone() }
+pub fn set_vehicle_icon(mut v: VehicleHud, x: str) { v.vehicle_icons = []; v.vehicle_icons.push(x.clone()) }
+pub fn vehicle_get_icon(v: VehicleHud, index: i32) -> str {
+    let i = 0u64
+    if index > 0 { i = index.to_u64() }
+    if i >= v.vehicle_icons.len() { i = 0 }
+    v.vehicle_icons[i].clone()
+}
+pub fn add_vehicle_icon(mut v: VehicleHud, x: str) { v.vehicle_icons.push(x.clone()) }
+pub fn vehicle_icon_number(v: VehicleHud) -> i32 { v.vehicle_icons.len().to_i32() }
+pub fn set_ability_icon(mut v: VehicleHud, x: str) { v.ability_icons = []; v.ability_icons.push(x.clone()) }
+pub fn vehicle_get_ability_icon(v: VehicleHud, index: i32) -> str {
+    let i = 0u64
+    if index > 0 { i = index.to_u64() }
+    if i >= v.ability_icons.len() { i = 0 }
+    v.ability_icons[i].clone()
+}
+pub fn add_ability_icon(mut v: VehicleHud, x: str) { v.ability_icons.push(x.clone()) }
+pub fn ability_icon_number(v: VehicleHud) -> i32 { v.ability_icons.len().to_i32() }
+pub fn set_show_cross_hair(mut v: VehicleHud, x: bool) { v.show_cross_hair = x }
+pub fn show_cross_hair(v: VehicleHud) -> bool { v.show_cross_hair }
+pub fn set_use_player_icon(mut v: VehicleHud, x: bool) { v.use_player_icon = x }
+pub fn use_player_icon(v: VehicleHud) -> bool { v.use_player_icon }
+pub fn set_vehicle_disable_on_sprint(mut v: VehicleHud, x: bool) { v.disable_on_sprint = x }
+pub fn vehicle_disable_on_sprint(v: VehicleHud) -> bool { v.disable_on_sprint }
+pub fn set_use_child_hud(mut v: VehicleHud, x: bool) { v.use_child_hud = x }
+pub fn use_child_hud(v: VehicleHud) -> bool { v.use_child_hud }
+pub fn set_standard_help_enabled(mut v: VehicleHud, x: bool) { v.standard_help_enabled = x }
+pub fn standard_help_enabled(v: VehicleHud) -> bool { v.standard_help_enabled }
+pub fn set_vehicle_icon_pos(mut v: VehicleHud, x: f32, y: f32) { v.vehicle_icon_pos_x = x; v.vehicle_icon_pos_y = y }
+pub fn set_has_turret_icon(mut v: VehicleHud, x: bool) { v.has_turret_icon = x }
+pub fn has_turret_icon(v: VehicleHud) -> bool { v.has_turret_icon }
+pub fn set_vehicle_show_info(mut v: VehicleHud, x: bool) { v.show_info = x }
+pub fn vehicle_show_info(v: VehicleHud) -> bool { v.show_info }
+pub fn set_is_co_driver(mut v: VehicleHud, x: bool) { v.is_co_driver = x }
+pub fn is_co_driver(v: VehicleHud) -> bool { v.is_co_driver }
+pub fn set_vehicle_show_on_cam_mode(mut v: VehicleHud, mode: i32) {
+    v.show_on_cam_modes = []
+    v.show_on_cam_modes.push(mode)
+}
+pub fn add_vehicle_show_on_cam_mode(mut v: VehicleHud, mode: i32) { v.show_on_cam_modes.push(mode) }
+pub fn vehicle_get_show_on_cam_mode(v: VehicleHud, mode: i32) -> bool {
+    let i = 0u64
+    while i < v.show_on_cam_modes.len() {
+        if v.show_on_cam_modes[i] == mode { return true }
+        i += 1
+    }
+    false
+}
+pub fn set_mini_map_icon(mut v: VehicleHud, x: str) { v.mini_map_icon = x.clone() }
+pub fn mini_map_icon(v: VehicleHud) -> str { v.mini_map_icon.clone() }
+pub fn set_type_icon(mut v: VehicleHud, x: str) { v.type_icon = x.clone() }
+pub fn type_icon(v: VehicleHud) -> str { v.type_icon.clone() }
+pub fn set_mini_map_icon_size(mut v: VehicleHud, x: i32) { v.mini_map_icon_size = x }
+pub fn mini_map_icon_size(v: VehicleHud) -> i32 { v.mini_map_icon_size }
+pub fn set_mini_map_icon_leader_size(mut v: VehicleHud, x: str) {
+    v.mini_map_icon_leader_size = x.clone()
+    let low = ascii_lower(x)
+    if low == "small" { v.mini_map_icon_leader_size_value = 0 }
+    else if low == "medium" { v.mini_map_icon_leader_size_value = 1 }
+    else if low == "large" { v.mini_map_icon_leader_size_value = 2 }
+}
+pub fn mini_map_icon_leader_size(v: VehicleHud) -> str { v.mini_map_icon_leader_size.clone() }
+pub fn set_spotted_icon(mut v: VehicleHud, x: str) { v.spotted_icon = x.clone() }
+pub fn spotted_icon(v: VehicleHud) -> str { v.spotted_icon.clone() }
+pub fn set_spotted_icon_size(mut v: VehicleHud, x: i32) { v.spotted_icon_size = x }
+pub fn spotted_icon_size(v: VehicleHud) -> i32 { v.spotted_icon_size }
+pub fn set_max_climb_speed(mut v: VehicleHud, x: i32) { v.max_climb_speed = x }
+pub fn max_climb_speed(v: VehicleHud) -> i32 { v.max_climb_speed }
+pub fn set_enable_post_processing_on_gui_index_vehicle(mut v: VehicleHud, x: i32) { v.enable_post_processing_on_gui_index = x }
+pub fn enable_post_processing_on_gui_index_vehicle(v: VehicleHud) -> i32 { v.enable_post_processing_on_gui_index }
+pub fn set_vehicle_type(mut v: VehicleHud, x: i32) { v.vehicle_type = x }
+pub fn vehicle_type(v: VehicleHud) -> i32 { v.vehicle_type }
+pub fn set_use_selection_icons(mut v: VehicleHud, x: bool) { v.use_selection_icons = x }
+pub fn use_selection_icons(v: VehicleHud) -> bool { v.use_selection_icons }
+pub fn set_display_selection_on_enter(mut v: VehicleHud, x: bool) { v.display_selection_on_enter = x }
+pub fn display_selection_on_enter(v: VehicleHud) -> bool { v.display_selection_on_enter }
+pub fn set_use_vehicle_comm_rose(mut v: VehicleHud, x: bool) { v.use_vehicle_comm_rose = x }
+pub fn use_vehicle_comm_rose(v: VehicleHud) -> bool { v.use_vehicle_comm_rose }
+pub fn set_panting_sound(mut v: VehicleHud, x: str) { v.panting_sound = x.clone() }
+pub fn panting_sound(v: VehicleHud) -> str { v.panting_sound.clone() }
+pub fn set_injury_sound(mut v: VehicleHud, x: str) { v.injury_sound = x.clone() }
+pub fn injury_sound(v: VehicleHud) -> str { v.injury_sound.clone() }
+
+pub fn vehicle_make_script(v: VehicleHud) -> str {
+    let out = ""
+    if v.hud_name.len() > 0 { out = "${out}ObjectTemplate.vehicleHud.hudName \"${v.hud_sid}\"\n" }
+    if v.type_icon.len() > 0 { out = "${out}ObjectTemplate.vehicleHud.typeIcon ${v.type_icon}\n" }
+    if v.mini_map_icon.len() > 0 { out = "${out}ObjectTemplate.vehicleHud.miniMapIcon ${v.mini_map_icon}\n" }
+    if v.mini_map_icon_size != 16 { out = "${out}ObjectTemplate.vehicleHud.miniMapIconSize ${v.mini_map_icon_size}\n" }
+    if v.spotted_icon.len() > 0 { out = "${out}ObjectTemplate.vehicleHud.spottedIcon ${v.spotted_icon}\n" }
+    if v.spotted_icon_size != 16 { out = "${out}ObjectTemplate.vehicleHud.spottedIconSize ${v.spotted_icon_size}\n" }
+    // Shipped quirk: emits the default spelling "Medium" and omits non-default spellings.
+    if v.mini_map_icon_leader_size == "Medium" { out = "${out}ObjectTemplate.vehicleHud.miniMapIconLeaderSize ${v.mini_map_icon_leader_size}\n" }
+    if v.has_turret_icon { out = "${out}ObjectTemplate.vehicleHud.hasTurretIcon ${btxt(v.has_turret_icon)}\n" }
+    if !v.show_info { out = "${out}ObjectTemplate.vehicleHud.showInfo ${btxt(v.show_info)}\n" }
+    if v.disable_on_sprint { out = "${out}ObjectTemplate.vehicleHud.disableOnSprint ${btxt(v.disable_on_sprint)}\n" }
+    let first_mode = v.show_on_cam_modes[0]
+    if first_mode != 1 { out = "${out}ObjectTemplate.vehicleHud.showOnCamMode ${first_mode}\n" }
+    let i = 1u64
+    while i < v.show_on_cam_modes.len() {
+        out = "${out}ObjectTemplate.vehicleHud.addShowOnCamMode ${v.show_on_cam_modes[i]}\n"
+        i += 1
+    }
+    // Both prefixes are capitalized AbilityHud in the shipped vehicle serializer.
+    if v.panting_sound.len() > 0 { out = "${out}ObjectTemplate.AbilityHud.pantingSound ${v.panting_sound}\n" }
+    if v.injury_sound.len() > 0 { out = "${out}ObjectTemplate.AbilityHud.injurySound ${v.injury_sound}\n" }
+    if v.is_co_driver { out = "${out}ObjectTemplate.vehicleHud.isCoDriver ${btxt(v.is_co_driver)}\n" }
+    if !v.show_cross_hair { out = "${out}ObjectTemplate.vehicleHud.showCrosshair ${btxt(v.show_cross_hair)}\n" }
+    if v.use_player_icon { out = "${out}ObjectTemplate.vehicleHud.usePlayerIcon ${btxt(v.use_player_icon)}\n" }
+    if !v.standard_help_enabled { out = "${out}ObjectTemplate.vehicleHud.standardHelpEnabled ${btxt(v.standard_help_enabled)}\n" }
+    if v.use_child_hud { out = "${out}ObjectTemplate.vehicleHud.useChildHud ${btxt(v.use_child_hud)}\n" }
+    if v.gui_index != 0 { out = "${out}ObjectTemplate.vehicleHud.guiIndex ${v.gui_index}\n" }
+    if v.max_climb_speed != 10 { out = "${out}ObjectTemplate.vehicleHud.maxClimbSpeed ${v.max_climb_speed}\n" }
+    if std.f32.abs(v.vehicle_icon_pos_x) + std.f32.abs(v.vehicle_icon_pos_y) > 1.1920928955078125e-7 {
+        out = "${out}ObjectTemplate.vehicleHud.vehicleIconPos ${v.vehicle_icon_pos_x}/${v.vehicle_icon_pos_y}\n"
+    }
+    if v.enable_post_processing_on_gui_index != -1 { out = "${out}ObjectTemplate.vehicleHud.enablePostProcessingOnGuiIndex ${v.enable_post_processing_on_gui_index}\n" }
+    if v.vehicle_type != -1 { out = "${out}ObjectTemplate.vehicleHud.vehicleType ${v.vehicle_type}\n" }
+    if !v.use_selection_icons { out = "${out}ObjectTemplate.vehicleHud.useSelectionIcons ${btxt(v.use_selection_icons)}\n" }
+    if v.display_selection_on_enter { out = "${out}ObjectTemplate.vehicleHud.displaySelectionOnEnter ${btxt(v.display_selection_on_enter)}\n" }
+    if !v.use_vehicle_comm_rose { out = "${out}ObjectTemplate.vehicleHud.useVehicleCommRose ${btxt(v.use_vehicle_comm_rose)}\n" }
+    if v.vehicle_icons[0].len() > 0 {
+        out = "${out}ObjectTemplate.vehicleHud.vehicleIcon ${v.vehicle_icons[0]}\n"
+        let j = 1u64
+        while j < v.vehicle_icons.len() {
+            out = "${out}ObjectTemplate.vehicleHud.addVehicleIcon ${v.vehicle_icons[j]}\n"
+            j += 1
+        }
+    }
+    if v.ability_icons[0].len() > 0 {
+        out = "${out}ObjectTemplate.abilityHud.abilityIcon ${v.ability_icons[0]}\n"
+        let j = 1u64
+        while j < v.ability_icons.len() {
+            out = "${out}ObjectTemplate.abilityHud.addAbilityIcon ${v.ability_icons[j]}\n"
+            j += 1
+        }
+    }
+    out
+}
+
+/// VehicleHudComp with no object attached: template plus panting state and sound calls.
+pub struct VehicleComp {
+    template: VehicleHud
+    is_playing_panting_sound: bool
+    log: Vec<str>
+}
+
+pub fn VehicleComp.new(t: VehicleHud) -> VehicleComp {
+    VehicleComp { template: t.clone(), is_playing_panting_sound: false, log: [] }
+}
+/// Shipped defect: the argument is ignored and the state byte is never updated.
+pub fn vehicle_playing_panting_sound(mut c: VehicleComp, _active: bool) {
+    c.log.push("P ${c.template.panting_sound}")
+}
+pub fn vehicle_get_is_playing_panting_sound(c: VehicleComp) -> bool { c.is_playing_panting_sound }
+pub fn vehicle_play_injury_sound(mut c: VehicleComp) { c.log.push("P ${c.template.injury_sound}") }
