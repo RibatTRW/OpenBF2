@@ -49,6 +49,9 @@
 #include "../GameServer/ServerSettings.h"
 #include "../../Scene/Object/ObjectTypes/Base/ObjectTemplateManager.h"
 #include "../../Scene/Object/ObjectManager.h"        // world::ObjectManager + the objectManager global
+#if DEDICATED && defined(BF2_BLOOD_BRIDGE)
+#include "../../../BloodBridge/BloodBridge.h"
+#endif
 #include "../../Animation/BoneAnimation/RagDollTemplate.h"   // dice::anim::RagDollTemplate singleton
 #include "../Python/PythonHost.h"           // python::pythonHost(); pulls <Python.h> - see the note
                                             // on BF2Engine.cpp's line in Code\Tests\syntaxcheck.cmd,
@@ -2428,6 +2431,9 @@ bool BF2Engine::mainLoop()
 #endif
         if (!simRateZero)
         {
+#if DEDICATED && defined(BF2_BLOOD_BRIDGE)
+            const bloodbridge::Step bridgeStep(ticks);              // [CHOSEN, not recovered] Code/BloodBridge/README.md
+#endif
             g_system->restoreFPUExceptions();                       //  (vtbl+0x30) - a 1-byte ret in every image
             if (!game->update(ticks, 1.0f / 30.0f))                 // dt = 0x3D088889
                 shutdownGame(true);                                //  on a failed update

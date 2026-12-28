@@ -1,0 +1,433 @@
+/// A test player without graphics: it joins the C++ server through the bridge, spawns, walks,
+/// fires, dies and respawns, and says what the server answered.
+///
+/// ```text
+/// play [seconds] [--record FILE] [--positions FILE]
+/// check FILE              says what a recording holds
+/// compare SERVER CLIENT   the server's position log against the client's
+/// ```
+/// The socket's path comes from BF2_BLOOD_BRIDGE.
+namespace bridge
+
+const TICK_US: u64 = 16_667
+/// The server is lost when nothing comes for this long while a round is played.
+const SILENCE_US: u64 = 3_000_000
+/// How long the server may take to load the level.
+const LOADING_US: u64 = 180_000_000
+/// Degrees the script turns, to see that the server turns the soldier as far. Less than 40: a soldier
+/// who stands still turns only the head that far, and past it the engine turns the body too, further
+/// than asked.
+const TURN: f32 = 30.0
+const TILT: f32 = 15.0
+/// Each step of the script must be done in this time.
+const STEP_US: u64 = 60_000_000
+
+@derive(Copy)
+enum Step { Join, Spawn, Land, Look, Walk, Draw, Shoot, Die, Respawn, Wander }
+
+struct Script {
+    step: Step
+    since_us: u64
+    input: Input
+    from: Vec3
+    looked: Vec3
+    turned_wrong: bool
+    walked: f32
+    magazine: u16
+    fired: u16
+    deaths: u64
+    spawns: u64
+    was_alive: bool
+    stuck_us: u64
+    /// Until then the player walks round what stopped them, and does not aim.
+    detour_us: u64
+    last: Vec3
+}
+
+struct Totals {
+    states: u64
+    first_tick: u32
+    last_tick: u32
+    missed_ticks: u64
+    longest_gap_us: u64
+    most_bots: u64
+    hits: u64
+    kills: u64
+    own_deaths: u64
+    round_ends: u64
+}
+
+priv fn distance(a: Vec3, b: Vec3) -> f32 {
+    let x = a.x - b.x
+    let z = a.z - b.z
+    std.f32.sqrt(x * x + z * z)
+}
+
+/// The way from one yaw to another, -180 to 180.
+priv fn turn_between(from: f32, to: f32) -> f32 {
+    let d = to - from
+    if d > 180.0 { d - 360.0 } else if d < -180.0 { d + 360.0 } else { d }
+}
+
+/// One digit after the point.
+priv fn tenths(v: f32) -> str {
+    let n = (std.f32.abs(v) * 10.0 + 0.5).to_u64()
+    let sign = if v < 0.0 && n > 0 { "-" } else { "" }
+    "$sign${n / 10}.${n % 10}"
+}
+
+priv fn entity(s: State, id: u16) -> Option<Entity> {
+    for e in s.entities { if e.id == id { return .Some(e) } }
+    .None
+}
+
+/// Living soldiers other than the player's own.
+priv fn bots(s: State) -> u64 {
+    let n: u64 = 0
+    for e in s.entities { if e.kind == SOLDIER && e.id != s.own.entity && e.health > 0.0 { n += 1 } }
+    n
+}
+
+// To the error stream, whose write cannot fail: the script goes on when nobody reads it.
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+priv fn enter(mut p: Script, step: Step, now: u64) {
+    p.step = step
+    p.since_us = now
+    p.input.buttons = 0
+    p.input.forward = 0.0
+}
+
+/// Looks at one state and sets what the player does next.
+priv fn act(mut p: Script, s: State, t: Tables, now: u64) needs { std.sys.Stdio } {
+    let own = entity(s, s.own.entity)
+    let at = match own { .Some(e) => e.position, .None => p.last }
+    let look = match own { .Some(e) => e.rotation, .None => p.looked }
+    let held = now - p.since_us
+    if s.own.alive && !p.was_alive { p.spawns += 1 }
+    if !s.own.alive && p.was_alive { p.deaths += 1 }
+    p.was_alive = s.own.alive
+    match p.step {
+        .Join => {
+            if t.spawn_points.is_empty() { return }
+            let point = t.spawn_points[0]
+            p.input.spawn_point = point.id
+            for k in t.kits { if k.team == point.team && p.input.kit == NO_KIT { p.input.kit = k.slot } }
+            say("joined at tick ${s.tick}: team ${point.team}, ${t.flags.len()} flags, ${t.spawn_points.len()} spawn points, ${t.kits.len()} kits, ${s.entities.len()} entities")
+            enter(mut p, .Spawn, now)
+        }
+        .Spawn => if s.own.alive && own.is_some() {
+            say("spawned at tick ${s.tick}: ${tenths(at.x)} ${tenths(at.y)} ${tenths(at.z)}, health ${tenths(s.own.health)}")
+            enter(mut p, .Land, now)
+        }
+        .Land => if held > 2_000_000 {
+            p.looked = look
+            enter(mut p, .Look, now)
+            p.input.yaw += TURN
+            p.input.pitch += TILT
+        }
+        .Look => if held > 2_000_000 {
+            let yaw = turn_between(p.looked.x, look.x)
+            let pitch = look.y - p.looked.y
+            say("asked to turn ${tenths(TURN)} right and ${tenths(TILT)} down; turned ${tenths(yaw)} and ${tenths(pitch)}")
+            p.turned_wrong = std.f32.abs(yaw - TURN) > 0.5 || std.f32.abs(pitch - TILT) > 0.5
+            p.input.pitch -= TILT
+            p.from = at
+            p.last = at
+            p.stuck_us = now
+            enter(mut p, .Walk, now)
+        }
+        .Walk => {
+            p.input.forward = 1.0
+            p.walked = distance(p.from, at)
+            turn_when_stuck(mut p, at, now)
+            if p.walked >= 10.0 {
+                let heading = std.f32.atan2(at.x - p.from.x, at.z - p.from.z) * 57.29578
+                say("walked ${tenths(p.walked)} m by tick ${s.tick}, heading ${tenths(heading)} and looking ${tenths(look.x)}")
+                enter(mut p, .Draw, now)
+            }
+        }
+        .Draw => {
+            p.input.weapon_slot = 3
+            if held > 3_000_000 && s.own.magazine > 0 {
+                p.magazine = s.own.magazine
+                say("holds ${name_of(t, s.own.weapon)}: ${s.own.magazine} rounds, ${s.own.spare_magazines} spare magazines")
+                enter(mut p, .Shoot, now)
+            }
+        }
+        .Shoot => {
+            // A trigger pull every half second, for weapons that fire once per pull.
+            p.input.buttons = if held % 500_000 < 150_000 { FIRE } else { 0 }
+            if s.own.magazine < p.magazine { p.fired = p.magazine - s.own.magazine }
+            if p.fired >= 3 {
+                say("fired: ${p.magazine} rounds fell to ${s.own.magazine} by tick ${s.tick}")
+                enter(mut p, .Die, now)
+            }
+        }
+        .Die => {
+            p.input.buttons = if held > 500_000 && held < 700_000 { GIVE_UP } else { 0 }
+            if !s.own.alive {
+                say("died at tick ${s.tick}; ${tenths(s.own.seconds_to_spawn)} s to the next spawn")
+                enter(mut p, .Respawn, now)
+            }
+        }
+        .Respawn => if s.own.alive && own.is_some() {
+            say("respawned at tick ${s.tick}: ${tenths(at.x)} ${tenths(at.y)} ${tenths(at.z)}")
+            p.last = at
+            p.stuck_us = now
+            enter(mut p, .Wander, now)
+        }
+        .Wander => {
+            p.input.buttons = 0
+            p.input.forward = 1.0
+            if own is .Some(me) { hunt(mut p, s, me, now) }
+            if s.own.magazine == 0 { p.input.buttons = RELOAD }
+            if !t.spawn_points.is_empty() { p.input.spawn_point = t.spawn_points[0].id }
+        }
+    }
+}
+
+/// Walks to the nearest living enemy, and shoots when they are near and in front. The player does not
+/// know what is in the way: nothing here sees walls.
+priv fn hunt(mut p: Script, s: State, me: Entity, now: u64) {
+    turn_when_stuck(mut p, me.position, now)
+    let near: Option<Entity> = .None
+    let best: f32 = 0.0
+    for e in s.entities {
+        if e.kind != SOLDIER || e.team == me.team || e.health <= 0.0 { continue }
+        let d = distance(me.position, e.position)
+        if near.is_none() || d < best { near = .Some(e); best = d }
+    }
+    let .Some(enemy) = near else { return }
+    if now < p.detour_us { return }
+    // The eyes are about this far above the middle of the body, which is where an entity is.
+    let down = me.position.y + 0.7 - enemy.position.y
+    let yaw = std.f32.atan2(enemy.position.x - me.position.x, enemy.position.z - me.position.z) * 57.29578
+    let aside = turn_between(me.rotation.x, yaw)
+    let below = std.f32.atan2(down, best) * 57.29578 - me.rotation.y
+    // The answer to a turn comes a tick or two later, so each tick asks for a part of what is left.
+    p.input.yaw += std.num.clamp(aside * 0.25, -8.0, 8.0)
+    p.input.pitch += std.num.clamp(below * 0.25, -8.0, 8.0)
+    if best < 80.0 && std.f32.abs(aside) < 2.0 && std.f32.abs(below) < 2.0 {
+        // Standing still, the rifle spreads its shots less.
+        if now % 6_000_000 < 3_000_000 { p.input.forward = 0.0; p.stuck_us = now }
+        if now % 400_000 < 150_000 { p.input.buttons = FIRE }
+    }
+}
+
+/// Says what happened and counts it.
+priv fn tell(mut total: Totals, e: Event, t: Tables) needs { std.sys.Stdio } {
+    if e.what == HIT {
+        total.hits += 1
+        say("tick ${e.tick}: the player hit somebody")
+    } else if e.what == KILL {
+        total.kills += 1
+        if e.own & DIED != 0 { total.own_deaths += 1 }
+        let killer = if e.killer == NONE { "nobody" } else { name_of(t, e.killer) }
+        let weapon = if e.weapon == NONE { "nothing" } else { name_of(t, e.weapon) }
+        say("tick ${e.tick}: $killer of team ${e.team} killed ${name_of(t, e.victim)} of team ${e.victim_team} with $weapon")
+    } else if e.what == ROUND_END {
+        total.round_ends += 1
+        say("tick ${e.tick}: the round ended, winner team ${e.team}")
+    }
+}
+
+priv fn turn_when_stuck(mut p: Script, at: Vec3, now: u64) {
+    if distance(p.last, at) > 0.5 { p.last = at; p.stuck_us = now }
+    if now - p.stuck_us > 1_500_000 {
+        p.input.yaw += 75.0
+        p.stuck_us = now
+        p.detour_us = now + 1_500_000
+    }
+}
+
+priv fn note_positions(mut out: std.bytes.Bytes, s: State) {
+    for e in s.entities {
+        if e.kind == SOLDIER {
+            out.push_str("${s.tick} ${e.id} ${std.f32.to_bits(e.position.x)} ${std.f32.to_bits(e.position.y)} ${std.f32.to_bits(e.position.z)}\n")
+        }
+    }
+}
+
+// The server opens its socket on its first step, which may be long after it was started.
+priv fn open_when_ready(path: str) -> Option<Link> needs { Sock } {
+    let give_up = now_us() + LOADING_US
+    while now_us() < give_up {
+        let link = open(path) catch { NoServer {} => { pause(); continue } }
+        return .Some(move link)
+    }
+    .None
+}
+
+priv fn pause() needs { Sock } {
+    let none: [u64; 1] = [0]
+    let _ = Sock.poll(mut none, 0, 250)
+}
+
+priv fn play(seconds: u64, record_to: str, positions_to: str) -> bool needs { Sock, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let path = default_path()
+    let .Some(link) = open_when_ready(path) else { say("no server on $path"); return false }
+    say("client in Blood, server and bots in C++; linked through $path")
+    let start = now_us()
+    let next_send = start
+    let last_state = start
+    let sequence: u32 = 0
+    let zero = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let p = Script {
+        step: .Join, since_us: start, input: idle(0), from: zero, looked: zero, turned_wrong: false, walked: 0.0, magazine: 0, fired: 0,
+        deaths: 0, spawns: 0, was_alive: false, stuck_us: start, detour_us: start, last: zero,
+    }
+    let total = Totals { states: 0, first_tick: 0, last_tick: 0, missed_ticks: 0, longest_gap_us: 0, most_bots: 0, hits: 0, kills: 0, own_deaths: 0, round_ends: 0 }
+    let recording = std.bytes.Bytes.new()
+    start_recording(mut recording)
+    let positions = std.bytes.Bytes.new()
+    let lost = ""
+    while lost.is_empty() {
+        let now = now_us()
+        if now - start > seconds * 1_000_000 { break }
+        if now >= next_send {
+            sequence += 1
+            p.input.sequence = sequence
+            let sent = p.input
+            sent.buttons = sent.buttons | SEND_EVENTS
+            if !send_input(link, sent) { lost = "the server closed the link" }
+            next_send += TICK_US
+            if now > next_send + 100_000 { next_send = now }
+        }
+        wait(link, 5)
+        while receive_bytes(mut link) is .Some(bytes) {
+            let came = now_us()
+            if !record_to.is_empty() { record(mut recording, came - start, bytes) }
+            if absorb(mut link.tables, mut link.damaged, bytes) is .Some(s) {
+                if total.states == 0 { total.first_tick = s.tick } else {
+                    if came - last_state > total.longest_gap_us { total.longest_gap_us = came - last_state }
+                    if s.tick > total.last_tick + 1 { total.missed_ticks += (s.tick - total.last_tick - 1).to_u64() }
+                }
+                last_state = came
+                total.states += 1
+                total.last_tick = s.tick
+                total.most_bots = std.num.max(total.most_bots, bots(s))
+                if !positions_to.is_empty() { note_positions(mut positions, s) }
+                act(mut p, s, link.tables, came)
+            }
+            for e in take_events(mut link.tables) { tell(mut total, e, link.tables) }
+        }
+        let after = now_us()
+        // After a round the server loads the level again, and does nothing else meanwhile.
+        let loading = total.states == 0 || total.round_ends > 0
+        if after - last_state > (if loading { LOADING_US } else { SILENCE_US }) { lost = "the server went silent" }
+        if !(p.step is .Wander) && after - p.since_us > STEP_US { lost = "one step took more than ${STEP_US / 1_000_000} seconds" }
+    }
+    let damaged = link.damaged
+    let team = link.tables.own_team
+    close(move link)
+    if !record_to.is_empty() { std.sys.Fs.write(record_to, recording.view_of().to_vec())? }
+    if !positions_to.is_empty() { std.sys.Fs.write(positions_to, positions.view_of().to_vec())? }
+    say("${total.states} states, ticks ${total.first_tick} to ${total.last_tick}, ${total.missed_ticks} missed, longest gap ${total.longest_gap_us / 1000} ms, $damaged damaged")
+    say("most bots alive at once ${total.most_bots}; player spawned ${p.spawns} times, died ${p.deaths} times")
+    say("told of ${total.hits} hits, ${total.kills} kills, ${total.own_deaths} of them the player's, and ${total.round_ends} round ends; the player is on team $team")
+    if !lost.is_empty() { say("stopped: $lost"); return false }
+    if p.deaths > 0 && total.own_deaths == 0 { say("stopped: the server did not tell of the player's death"); return false }
+    if p.turned_wrong { say("stopped: the server did not turn the soldier as asked"); return false }
+    let done = p.step is .Wander
+    say(if done { "passed: spawned, walked, fired, died and respawned" } else { "not finished: the time ran out" })
+    done && damaged == 0
+}
+
+priv fn check(path: str) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let r = read_recording(move bytes) catch { Damaged { .. } => { say("not a recording"); return false } }
+    let at = first_message()
+    let tables = no_tables()
+    let damaged: u64 = 0
+    let states: u64 = 0
+    let most: u64 = 0
+    let end: u64 = 0
+    let whole = try {
+        while next(r, mut at)? is .Some(m) {
+            end = m.at_us
+            if absorb(mut tables, mut damaged, m.message) is .Some(s) {
+                states += 1
+                most = std.num.max(most, bots(s))
+            }
+        }
+        true
+    } catch { Damaged { .. } => false }
+    say("${tenths(end.to_f32() / 1_000_000.0)} s, $states states, most bots alive at once $most, ${tables.names.len()} names, ${tables.flags.len()} flags, ${tables.spawn_points.len()} spawn points, ${tables.kits.len()} kits, ${tables.events.len()} events, $damaged damaged messages")
+    if !whole { say("the file is cut short or damaged at byte $at") }
+    whole && damaged == 0 && states > 0
+}
+
+/// A position log's lines without who it is, each with the round it belongs to in front: ticks start
+/// again at 0 with every round.
+priv fn positions_in(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let lines: Vec<str> = []
+    let round: u64 = 1
+    let last: u64 = 0
+    for line in std.sys.Fs.read_text(path)?.lines() {
+        let f = line.split(" ")
+        if f.len() < 5 { continue }
+        // One that is not a number stays in the line, which then equals no other.
+        let tick = std.num.parse_u64(f[0]) ?? last
+        if tick < last { round += 1 }
+        last = tick
+        lines.push("$round ${f[0]} ${f[1]} ${f[2]} ${f[3]} ${f[4]}")
+    }
+    lines
+}
+
+priv fn tick_of(line: str) -> str {
+    let f = line.split(" ")
+    "${f[0]} ${f[1]}"
+}
+
+/// On every tick the client received, the soldiers and their positions must be exactly those in the
+/// server's own log, bit for bit. The client must have joined in the server's first round.
+priv fn compare(server: str, client: str) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let ours = std.Set.new<str>()
+    let ticks = std.Set.new<str>()
+    for line in positions_in(client)? {
+        let _ = ticks.insert(tick_of(line))
+        let _ = ours.insert(line.clone())
+    }
+    let same = std.Set.new<str>()
+    let missing: u64 = 0
+    let ids = std.Set.new<str>()
+    let first = ""
+    for line in positions_in(server)? {
+        if !ticks.contains(tick_of(line)) { continue }
+        if ours.contains(line) {
+            let _ = same.insert(line.clone())
+            let _ = ids.insert(line.split(" ")[2].clone())
+        } else {
+            missing += 1
+            if first.is_empty() { first = line.clone() }
+        }
+    }
+    let extra = ours.len() - same.len()
+    say("${same.len()} soldier positions equal the server's, of ${ids.len()} soldiers on ${ticks.len()} ticks; $missing differ or are missing, $extra are not the server's")
+    if missing > 0 { say("first difference: $first") }
+    same.len() > 0 && missing == 0 && extra == 0
+}
+
+priv fn option(args: Vec<str>, name: str) -> str {
+    for i in 1..args.len() { if args[i - 1] == name { return args[i].clone() } }
+    ""
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let command = args.get_cloned(0) ?? "play"
+    provide { Sock } {
+        let passed = if command == "check" && args.len() == 2 { check(args[1])? }
+            else if command == "compare" && args.len() == 3 { compare(args[1], args[2])? }
+            else if command == "play" {
+                let seconds = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 90 } else { 90u64 }
+                play(seconds, option(args, "--record"), option(args, "--positions"))?
+            } else {
+                say("play [seconds] [--record FILE] [--positions FILE] | check FILE | compare SERVER CLIENT")
+                false
+            }
+        if passed { 0 } else { 1 }
+    }
+}

@@ -1,0 +1,168 @@
+/// Intent: the bridge contract (Code/BloodBridge/README.md). The Blood half reads what the C++
+/// server sends, sends the bytes it reads, and never acts on a damaged message.
+/// Code/BloodBridge/tests/wire_test.cpp pins the same input message from the server's side.
+///
+/// testdata/gaza.bin is cut from a recording of the real server on Gaza with 16 bots: every table,
+/// one state before the player spawned and one a second after. Expected positions are typed from the
+/// server's own position log of that session, as the coordinates' bits.
+///
+/// testdata/events.bin is cut from a round of 60 seconds on the same map: every name, the player's
+/// own team, the player giving up, and the end of the round when its time was over.
+namespace bridge
+
+/// The input message typed from the README, byte by byte.
+const SAMPLE: [u8; 30] = [
+    1, 16, 2, 1, 0, 0, 33, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 191, 0, 128, 180, 66, 0, 0, 64, 192, 3, 2, 1, 2,
+]
+
+const GAZA: str = "pkg/bridge/testdata/gaza.bin"
+const EVENTS: str = "pkg/bridge/testdata/events.bin"
+
+priv fn messages(path: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError, Damaged } {
+    let r = read_recording(std.sys.Fs.read(path)?)?
+    let at = first_message()
+    let all: Vec<Vec<u8>> = []
+    while next(r, mut at)? is .Some(m) { all.push(m.message.clone()) }
+    all
+}
+
+/// True when the message is refused and leaves the tables as they were.
+priv fn refused(message: [u8]) -> bool {
+    let tables = no_tables()
+    let damaged: u64 = 0
+    let state = absorb(mut tables, mut damaged, message)
+    state.is_none() && damaged == 1 && tables == no_tables()
+}
+
+priv fn at(x: u32, y: u32, z: u32) -> Vec3 {
+    Vec3 { x: std.f32.from_bits(x), y: std.f32.from_bits(y), z: std.f32.from_bits(z) }
+}
+
+priv fn position_of(s: State, id: u16) -> Option<Vec3> {
+    for e in s.entities { if e.id == id { return .Some(e.position) } }
+    .None
+}
+
+test "input is the thirty bytes the server reads" {
+    let sent = write_input(Input {
+        sequence: 258, buttons: FIRE | SPRINT, forward: 1.0, sideways: -0.5, yaw: 90.25, pitch: -3.0,
+        weapon_slot: 3, kit: 2, spawn_point: 513,
+    })
+    assert sent.len() == 30
+    for i in 0..30u64 { assert sent.view_of()[i] == SAMPLE[i] }
+}
+
+test "a real tick reads as the server logged it" {
+    provide { std.sys.Host } {
+        let tables = no_tables()
+        let damaged: u64 = 0
+        let last: Option<State> = .None
+        for m in messages(GAZA)? { if absorb(mut tables, mut damaged, m) is .Some(s) { last = .Some(s) } }
+        assert damaged == 0
+        assert tables.flags.len() == 7
+        assert name_of(tables, tables.flags[6].name) == "cpname_gaza_2_coop16_idfhotel"
+        assert tables.kits.len() == 14
+        assert name_of(tables, tables.kits[13].name) == "idf_riflemanat_ziptie"
+        assert tables.spawn_points == [SpawnPoint { id: 1, team: 2, flag: 6, position: at(1123252699, 1104112780, 1113606258) }]
+        let .Some(s) = last else { assert last.is_some(); return }
+        assert s.tick == 42
+        assert s.tickets == [500, 500]
+        assert s.owners == [1, 1, 1, 0, 1, 1, 2]
+        assert s.own == Own {
+            entity: 2699, alive: true, health: 100.0, magazine: 29, spare_magazines: 8, weapon: 21, can_spawn: false, seconds_to_spawn: 0.0,
+        }
+        assert name_of(tables, s.own.weapon) == "idfrif_mtar21mars"
+        assert s.entities.len() == 17
+        assert position_of(s, 2699) == .Some(at(1115940717, 1106022212, 1092912939))
+        assert position_of(s, 2037) == .Some(at(1125360075, 1104150528, 3280148365))
+        assert position_of(s, 1972) == .Some(at(1133060373, 1104150528, 3273426481))
+    }
+}
+
+test "a real tick with a number that is not finite, or names after a gap, are refused" {
+    provide { std.sys.Host } {
+        let all = messages(GAZA)?
+        let state = all[all.len() - 1].clone()
+        // The last four bytes are the last soldier's health.
+        state[state.len() - 2] = 0xC0
+        state[state.len() - 1] = 0x7F
+        assert refused(state)
+        // The second names message starts where the first one ended.
+        assert kind_of(all[3])? == NAMES
+        assert refused(all[3])
+    }
+}
+
+test "a recording cut short, or with another start, is refused" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read(GAZA)?
+        let r = read_recording(bytes[0..bytes.len() - 1].to_vec())?
+        let from = first_message()
+        let whole = try { while next(r, mut from)?.is_some() {}; true } catch { Damaged { .. } => false }
+        assert !whole
+        bytes[7] = 50
+        let opened = try { let _ = read_recording(bytes)?; true } catch { Damaged { .. } => false }
+        assert !opened
+    }
+}
+
+test "what happened in a real round reads in order, and only once" {
+    provide { std.sys.Host } {
+        let tables = no_tables()
+        let damaged: u64 = 0
+        for m in messages(EVENTS)? { let _ = absorb(mut tables, mut damaged, m) }
+        assert damaged == 0
+        assert tables.own_team == 2
+        let all = take_events(mut tables)
+        assert all.len() == 2
+        let gave_up = all[0]
+        assert gave_up == Event {
+            tick: 420, what: KILL, own: DID_IT | DIED, team: 2, victim_team: 2, killer: gave_up.killer, victim: gave_up.killer, weapon: NONE,
+        }
+        assert name_of(tables, gave_up.killer) == "Player"
+        assert all[1] == Event {
+            tick: 1802, what: ROUND_END, own: 0, team: 1, victim_team: 0, killer: NONE, victim: NONE, weapon: NONE,
+        }
+        assert take_events(mut tables).is_empty()
+    }
+}
+
+test "a real message cut short anywhere, or one byte too long, is refused" {
+    provide { std.sys.Host } {
+        for path in [GAZA, EVENTS] {
+            for m in messages(path)? {
+                for n in 0..m.len() { assert refused(m[0..n]) }
+                let long = m.clone()
+                long.push(0)
+                assert refused(long)
+            }
+        }
+    }
+}
+
+test "without a server the link does not open" {
+    provide { Sock } {
+        // The folder is there and nobody listens, so it is the connection that fails.
+        let opened = try { close(move open("/tmp/bridge-none-${Sock.getpid()}.sock")?); true } catch { NoServer {} => false }
+        assert !opened
+    }
+}
+
+// While the server loads it reads nothing. Linux keeps net.unix.max_dgram_qlen messages for it, often 512,
+// and then refuses more; 2000 is past that.
+test "a busy server is not a lost one, and a closed one is" {
+    provide { Sock } {
+        let path = "/tmp/bridge-test-${Sock.getpid()}.sock"
+        let server = Sock.socket(AF_UNIX, DATAGRAM, 0)
+        assert Sock.bind(server, address(path)?.view_of(), ADDRESS_SIZE.to_u32()) == 0
+        let link = open(path)?
+        let kept = true
+        for i in 1..=2000u32 { if !send_input(link, idle(i)) { kept = false } }
+        let _ = Sock.close(server)
+        let after = send_input(link, idle(2001))
+        close(move link)
+        remove(path)
+        assert kept
+        assert !after
+    }
+}

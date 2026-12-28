@@ -1,0 +1,131 @@
+/// The local socket to the C++ server: one Unix datagram socket, through plain C calls.
+namespace bridge
+
+/// The C library calls the link makes. A program gives them with `provide { bridge.Sock }`.
+extern service Sock {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 = "socket"
+    fn bind(fd: i32, @ptr address: [u8], size: u32) -> i32 = "bind"
+    fn connect(fd: i32, @ptr address: [u8], size: u32) -> i32 = "connect"
+    fn send(fd: i32, bytes: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send"
+    fn recv(fd: i32, mut bytes: [u8], flags: i32) -> i64 = "recv"
+    fn poll(@ptr mut fds: [u64], count: u64, timeout_ms: i32) -> i32 = "poll"
+    fn close(fd: i32) -> i32 = "close"
+    fn unlink(path: std.ffi.CStr) -> i32 = "unlink"
+    fn getpid() -> i32 = "getpid"
+    fn clock_gettime(clock: i32, @ptr mut time: [i64]) -> i32 = "clock_gettime"
+}
+
+const AF_UNIX: i32 = 1
+/// SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC.
+const DATAGRAM: i32 = 0x80802
+const MSG_NOSIGNAL: i32 = 0x4000
+const CLOCK_MONOTONIC: i32 = 1
+const EAGAIN: i32 = 11
+/// sizeof(sockaddr_un) on Linux.
+const ADDRESS_SIZE: u64 = 110
+/// Larger than any message the server sends for a full round.
+const LARGEST_MESSAGE: u64 = 65536
+
+/// No server listens on that path, or the path cannot be used.
+@derive(Copy, Eq, Show)
+pub struct NoServer {}
+
+pub struct Link {
+    priv fd: i32
+    /// The client's own socket file, which the server answers to.
+    priv own_path: str
+    priv buffer: Vec<u8>
+    tables: Tables
+    /// Messages that could not be read. They are dropped, never guessed at.
+    damaged: u64
+}
+
+/// Where the server listens unless told otherwise.
+pub fn default_path() -> str needs { std.sys.Env } {
+    std.sys.Env.var("BF2_BLOOD_BRIDGE") ?? "/tmp/openbf2-bridge.sock"
+}
+
+/// Microseconds from a clock that never goes back.
+pub fn now_us() -> u64 needs { Sock } {
+    let t: [i64; 2] = [0; 2]
+    let _ = Sock.clock_gettime(CLOCK_MONOTONIC, mut t)
+    t[0].to_u64() * 1_000_000 + t[1].to_u64() / 1000
+}
+
+priv fn address(path: str) -> Vec<u8> fails { NoServer } {
+    if path.is_empty() || path.len() > ADDRESS_SIZE - 3 { fail NoServer {} }
+    let a: Vec<u8> = Vec.filled(ADDRESS_SIZE, 0u8)
+    a[0] = AF_UNIX.to_u8()
+    for i in 0..path.len() { a[i + 2] = path.byte(i) }
+    a
+}
+
+priv fn remove(path: str) needs { Sock } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return }
+        let _ = Sock.unlink(c)
+    }
+}
+
+/// Opens the link. The server answers the first `send_input`, which also makes the player join.
+pub fn open(server: str) -> Link needs { Sock } fails { NoServer } {
+    let to = address(server)?
+    let own_path = "$server.client-${Sock.getpid()}"
+    let from = address(own_path)?
+    let fd = Sock.socket(AF_UNIX, DATAGRAM, 0)
+    if fd < 0 { fail NoServer {} }
+    remove(own_path)
+    let size = ADDRESS_SIZE.to_u32()
+    if Sock.bind(fd, from.view_of(), size) != 0 || Sock.connect(fd, to.view_of(), size) != 0 {
+        let _ = Sock.close(fd)
+        remove(own_path)
+        fail NoServer {}
+    }
+    Link { fd, own_path, buffer: Vec.filled(LARGEST_MESSAGE, 0u8), tables: no_tables(), damaged: 0 }
+}
+
+pub fn close(move link: Link) needs { Sock } {
+    let _ = Sock.close(link.fd)
+    remove(link.own_path)
+}
+
+/// Sends the player's input. False means the server is gone: close the link and open a new one.
+/// A server that is busy, as while it loads, does not get this one; the next says all it said.
+pub fn send_input(link: Link, input: Input) -> bool needs { Sock } {
+    let b = write_input(input)
+    let _ = Sock.send(link.fd, b.view_of(), MSG_NOSIGNAL) catch { std.os.Errno { code } => return code == EAGAIN }
+    true
+}
+
+/// Waits until a message is there or the time is over.
+pub fn wait(link: Link, ms: i32) needs { Sock } {
+    // struct pollfd: the descriptor, then POLLIN, then the answer.
+    let fds: [u64; 1] = [link.fd.to_u64() | (1u64 << 32)]
+    let _ = Sock.poll(mut fds, 1, ms)
+}
+
+/// The next message as it came, or `None` when nothing waits. It is not read or checked.
+pub fn receive_bytes(mut link: Link) -> Option<Vec<u8>> needs { Sock } {
+    let n = Sock.recv(link.fd, mut link.buffer, 0)
+    if n <= 0 { return .None }
+    .Some(link.buffer.slice(0, n.to_u64()))
+}
+
+/// The next tick's state, or `None` when nothing waits. Tables that arrive before it go into
+/// `link.tables`, so every index in the state can be looked up.
+pub fn receive(mut link: Link) -> Option<State> needs { Sock } {
+    loop {
+        let .Some(bytes) = receive_bytes(mut link) else { return .None }
+        if absorb(mut link.tables, mut link.damaged, bytes) is .Some(s) { return .Some(s) }
+    }
+}
+
+/// Reads one message: a state is returned, a table is kept in `tables`, a damaged one is counted.
+pub fn absorb(mut tables: Tables, mut damaged: u64, bytes: [u8]) -> Option<State> {
+    let kind = kind_of(bytes) catch { Damaged { .. } => 0 }
+    if kind == STATE {
+        return .Some(read_state(bytes) catch { Damaged { .. } => { damaged += 1; return .None } })
+    }
+    read_table(bytes, mut tables) catch { Damaged { .. } => { damaged += 1 } }
+    .None
+}

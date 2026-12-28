@@ -1,0 +1,49 @@
+/// A recording: the server's messages as they came, each with the time it came.
+///
+/// The file starts with the eight bytes `BF2REC01`. Then, for each message: microseconds since the
+/// recording began as u64, the message's size as u32, and its bytes; little-endian.
+namespace bridge
+
+const MAGIC: str = "BF2REC01"
+
+pub struct Recording { bytes: Vec<u8> }
+
+/// One message and when it came.
+pub struct Recorded { at_us: u64, message: Vec<u8> }
+
+pub fn start_recording(mut out: std.bytes.Bytes) { out.push_str(MAGIC) }
+
+pub fn record(mut out: std.bytes.Bytes, at_us: u64, message: [u8]) {
+    out.push_u64_le(at_us)
+    out.push_u32_le(message.len().to_u32())
+    out.push_bytes(message)
+}
+
+/// Opens a recording's bytes. Only the start is checked; `next` checks each message's size.
+pub fn read_recording(move bytes: Vec<u8>) -> Recording fails { Damaged } {
+    if bytes.len() < MAGIC.len() { fail Damaged { at: 0 } }
+    for i in 0..MAGIC.len() { if bytes[i] != MAGIC.byte(i) { fail Damaged { at: i } } }
+    Recording { bytes }
+}
+
+/// Where the first message starts; the `at` for the first `next`.
+pub fn first_message() -> u64 { MAGIC.len() }
+
+/// The message at `at`, moving `at` past it; `None` at the end.
+///
+/// ```
+/// let at = bridge.first_message()
+/// while bridge.next(recording, mut at)? is .Some(m) { .. }
+/// ```
+pub fn next(r: Recording, mut at: u64) -> Option<Recorded> fails { Damaged } {
+    if at == r.bytes.len() { return .None }
+    if r.bytes.len() - at < 12 { fail Damaged { at } }
+    let us: u64 = 0
+    for i in 0..8u64 { us = us | (r.bytes[at + i].to_u64() << (i * 8)) }
+    let size: u64 = 0
+    for i in 0..4u64 { size = size | (r.bytes[at + 8 + i].to_u64() << (i * 8)) }
+    if r.bytes.len() - at - 12 < size { fail Damaged { at } }
+    let message = r.bytes.slice(at + 12, at + 12 + size)
+    at += 12 + size
+    .Some(Recorded { at_us: us, message })
+}

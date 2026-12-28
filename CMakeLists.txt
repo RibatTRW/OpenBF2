@@ -1070,6 +1070,19 @@ source_group(TREE "${BF2_EXTERNAL_ROOT}/GameSpy"
     FILES ${bf2_gamespy_gp_sources}
 )
 
+if(BF2_BUILD_LINUX)
+    # [CHOSEN, not recovered] The local bridge for a client written in Blood (Code/BloodBridge).
+    # The define reaches BF2Engine.cpp alone, which holds the one call.
+    add_library(bf2_blood_bridge_objects OBJECT "${CMAKE_SOURCE_DIR}/Code/BloodBridge/BloodBridge.cpp")
+    bf2_configure_cpp_target(bf2_blood_bridge_objects)
+    bf2_set_image(bf2_blood_bridge_objects 1)
+    bf2_set_platform_compat(bf2_blood_bridge_objects)
+    target_include_directories(bf2_blood_bridge_objects PRIVATE ${BF2_PYTHON_INCLUDE_DIRS})
+    target_compile_definitions(bf2_blood_bridge_objects PRIVATE BF2_PLATFORM_POSIX _LINUX)
+    set_property(SOURCE "${BF2_ROOT}/Game/Main/BF2Engine.cpp" APPEND PROPERTY
+        COMPILE_DEFINITIONS BF2_BLOOD_BRIDGE=1)
+endif()
+
 # The final executable is intentionally not link-complete yet. A static archive
 # gives CLion a normal green build while retaining every unresolved reference.
 add_library(bf2_recovered STATIC
@@ -1078,6 +1091,9 @@ add_library(bf2_recovered STATIC
     $<TARGET_OBJECTS:bf2_tinyxml_objects>
     $<TARGET_OBJECTS:bf2_gamespy_objects>
 )
+if(BF2_BUILD_LINUX)
+    target_sources(bf2_recovered PRIVATE $<TARGET_OBJECTS:bf2_blood_bridge_objects>)
+endif()
 target_link_libraries(bf2_recovered PUBLIC bf2_x87_transcendental)
 set_target_properties(bf2_recovered PROPERTIES
     LINKER_LANGUAGE CXX
@@ -1192,6 +1208,9 @@ add_executable("${BF2_DEDICATED_TARGET}"
 # The target is built purely from object libraries, so its linker language is stated explicitly.
 set_target_properties("${BF2_DEDICATED_TARGET}" PROPERTIES LINKER_LANGUAGE CXX)
 bf2_configure_cpp_target("${BF2_DEDICATED_TARGET}")
+if(BF2_BUILD_LINUX)
+    target_sources("${BF2_DEDICATED_TARGET}" PRIVATE $<TARGET_OBJECTS:bf2_blood_bridge_objects>)
+endif()
 set_target_properties("${BF2_DEDICATED_TARGET}" PROPERTIES
     OUTPUT_NAME "${BF2_DEDICATED_OUTPUT_NAME}"
     RUNTIME_OUTPUT_DIRECTORY "${BF2_DEDICATED_OUTPUT_DIR}"

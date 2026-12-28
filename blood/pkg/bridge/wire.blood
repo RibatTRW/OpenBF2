@@ -1,0 +1,364 @@
+/// The messages between the C++ server and a client in Blood. Code/BloodBridge/README.md is the
+/// written contract; Code/BloodBridge/Wire.h is the same layout on the server's side.
+///
+/// Positions are metres with Y up, left-handed. A rotation is yaw, pitch, roll in degrees; yaw 0
+/// looks along +Z and grows toward +X, and a positive pitch looks down.
+namespace bridge
+
+pub const VERSION: u8 = 1
+
+pub const STATE: u8 = 1
+pub const NAMES: u8 = 2
+pub const FLAGS: u8 = 3
+pub const SPAWN_POINTS: u8 = 4
+pub const KITS: u8 = 5
+pub const EVENT: u8 = 6
+pub const OWN_TEAM: u8 = 7
+pub const INPUT: u8 = 16
+
+pub const SOLDIER: u8 = 0
+pub const VEHICLE: u8 = 1
+pub const PROJECTILE: u8 = 2
+
+pub const FIRING: u16 = 1
+pub const CROUCHING: u16 = 2
+pub const PRONE: u16 = 4
+pub const RELOADING: u16 = 8
+pub const SPRINTING: u16 = 16
+pub const IN_AIR: u16 = 32
+
+pub const FIRE: u32 = 1
+pub const ALT_FIRE: u32 = 2
+pub const JUMP: u32 = 4
+pub const CROUCH: u32 = 8
+pub const LIE_DOWN: u32 = 16
+pub const SPRINT: u32 = 32
+pub const RELOAD: u32 = 64
+pub const USE: u32 = 128
+pub const DROP: u32 = 256
+/// Ends the player's life, alive or man down.
+pub const GIVE_UP: u32 = 512
+/// Changes side while dead.
+pub const SWITCH_TEAM: u32 = 1024
+/// Asks for the names, flags, spawn points and kits again.
+pub const SEND_TABLES: u32 = 2048
+/// Held in every message, asks for events and the player's own team, which the server otherwise
+/// does not send.
+pub const SEND_EVENTS: u32 = 4096
+
+/// What an `Event` tells: the player hit somebody, somebody died, the round ended.
+pub const HIT: u8 = 1
+pub const KILL: u8 = 2
+pub const ROUND_END: u8 = 3
+
+/// The bits of `Event.own`: the player did it, the player died.
+pub const DID_IT: u8 = 1
+pub const DIED: u8 = 2
+
+/// An index that names nothing, and an entity id when there is no entity.
+pub const NONE: u16 = 0xFFFF
+pub const NO_KIT: u8 = 0xFF
+
+pub const INPUT_SIZE: u64 = 30
+
+@derive(Copy, Eq, Show)
+pub struct Vec3 { x: f32, y: f32, z: f32 }
+
+@derive(Copy, Eq, Show)
+pub struct Entity {
+    id: u16
+    kind: u8
+    team: u8
+    flags: u16
+    /// The template's name, as an index into `Tables.names`.
+    name: u16
+    position: Vec3
+    /// Yaw, pitch, roll. A soldier's is where they look.
+    rotation: Vec3
+    health: f32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Own {
+    /// The player's soldier, also while they sit in a vehicle.
+    entity: u16
+    alive: bool
+    health: f32
+    magazine: u16
+    spare_magazines: u16
+    weapon: u16
+    can_spawn: bool
+    seconds_to_spawn: f32
+}
+
+/// One server tick.
+@derive(Eq, Show)
+pub struct State {
+    tick: u32
+    tickets: [u16; 2]
+    /// The team that holds each flag, in the order of `Tables.flags`; 0 is nobody.
+    owners: Vec<u8>
+    own: Own
+    entities: Vec<Entity>
+}
+
+@derive(Copy, Eq, Show)
+pub struct Flag { id: u16, name: u16, position: Vec3 }
+
+@derive(Copy, Eq, Show)
+pub struct SpawnPoint {
+    /// What `Input.spawn_point` takes.
+    id: u16
+    team: u8
+    /// The flag it belongs to, as an index into `Tables.flags`, or 255.
+    flag: u8
+    position: Vec3
+}
+
+@derive(Copy, Eq, Show)
+pub struct Kit { team: u8, slot: u8, name: u16 }
+
+/// Something that happened, sent once. Names are indexes into `Tables.names`; `NONE` is nobody or
+/// nothing.
+@derive(Copy, Eq, Show)
+pub struct Event {
+    tick: u32
+    what: u8
+    /// What the player had to do with it: `DID_IT`, `DIED`, both, or 0.
+    own: u8
+    /// The killer's team, or at the round's end the winner's; 0 is nobody.
+    team: u8
+    victim_team: u8
+    killer: u16
+    victim: u16
+    /// The weapon's template, or the vehicle's when no weapon killed.
+    weapon: u16
+}
+
+/// What changes rarely. Each message replaces its own part.
+@derive(Eq, Show)
+pub struct Tables {
+    names: Vec<str>
+    flags: Vec<Flag>
+    spawn_points: Vec<SpawnPoint>
+    kits: Vec<Kit>
+    /// The player's own team, or 0 until the server has said it.
+    own_team: u8
+    /// What happened since `take_events`, oldest first.
+    events: Vec<Event>
+}
+
+pub fn no_tables() -> Tables { Tables { names: [], flags: [], spawn_points: [], kits: [], own_team: 0, events: [] } }
+
+/// The events that came since the last call.
+pub fn take_events(mut t: Tables) -> Vec<Event> { std.mem.take(mut t.events) }
+
+/// A name from the table, or an empty one for an index it does not hold.
+pub fn name_of(t: Tables, index: u16) -> str { t.names.get_cloned(index.to_u64()) ?? "" }
+
+@derive(Copy, Eq, Show)
+pub struct Input {
+    /// Grows by one with each message; the server ignores a repeat.
+    sequence: u32
+    buttons: u32
+    /// -1 to 1.
+    forward: f32
+    /// -1 to 1, right is positive.
+    sideways: f32
+    /// Running totals of how far the player has turned, in degrees. The server turns the soldier by
+    /// the change since the last message, so a lost message loses no movement and recoil stays.
+    yaw: f32
+    pitch: f32
+    /// 1 to 9 draws that weapon when it changes; 0 keeps the one in hand.
+    weapon_slot: u8
+    /// A kit's slot, or `NO_KIT`. Used at the next spawn.
+    kit: u8
+    /// A spawn point's id, or 0. The player spawns there as soon as the server allows it.
+    spawn_point: u16
+}
+
+pub fn idle(sequence: u32) -> Input {
+    Input {
+        sequence, buttons: 0, forward: 0.0, sideways: 0.0, yaw: 0.0, pitch: 0.0,
+        weapon_slot: 0, kit: NO_KIT, spawn_point: 0,
+    }
+}
+
+/// A message that is not one of this version's, is cut short, or holds more than it says.
+@derive(Copy, Eq, Show)
+pub struct Damaged { at: u64 }
+
+@derive(Copy)
+struct Reader { at: u64 }
+
+priv fn take_u8(b: [u8], mut r: Reader) -> u8 fails { Damaged } {
+    if r.at >= b.len() { fail Damaged { at: r.at } }
+    let v = b[r.at]
+    r.at += 1
+    v
+}
+
+priv fn take_u16(b: [u8], mut r: Reader) -> u16 fails { Damaged } {
+    let lo = take_u8(b, mut r)?.to_u16()
+    let hi = take_u8(b, mut r)?.to_u16()
+    lo | (hi << 8)
+}
+
+priv fn take_u32(b: [u8], mut r: Reader) -> u32 fails { Damaged } {
+    let lo = take_u16(b, mut r)?.to_u32()
+    let hi = take_u16(b, mut r)?.to_u32()
+    lo | (hi << 16)
+}
+
+/// Refuses a number that is not finite: one would spread through everything drawn from it.
+priv fn take_f32(b: [u8], mut r: Reader) -> f32 fails { Damaged } {
+    let bits = take_u32(b, mut r)?
+    if bits & 0x7F80_0000 == 0x7F80_0000 { fail Damaged { at: r.at } }
+    std.f32.from_bits(bits)
+}
+
+priv fn take_bool(b: [u8], mut r: Reader) -> bool fails { Damaged } {
+    let v = take_u8(b, mut r)?
+    if v > 1 { fail Damaged { at: r.at } }
+    v == 1
+}
+
+priv fn take_vec3(b: [u8], mut r: Reader) -> Vec3 fails { Damaged } {
+    Vec3 { x: take_f32(b, mut r)?, y: take_f32(b, mut r)?, z: take_f32(b, mut r)? }
+}
+
+priv fn take_text(b: [u8], mut r: Reader) -> str fails { Damaged } {
+    let n = take_u8(b, mut r)?.to_u64()
+    if n > b.len() - r.at { fail Damaged { at: r.at } }
+    let start = r.at
+    r.at += n
+    std.text.from_utf8_slice(b[start..start + n]) catch { std.Malformed { .. } => fail Damaged { at: start } }
+}
+
+priv fn take_head(b: [u8], mut r: Reader) -> u8 fails { Damaged } {
+    if take_u8(b, mut r)? != VERSION { fail Damaged { at: 0 } }
+    take_u8(b, mut r)?
+}
+
+priv fn finish(b: [u8], r: Reader) fails { Damaged } {
+    if r.at != b.len() { fail Damaged { at: r.at } }
+}
+
+/// The message's type: `STATE`, `NAMES`, and so on.
+pub fn kind_of(b: [u8]) -> u8 fails { Damaged } {
+    let r = Reader { at: 0 }
+    take_head(b, mut r)?
+}
+
+pub fn read_state(b: [u8]) -> State fails { Damaged } {
+    let r = Reader { at: 0 }
+    if take_head(b, mut r)? != STATE { fail Damaged { at: 1 } }
+    let tick = take_u32(b, mut r)?
+    let tickets: [u16; 2] = [take_u16(b, mut r)?, take_u16(b, mut r)?]
+    let owners: Vec<u8> = []
+    for _ in 0..take_u8(b, mut r)?.to_u64() { owners.push(take_u8(b, mut r)?) }
+    let own = Own {
+        entity: take_u16(b, mut r)?
+        alive: take_bool(b, mut r)?
+        health: take_f32(b, mut r)?
+        magazine: take_u16(b, mut r)?
+        spare_magazines: take_u16(b, mut r)?
+        weapon: take_u16(b, mut r)?
+        can_spawn: take_bool(b, mut r)?
+        seconds_to_spawn: take_f32(b, mut r)?
+    }
+    let entities: Vec<Entity> = []
+    for _ in 0..take_u16(b, mut r)?.to_u64() {
+        entities.push(Entity {
+            id: take_u16(b, mut r)?
+            kind: take_u8(b, mut r)?
+            team: take_u8(b, mut r)?
+            flags: take_u16(b, mut r)?
+            name: take_u16(b, mut r)?
+            position: take_vec3(b, mut r)?
+            rotation: take_vec3(b, mut r)?
+            health: take_f32(b, mut r)?
+        })
+    }
+    finish(b, r)?
+    State { tick, tickets, owners, own, entities }
+}
+
+/// Reads any message but a state into `t`. A damaged one leaves `t` alone.
+pub fn read_table(b: [u8], mut t: Tables) fails { Damaged } {
+    let r = Reader { at: 0 }
+    let kind = take_head(b, mut r)?
+    if kind == NAMES {
+        let first = take_u16(b, mut r)?.to_u64()
+        if first > t.names.len() { fail Damaged { at: 2 } }
+        let names: Vec<str> = []
+        for _ in 0..take_u16(b, mut r)?.to_u64() { names.push(take_text(b, mut r)?) }
+        finish(b, r)?
+        let all: Vec<str> = []
+        for i in 0..first { all.push(t.names[i].clone()) }
+        for n in names { all.push(n.clone()) }
+        for i in all.len()..t.names.len() { all.push(t.names[i].clone()) }
+        t.names = all
+    } else if kind == FLAGS {
+        let flags: Vec<Flag> = []
+        for _ in 0..take_u8(b, mut r)?.to_u64() {
+            flags.push(Flag { id: take_u16(b, mut r)?, name: take_u16(b, mut r)?, position: take_vec3(b, mut r)? })
+        }
+        finish(b, r)?
+        t.flags = flags
+    } else if kind == SPAWN_POINTS {
+        let points: Vec<SpawnPoint> = []
+        for _ in 0..take_u16(b, mut r)?.to_u64() {
+            points.push(SpawnPoint {
+                id: take_u16(b, mut r)?
+                team: take_u8(b, mut r)?
+                flag: take_u8(b, mut r)?
+                position: take_vec3(b, mut r)?
+            })
+        }
+        finish(b, r)?
+        t.spawn_points = points
+    } else if kind == KITS {
+        let kits: Vec<Kit> = []
+        for _ in 0..take_u16(b, mut r)?.to_u64() {
+            kits.push(Kit { team: take_u8(b, mut r)?, slot: take_u8(b, mut r)?, name: take_u16(b, mut r)? })
+        }
+        finish(b, r)?
+        t.kits = kits
+    } else if kind == EVENT {
+        let e = Event {
+            tick: take_u32(b, mut r)?
+            what: take_u8(b, mut r)?
+            own: take_u8(b, mut r)?
+            team: take_u8(b, mut r)?
+            victim_team: take_u8(b, mut r)?
+            killer: take_u16(b, mut r)?
+            victim: take_u16(b, mut r)?
+            weapon: take_u16(b, mut r)?
+        }
+        finish(b, r)?
+        t.events.push(e)
+    } else if kind == OWN_TEAM {
+        let team = take_u8(b, mut r)?
+        finish(b, r)?
+        t.own_team = team
+    } else {
+        fail Damaged { at: 1 }
+    }
+}
+
+pub fn write_input(i: Input) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(INPUT_SIZE)
+    b.push_byte(VERSION)
+    b.push_byte(INPUT)
+    b.push_u32_le(i.sequence)
+    b.push_u32_le(i.buttons)
+    b.push_u32_le(std.f32.to_bits(i.forward))
+    b.push_u32_le(std.f32.to_bits(i.sideways))
+    b.push_u32_le(std.f32.to_bits(i.yaw))
+    b.push_u32_le(std.f32.to_bits(i.pitch))
+    b.push_byte(i.weapon_slot)
+    b.push_byte(i.kit)
+    b.push_u16_le(i.spawn_point)
+    b
+}
