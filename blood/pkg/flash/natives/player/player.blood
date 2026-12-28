@@ -167,12 +167,23 @@ fn general_cache_extended_server_info<H: Storable>(mut m: flash.script.Machine<H
         busy_close(mut m)
         return
     }
-    let found = host(mut m, "IServerBrowser.getRecord", [.Text(address), .Whole(query_port), .Flag(true), .Flag(false)])
-    if !is_nothing(found) {
-        let details = flash.script.data_at(found, 2)
-        m.player.team1 = flash.script.data_text(flash.script.data_at(details, 0))
-        m.player.team2 = flash.script.data_text(flash.script.data_at(details, 1))
+    let cache_hit = m.player.selected_valid && m.player.selected_address == address && m.player.selected_port == query_port
+    let record: flash.script.Data = m.player.selected_record.clone()
+    if !cache_hit {
+        let found = host(mut m, "IServerBrowser.getRecord", [.Text(address.clone()), .Whole(query_port), .Flag(true), .Flag(false)])
+        if is_nothing(found) {
+            busy_close(mut m)
+            return
+        }
+        record = found
+        m.player.selected_valid = true
+        m.player.selected_address = address
+        m.player.selected_port = query_port
+        m.player.selected_record = record.clone()
     }
+    let details = flash.script.data_at(record, 2)
+    m.player.team1 = flash.script.data_text(flash.script.data_at(details, 0))
+    m.player.team2 = flash.script.data_text(flash.script.data_at(details, 1))
     busy_close(mut m)
 }
 
@@ -189,16 +200,27 @@ fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: f
         let n = flash.script.data_len(profiles).to_i32()
         let total: i32 = 0
         for i in 0..n {
+            total += 1
             if i < start || i >= end { continue }
             let rec = flash.script.data_at(profiles, i.to_u64())
+            let rec_id = flash.script.data_text(flash.script.data_at(rec, 0))
+            let rec_gamespy = flash.script.data_text(flash.script.data_at(rec, 3))
+            let offline = rec_gamespy.len() == 0
             flash.script.begin_row(mut m, mut rows, i)
-            flash.script.set_whole(mut m, rows, "gamespy", 1)
+            flash.script.set_whole(mut m, rows, "gamespy", if offline { 0 } else { 1 })
             flash.script.set_text(mut m, rows, "profileName", flash.script.data_text(flash.script.data_at(rec, 1)))
             flash.script.set_text(mut m, rows, "password", flash.script.data_text(flash.script.data_at(rec, 5)))
-            let word = host_localise(mut m, "ACCOUNT_online")
+            let word = host_localise(mut m, if offline { "ACCOUNT_offline" } else { "ACCOUNT_online" })
             flash.script.push_wide(mut m, rows, word)
-            flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(rec, 3)))
-            total += 1
+            if offline {
+                flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(rec, 2)))
+            } else {
+                flash.script.push_text(mut m, rows, rec_gamespy.clone())
+            }
+            let current = host(mut m, "IGlobalSettings.getDefaultUser", [])
+            if flash.script.data_text(current) == rec_id {
+                flash.script.set_whole(mut m, rows, "selected", 1)
+            }
         }
         if total == 0 {
             flash.script.begin_row(mut m, mut rows, 0)
