@@ -8,45 +8,65 @@ vertex-count total that overflows u32, and one-float POSITION attributes in stat
 bundled files. Every damaged file must fail the parse.
 
 `tools/check_meshes.py` builds `check.blood` and a C++ oracle, runs both over the gaza_2 corpus,
-and compares the output. The oracle compiles the repository's own loader sources
+and compares them. `blood/checks/parts/meshes.py` runs the same comparison as the `meshes` part of
+`blood/checks/parity.py`. The oracle compiles the repository's own loader sources
 (`MeshTemplate.cpp`, `StaticMeshTemplate.cpp`, `StaticMeshMaterial.cpp`,
 `StaticMeshStateManager.cpp`, `BundledMeshTemplate.cpp`, `BundledMeshMaterial.cpp`,
-`BundledMeshStateManager.cpp`) with `tools/oracle.cpp` supplying stubbed renderer, texture and
-stream seams; it prints the loaded template fields and materials.
+`BundledMeshStateManager.cpp`) with `tools/oracle.cpp` supplying the renderer, texture, buffer and
+stream seams. The buffer seams keep what the loader writes into them.
 
 ```
 python3 blood/pkg/meshes/tools/check_meshes.py --game ~/Games/openbf2-blood
 # or over an already extracted directory with static/ and bundled/:
 python3 blood/pkg/meshes/tools/check_meshes.py --data <dir>
+# or as part of the parity table:
+cd blood/checks && python3 parity.py --only meshes
 ```
 
-The recorded run is `checks/gaza_2.json`, taken with Blood 0.0.25 and g++ (C++14) on the
-hand-over `game/pr-gaza2` data:
+Compared per file, with no tolerance:
 
-- gaza_2 level: `staticobjects.con` has 272 unique `Object.create` templates (2232 placements).
-- 268 templates are `GeometryTemplate.create StaticMesh` and share 259 unique `.staticmesh`
-  files: all 259 open with 0 errors. Versions met: v4 (12 files), v10 (1), v11 (246).
-  Every index of all 2,642,376 material indices is inside its draw's vertex range
-  (bad_indices 0, bad_ranges 0).
-- 1 template is `GeometryTemplate.create BundledMesh` (`barrel_yellow`).
-- 2 templates (`ambstat_Fire_roadblock`, `ambstat_OnlySmoke`) reference no geometry at all
-  (effect templates, not mesh templates).
-- 1 template (`fishing_hut_pole_nl`) declares a StaticMesh whose `.staticmesh` file is absent
-  from the PR gaza_2 archives; no file exists to open.
-- All 2,202 unique `.bundledmesh` files in the pr-gaza2 content and gaza_2 archives open with
-  0 errors. Versions met: v6 (238 files), v10 (1,964). Every index of all 64,369,596
-  material indices is inside its draw's vertex range (bad_indices 0, bad_ranges 0).
-- Total compared against the C++ loader: 2,461 files (259 static + 2,202 bundled), all fields
-  equal: version, vertex/index counts, stride, primitive type, mesh and lod bounds, attribute
-  list, geometry/lod counts, part counts, and every draw's alpha mode, vertex/index start,
-  primitive/vertex count, shader name, shader combo, u4/u5 and texture names. Mismatches: 0.
-- Deliberately damaged input: cutting `flaresprite.staticmesh` (static v11) to its first 300
-  bytes makes the check print `ERR` and `SUMMARY files=1 errors=1`; both unit tests that cut
-  every prefix of a valid file also fail the parse.
+- version, vertex and index counts, stride, primitive type, trailer word, mesh bounds;
+- the attribute list, with each attribute's place in the float row;
+- geometry, lod and draw counts, lod bounds, static lod vertex/primitive counts, bundled part counts;
+- per draw: alpha mode, two_sided, alpha_test, index and vertex ranges, shader name and texture names
+  in slot order; for static meshes also shader combo, u4, u5u6 and draw bounds;
+- every decoded vertex float, bit for bit, and every index.
+
+two_sided and alpha_test are read from the material parameter block after the loader's own
+`finalizeMaterials` (cull mode 1, alpha test enabled). The C++ loader never decodes vertex
+attributes, the GPU does, so the oracle decodes the bytes the loader put in its vertex buffer by the
+D3D9 declaration-type definitions. The buffer is filled by `MeshTemplate`'s upload steps, not the
+static and bundled overrides, which repack the vertices.
+
+The run of 2026-12-29 (Blood 0.0.25, g++ -O2) covered 259 static and 2,202 bundled meshes:
+525,773,748 vertex floats and 79,870,482 indices. One difference remains:
+
+- **alpha_test, bundled material kind 1**: 2,823 draws in 792 meshes. The loader enables alpha test
+  with reference 0 on these blended materials; the reader reports `alpha_test: false`. Every other
+  compared value is equal.
+
+gaza_2 does not exercise these, so agreement there proves nothing about them: attribute types other
+than FLOAT2, FLOAT3 and D3DCOLOR; static alpha mode 1; versions the corpus lacks. By reading the code, one
+of them differs: the reader divides UDEC3 (type 13) by 1023, and D3D9 defines UDEC3 as
+unnormalised.
+
+`checks/gaza_2.json` is the record of an earlier, narrower comparison that sorted texture names and
+compared no vertex or index values.
+
+Deliberate damage: the parity part rebuilds the reader with the third FLOAT3 component taken from
+the second, and all 2,461 meshes then differ. Cutting `xp2_oiltruck_01_box.staticmesh` (static v11)
+to its first 300 bytes makes `check.blood` print `ERR` and `errors=1`; both unit tests that cut every prefix
+of a valid file also fail the parse.
+
+What the corpus run also showed about gaza_2 itself: `staticobjects.con` has 272 unique
+`Object.create` templates (2232 placements); 268 are static meshes sharing 259 files, 1 is a bundled
+mesh (`barrel_yellow`), 2 (`ambstat_Fire_roadblock`, `ambstat_OnlySmoke`) reference no geometry, and
+1 (`fishing_hut_pole_nl`) names a `.staticmesh` that is absent from the PR gaza_2 archives.
 
 Draw fields follow the loader: static shader names are lowercased and an unmatched `BaseNDetail` name is rewritten to `basenbase` (Skin them), matching `staticMeshDecodeShaderCombo`; static `two_sided` stays false because the loader leaves cull mode at 3, and static `alpha_test` is set for alpha modes 1 and 2; bundled material kind 1 is reported two-sided and kind 2 alpha-tested, and version < 5 derives kind 1 for material index 1.
 
-What the checks do not cover: texture bytes and DDS formats (only resolved name strings);
+What the checks do not cover: the bundled lod vertex, index and primitive totals (the loader stores
+none); texture bytes and DDS formats (only resolved name strings);
 the render state merge `StaticMeshMaterial::mergeMaterials` (draws are the file's materials as
 loaded); shader combo flags beyond the 16-entry table recovered from the binary; and renderer
 LOD-skip settings (taken as zero, so all stored LODs are returned).
