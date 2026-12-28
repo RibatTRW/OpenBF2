@@ -1,0 +1,49 @@
+/// Tests of the script machine. Source: the port keeps what the C++ player answers to script.
+namespace flash.script
+
+struct Recorder { asked: Vec<str> }
+
+fn recorder_answer(mut m: Machine<Recorder>, what: str, args: Vec<Data>, mut answer: Data) {
+    let line = what.clone()
+    for a in args {
+        match a {
+            .Text(t) => { line = "$line '$t'" },
+            .Whole(n) => { line = "$line $n" },
+            _ => { line = "$line ?" },
+        }
+    }
+    m.host.asked.push(line)
+    if what == "ISwiffHost.localise" { answer = .Text("Söldner") }
+}
+
+fn localise<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let key = arg_text(m, call, 0)
+    let said = ask(mut m, "ISwiffHost.localise", [.Text(key), .Whole(arg_whole(m, call, 1).to_i64())])
+    let r = begin_rows(mut m)
+    begin_row(mut m, mut r, 0)
+    push_wide(mut m, r, data_text(said))
+    set_total(mut m, r, r.rows)
+    result = .Object(r.list)
+}
+
+test "a native reaches the game through ask and answers script with a list of rows" {
+    let m = new_machine(Recorder { asked: [] }, recorder_answer)
+    offer(mut m, "bf2.Locale", "localise", localise)
+    let at = global_object(m)
+    for step in ["dice", "bf2", "Locale"] {
+        if get_member(mut m, at, step) is .Some(.Object(id)) { at = id }
+    }
+    let .Some(f) = get_member(mut m, at, "LOCALISE") else { assert false; return }
+    let said = call_function(mut m, f, no_object(), [.Text("SOLDIER"), .Number(4e9)])
+    assert m.host.asked == ["ISwiffHost.localise 'SOLDIER' -2147483648"]
+    let .Object(list) = said else { assert false; return }
+    let items = m.objects[list.at.to_u64()].items.clone()
+    assert items.len() == 2
+    let .Object(header) = items[0] else { assert false; return }
+    let .Some(total) = get_member(mut m, header, "totalCount") else { assert false; return }
+    assert text_of(m, total) == "1"
+    let .Object(row) = items[1] else { assert false; return }
+    let .Object(name) = m.objects[row.at.to_u64()].items[1].clone() else { assert false; return }
+    let .Words { narrow, wide } = m.objects[name.at.to_u64()].kind.clone() else { assert false; return }
+    assert narrow == "" && wide == "Söldner"
+}

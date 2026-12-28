@@ -1,0 +1,115 @@
+/// The members of an object, in the order the C++ table gives them.
+/// Follows `stringi_hash` in Code/BF2/External/base/container.h: script that lists an object's
+/// members sees the table's order, so the table itself is kept and not only its contents.
+namespace flash.script
+
+struct Entry<T> { next: i32, hash: u32, name: str, value: Option<T> }
+
+/// Names compare without regard to case; the first spelling stays.
+pub struct Members<T> { table: Vec<Entry<T>>, count: i32 }
+
+const EMPTY: i32 = -2
+const LAST: i32 = -1
+
+pub fn no_members<T: Storable>() -> Members<T> { Members { table: [], count: 0 } }
+
+fn lower(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
+
+@overflow(wrap)
+fn hash_of(name: str) -> u32 {
+    let h: u32 = 5381
+    let n = name.len()
+    while n > 0 {
+        n -= 1
+        h = ((h << 5) + h) ^ lower(name.byte(n)).to_u32()
+    }
+    h
+}
+
+pub fn same_name(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if lower(a.byte(i)) != lower(b.byte(i)) { return false } }
+    true
+}
+
+fn slot<T>(m: Members<T>, hash: u32) -> u64 { (hash & (m.table.len().to_u32() - 1)).to_u64() }
+
+fn place<T: Storable>(m: Members<T>, name: str) -> i32 {
+    if m.table.len() == 0 { return -1 }
+    let hash = hash_of(name)
+    let at = slot(m, hash)
+    if m.table[at].next == EMPTY { return -1 }
+    if slot(m, m.table[at].hash) != at { return -1 }
+    loop {
+        if m.table[at].hash == hash && same_name(m.table[at].name, name) { return at.to_i32() }
+        let next = m.table[at].next
+        if next == LAST { return -1 }
+        at = next.to_u64()
+    }
+}
+
+/// The smallest power of two that holds `wanted` places.
+fn resize<T: Storable + Clone>(mut m: Members<T>, wanted: i32) {
+    let size: u64 = 1
+    while size.to_i32() < wanted { size *= 2 }
+    let old = std.mem.replace(mut m.table, [])
+    m.count = 0
+    for _ in 0..size { m.table.push(Entry { next: EMPTY, hash: 0, name: "", value: .None }) }
+    for e in old {
+        if e.next != EMPTY {
+            if e.value is .Some(v) { add(mut m, e.name, v) }
+        }
+    }
+}
+
+fn add<T: Storable + Clone>(mut m: Members<T>, name: str, value: T) {
+    if m.table.len() == 0 {
+        resize(mut m, 16)
+    } else if m.count * 3 > m.table.len().to_i32() * 2 {
+        resize(mut m, m.count * 2)
+    }
+    m.count += 1
+    let hash = hash_of(name)
+    let at = slot(m, hash)
+    let new = Entry { next: LAST, hash, name: name.clone(), value: Option.Some(value.clone()) }
+    if m.table[at].next == EMPTY {
+        m.table[at] = new
+        return
+    }
+    let blank = at
+    loop {
+        blank = (blank + 1) & (m.table.len() - 1)
+        if m.table[blank].next == EMPTY { break }
+    }
+    let home = slot(m, m.table[at].hash)
+    if home == at {
+        new.next = blank.to_i32()
+    } else {
+        while m.table[home].next != at.to_i32() { home = m.table[home].next.to_u64() }
+        m.table[home].next = blank.to_i32()
+    }
+    m.table[blank] = std.mem.replace(mut m.table[at], new)
+}
+
+pub fn put<T: Storable + Clone>(mut m: Members<T>, name: str, value: T) {
+    let at = place(m, name)
+    if at >= 0 {
+        m.table[at.to_u64()].value = Option.Some(value.clone())
+    } else {
+        add(mut m, name, value)
+    }
+}
+
+pub fn find<T: Storable + Clone>(m: Members<T>, name: str) -> Option<T> {
+    let at = place(m, name)
+    if at < 0 { .None } else { m.table[at.to_u64()].value.clone() }
+}
+
+/// The names in the table's order.
+pub fn names<T: Storable>(m: Members<T>) -> Vec<str> {
+    let all: Vec<str> = []
+    for e in m.table { if e.next != EMPTY { all.push(e.name.clone()) } }
+    all
+}
+
+pub fn count<T>(m: Members<T>) -> u64 { m.count.to_u64() }
