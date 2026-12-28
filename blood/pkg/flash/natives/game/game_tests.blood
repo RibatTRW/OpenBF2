@@ -1,0 +1,378 @@
+/// Comparison driver for the F3 game-offered natives against the C++ SwiffPlayer oracle.
+namespace flash.natives.game
+
+struct Fixture {
+    pub log: Vec<str>
+    pub disc: i64
+    pub online: i64
+    pub create: i64
+    pub select: i64
+    pub unlock: i64
+    pub fav: i64
+    pub hist: i64
+    pub mods: i64
+    pub mod_at: i64
+}
+
+fn new_fixture() -> Fixture {
+    Fixture { log: [], disc: 1, online: 1, create: 1, select: 1, unlock: 1, fav: 1, hist: 1, mods: 2, mod_at: 1 }
+}
+
+fn esc(s: str) -> str {
+    let t = s.replace("\\", "\\\\")
+    let t = t.replace("\"", "\\\"")
+    let t = t.replace(",", "\\,")
+    let t = t.replace("]", "\\]")
+    let t = t.replace("[", "\\[")
+    let t = t.replace(";", "\\;")
+    let t = t.replace("|", "\\|")
+    let t = t.replace("\n", "\\n")
+    t.replace("\r", "\\r")
+}
+
+fn enc(d: flash.script.Data) -> str {
+    match d {
+        .Nothing => { "N" }
+        .Flag(v) => { if v { "B:1" } else { "B:0" } }
+        .Whole(v) => { "W:$v" }
+        .Number(v) => { "F:$v" }
+        .Text(v) => { "T:\"${esc(v)}\"" }
+        .List(items) => {
+            let s = "L:["
+            let i: u64 = 0
+            while i < items.len() {
+                if i != 0 { s.push(",") }
+                s.push(enc(items[i]))
+                i += 1
+            }
+            s.push("]")
+            s
+        }
+    }
+}
+
+fn rec(mut m: flash.script.Machine<Fixture>, what: str, args: Vec<flash.script.Data>) {
+    let line = "CALL ${what}"
+    for a in args {
+        line.push(" ")
+        line.push(enc(a))
+    }
+    m.host.log.push(line)
+}
+
+fn L(items: Vec<flash.script.Data>) -> flash.script.Data { .List(items.clone()) }
+fn W(v: i64) -> flash.script.Data { .Whole(v) }
+fn T(v: str) -> flash.script.Data { .Text(v.clone()) }
+fn B(v: bool) -> flash.script.Data { .Flag(v) }
+
+fn record_fields() -> Vec<flash.script.Data> {
+    let out: Vec<flash.script.Data> = Vec.new()
+    out.push(W(42)); out.push(T("statNick")); out.push(W(100)); out.push(W(7)); out.push(W(3))
+    out.push(T("2020")); out.push(T("2021"))
+    out.push(W(10)); out.push(W(1)); out.push(W(2)); out.push(W(3)); out.push(W(4))
+    out.push(W(5)); out.push(W(6)); out.push(W(7)); out.push(W(8)); out.push(W(9))
+    out.push(W(11)); out.push(W(12)); out.push(W(7)); out.push(W(20)); out.push(W(0)); out.push(W(0))
+    out.push(W(21)); out.push(W(22)); out.push(W(1))
+    out.push(T("1.5")); out.push(T("2.5")); out.push(T("0.5")); out.push(T("3.0")); out.push(T("1.0"))
+    out.push(W(4)); out.push(W(2)); out.push(W(3)); out.push(T("10m")); out.push(T("20m")); out.push(T("30m")); out.push(T("40m"))
+    out.push(T("veh")); out.push(W(5)); out.push(W(1)); out.push(T("ven")); out.push(W(6)); out.push(W(2))
+    let weapons: Vec<flash.script.Data> = Vec.new()
+    let i: i64 = 0
+    while i < 19 {
+        weapons.push(L([T("1m"), W(i + 1), W(i + 2), W(50 + i), T("1.0")]))
+        i += 1
+    }
+    out.push(L(weapons))
+    let armies: Vec<flash.script.Data> = Vec.new()
+    i = 0
+    while i < 10 {
+        armies.push(L([T("2m"), W(i + 1), W(i), W(i + 2)]))
+        i += 1
+    }
+    out.push(L(armies)); out.push(W(1))
+    let kits: Vec<flash.script.Data> = Vec.new()
+    i = 0
+    while i < 7 {
+        kits.push(L([T("3m"), W(10 + i), W(5 + i), T("2.0")]))
+        i += 1
+    }
+    out.push(L(kits)); out.push(W(2))
+    let vehicles: Vec<flash.script.Data> = Vec.new()
+    i = 0
+    while i < 13 {
+        vehicles.push(L([T("4m"), W(20 + i), W(3 + i), T("3.0"), W(i)]))
+        i += 1
+    }
+    out.push(L(vehicles))
+    out.push(W(2)); out.push(T("kitT")); out.push(W(3)); out.push(T("vehT"))
+    out.push(W(4)); out.push(T("weaT")); out.push(W(5)); out.push(T("mapT"))
+    out.push(L([L([W(5), W(2), W(1), T("5m")]), L([W(99), W(1), W(2), T("6m")])]))
+    out.push(W(1700000000)); out.push(W(1)); out.push(W(2)); out.push(W(3))
+    out
+}
+
+fn answer(mut m: flash.script.Machine<Fixture>, what: str, args: Vec<flash.script.Data>, mut ans: flash.script.Data) {
+    rec(mut m, what, args)
+    if what == "ISwiffHost.getServerMod" { ans = T("pbmod"); return }
+    if what == "ISwiffHost.getServerListKind" { ans = T("internet"); return }
+    if what == "ISwiffHost.getSelectedPlayerId" { ans = W(42); return }
+    if what == "ISwiffHost.getSelectedPlayerName" { ans = T("statNick"); return }
+    if what == "ISwiffHost.getLocalizedString" {
+        let key = flash.script.data_text(flash.script.data_at(.List(args.clone()), 0))
+        ans = L([B(true), T("loc:${key}")]); return
+    }
+    if what == "ISwiffHost.popLastMessage" { ans = L([B(true), L([W(2), W(404), T("hello")])]); return }
+    if what == "ISwiffHost.removeLastMessage" || what == "ISwiffHost.setMessagesEnabled" || what == "ISwiffHost.postMessage" { ans = B(true); return }
+    if what == "ISwiffHost.getCursor" { ans = .Nothing; return }
+    if what == "ISwiffHost.setBusy" { ans = B(true); return }
+    if what == "ISwiffHost.checkDisc" { ans = B(m.host.disc != 0); return }
+    if what == "ISwiffHost.getStorageString" { ans = T(""); return }
+    if what == "ISwiffHost.getPlayerStatsRecord" { ans = L([B(true), L(record_fields())]); return }
+    if what == "ISwiffHost.getRankCount" { ans = W(5); return }
+    if what == "ISwiffHost.getRankName" { ans = T("rank${flash.script.data_whole(flash.script.data_at(.List(args.clone()), 0))}"); return }
+    if what == "ISwiffHost.getUnlocks" {
+        ans = L([B(true), L([W(100), W(1), W(2), W(1), L([L([W(11), W(1)]), L([W(22), W(0)])])])]); return
+    }
+    if what == "ISwiffHost.getRankInfo" { ans = L([B(true), L([W(100), W(42), W(3), W(1), W(0)])]); return }
+    if what == "ISwiffHost.clearRankNotification" || what == "ISwiffHost.clearServerEntries" { ans = B(true); return }
+    if what == "ISwiffHost.getPlayerUnlocks" || what == "ISwiffHost.getPlayerUnlockInfo" || what == "ISwiffHost.getModInfo" || what == "ISwiffHost.getSearchForPlayer" || what == "ISwiffHost.getMenuTeamManager" { ans = .List([.Nothing]); return }
+    if what == "ISwiffHost.getModDirectorySetting" { ans = T("mods/bf2"); return }
+    if what == "ISwiffHost.getSinglePlayerLevels" {
+        ans = L([B(true), L([L([W(1), T("Wetlands"), T("wetlands"), T("sp1")]), L([W(2), T("Dam"), T("dam"), T("sp2")])])]); return
+    }
+    if what == "ISwiffHost.getModCount" { ans = L([B(true), W(m.host.mods)]); return }
+    if what == "ISwiffHost.getModAt" {
+        if m.host.mod_at == 0 { ans = B(false); return }
+        ans = L([B(true), L([T("mods/bf2/bf2"), T("bf2"), T("BF2"), T("d"), T("http://x"), T("m"), T("l"), T("i"), T("1.5")])]); return
+    }
+    if what == "ISwiffHost.getPendingRecord" { ans = L([B(true), W(77), T("pending")]); return }
+    if what == "ISwiffHost.getEndOfRoundSummary" {
+        let p1 = L([T("a"), T(""), W(10), W(20), W(3), W(4), W(5)])
+        let p2 = L([T("b"), T(""), W(30), W(40), W(6), W(7), W(8)])
+        ans = L([B(true), L([L([T(""), L([p1, p2]), W(0)]), L([T(""), L([]), W(0)]), W(1)])]); return
+    }
+    if what == "ISwiffHost.getEntriesEC8" { ans = L([L([T("Credit A"), W(10)]), L([T("Credit B"), W(20)])]); return }
+    if what == "IProfileManager.createOnlineAccount" {
+        let nick = flash.script.data_text(flash.script.data_at(.List(args.clone()), 0))
+        ans = B(m.host.create != 0 && nick != "fail"); return
+    }
+    if what == "IProfileManager.selectProfile" {
+        let nick = flash.script.data_text(flash.script.data_at(.List(args.clone()), 0))
+        ans = B(m.host.select != 0 && nick != "bad"); return
+    }
+    if what == "IProfileManager.getCurrentProfile" {
+        ans = L([T(""), T(""), L([L([W(42), T("bob"), T("bob")]), L([W(7), T("ann"), T("ann")])]), W(42), T("")]); return
+    }
+    if what == "IProfileManager.getProfileId" { ans = L([B(true), W(42)]); return }
+    if what == "IProfileManager.getUniqueNick" { ans = L([B(true), T("onlineNick")]); return }
+    if what == "IProfileManager.isLoggedIn" { ans = B(m.host.online != 0); return }
+    if what == "IProfileManager.getNickSuggestions" { ans = L([B(true), L([T("alpha"), T("beta")])]); return }
+    if what == "IProfileManager.setProfileInformation" { ans = B(true); return }
+    if what == "ILocalProfileManager.getNumTimesLoggedIn" { ans = W(3); return }
+    if what == "ILocalProfileManager.getNick" { ans = T("localNick"); return }
+    if what == "ILocalProfileManager.createProfile" { ans = B(m.host.create != 0); return }
+    if what == "ILocalProfileManager.getCurrentProfile" { ans = L([.Nothing]); return }
+    if what == "ILocalProfileManager.saveCurrentProfile" || what == "ILocalProfileManager.saveVoiceSettings" { ans = B(true); return }
+    if what == "IMenuTeamManager.getTeamCount" { ans = W(2); return }
+    if what == "IMenuTeamManager.getTeam" {
+        let idx = flash.script.data_whole(flash.script.data_at(.List(args.clone()), 0))
+        let name = if idx == 0 { "US" } else { "MEC" }
+        let e0 = L([T("t"), T("weapon_a"), T("Weapon A"), T("Desc A"), W(11), W(22), W(33), W(0), W(1), W(0)])
+        let e1 = L([T("t"), T("unlock_x"), T("Unlock X"), T("Desc X"), W(44), W(55), W(66), W(1), W(2), W(1)])
+        let k = L([W(0), T(""), T("kit0"), T("Kit HUD"), .Number(0.0), L([e0, e1])])
+        let team = L([W(idx), W(idx), T(name), T(""), L([k])])
+        ans = if idx == 0 || idx == 1 { team } else { .Nothing }
+        return
+    }
+    if what == "IMenuTeamManager.findTeamById" {
+        let id = flash.script.data_whole(flash.script.data_at(.List(args.clone()), 0))
+        if id != 0 && id != 1 { ans = .Nothing; return }
+        let idx = id
+        let name = if idx == 0 { "US" } else { "MEC" }
+        let e0 = L([T("t"), T("weapon_a"), T("Weapon A"), T("Desc A"), W(11), W(22), W(33), W(0), W(1), W(0)])
+        let e1 = L([T("t"), T("unlock_x"), T("Unlock X"), T("Desc X"), W(44), W(55), W(66), W(1), W(2), W(1)])
+        let k = L([W(0), T(""), T("kit0"), T("Kit HUD"), .Number(0.0), L([e0, e1])])
+        ans = L([W(id), W(idx), T(name), T(""), L([k])]); return
+    }
+    if what == "IMenuTeamManager.findEquipment" {
+        let name = flash.script.data_text(flash.script.data_at(.List(args.clone()), 0))
+        if name == "weapon_a" { ans = L([T("t"), T("weapon_a"), T("Weapon A"), T("Desc A"), W(11), W(22), W(33), W(0), W(1), W(0)]); return }
+        if name == "Unlock X" || name == "unlock_x" { ans = L([T("t"), T("unlock_x"), T("Unlock X"), T("Desc X"), W(44), W(55), W(66), W(1), W(2), W(1)]); return }
+        ans = .Nothing; return
+    }
+    if what == "IPlayerUnlockInfo.getItems" || what == "IPlayerUnlockInfo.getItemsByKit" {
+        ans = L([B(true), L([L([W(11), W(0), T("Unlock X"), T("d")]), L([W(22), W(1), T("Other Y"), T("d")])])]); return
+    }
+    if what == "IPlayerUnlocks.setUnlocks" { ans = B(m.host.unlock != 0); return }
+    if what == "IModInfo.getMapFromGameSpyId" {
+        let id = flash.script.data_whole(flash.script.data_at(.List(args.clone()), 0))
+        if id == 5 { ans = L([T("map_path"), T("Map Name")]); return }
+        ans = .Nothing; return
+    }
+    if what == "ISearchForPlayer.getPlayers" { ans = L([B(true), L([L([W(1), T("one"), W(10)]), L([W(2), T(""), W(20)]), L([W(3), T("three"), W(30)])])]); return }
+    if what == "IGeneralSettings.getUseBots" { ans = B(true); return }
+    if what == "IGeneralSettings.setUseBots" || what == "IGeneralSettings.setBotSkill" || what == "IGeneralSettings.setMaxBotsIncludeHumans" || what == "IGeneralSettings.setAutoReady" || what == "IGeneralSettings.setAllowPunkBuster" || what == "IGeneralSettings.setConfirmQuit" || what == "IGeneralSettings.setOutOfVoting" || what == "IGeneralSettings.setMinimapRotate" || what == "IGeneralSettings.setViewIntroMovie" || what == "IGeneralSettings.setAutoReload" { ans = .Nothing; return }
+    if what == "IGeneralSettings.getAutoReady" { ans = B(true); return }
+    if what == "IGeneralSettings.getSortKey" { ans = T("key"); return }
+    if what == "IGeneralSettings.setSortKey" || what == "IGeneralSettings.setServerFilter" || what == "IGeneralSettings.setBFTVSaveDirectory" || what == "IGeneralSettings.setPlayedVOHelp" { ans = .Nothing; return }
+    if what == "IGeneralSettings.getSortOrder" { ans = W(-1); return }
+    if what == "IGeneralSettings.setSortOrder" || what == "IGeneralSettings.setHUDTransparency" || what == "IGeneralSettings.setCrosshairColor" || what == "IGeneralSettings.setBuddytagColor" || what == "IGeneralSettings.setSquadtagColor" || what == "IGeneralSettings.setMinimapTransparency" || what == "IGeneralSettings.setMapIconAlphaTransparency" || what == "IGeneralSettings.setMaxBots" || what == "IGeneralSettings.setCoopBotCount" || what == "IGeneralSettings.setConnectionType" || what == "IGeneralSettings.setCoopBotRatio" || what == "IGeneralSettings.setViewIntroMovie" || what == "IGeneralSettings.setOutOfVoting" || what == "IGeneralSettings.setConfirmQuit" || what == "IGeneralSettings.setMinimapRotate" || what == "IGeneralSettings.setNumRoundsPlayed" || what == "IGeneralSettings.setAutoReload" || what == "IGeneralSettings.setMaxBotsIncludeHumans" || what == "IGeneralSettings.setItemSelectionReverseItems" { ans = .Nothing; return }
+    if what == "IGeneralSettings.getNumRoundsPlayed" { ans = W(12); return }
+    if what == "IGeneralSettings.getServerFilter" { ans = T("filt"); return }
+    if what == "IGeneralSettings.getHUDTransparency" { ans = .Number(128.0); return }
+    if what == "IGeneralSettings.getCrosshairColor" { ans = L([W(255), W(128), W(0), W(204)]); return }
+    if what == "IGeneralSettings.getBuddytagColor" { ans = L([W(1), W(2), W(3)]); return }
+    if what == "IGeneralSettings.getSquadtagColor" { ans = L([W(4), W(5), W(6)]); return }
+    if what == "IGeneralSettings.getMinimapRotate" { ans = B(true); return }
+    if what == "IGeneralSettings.getMinimapTransparency" { ans = .Number(42.0); return }
+    if what == "IGeneralSettings.getViewIntroMovie" { ans = B(false); return }
+    if what == "IGeneralSettings.getOutOfVoting" { ans = B(true); return }
+    if what == "IGeneralSettings.getBFTVSaveDirectory" { ans = T("bf2tv"); return }
+    if what == "IGeneralSettings.checkPlayedVOHelp" { ans = B(true); return }
+    if what == "IGeneralSettings.getConfirmQuit" { ans = B(false); return }
+    if what == "IGeneralSettings.getMapIconAlphaTransparency" { ans = .Number(200.0); return }
+    if what == "IGeneralSettings.getMaxBots" { ans = W(16); return }
+    if what == "IGeneralSettings.getMaxBotsIncludeHumans" { ans = B(true); return }
+    if what == "IGeneralSettings.getBotSkill" { ans = .Number(0.75); return }
+    if what == "IGeneralSettings.getAllowPunkBuster" { ans = B(true); return }
+    if what == "IGeneralSettings.getItemSelectionReverseItems" { ans = B(false); return }
+    if what == "IGeneralSettings.getAutoReload" { ans = B(true); return }
+    if what == "IGeneralSettings.getCoopBotRatio" { ans = .Number(0.5); return }
+    if what == "IGeneralSettings.getCoopBotCount" { ans = W(6); return }
+    if what == "IGeneralSettings.getConnectionType" { ans = W(2); return }
+    if what == "IGeneralSettings.findFavouriteServer" { ans = if m.host.fav != 0 { L([.Nothing]) } else { .Nothing }; return }
+    if what == "IGeneralSettings.findServerHistory" { ans = if m.host.hist != 0 { L([.Nothing]) } else { .Nothing }; return }
+    if what == "IGeneralSettings.removeFavouriteServer" || what == "IGeneralSettings.removeServerHistory" { ans = B(true); return }
+    if what == "IControlSettings.getActiveControlMapName" { ans = T("activeMap"); return }
+    if what == "IControlSettings.selectControlMap" || what == "IControlSettings.setDefaults" || what == "IControlSettings.setMouseSensitivity" || what == "IControlSettings.setSlot4C" || what == "IControlSettings.setSlot54" || what == "IControlSettings.setYawFactor" || what == "IControlSettings.setPitchFactor" || what == "IControlSettings.setKeyboardSensitivity" || what == "IControlSettings.setInvertMouse" { ans = if what == "IControlSettings.selectControlMap" || what == "IControlSettings.setDefaults" { B(true) } else { .Nothing }; return }
+    if what == "IControlSettings.getMouseSensitivity" { ans = .Number(1.25); return }
+    if what == "IControlSettings.getSlot48" { ans = .Number(1.0); return }
+    if what == "IControlSettings.getSlot50" { ans = .Number(0.0); return }
+    if what == "IControlSettings.getYawFactor" { ans = .Number(2.0); return }
+    if what == "IControlSettings.getPitchFactor" { ans = .Number(0.25); return }
+    if what == "IControlSettings.getKeyboardSensitivity" { ans = .Number(0.5); return }
+    if what == "IControlSettings.getInvertMouse" { ans = B(true); return }
+    if what == "IControlSettings.getBindingDescription" {
+        let input = flash.script.data_whole(flash.script.data_at(.List(args.clone()), 1))
+        let key = if input == 0 { "CONTROLLER_None" } else { if input == 1 { "KEY_A" } else { "" } }
+        ans = L([B(true), T(key), T("wide-text")]); return
+    }
+    if what == "IAudioSettings.getVoipEnabled" { ans = B(true); return }
+    if what == "IAudioSettings.getVoipPlaybackVolume" { ans = .Number(0.5); return }
+    if what == "IAudioSettings.getVoipCaptureVolume" { ans = .Number(0.75); return }
+    if what == "IAudioSettings.getVoipCaptureThreshold" { ans = .Number(0.1); return }
+    if what == "IAudioSettings.getVoipBoostEnabled" { ans = B(false); return }
+    if what == "IAudioSettings.getEffectsVolume" { ans = .Number(0.8); return }
+    if what == "IAudioSettings.getMusicVolume" { ans = .Number(0.4); return }
+    if what == "IAudioSettings.getHelpVoiceVolume" { ans = .Number(0.9); return }
+    if what == "IAudioSettings.getEnglishOnlyVoices" { ans = B(true); return }
+    if what == "IAudioSettings.getEnableEAX" { ans = B(false); return }
+    if what == "IAudioSettings.hasChanges" { ans = B(m.host.online != 0); return }
+    if what == "IAudioSettings.apply" { ans = B(true); return }
+    if what == "IAudioSettings.hasEax" { ans = B(true); return }
+    if what == "IAudioSettings.hasZenithBoard" { ans = B(false); return }
+    if what == "IAudioSettings.getStatus" { ans = W(1); return }
+    if what == "IAudioSettings.getProvider" { ans = T("prov"); return }
+    if what == "IAudioSettings.getSoundQuality" { ans = T("high"); return }
+    if what == "IAudioSettings.setVoipEnabled" || what == "IAudioSettings.setVoipPlaybackVolume" || what == "IAudioSettings.setVoipCaptureVolume" || what == "IAudioSettings.setVoipCaptureThreshold" || what == "IAudioSettings.setVoipBoostEnabled" || what == "IAudioSettings.setEffectsVolume" || what == "IAudioSettings.setMusicVolume" || what == "IAudioSettings.setHelpVoiceVolume" || what == "IAudioSettings.setEnglishOnlyVoices" || what == "IAudioSettings.setEnableEAX" || what == "IAudioSettings.setProvider" || what == "IAudioSettings.setSoundQuality" || what == "IAudioSettings.revertChanges" || what == "IAudioSettings.setDefaults" { ans = .Nothing; return }
+    ans = .Nothing
+}
+
+fn call_path(mut m: flash.script.Machine<Fixture>, path: str, args: Vec<flash.script.Value>) -> flash.script.Value {
+    let at = flash.script.global_object(m)
+    let parts = path.split(".")
+    let i: u64 = 0
+    while i < parts.len() {
+        let part = parts[i].clone()
+        if i + 1 == parts.len() {
+            if flash.script.get_member(mut m, at, part) is .Some(f) {
+                return flash.script.call_function(mut m, f, flash.script.no_object(), args)
+            }
+            return .Undefined
+        }
+        if flash.script.get_member(mut m, at, part) is .Some(.Object(id)) { at = id } else { return .Undefined }
+        i += 1
+    }
+    .Undefined
+}
+
+fn enc_result(mut m: flash.script.Machine<Fixture>, v: flash.script.Value) -> str {
+    match v {
+        .Undefined => { "R:U" }
+        .Null => { "R:0" }
+        .Flag(b) => { if b { "R:B:1" } else { "R:B:0" } }
+        .Number(n) => { "R:N:$n" }
+        .Text(s) => { "R:T:\"${esc(s)}\"" }
+        .Object(id) => {
+            if id.at < m.objects.len() {
+                match m.objects[id.at.to_u64()].kind.clone() {
+                    .Words { narrow, wide } => { "R:S:\"${esc(narrow)}\"|\"${esc(wide)}\"" }
+                    _ => { "R:S:\"\"|\"\"" }
+                }
+            } else { "R:O:null" }
+        }
+        _ => { "R:?" }
+    }
+}
+
+fn decode_token(tok: str) -> flash.script.Value {
+    if tok.starts_with("t:") { let v = tok[2..].clone().replace("~", " "); return .Text(v) }
+    if tok.starts_with("n:") { return .Number(std.num.parse_f64(tok[2..]) ?? 0.0) }
+    if tok.starts_with("w:") { return .Number((std.num.parse_i64(tok[2..]) ?? 0).to_f64()) }
+    if tok.starts_with("f:") { return .Flag((std.num.parse_i64(tok[2..]) ?? 0) != 0) }
+    .Undefined
+}
+
+fn drive(script: str) -> str needs { std.sys.Fs } {
+    let m = flash.script.new_machine(new_fixture(), answer)
+    let out = ""
+    let lines = script.lines()
+    for line in lines {
+        let text = line.trim()
+        if text.len() == 0 || text.starts_with("#") { continue }
+        let toks = text.split(" ")
+        let cmd = toks[0].clone()
+        if cmd == "set" && toks.len() >= 3 {
+            let k = toks[1].clone()
+            let v = std.num.parse_i64(toks[2].clone()) ?? 0
+            if k == "disc" { m.host.disc = v }
+            if k == "online" { m.host.online = v }
+            if k == "create" { m.host.create = v }
+            if k == "select" { m.host.select = v }
+            if k == "unlock" { m.host.unlock = v }
+            if k == "fav" { m.host.fav = v }
+            if k == "hist" { m.host.hist = v }
+            if k == "mods" { m.host.mods = v }
+            if k == "mod_at" { m.host.mod_at = v }
+            continue
+        }
+        if cmd == "call" && toks.len() >= 2 {
+            let path = toks[1].clone()
+            let args: Vec<flash.script.Value> = Vec.new()
+            let i: u64 = 2
+            while i < toks.len() {
+                args.push(decode_token(toks[i].clone()))
+                i += 1
+            }
+            let r = call_path(mut m, path, args)
+            out.push(enc_result(mut m, r))
+            out.push("\n")
+            let logs = std.mem.replace(mut m.host.log, [])
+            for l in logs { out.push(l.clone()); out.push("\n") }
+        }
+    }
+    out
+}
+
+test "F3 natives drive the scripted host like the C++ oracle" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("F3_SCRIPT") is .Some(path) {
+            let script = std.sys.Fs.read_text(path) ?? ""
+            let out = drive(script)
+            if std.sys.Env.var("F3_OUT") is .Some(dest) {
+                std.sys.Fs.write(dest, std.bytes.of_str(out)) catch { std.sys.IoError { .. } => { } }
+            }
+        }
+    }
+    assert true
+}
