@@ -35,6 +35,7 @@ pitch looks down. A matrix is 16 f32 in row-vector order.
 - Water is one flat colour with fog, without waves or reflections.
 - Leaves stand still in the wind and are slightly brighter.
 - Edges are not smoothed, so leaves, wires and thin rails look jagged.
+- Coarser detail takes over about a tenth nearer, because the C++ client scales the distance by its zoom.
 - Not drawn: grass and small stones on the ground, smoke, fire and other effects, sun glare, vehicle
   aerials (skinned meshes), soldiers.
 - A spawned vehicle rests with its lowest point on the ground instead of on its springs.

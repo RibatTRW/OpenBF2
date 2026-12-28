@@ -147,8 +147,18 @@ pub fn layers(combo: u32) -> Layers {
     }
 }
 
+/// Which of a mesh's coordinate sets place its base, detail, dirt, crack and light pictures. A static mesh
+/// stores only the sets it uses, in that order, so its light is always the last one and a crack without dirt
+/// comes third.
+fn uv_sources(m: meshes.Mesh) -> [u64; 5] {
+    let sets: u64 = 0
+    for a in m.attributes { if a.usage == 5 && a.usage_index < 5 { sets += 1 } }
+    if m.format != 0 || sets < 2 || sets == 5 { return [0, 1, 2, 3, 4] }
+    [0, 1, 2, 2, sets - 1]
+}
+
 /// The vertices as the static shader reads them: position, normal, base and detail, dirt and crack,
-/// lightmap coordinates; 16 numbers each. A mesh without a lightmap set has fewer than five.
+/// lightmap coordinates; 16 numbers each. A set the mesh does not have is all zeroes.
 ///
 /// With more than one entry in `parts`, each vertex moves with its part. As in BundledMeshDraw.cpp, a mesh
 /// whose second part has no place moves whole, and any other part without one shrinks to nothing.
@@ -163,6 +173,7 @@ pub fn static_vertices(m: meshes.Mesh, parts: Vec<Option<[f32; 16]>>) -> Vec<f32
         if a.usage == 3 { normal = .Some(a.float_offset.to_u64()) }
         if a.usage == 5 && a.usage_index < 5 { uv[a.usage_index.to_u64()] = .Some(a.float_offset.to_u64()) }
     }
+    let sources = uv_sources(m)
     let stride = m.stride_floats.to_u64()
     let count = if stride > 0 { m.vertices.len() / stride } else { 0 }
     let out: Vec<f32> = Vec.with_capacity(count * 16)
@@ -191,7 +202,7 @@ pub fn static_vertices(m: meshes.Mesh, parts: Vec<Option<[f32; 16]>>) -> Vec<f32
                 for _ in 0..3 { out.push(0.0) }
             }
         }
-        for set in 0..5 {
+        for set in sources {
             if uv[set] is .Some(o) {
                 out.push(m.vertices[at + o])
                 out.push(m.vertices[at + o + 1])
