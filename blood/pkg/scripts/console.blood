@@ -1,0 +1,500 @@
+namespace scripts
+
+/// One script scope. Every `run` and every `if` gets its own, so what one leaves open dies with it.
+struct Frame {
+    variables: Map<str, str>
+    constants: Map<str, str>
+    rem_depth: u64
+    no_execution_depth: u64
+    dead_ifs: u64
+    executing: bool
+    branch_taken: bool
+    if_open: bool
+    else_seen: bool
+    returning: bool
+}
+
+priv fn Frame.new() -> Frame {
+    Frame {
+        variables: Map.new()
+        constants: Map.new()
+        rem_depth: 0
+        no_execution_depth: 0
+        dead_ifs: 0
+        executing: false
+        branch_taken: false
+        if_open: false
+        else_seen: false
+        returning: false
+    }
+}
+
+/// The state of `OldConsole`: a stack of scopes (index 0 is global) and the running script's directory.
+pub struct Console {
+    frames: Vec<Frame>
+    directory: str
+}
+
+pub fn Console.new() -> Console {
+    let frames: Vec<Frame> = []
+    frames.push(Frame.new())
+    Console { frames, directory: "" }
+}
+
+pub fn Console.depth(c: Console) -> u64 { c.frames.len() - 1 }
+
+/// Refused at depth 9, and the engine ignores the refusal: the current scope is then reused.
+priv fn Console.push_scope(mut c: Console) {
+    if c.depth() <= 8 { c.frames.push(Frame.new()) }
+}
+
+priv fn Console.pop_scope(mut c: Console) {
+    if c.depth() > 0 { c.frames.truncate(c.depth()) }
+}
+
+priv fn Console.lookup(c: Console, name: str, constant: bool) -> Option<str> {
+    let key = lower(name)
+    let i = c.frames.len()
+    while i > 0 {
+        i -= 1
+        let found = if constant {
+            c.frames[i].constants.get_cloned(key)
+        } else {
+            c.frames[i].variables.get_cloned(key)
+        }
+        if found.is_some() { return found }
+    }
+    .None
+}
+
+/// Replaces a variable of the current scope or adds it.
+priv fn Console.add_variable(mut c: Console, name: str, value: str) -> bool {
+    let top = c.depth()
+    let key = lower(name)
+    let fresh = !c.frames[top].variables.contains(key)
+    c.frames[top].variables.insert(key, value.clone())
+    fresh
+}
+
+priv fn Console.add_constant(mut c: Console, name: str, value: str) -> bool {
+    let top = c.depth()
+    let key = lower(name)
+    if c.frames[top].constants.contains(key) { return false }
+    c.frames[top].constants.insert(key, value.clone())
+    true
+}
+
+priv fn Console.set_variable(mut c: Console, name: str, value: str) -> bool {
+    let key = lower(name)
+    let i = c.frames.len()
+    while i > 0 {
+        i -= 1
+        if c.frames[i].variables.contains(key) {
+            c.frames[i].variables.insert(key, value.clone())
+            return true
+        }
+    }
+    false
+}
+
+/// A `->` capture, or nothing when the command had none.
+priv fn Console.store_result(mut c: Console, destination: str, value: str) {
+    if !destination.is_empty() && !c.set_variable(destination, value) {
+        let _ = c.add_variable(destination, value)
+    }
+}
+
+priv fn has_prefix(s: str, prefix: str) -> bool {
+    s.len() >= 2 && lower(s[0..2].clone()) == prefix
+}
+
+/// A whole `v_` or `c_` token becomes its value; `.None` when it is undeclared.
+priv fn Console.expand(c: Console, token: str) -> Option<str> {
+    if token.len() < 2 || token.byte(1) != 95 { return .Some(token.clone()) }
+    if has_prefix(token, "v_") { return c.lookup(token, false) }
+    if has_prefix(token, "c_") { return c.lookup(token, true) }
+    .Some(token.clone())
+}
+
+priv struct Arguments {
+    values: Vec<str>
+    raw: Vec<str>
+}
+
+/// Up to 13 space or tab separated tokens. Quotes are dropped; tokens before `expand_from` must be bare.
+/// `.None` for an unfinished quote, a quoted declaration name or an undeclared reference.
+priv fn Console.arguments(c: Console, text: str, expand_from: u64) -> Option<Arguments> {
+    let n = text.len()
+    let i: u64 = 0
+    let out = Arguments { values: [], raw: [] }
+    while i < n && out.raw.len() < 13 {
+        while i < n && is_space(text.byte(i)) { i += 1 }
+        if i >= n { break }
+        let token = std.bytes.Bytes.new()
+        let quoted = false
+        let closed = false
+        while i < n {
+            let b = text.byte(i)
+            i += 1
+            if !quoted && (b == 32 || b == 9) {
+                closed = true
+                break
+            }
+            if b == 34 {
+                if quoted {
+                    closed = true
+                    break
+                }
+                quoted = true
+            } else {
+                token.push_byte(b)
+            }
+        }
+        if !closed && quoted { return .None }
+        let word = std.text.from_utf8_lossy(token)
+        if out.raw.len() >= expand_from {
+            let .Some(value) = c.expand(word) else { return .None }
+            out.values.push(value)
+        } else if quoted {
+            return .None
+        } else {
+            out.values.push(word.clone())
+        }
+        out.raw.push(word)
+    }
+    .Some(out)
+}
+
+/// Cuts a `->` destination off the argument list. `.None` when it is malformed.
+priv fn take_capture(mut a: Arguments) -> Option<str> {
+    for i in 0..a.raw.len() {
+        if a.raw[i] != "->" { continue }
+        if a.raw.len() < i + 2 || a.raw.len() > i + 3 { return .None }
+        if !has_prefix(a.raw[i + 1], "v_") { return .None }
+        let destination = a.raw[i + 1].clone()
+        while a.values.len() > i {
+            a.values.truncate(a.values.len() - 1)
+        }
+        return .Some(destination)
+    }
+    .Some("")
+}
+
+/// Turns `\` into `/`, drops `.` parts, lets `..` climb, and lowers case.
+pub fn normal_path(path: str) -> str {
+    let slashed = lower(path).replace("\\", "/")
+    let parts: Vec<str> = []
+    for part in slashed.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if !parts.is_empty() { parts.truncate(parts.len() - 1) }
+            continue
+        }
+        parts.push(part.clone())
+    }
+    std.text.join(parts, "/")
+}
+
+priv fn directory_of(path: str) -> str {
+    let n = path.len()
+    while n > 0 {
+        if path.byte(n - 1) == 47 { return path[0..n].clone() }
+        n -= 1
+    }
+    ""
+}
+
+/// Resolves a script name as `run` and `include` do, against the running script's directory.
+priv fn Console.resolve(c: Console, name: str, default_extension: str) -> str {
+    let file = if name.contains(".") { name.clone() } else { "$name$default_extension" }
+    if file.starts_with("/") || file.starts_with("\\") { return normal_path(file) }
+    normal_path("${c.directory}$file")
+}
+
+/// Script bytes are latin-1, so every byte stays itself as one character.
+priv fn latin1(line: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(line.len())
+    for b in line {
+        if b < 128 {
+            out.push_byte(b)
+        } else {
+            out.push_byte(192 | (b >> 6))
+            out.push_byte(128 | (b & 63))
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Feeds each line to the console. A line of 1023 bytes or more ends the script, as the engine's buffer does.
+priv fn Console.run_lines(mut c: Console, mut w: World, read: str -> Option<Vec<u8>>, text: Vec<u8>) {
+    let n = text.len()
+    let from: u64 = 0
+    while from < n {
+        let end = from
+        while end < n && text[end] != 10 { end += 1 }
+        if end - from > 1021 { return }
+        let stop = end
+        if stop > from && text[stop - 1] == 13 { stop -= 1 }
+        if stop > from {
+            let line = latin1(text.view_of()[from..stop])
+            c.command(mut w, read, line)
+        }
+        from = end + 1
+    }
+}
+
+priv fn script_arguments(args: Vec<str>) -> u64 {
+    let count: u64 = 0
+    for i in 0..8u64 {
+        if i < args.len() && !args[i].is_empty() { count = i + 1 }
+    }
+    count
+}
+
+/// `run`: a new scope that is torn down with whatever the script left open. `false` if unreadable.
+pub fn Console.run(mut c: Console, mut w: World, read: str -> Option<Vec<u8>>, name: str, args: Vec<str>) -> bool {
+    let path = c.resolve(name, ".con")
+    let .Some(text) = read(path) else { return false }
+    w.scripts_run += 1
+    if text.is_empty() { return true }
+    let depth = c.depth()
+    c.push_scope()
+    c.enter(mut w, read, path, args, text)
+    while c.depth() > depth { c.pop_scope() }
+    true
+}
+
+/// `include`: the caller's scope, so an unclosed block stays with the including script.
+/// A missing `.tweak` file is not an error.
+priv fn Console.include(mut c: Console, mut w: World, read: str -> Option<Vec<u8>>, name: str, args: Vec<str>) -> bool {
+    let path = c.resolve(name, ".inc")
+    let .Some(text) = read(path) else { return lower(name).ends_with(".tweak") }
+    w.scripts_run += 1
+    if !text.is_empty() { c.enter(mut w, read, path, args, text) }
+    true
+}
+
+priv fn Console.enter(mut c: Console, mut w: World, read: str -> Option<Vec<u8>>, path: str, args: Vec<str>, move text: Vec<u8>) {
+    let saved = c.directory.clone()
+    c.directory = directory_of(path)
+    let _ = c.add_variable("v_noArg", std.text.show(script_arguments(args)))
+    for i in 0..8u64 {
+        let slot = i + 1
+        let value = args.get_cloned(i) ?? ""
+        let name = "v_arg$slot"
+        let _ = c.add_variable(name, value)
+    }
+    let _ = c.add_variable("v_result", "")
+    c.run_lines(mut w, read, text)
+    c.directory = saved
+}
+
+priv fn is_keyword(word: str, lowered: str) -> bool { lower(word) == lowered }
+
+/// `OldConsole::handleCommand`, in its order: comments, blocks, dead branches, keywords, then objects.
+pub fn Console.command(mut c: Console, mut w: World, read: str -> Option<Vec<u8>>, written: str) {
+    let line = written.clone()
+    match line.find(">") catch { std.NotFound => line.len() } {
+        at if at < line.len() && (at == 0 || is_space(line.byte(at - 1))) => line = line[0..at].clone()
+        _ => {}
+    }
+    let start: u64 = 0
+    let stop = line.len()
+    while start < stop && (line.byte(start) == 32 || line.byte(start) == 9) { start += 1 }
+    while stop > start && is_space(line.byte(stop - 1)) { stop -= 1 }
+    if start == stop { return }
+
+    let first = start
+    while first < stop && is_space(line.byte(first)) { first += 1 }
+    let after = first
+    while after < stop && !is_space(line.byte(after)) { after += 1 }
+    let word = line[first..after].clone()
+    let rest = line[after..stop].clone()
+    let kw = lower(word)
+    if kw == "rem" { return }
+
+    let top = c.depth()
+    if c.frames[top].returning { return }
+    if kw == "beginrem" {
+        if top == 0 || c.frames[top].rem_depth > 9 {
+            w.errors += 1
+            return
+        }
+        c.frames[top].rem_depth += 1
+        return
+    }
+    if kw == "endrem" {
+        if c.frames[top].rem_depth > 0 {
+            c.frames[top].rem_depth -= 1
+        } else {
+            w.errors += 1
+        }
+        return
+    }
+    if c.frames[top].rem_depth > 0 { return }
+    if kw == "beginnoexecution" {
+        if top == 0 || c.frames[top].no_execution_depth > 9 {
+            w.errors += 1
+            return
+        }
+        c.frames[top].no_execution_depth += 1
+        return
+    }
+    if kw == "endnoexecution" {
+        if c.frames[top].no_execution_depth > 0 {
+            c.frames[top].no_execution_depth -= 1
+        } else {
+            w.errors += 1
+        }
+        return
+    }
+    // Every branch keyword closes one nested dead `if`, `else` and `elseIf` included (shipped quirk).
+    if c.frames[top].if_open && !c.frames[top].executing {
+        if kw == "if" {
+            c.frames[top].dead_ifs += 1
+            return
+        }
+        if kw != "elseif" && kw != "else" && kw != "endif" { return }
+        if c.frames[top].dead_ifs > 0 {
+            c.frames[top].dead_ifs -= 1
+            return
+        }
+    }
+    if kw == "quit" || kw == "exit" { return }
+    if kw == "return" {
+        if top == 0 {
+            w.errors += 1
+        } else {
+            c.frames[top].returning = true
+        }
+        return
+    }
+
+    let declaration = kw == "var" || kw == "const"
+    let .Some(a) = c.arguments(rest, if declaration { 1 } else { 0 }) else {
+        w.errors += 1
+        return
+    }
+    let count = a.raw.len()
+    if kw == "if" || kw == "elseif" {
+        c.branch(mut w, kw, a)
+        return
+    }
+    if kw == "endif" {
+        if count > 0 || !c.frames[top].if_open {
+            w.errors += 1
+        } else {
+            c.pop_scope()
+        }
+        return
+    }
+    if kw == "else" {
+        if count > 0 || !c.frames[top].if_open || c.frames[top].else_seen {
+            w.errors += 1
+            return
+        }
+        c.frames[top].executing = !c.frames[top].branch_taken
+        c.frames[top].else_seen = true
+        return
+    }
+    if declaration {
+        c.declare(mut w, kw == "var", a)
+        return
+    }
+    if kw == "echo" { return }
+    if kw == "run" || kw == "include" {
+        c.call(mut w, read, kw == "run", mut a)
+        return
+    }
+
+    let .Some(destination) = take_capture(mut a) else {
+        w.errors += 1
+        return
+    }
+    let dot = word.find(".") catch { std.NotFound => word.len() }
+    if dot == word.len() {
+        w.errors += 1
+        w.count_skipped(kw)
+        return
+    }
+    if c.frames[top].no_execution_depth > 0 { return }
+    let object = word[0..dot].clone()
+    let method = word[dot + 1..word.len()].clone()
+    let directory = c.directory.clone()
+    w.dispatch(object, method, a.values, directory)
+    c.store_result(destination, "")
+}
+
+priv fn Console.branch(mut c: Console, mut w: World, kw: str, a: Arguments) {
+    let top = c.depth()
+    let count = a.raw.len()
+    let is_if = kw == "if"
+    if is_if && top == 0 {
+        w.errors += 1
+        return
+    }
+    if !is_if && (!c.frames[top].if_open || c.frames[top].else_seen) {
+        w.errors += 1
+        return
+    }
+    if count == 0 || count > 3 {
+        w.errors += 1
+        return
+    }
+    if !is_if && c.frames[top].branch_taken {
+        c.frames[top].executing = false
+        return
+    }
+    let lhs = a.values[0].clone()
+    let op = if count > 1 { a.values[1].clone() } else { "" }
+    let rhs = if count > 2 { a.values[2].clone() } else { "" }
+    let .Some(truth) = condition(lhs, op, rhs) else {
+        w.errors += 1
+        return
+    }
+    if is_if { c.push_scope() }
+    let at = c.depth()
+    c.frames[at].executing = truth
+    c.frames[at].if_open = true
+    c.frames[at].branch_taken = truth
+}
+
+priv fn Console.declare(mut c: Console, mut w: World, variable: bool, a: Arguments) {
+    let count = a.raw.len()
+    let initialized = count == 3 && a.raw[1] == "="
+    if !(initialized || (variable && count == 1)) {
+        w.errors += 1
+        return
+    }
+    if !has_prefix(a.raw[0], if variable { "v_" } else { "c_" }) {
+        w.errors += 1
+        return
+    }
+    let value = if initialized { a.values[2].clone() } else { "" }
+    let name = a.raw[0].clone()
+    let added = if variable { c.add_variable(name, value) } else { c.add_constant(name, value) }
+    if !added { w.errors += 1 }
+}
+
+priv fn Console.call(mut c: Console, mut w: World, read: str -> Option<Vec<u8>>, run: bool, mut a: Arguments) {
+    let .Some(destination) = take_capture(mut a) else {
+        w.errors += 1
+        return
+    }
+    let top = c.depth()
+    if c.frames[top].no_execution_depth > 0 { return }
+    let count = a.values.len()
+    if count < 1 || count > 9 {
+        w.errors += 1
+        return
+    }
+    let args: Vec<str> = []
+    for i in 1..count { args.push(a.values[i].clone()) }
+    let name = a.values[0].clone()
+    let ok = if run { c.run(mut w, read, name, args) } else { c.include(mut w, read, name, args) }
+    if !ok {
+        w.errors += 1
+        return
+    }
+    c.store_result(destination, "")
+}

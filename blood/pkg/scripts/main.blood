@@ -1,0 +1,101 @@
+namespace scripts
+
+priv fn disk_path(root: str, path: str) -> str { "$root/$path" }
+
+priv fn read_file(root: str, path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(disk_path(root, path)) catch { std.sys.IoError => return .None }
+    .Some(bytes)
+}
+
+priv fn list_files(root: str, dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(disk_path(root, dir)) catch { std.sys.IoError => return }
+    for e in entries {
+        let path = "$dir/${e.name}"
+        if e.kind == .Dir {
+            list_files(root, path, mut out)
+        } else {
+            out.push(path)
+        }
+    }
+}
+
+priv fn bits(v: Vec3) -> str {
+    "${v.x.to_bits()}\t${v.y.to_bits()}\t${v.z.to_bits()}"
+}
+
+priv fn push_placements(mut out: std.bytes.Bytes, tag: str, list: Vec<Placement>) {
+    for p in list {
+        out.push_str("$tag\t${p.template}\t${bits(p.position)}\t${bits(p.rotation)}\t${p.layer}\t${p.mesh}\n")
+    }
+}
+
+priv fn count_templates(list: Vec<Placement>) -> u64 {
+    let seen: Set<str> = Set.new()
+    for p in list { let _ = seen.insert(lower(p.template)) }
+    seen.len()
+}
+
+priv fn count_meshes(list: Vec<Placement>) -> u64 {
+    let n: u64 = 0
+    for p in list { if !p.mesh.is_empty() { n += 1 } }
+    n
+}
+
+priv fn show_vec(v: Vec3) -> str { "${v.x}/${v.y}/${v.z}" }
+
+priv fn summary(l: Level, w: World) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("level ${l.name} ${l.mode} ${l.size}\n")
+    out.push_str("objects ${l.objects.len()} templates ${count_templates(l.objects)} with_mesh ${count_meshes(l.objects)}\n")
+    out.push_str("control_points ${l.control_points.len()} spawn_points ${l.spawn_points.len()} spawners ${l.spawners.len()}\n")
+    for c in l.control_points {
+        out.push_str("  cp ${c.name} id ${c.id} team ${c.team} radius ${c.radius} at ${show_vec(c.position)}\n")
+    }
+    let t = l.terrain
+    out.push_str("terrain ${t.data} heightmaps ${t.heightmaps.len()} cluster ${t.cluster_size} size ${t.heightmap_size} sea ${t.sea_water_level}\n")
+    for h in t.heightmaps {
+        out.push_str("  hm ${h.cluster_x},${h.cluster_y} ${h.width}x${h.height} ${h.bits}bit scale ${show_vec(h.scale)} ${h.data}\n")
+    }
+    out.push_str("sky ${l.sky.sky_template} ${l.sky.sky_texture} rotation ${l.sky.dome_rotation}\n")
+    out.push_str("sun direction ${show_vec(l.sun.direction)} color ${show_vec(l.sun.color)}\n")
+    out.push_str("fog ${show_vec(l.fog.color)} ${l.fog.start} to ${l.fog.end}\n")
+    out.push_str("scripts_run ${w.scripts_run} errors ${w.errors} skipped_kinds ${w.skipped.len()}\n")
+    std.text.from_utf8_lossy(out)
+}
+
+/// `dump <root> <level> <mode> <size> <out directory>`: prints a summary and writes what the check compares.
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 5 {
+        std.sys.Stdio.eprintln("usage: dump <root> <level> <mode> <size> <out directory>")
+        return
+    }
+    let root = args[0].clone()
+    let world = World.new(true)
+    let size = atof(args[3]).to_u64()
+    let .Some(l) = level(
+        mut world,
+        { p => read_file(root, p) },
+        { dir =>
+            let out: Vec<str> = []
+            list_files(root, dir, mut out)
+            out
+        },
+        args[1],
+        args[2],
+        size,
+    ) else {
+        std.sys.Stdio.eprintln("no gameplay objects for that level and mode")
+        return
+    }
+    let dir = args[4].clone()
+    std.sys.Fs.write_atomic("$dir/trace.tsv", world.trace.view_of())?
+    let out = std.bytes.Bytes.new()
+    push_placements(mut out, "static", l.objects)
+    push_placements(mut out, "gameplay", world.gameplay_objects)
+    std.sys.Fs.write_atomic("$dir/placements.tsv", out.view_of())?
+    let skipped = std.bytes.Bytes.new()
+    for (name, n) in world.skipped.entries() { skipped.push_str("$n\t$name\n") }
+    std.sys.Fs.write_atomic("$dir/skipped.tsv", skipped.view_of())?
+    std.sys.Stdio.write_out(std.bytes.of_str(summary(l, world)))?
+}

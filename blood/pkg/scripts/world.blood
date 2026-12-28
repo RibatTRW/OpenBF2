@@ -1,0 +1,319 @@
+namespace scripts
+
+/// An object the level places. `rotation` is yaw, pitch, roll in degrees, as `Object.rotation` reads it.
+pub struct Placement {
+    template: str
+    mesh: str
+    position: Vec3
+    rotation: Vec3
+    layer: i64
+    control_point_id: i64
+}
+
+pub struct Template {
+    name: str
+    kind: str
+    geometry: str
+    team: i64
+    control_point_id: i64
+    radius: f32
+    spawn_offset: Vec3
+    control_point_name: str
+    spawn_templates: Vec<str>
+}
+
+pub struct Geometry {
+    kind: str
+    name: str
+    /// Directory of the script that created it, where `Meshes/` is looked up.
+    path: str
+}
+
+/// One property script command of the level's own scripts, kept as written.
+pub struct Setting {
+    object: str
+    method: str
+    args: Vec<str>
+}
+
+/// Which list `Object.create` adds to.
+@derive(Copy, Eq)
+pub enum Phase {
+    Content
+    LevelInit
+    StaticObjects
+    Gameplay
+}
+
+/// Everything the scripts built.
+pub struct World {
+    templates: Vec<Template>
+    template_index: Map<str, u64>
+    geometries: Vec<Geometry>
+    geometry_index: Map<str, u64>
+    static_objects: Vec<Placement>
+    gameplay_objects: Vec<Placement>
+    other_objects: Vec<Placement>
+    settings: Vec<Setting>
+    /// Commands the reader has no meaning for, lower case, with how often each ran.
+    skipped: Map<str, u64>
+    /// Lines the console would have refused: bad syntax, unknown variable, missing file.
+    errors: u64
+    scripts_run: u64
+    /// Every dispatched `object.method` line with its script directory, when tracing.
+    trace: std.bytes.Bytes
+    tracing: bool
+    phase: Phase
+    active_template: Option<u64>
+    active_geometry: Option<u64>
+    active_object: Option<u64>
+}
+
+pub fn World.new(tracing: bool) -> World {
+    World {
+        templates: []
+        template_index: Map.new()
+        geometries: []
+        geometry_index: Map.new()
+        static_objects: []
+        gameplay_objects: []
+        other_objects: []
+        settings: []
+        skipped: Map.new()
+        errors: 0
+        scripts_run: 0
+        trace: std.bytes.Bytes.new()
+        tracing
+        phase: .Content
+        active_template: .None
+        active_geometry: .None
+        active_object: .None
+    }
+}
+
+fn arg(args: Vec<str>, i: u64) -> str {
+    args.get_cloned(i) ?? ""
+}
+
+fn int_arg(args: Vec<str>, i: u64) -> i64 {
+    atof(arg(args, i)).to_i64()
+}
+
+fn lower(s: str) -> str { std.text.ascii_lower_str(s) }
+
+fn no_vec() -> Vec3 { Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+
+fn World.count_skipped(mut w: World, name: str) {
+    let key = lower(name)
+    let n = w.skipped.get_cloned(key) ?? 0
+    w.skipped.insert(key, n + 1)
+}
+
+priv fn World.objects_len(w: World) -> u64 {
+    match w.phase {
+        .StaticObjects => w.static_objects.len()
+        .Gameplay => w.gameplay_objects.len()
+        _ => w.other_objects.len()
+    }
+}
+
+priv fn World.place(mut w: World, name: str) {
+    let p = Placement {
+        template: name.clone()
+        mesh: ""
+        position: no_vec()
+        rotation: no_vec()
+        layer: 0
+        control_point_id: 0
+    }
+    w.active_object = .Some(w.objects_len())
+    match w.phase {
+        .StaticObjects => w.static_objects.push(p)
+        .Gameplay => w.gameplay_objects.push(p)
+        _ => w.other_objects.push(p)
+    }
+}
+
+priv fn set_property(mut p: Placement, method: str, value: str) {
+    if method == "absoluteposition" {
+        p.position = parse_vec3(value)
+    } else if method == "rotation" {
+        p.rotation = parse_vec3(value)
+    } else if method == "layer" {
+        p.layer = atof(value).to_i64()
+    } else if method == "setcontrolpointid" {
+        p.control_point_id = atof(value).to_i64()
+    }
+}
+
+priv fn World.object_property(mut w: World, method: str, args: Vec<str>) -> bool {
+    if args.is_empty() { return false }
+    if method != "absoluteposition" && method != "rotation" && method != "layer" && method != "setcontrolpointid" {
+        return false
+    }
+    let .Some(i) = w.active_object else { return true }
+    let value = arg(args, 0)
+    match w.phase {
+        .StaticObjects => set_property(mut w.static_objects[i], method, value)
+        .Gameplay => set_property(mut w.gameplay_objects[i], method, value)
+        _ => set_property(mut w.other_objects[i], method, value)
+    }
+    true
+}
+
+priv fn World.activate_template(mut w: World, name: str) {
+    w.active_template = w.template_index.get_cloned(lower(name))
+}
+
+priv fn World.create_template(mut w: World, kind: str, name: str) {
+    let key = lower(name)
+    match w.template_index.get_cloned(key) {
+        .Some(i) => w.active_template = .Some(i)
+        .None => {
+            let i = w.templates.len()
+            w.templates.push(Template {
+                name: name.clone()
+                kind: lower(kind)
+                geometry: ""
+                team: 0
+                control_point_id: 0
+                radius: 0.0
+                spawn_offset: no_vec()
+                control_point_name: ""
+                spawn_templates: []
+            })
+            w.template_index.insert(key, i)
+            w.active_template = .Some(i)
+        }
+    }
+}
+
+priv fn World.create_geometry(mut w: World, kind: str, name: str, path: str) {
+    let key = lower(name)
+    match w.geometry_index.get_cloned(key) {
+        .Some(i) => w.active_geometry = .Some(i)
+        .None => {
+            let i = w.geometries.len()
+            w.geometries.push(Geometry { kind: lower(kind), name: name.clone(), path: path.clone() })
+            w.geometry_index.insert(key, i)
+            w.active_geometry = .Some(i)
+        }
+    }
+}
+
+priv fn World.template_property(mut w: World, method: str, args: Vec<str>) -> bool {
+    let known = method == "geometry" || method == "team" || method == "controlpointid"
+        || method == "setcontrolpointid" || method == "radius" || method == "setspawnpositionoffset"
+        || method == "setcontrolpointname" || method == "setobjecttemplate"
+    if !known || args.is_empty() { return false }
+    let .Some(i) = w.active_template else { return true }
+    if method == "geometry" {
+        w.templates[i].geometry = arg(args, 0)
+    } else if method == "team" {
+        w.templates[i].team = int_arg(args, 0)
+    } else if method == "controlpointid" || method == "setcontrolpointid" {
+        w.templates[i].control_point_id = int_arg(args, 0)
+    } else if method == "radius" {
+        w.templates[i].radius = atof(arg(args, 0)).to_f32()
+    } else if method == "setspawnpositionoffset" {
+        w.templates[i].spawn_offset = parse_vec3(arg(args, 0))
+    } else if method == "setcontrolpointname" {
+        w.templates[i].control_point_name = arg(args, 0)
+    } else {
+        let team = int_arg(args, 0).to_u64()
+        if team < 8 {
+            while w.templates[i].spawn_templates.len() <= team { w.templates[i].spawn_templates.push("") }
+            w.templates[i].spawn_templates[team] = arg(args, 1)
+        }
+    }
+    true
+}
+
+/// Gives a meaning to one `object.method` command, or counts it as skipped.
+fn World.dispatch(mut w: World, object: str, method: str, args: Vec<str>, path: str) {
+    let o = lower(object)
+    let m = lower(method)
+    if w.tracing {
+        w.trace.push_str(o)
+        w.trace.push_byte(46)
+        w.trace.push_str(m)
+        w.trace.push_byte(9)
+        w.trace.push_str(path)
+        for a in args {
+            w.trace.push_byte(9)
+            w.trace.push_str(a)
+        }
+        w.trace.push_byte(10)
+    }
+    if w.phase != .Content {
+        w.settings.push(Setting { object: o.clone(), method: m.clone(), args: args.clone() })
+    }
+    if o == "object" {
+        if m == "create" && !args.is_empty() {
+            w.place(arg(args, 0))
+            return
+        }
+        if w.object_property(m, args) { return }
+    } else if o == "objecttemplate" {
+        if m == "create" && args.len() >= 2 {
+            w.create_template(arg(args, 0), arg(args, 1))
+            return
+        }
+        if m == "activesafe" && args.len() >= 2 {
+            w.activate_template(arg(args, 1))
+            return
+        }
+        if m == "active" && !args.is_empty() {
+            w.activate_template(arg(args, 0))
+            return
+        }
+        if w.template_property(m, args) { return }
+    } else if o == "geometrytemplate" {
+        if m == "create" && args.len() >= 2 {
+            w.create_geometry(arg(args, 0), arg(args, 1), path)
+            return
+        }
+        if m == "active" && !args.is_empty() {
+            w.active_geometry = w.geometry_index.get_cloned(lower(arg(args, 0)))
+            return
+        }
+    }
+    let name = "$o.$m"
+    w.count_skipped(name)
+}
+
+/// The mesh file of a template's own geometry, lower case; empty when it has none.
+pub fn World.mesh_path(w: World, template: str) -> str {
+    let .Some(t) = w.template_index.get_cloned(lower(template)) else { return "" }
+    let geometry = w.templates[t].geometry.clone()
+    let .Some(g) = w.geometry_index.get_cloned(lower(geometry)) else { return "" }
+    let kind = w.geometries[g].kind.clone()
+    let extension = if kind == "staticmesh" {
+        ".staticmesh"
+    } else if kind == "bundledmesh" {
+        ".bundledmesh"
+    } else if kind == "skinnedmesh" {
+        ".skinnedmesh"
+    } else {
+        return ""
+    }
+    let dir = w.geometries[g].path.clone()
+    let file = lower(w.geometries[g].name)
+    "${dir}meshes/$file$extension"
+}
+
+/// Fills every placement's mesh once all templates are known.
+fn World.resolve_meshes(mut w: World) {
+    for i in 0..w.static_objects.len() {
+        let name = w.static_objects[i].template.clone()
+        w.static_objects[i].mesh = w.mesh_path(name)
+    }
+    for i in 0..w.gameplay_objects.len() {
+        let name = w.gameplay_objects[i].template.clone()
+        w.gameplay_objects[i].mesh = w.mesh_path(name)
+    }
+    for i in 0..w.other_objects.len() {
+        let name = w.other_objects[i].template.clone()
+        w.other_objects[i].mesh = w.mesh_path(name)
+    }
+}

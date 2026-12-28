@@ -1,0 +1,121 @@
+namespace scripts
+
+@derive(Copy)
+pub struct Vec3 {
+    x: f32
+    y: f32
+    z: f32
+}
+
+fn is_space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
+
+fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+/// The longest prefix at `from` that reads as a decimal number, as the end offset; `from` if none.
+priv fn number_end(s: str, from: u64) -> u64 {
+    let n = s.len()
+    let i = from
+    if i < n && (s.byte(i) == 43 || s.byte(i) == 45) { i += 1 }
+    let digits: u64 = 0
+    while i < n && is_digit(s.byte(i)) {
+        i += 1
+        digits += 1
+    }
+    if i < n && s.byte(i) == 46 {
+        i += 1
+        while i < n && is_digit(s.byte(i)) {
+            i += 1
+            digits += 1
+        }
+    }
+    if digits == 0 { return from }
+    if i < n && (s.byte(i) == 101 || s.byte(i) == 69) {
+        let j = i + 1
+        if j < n && (s.byte(j) == 43 || s.byte(j) == 45) { j += 1 }
+        let exp: u64 = 0
+        while j < n && is_digit(s.byte(j)) {
+            j += 1
+            exp += 1
+        }
+        if exp > 0 { i = j }
+    }
+    i
+}
+
+fn parse_number(s: str) -> f64 {
+    let v = std.num.parse_f64(s) catch { std.Malformed => 0.0 }
+    v
+}
+
+/// C's `atof`: leading white space, then the longest numeric prefix, else zero.
+pub fn atof(s: str) -> f64 {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n && is_space(s.byte(i)) { i += 1 }
+    let end = number_end(s, i)
+    if end == i { 0.0 } else { parse_number(s[i..end].clone()) }
+}
+
+/// C's `atoi` as a truth test: does the integer prefix hold a digit other than zero.
+pub fn atoi_nonzero(s: str) -> bool {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n && is_space(s.byte(i)) { i += 1 }
+    if i < n && (s.byte(i) == 43 || s.byte(i) == 45) { i += 1 }
+    while i < n && is_digit(s.byte(i)) {
+        if s.byte(i) != 48 { return true }
+        i += 1
+    }
+    false
+}
+
+/// The engine's `operator>>(istream&, Vec3&)`: float, any one char, float, any one char, float.
+/// Once a read fails the stream stays failed, so later components repeat the last value read.
+pub fn parse_vec3(s: str) -> Vec3 {
+    let n = s.len()
+    let at: u64 = 0
+    let failed = false
+    let f: f32 = 0.0
+    let out: [f32; 3] = [0.0, 0.0, 0.0]
+    for part in 0u64..3u64 {
+        if !failed {
+            while at < n && is_space(s.byte(at)) { at += 1 }
+            let end = number_end(s, at)
+            if end == at {
+                f = 0.0
+                failed = true
+            } else {
+                f = parse_number(s[at..end].clone()).to_f32()
+                at = end
+            }
+        }
+        out[part] = f
+        if part < 2 && !failed {
+            while at < n && is_space(s.byte(at)) { at += 1 }
+            if at == n { failed = true } else { at += 1 }
+        }
+    }
+    Vec3 { x: out[0], y: out[1], z: out[2] }
+}
+
+/// `console_expr` of Console.cpp. `.None` is its syntax error.
+pub fn condition(lhs: str, op: str, rhs: str) -> Option<bool> {
+    if lhs.is_empty() {
+        if op != "=" && op != "==" && op != "equals" { return .None }
+        return .Some(rhs.is_empty())
+    }
+    if op.is_empty() { return .Some(atoi_nonzero(lhs)) }
+    if (lhs == "!" || lhs == "not") && rhs.is_empty() { return .Some(!atoi_nonzero(op)) }
+    if rhs.is_empty() { return .None }
+    if op == "=" || op == "==" || op == "equals" { return .Some(lhs == rhs) }
+    if op == "!=" || op == "notEquals" { return .Some(lhs != rhs) }
+    let a = atof(lhs).to_f32()
+    let b = atof(rhs).to_f32()
+    if op == ">" || op == "greaterThan" { return .Some(a > b) }
+    if op == ">=" || op == "greaterOrEqualThan" { return .Some(a >= b) }
+    if op == "<" || op == "lessThan" { return .Some(a < b) }
+    if op == "<=" || op == "lessOrEqualThan" { return .Some(a <= b) }
+    if op == "&" || op == "&&" || op == "and" { return .Some(atoi_nonzero(lhs) && atoi_nonzero(rhs)) }
+    if op == "|" || op == "||" || op == "or" { return .Some(atoi_nonzero(lhs) || atoi_nonzero(rhs)) }
+    .None
+}

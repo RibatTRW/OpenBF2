@@ -1,0 +1,110 @@
+namespace scripts
+
+// Every expected command line and vector component below is what the engine's own console
+// (Code/BF2/IO/Console/Console.cpp, linked by check/harness.cpp) reads from the same bytes.
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() { out.push(s.byte(i)) }
+    out
+}
+
+/// The command lines one `run` of `script` dispatches.
+priv fn dispatched(read: str -> Option<Vec<u8>>, script: str, mut world: World) -> str {
+    let console = Console.new()
+    let nothing: Vec<str> = []
+    let _ = console.run(mut world, read, script, nothing)
+    std.text.from_utf8_lossy(world.trace)
+}
+
+// us_jet_a10a_sp.tweak and lmg.tweak open blocks they never close.
+priv fn open_blocks(path: str) -> Option<Vec<u8>> {
+    if path == "levels/leak/init.con" {
+        return .Some(bytes_of("run leak.tweak\r\nGame.after 1\r\nrun branch\r\nGame.after 2\r\ninclude open.inc\r\nGame.hidden 1\r\n"))
+    }
+    if path == "levels/leak/leak.tweak" { return .Some(bytes_of("Game.before 1\r\nbeginRem\r\nGame.commented 1\r\n")) }
+    if path == "levels/leak/branch.con" { return .Some(bytes_of("if v_noArg == 9\r\nGame.commented 2\r\n")) }
+    if path == "levels/leak/open.inc" { return .Some(bytes_of("beginRem\r\n")) }
+    .None
+}
+
+test "a block left open ends with its run, and stays with the script that included it" {
+    let world = World.new(true)
+    let lines = dispatched(open_blocks, "levels/leak/init.con", mut world)
+    assert lines == "game.before\tlevels/leak/\t1\ngame.after\tlevels/leak/\t1\ngame.after\tlevels/leak/\t2\n"
+}
+
+priv fn arguments_and_branches(path: str) -> Option<Vec<u8>> {
+    if path == "levels/args/init.con" {
+        return .Some(bytes_of("run side.con host 3\r\nrun side.con client\r\ninclude side.con local\r\nGame.kept v_arg1\r\nrun missing.tweak\r\ninclude missing.tweak\r\nGame.done 1\r\n"))
+    }
+    if path == "levels/args/side.con" {
+        return .Some(bytes_of("if v_arg1 == host\r\n  Game.host v_arg2 v_noArg\r\nelseIf v_arg1 == client\r\n  Game.client v_noArg\r\nelse\r\n  Game.other v_arg1\r\nendIf\r\n"))
+    }
+    .None
+}
+
+test "run and include pass arguments, and if, elseIf and else take one branch" {
+    let world = World.new(true)
+    let lines = dispatched(arguments_and_branches, "levels/args/init.con", mut world)
+    assert lines == "game.host\tlevels/args/\t3\t2\ngame.client\tlevels/args/\t1\ngame.other\tlevels/args/\tlocal\ngame.kept\tlevels/args/\tlocal\ngame.done\tlevels/args/\t1\n"
+}
+
+priv fn variables_and_unknowns(path: str) -> Option<Vec<u8>> {
+    if path == "levels/vars/init.con" { return .Some(bytes_of("run vars.con\r\n")) }
+    if path == "levels/vars/vars.con" {
+        return .Some(bytes_of("var v_team = 2\r\nconst c_radius = 50\r\nconst c_radius = 60\r\nGame.team v_team\r\nvar v_team = 1\r\nGame.team v_team c_radius\r\nGame.lost v_never\r\nnot a command\r\nrem Game.commented 1\r\nbeginRem\r\nGame.commented 2\r\nendRem\r\nObjectTemplate.neverHeardOf \"two words\" 4\r\nGame.last 1 > log.txt\r\n"))
+    }
+    .None
+}
+
+test "variables and constants expand, and unknown commands are counted without ending the script" {
+    let world = World.new(true)
+    let lines = dispatched(variables_and_unknowns, "levels/vars/init.con", mut world)
+    assert lines == "game.team\tlevels/vars/\t2\ngame.team\tlevels/vars/\t1\t50\nobjecttemplate.neverheardof\tlevels/vars/\ttwo words\t4\ngame.last\tlevels/vars/\t1\n"
+    assert (world.skipped.get_cloned("objecttemplate.neverheardof") ?? 0) == 1
+    assert (world.skipped.get_cloned("not") ?? 0) == 1
+}
+
+priv fn small_level(path: str) -> Option<Vec<u8>> {
+    if path == "objects/things/crate/crate.con" {
+        return .Some(bytes_of("GeometryTemplate.create StaticMesh crate\r\nObjectTemplate.create SimpleObject crate\r\nObjectTemplate.geometry crate\r\n"))
+    }
+    if path == "levels/vec/staticobjects.con" {
+        return .Some(bytes_of("Object.create crate\r\nObject.absolutePosition 1.5/2/-3\r\nObject.rotation 90/0\r\nObject.layer 2\r\nObject.create crate\r\nObject.absolutePosition -0.1/x/5\r\n"))
+    }
+    if path == "levels/vec/gamemodes/gpm_coop/32/gameplayobjects.con" || path == "levels/vec/gamemodes/gpm_coop/64/gameplayobjects.con" {
+        return .Some(bytes_of("if v_arg1 == host\r\nObjectTemplate.create ControlPoint flag\r\nObjectTemplate.team 1\r\nObjectTemplate.radius 50\r\nObjectTemplate.setControlPointId 301\r\nObjectTemplate.create SpawnPoint door\r\nObjectTemplate.setControlPointId 301\r\nObject.create flag\r\nObject.absolutePosition 1/2/3\r\nObject.create door\r\nObject.absolutePosition 4/5/6\r\nendIf\r\n"))
+    }
+    .None
+}
+
+priv fn small_level_files(dir: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if dir == "objects" { out.push("objects/things/crate/crate.con") }
+    out
+}
+
+test "a level gives its placed objects, control points and spawn points for the chosen size" {
+    let world = World.new(false)
+    let .Some(found) = level(mut world, small_level, small_level_files, "vec", "gpm_coop", 16) else {
+        assert false
+        return
+    }
+    assert found.size == 32
+    assert found.objects.len() == 2
+    let first = found.objects[0].clone()
+    assert first.template == "crate"
+    assert first.mesh == "objects/things/crate/meshes/crate.staticmesh"
+    assert first.position.x == 1.5 && first.position.y == 2.0 && first.position.z == -3.0
+    assert first.rotation.x == 90.0 && first.rotation.y == 0.0 && first.rotation.z == 0.0
+    assert first.layer == 2
+    let second = found.objects[1].clone()
+    assert second.position.x == -0.1 && second.position.y == 0.0 && second.position.z == 0.0
+    assert found.control_points.len() == 1
+    assert found.control_points[0].id == 301 && found.control_points[0].team == 1
+    assert found.control_points[0].radius == 50.0
+    assert found.spawn_points.len() == 1
+    assert found.spawn_points[0].control_point_id == 301 && found.spawn_points[0].position.z == 6.0
+    assert (chosen_size(small_level, "vec", "gpm_coop", 128) ?? 0) == 64
+}

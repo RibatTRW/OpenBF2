@@ -1,0 +1,327 @@
+namespace scripts
+
+pub struct ControlPoint {
+    name: str
+    position: Vec3
+    team: i64
+    id: i64
+    radius: f32
+}
+
+pub struct SpawnPoint {
+    name: str
+    position: Vec3
+    rotation: Vec3
+    offset: Vec3
+    control_point_id: i64
+}
+
+/// An object spawner, such as a vehicle spawn. `templates[team]` is what it spawns for that team.
+pub struct Spawner {
+    name: str
+    position: Vec3
+    rotation: Vec3
+    control_point_id: i64
+    templates: Vec<str>
+}
+
+pub struct Heightmap {
+    cluster_x: i64
+    cluster_y: i64
+    width: u64
+    height: u64
+    scale: Vec3
+    bits: u64
+    data: str
+    materials: str
+    material_scale: f32
+}
+
+pub struct Terrain {
+    cluster_size: u64
+    heightmap_size: u64
+    sea_water_level: f32
+    /// The `terrain.load` file.
+    data: str
+    heightmaps: Vec<Heightmap>
+}
+
+pub struct Sky {
+    sky_template: str
+    cloud_template: str
+    sky_texture: str
+    cloud_texture: str
+    cloud_texture2: str
+    has_cloud_layer: bool
+    dome_rotation: f32
+    flare_texture: str
+    flare_direction: Vec3
+}
+
+pub struct Sun {
+    direction: Vec3
+    color: Vec3
+    sky_color: Vec3
+    ambient_color: Vec3
+    static_sun_color: Vec3
+    static_sky_color: Vec3
+    terrain_sun_color: Vec3
+    terrain_gi_color: Vec3
+}
+
+@derive(Copy)
+pub struct Fog {
+    /// 0 to 255 per channel, as `renderer.fogColor` writes it.
+    color: Vec3
+    start: f32
+    end: f32
+    base: f32
+    extra: f32
+}
+
+/// One level as its scripts build it for a game mode and size.
+pub struct Level {
+    name: str
+    mode: str
+    /// The size whose `GamePlayObjects.con` was run.
+    size: u64
+    objects: Vec<Placement>
+    control_points: Vec<ControlPoint>
+    spawn_points: Vec<SpawnPoint>
+    spawners: Vec<Spawner>
+    terrain: Terrain
+    sky: Sky
+    sun: Sun
+    fog: Fog
+}
+
+/// The level's size for a request, by the engine's rule: the first size at or above it, else the largest.
+pub fn chosen_size(read: str -> Option<Vec<u8>>, name: str, mode: str, size: u64) -> Option<u64> {
+    let found: Vec<u64> = []
+    for s in [16u64, 32u64, 64u64, 128u64] {
+        let path = normal_path("levels/$name/gamemodes/$mode/$s/gameplayobjects.con")
+        if read(path).is_some() { found.push(s) }
+    }
+    if found.is_empty() { return .None }
+    for s in found {
+        if s >= size { return .Some(s) }
+    }
+    .Some(found[found.len() - 1])
+}
+
+/// Every content script under `objects/`, in the engine's order (lower-case path).
+priv fn content_scripts(list: str -> Vec<str>) -> Vec<str> {
+    let found: Vec<str> = []
+    for file in list("objects") {
+        if file.contains(".con") { found.push(normal_path(file)) }
+    }
+    found.sort()
+    found
+}
+
+/// Runs a level's scripts the way `GameLogic::load` does for a server, and returns what they built.
+///
+/// `read` gives a file by its virtual path, lower case with `/`; `list` gives every file below a
+/// directory, as such paths. `.None` when the level has no gameplay objects for the mode. `world`
+/// keeps the templates, settings, skipped-command counts and errors.
+pub fn level(
+    mut world: World,
+    read: str -> Option<Vec<u8>>,
+    list: str -> Vec<str>,
+    name: str,
+    mode: str,
+    size: u64,
+) -> Option<Level> {
+    let .Some(chosen) = chosen_size(read, name, mode, size) else { return .None }
+    let console = Console.new()
+    let nothing: Vec<str> = []
+    let host: Vec<str> = []
+    host.push("host")
+
+    world.phase = .Content
+    for file in content_scripts(list) {
+        let _ = console.run(mut world, read, file, nothing)
+    }
+    let root = "levels/$name/"
+    world.phase = .LevelInit
+    let _ = console.run(mut world, read, "${root}init.con", nothing)
+    world.phase = .StaticObjects
+    let _ = console.run(mut world, read, "${root}staticobjects.con", nothing)
+    world.phase = .Gameplay
+    let _ = console.run(mut world, read, "${root}gamemodes/$mode/$chosen/gameplayobjects.con", host)
+    world.phase = .LevelInit
+    let _ = console.run(mut world, read, "${root}triggerables.con", host)
+    world.resolve_meshes()
+    .Some(build_level(world, name, mode, chosen))
+}
+
+priv fn build_level(world: World, name: str, mode: str, size: u64) -> Level {
+    let out = Level {
+        name: name.clone()
+        mode: mode.clone()
+        size
+        objects: world.static_objects.clone()
+        control_points: []
+        spawn_points: []
+        spawners: []
+        terrain: Terrain { cluster_size: 0, heightmap_size: 0, sea_water_level: 0.0, data: "", heightmaps: [] }
+        sky: Sky {
+            sky_template: ""
+            cloud_template: ""
+            sky_texture: ""
+            cloud_texture: ""
+            cloud_texture2: ""
+            has_cloud_layer: false
+            dome_rotation: 0.0
+            flare_texture: ""
+            flare_direction: parse_vec3("")
+        }
+        sun: Sun {
+            direction: parse_vec3("")
+            color: parse_vec3("")
+            sky_color: parse_vec3("")
+            ambient_color: parse_vec3("")
+            static_sun_color: parse_vec3("")
+            static_sky_color: parse_vec3("")
+            terrain_sun_color: parse_vec3("")
+            terrain_gi_color: parse_vec3("")
+        }
+        fog: Fog { color: parse_vec3(""), start: 0.0, end: 0.0, base: 0.0, extra: 0.0 }
+    }
+    for p in world.gameplay_objects {
+        let .Some(i) = world.template_index.get_cloned(lower(p.template)) else { continue }
+        let kind = world.templates[i].kind.clone()
+        if kind == "controlpoint" {
+            out.control_points.push(ControlPoint {
+                name: p.template.clone()
+                position: p.position
+                team: world.templates[i].team
+                id: world.templates[i].control_point_id
+                radius: world.templates[i].radius
+            })
+        } else if kind == "spawnpoint" {
+            out.spawn_points.push(SpawnPoint {
+                name: p.template.clone()
+                position: p.position
+                rotation: p.rotation
+                offset: world.templates[i].spawn_offset
+                control_point_id: if p.control_point_id != 0 { p.control_point_id } else { world.templates[i].control_point_id }
+            })
+        } else if kind == "objectspawner" {
+            out.spawners.push(Spawner {
+                name: p.template.clone()
+                position: p.position
+                rotation: p.rotation
+                control_point_id: p.control_point_id
+                templates: world.templates[i].spawn_templates.clone()
+            })
+        }
+    }
+    for s in world.settings {
+        apply_setting(mut out, s)
+    }
+    out
+}
+
+priv fn four_floats(value: str) -> [f32; 4] {
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let parts = value.split("/")
+    for i in 0u64..4u64 {
+        if i < parts.len() { out[i] = atof(parts[i]).to_f32() }
+    }
+    out
+}
+
+priv fn apply_setting(mut l: Level, s: Setting) {
+    let first = arg(s.args, 0)
+    let m = s.method.clone()
+    if s.object == "heightmapcluster" {
+        if m == "setclustersize" {
+            l.terrain.cluster_size = atof(first).to_u64()
+        } else if m == "setheightmapsize" {
+            l.terrain.heightmap_size = atof(first).to_u64()
+        } else if m == "setseawaterlevel" {
+            l.terrain.sea_water_level = atof(first).to_f32()
+        } else if m == "addheightmap" {
+            l.terrain.heightmaps.push(Heightmap {
+                cluster_x: int_arg(s.args, 1)
+                cluster_y: int_arg(s.args, 2)
+                width: 0
+                height: 0
+                scale: parse_vec3("")
+                bits: 0
+                data: ""
+                materials: ""
+                material_scale: 0.0
+            })
+        }
+    } else if s.object == "heightmap" && !l.terrain.heightmaps.is_empty() {
+        let i = l.terrain.heightmaps.len() - 1
+        if m == "setsize" {
+            l.terrain.heightmaps[i].width = atof(first).to_u64()
+            l.terrain.heightmaps[i].height = atof(arg(s.args, 1)).to_u64()
+        } else if m == "setscale" {
+            l.terrain.heightmaps[i].scale = parse_vec3(first)
+        } else if m == "setbitresolution" {
+            l.terrain.heightmaps[i].bits = atof(first).to_u64()
+        } else if m == "loadheightdata" {
+            l.terrain.heightmaps[i].data = normal_path(first)
+        } else if m == "loadmaterialdata" {
+            l.terrain.heightmaps[i].materials = normal_path(first)
+        } else if m == "setmaterialscale" {
+            l.terrain.heightmaps[i].material_scale = atof(first).to_f32()
+        }
+    } else if s.object == "terrain" {
+        if m == "load" {
+            l.terrain.data = normal_path(first)
+        } else if m == "suncolor" {
+            l.sun.terrain_sun_color = parse_vec3(first)
+        } else if m == "gicolor" {
+            l.sun.terrain_gi_color = parse_vec3(first)
+        }
+    } else if s.object == "skydome" {
+        if m == "skytemplate" {
+            l.sky.sky_template = first
+        } else if m == "cloudtemplate" {
+            l.sky.cloud_template = first
+        } else if m == "skytexture" {
+            l.sky.sky_texture = normal_path(first)
+        } else if m == "cloudtexture" {
+            l.sky.cloud_texture = normal_path(first)
+        } else if m == "cloudtexture2" {
+            l.sky.cloud_texture2 = normal_path(first)
+        } else if m == "hascloudlayer" {
+            l.sky.has_cloud_layer = atoi_nonzero(first)
+        } else if m == "domerotation" {
+            l.sky.dome_rotation = atof(first).to_f32()
+        } else if m == "flaretexture" {
+            l.sky.flare_texture = normal_path(first)
+        } else if m == "flaredirection" {
+            l.sky.flare_direction = parse_vec3(first)
+        }
+    } else if s.object == "lightmanager" {
+        if m == "sundirection" {
+            l.sun.direction = parse_vec3(first)
+        } else if m == "suncolor" {
+            l.sun.color = parse_vec3(first)
+        } else if m == "skycolor" {
+            l.sun.sky_color = parse_vec3(first)
+        } else if m == "ambientcolor" {
+            l.sun.ambient_color = parse_vec3(first)
+        } else if m == "staticsuncolor" {
+            l.sun.static_sun_color = parse_vec3(first)
+        } else if m == "staticskycolor" {
+            l.sun.static_sky_color = parse_vec3(first)
+        }
+    } else if s.object == "renderer" {
+        if m == "fogcolor" {
+            l.fog.color = parse_vec3(first)
+        } else if m == "fogstartendandbase" {
+            let v = four_floats(first)
+            l.fog.start = v[0]
+            l.fog.end = v[1]
+            l.fog.base = v[2]
+            l.fog.extra = v[3]
+        }
+    }
+}
