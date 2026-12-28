@@ -225,10 +225,11 @@ std::string targShow()
     {
         const TargTpl& t = targT[i];
         TargetCompTemplate* base = t.b;
-        out += " T" + it(i) + ":k" + (t.kind == 1 ? "Si" : t.kind == 2 ? "M" : "L") + " " + it(int(base->getTargetInput())) + " "
-             + base->getOnLockChangeToWeaponName() + " " + base->getOnLockChangeToWeapon() + " " + base->getSendVehicleLockWarning() + " "
-             + base->getConnectionEffect() + " " + base->getConnectionEffectOnlyWhenZoomed() + " " + bits(base->getMaxDistance()) + " "
-             + base->getSetTargetAtMaxDistance() + " " + base->getUseCameraDirectionToTarget() + " " + it(int(base->getTargetSystem()));
+        std::string kind = t.kind == 0 ? "T" : t.kind == 1 ? "Si" : t.kind == 2 ? "M" : "L";
+        out += " T" + it(i) + ":k" + kind + " " + it(int(base->getTargetInput())) + " "
+             + base->getOnLockChangeToWeaponName() + " " + b(base->getOnLockChangeToWeapon()) + " " + b(base->getSendVehicleLockWarning()) + " "
+             + base->getConnectionEffect() + " " + b(base->getConnectionEffectOnlyWhenZoomed()) + " " + bits(base->getMaxDistance()) + " "
+             + b(base->getSetTargetAtMaxDistance()) + " " + b(base->getUseCameraDirectionToTarget()) + " " + it(int(base->getTargetSystem()));
         if (t.kind == 1)
             out += " " + b(t.si->getUseDynamicVelocity()) + " " + bits(t.si->getMinVelocity()) + " " + bits(t.si->getMaxVelocity()) + " "
                  + bits(t.si->getVelocityModifier());
@@ -270,13 +271,14 @@ void resetAll()
     WorldPref::resetTickCount(0);
 }
 
-void setDevProp(DevTpl& t, const std::vector<std::string>& f)
+bool setDevProp(DevTpl& t, const std::vector<std::string>& f)
 {
     const std::string& p = f[3];
     DeviationCompTemplate* b = t.b;
-    if (p == "deviation.firedevadd") b->setFireDevAdd(F(f[4]));
-    else if (p == "deviation.firedevsub") b->setFireDevSub(F(f[4]));
-    else if (p == "deviation.firedevmax") b->setFireDevMax(F(f[4]));
+    bool fire = t.kind == 1 || t.kind == 2;
+    if (p == "deviation.firedevadd" && fire) b->setFireDevAdd(F(f[4]));
+    else if (p == "deviation.firedevsub" && fire) b->setFireDevSub(F(f[4]));
+    else if (p == "deviation.firedevmax" && fire) b->setFireDevMax(F(f[4]));
     else if (p == "deviation.mindev") b->setMinDev(F(f[4]));
     else if (p == "deviation.subprojectiledev") b->setSubProjectileDev(F(f[4]));
     else if (p == "deviation.setfiredev") b->setFireDev(F(f[4]), F(f[5]), F(f[6]));
@@ -299,6 +301,8 @@ void setDevProp(DevTpl& t, const std::vector<std::string>& f)
     else if (p == "deviation.devmodlie" && t.kind == 2) t.so->setDevModLie(F(f[4]));
     else if (p == "deviation.devmodzoom" && t.kind == 2) t.so->setDevModZoom(F(f[4]));
     else if (p == "deviation.radius" && t.kind == 3) t.t->setRadius(F(f[4]));
+    else return false;
+    return true;
 }
 
 RandomDistribution parseDist(const std::string& token)
@@ -373,7 +377,7 @@ bool setZoomProp(ZoomTpl& t, const std::vector<std::string>& f)
 bool setAnimProp(AnimTpl& t, const std::vector<std::string>& f)
 {
     const std::string& p = f[3];
-    if (p == "animation.animateonzoom") { t.d->setAnimateOnZoom(B(f[4])); t.t->setAnimateOnZoom(B(f[4])); return true; }
+    if (p == "animation.animateonzoom") { if (t.kind != 0) return false; t.d->setAnimateOnZoom(B(f[4])); return true; }
     if (t.kind == 0)
     {
         if (p == "animation.useshiftanimation") t.d->setUseShiftAnimation(B(f[4]));
@@ -409,9 +413,9 @@ bool setTargProp(TargTpl& t, const std::vector<std::string>& f)
     else if (p == "target.settargetatmaxdistance") b->setSetTargetAtMaxDistance(B(f[4]));
     else if (p == "target.onlockchangetoweapon") b->setOnLockChangeToWeapon(B(f[4]), f.size() > 5 ? f[5] : "");
     else if (p == "target.connectioneffect") b->setConnectionEffect(f.size() > 4 ? f[4] : "");
-    else if (p == "target.connectioneffectonlywhenzoomed") b->setConnectionEffectOnlyWhenZoomed(B(f[4]));
-    else if (p == "target.usecameradirectiontotarget") b->setUseCameraDirectionToTarget(B(f[4]));
-    else if (p == "target.sendvehiclelockwarning") b->setSendVehicleLockWarning(B(f[4]));
+    else if (p == "target.connectioneffectonlywhenzoomed") b->setConnectionEffectOnlyWhenZoomed(true);
+    else if (p == "target.usecameradirectiontotarget") b->setUseCameraDirectionToTarget(true);
+    else if (p == "target.sendvehiclelockwarning") b->setSendVehicleLockWarning(true);
     else if (p == "target.usedynamicvelocity" && t.kind == 1) t.si->setUseDynamicVelocity(B(f[4]));
     else if (p == "target.minvelocity" && t.kind == 1) t.si->setMinVelocity(F(f[4]));
     else if (p == "target.maxvelocity" && t.kind == 1) t.si->setMaxVelocity(F(f[4]));
@@ -455,8 +459,7 @@ int main(int, char** argv)
             {
                 int k = I(f[2]);
                 DevTpl t = { k, 0, 0, 0, 0 };
-                if (k == 0) t.b = new DeviationCompTemplate();
-                else if (k == 1) { t.si = new SimpleDeviationCompTemplate(); t.b = t.si; }
+                if (k == 1) { t.si = new SimpleDeviationCompTemplate(); t.b = t.si; }
                 else if (k == 2) { t.so = new SoldierDeviationCompTemplate(); t.b = t.so; }
                 else { t.t = new TargetDeviationCompTemplate(); t.b = t.t; }
                 devT.push_back(t);
@@ -468,7 +471,7 @@ int main(int, char** argv)
             }
             else if (sub == "new")
             {
-                int k = I(f[2]); unsigned long long tpl = unsigned long long(I(f[3]));
+                int k = I(f[2]); unsigned long long tpl = (unsigned long long)I(f[3]);
                 DComp c = { k, tpl, 0, 0, 0, 0 };
                 if (k == 1) { c.si = new SimpleDeviationComp(devT[tpl].si); c.b = c.si; }
                 else if (k == 2) { c.so = new SoldierDeviationComp(devT[tpl].so); c.b = c.so; }
@@ -548,7 +551,7 @@ int main(int, char** argv)
             }
             else if (sub == "new")
             {
-                int k = I(f[2]); unsigned long long tpl = unsigned long long(I(f[3]));
+                int k = I(f[2]); unsigned long long tpl = (unsigned long long)I(f[3]);
                 RComp c = { k, tpl, 0, 0, 0 };
                 if (k == 0) { c.w = new WeaponBasedRecoilComp(recT[tpl].w); c.b = c.w; }
                 else { c.s = new SoldierBasedRecoilComp(recT[tpl].s); c.b = c.s; }
@@ -591,7 +594,7 @@ int main(int, char** argv)
             }
             else if (sub == "new")
             {
-                int k = I(f[2]); unsigned long long tpl = unsigned long long(I(f[3]));
+                int k = I(f[2]); unsigned long long tpl = (unsigned long long)I(f[3]);
                 ZComp c = { k, tpl, 0, 0, 0 };
                 if (k == 0) { c.d = new DefaultZoomComp(zoomT[tpl].d); c.b = c.d; }
                 else { c.t = new ToggleCameraComp(zoomT[tpl].t); c.b = c.t; }
@@ -647,7 +650,7 @@ int main(int, char** argv)
             }
             else if (sub == "new")
             {
-                int k = I(f[2]); unsigned long long tpl = unsigned long long(I(f[3]));
+                int k = I(f[2]); unsigned long long tpl = (unsigned long long)I(f[3]);
                 AComp c = { k, tpl, 0, 0, 0 };
                 if (k == 0) { c.d = new DefaultAnimationComp(animT[tpl].d); c.b = c.d; }
                 else { c.t = new ThrownAnimationComp(animT[tpl].t); c.b = c.t; }
@@ -699,7 +702,7 @@ int main(int, char** argv)
             }
             else if (sub == "new")
             {
-                int k = I(f[2]); unsigned long long tpl = unsigned long long(I(f[3]));
+                int k = I(f[2]); unsigned long long tpl = (unsigned long long)I(f[3]);
                 TComp c = { k, tpl, 0, 0, 0, 0 };
                 TargTpl& t = targT[tpl];
                 if (k == 0) { c.b = new TargetComp(t.b); }
