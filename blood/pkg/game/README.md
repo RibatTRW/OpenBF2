@@ -10,7 +10,8 @@ others in the order the C++ client does. It follows the client build only; what 
 | `events.blood` | what happened, who hears it and when |
 | `objects/` | templates, objects, parents and children, ticks, deleting, the pool |
 | `network/` | the look-up from the server's id to the object |
-| `rules/`, `rules/players/` | the round; players and the lists of them |
+| `rules/`, `rules/players/` | the round; players, what a player does, the server's updates (`update.blood`) and events (`events.blood`) |
+| `rules/players/squads/`, `voices/`, `help/`, `results/` | teams' squads and orders; radio messages; help for new players; the table at the end of a round |
 | `weapons/` | ammunition: the example of a class with virtual functions |
 | `movement/`, `damage/`, `vehicles/`, `camera/`, `recordings/` | to be filled |
 | `rules/{voices,rounds,commander}/`, `network/*/`, `weapons/*/`, `objects/templates/` | to be filled; the first lines of each `state.blood` say with what |
@@ -60,6 +61,11 @@ Settled:
   `set_response`, `set_mesh`, `set_net`, `handle_message`, `post_message`, `update_objects`, `update_frames`, `find_name`, `find`.
 - Events: `listen`, `stop_listening`, `post`, `post_next`, `update`, `forget`. Network: `object_of`, `add_object`, `remove`.
 - Players: `Player`, `Score`, `make`, `create`, `add`, `remove`, `delete`, `rename`, `from_number`, `from_name`, `in_team`, `in_squad`.
+  `alive` means that the place in the list is used; whether the soldier lives is `living`.
+- From the server to players: `FromServer` and `hear` for events, `Bits`, `Update`, `read_update` and `follow` for each tick's update.
+  To the server: `ToServer` values in `players.outbox`, which whoever sends them empties.
+- `players.time`, `players.clock`, `Player.vehicle`, `Player.soldier`, `help.seen`, `voices.ear` and `voices.busy` are set from
+  outside, before `update_all`.
 - The names and arguments of the functions in `movement/state.blood`. The objects call them; their bodies are to be filled, and
   each keeps its `game.check.note`, which the comparison reads.
 
@@ -67,6 +73,7 @@ May still change:
 
 - `Test` and the searches in `objects/tree.blood`; `seen_radius`, `hit_radius`, `update_grid`, `Spot` and `List`.
 - The functions that only the object core calls: `sleep`, `wake`, `renumber`, `take_apart`, `unregister`, `set_cache_id`.
+- The functions at the end of `rules/players/player.blood`, which other systems fill. Their names and arguments stay.
 - `damage/state.blood` and `vehicles/state.blood`: one stand-in function each. `game.check`.
 
 ## Check

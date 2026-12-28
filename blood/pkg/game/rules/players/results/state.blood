@@ -1,0 +1,101 @@
+/// The table at the end of a round and the rounds played before. After Game/EndOfRoundInfo.cpp and GameLogic/TicketHistory.h.
+/// The server sends it whole; making it is the server's work and is not here.
+namespace game.rules.players.results
+
+/// A team and the tickets it had left.
+pub struct Side { name: str, tickets: i32 }
+
+pub struct Round {
+    map: str
+    mode: str
+    /// How many could play.
+    places: i32
+    /// The C++ VictoryType, and the team that won.
+    victory: i32
+    winner: i32
+    sides: [Side; 2]
+}
+
+pub struct State {
+    /// What the display's table is made of, as the server wrote it.
+    table: Vec<u8>
+    /// Until the next round, as the server said it.
+    delay: i32
+    rounds: Vec<Round>
+}
+
+pub fn State.new() -> State { State { table: [], delay: 0, rounds: [] } }
+
+/// A new round is loaded. The rounds before it stay.
+pub fn clear(mut w: game.World) {
+    w.players.results.table = []
+    w.players.results.delay = 0
+}
+
+/// Reads the table, every player's last scores and the rounds before. False, and nothing changed, when the packed
+/// table is broken: the C++ client stops the program then.
+pub fn read(mut w: game.World, bytes: Vec<u8>) -> bool {
+    let b = game.rules.players.Bits { bytes: bytes.clone(), at: 0, end: bytes.len() * 8 }
+    let length = b.take(32).to_u64()
+    let packed = b.take(32).to_u64()
+    if packed > bytes.len() { return false }
+    let zipped: Vec<u8> = [b.take(8).to_u8() for _ in 0..packed]
+    let delay = b.signed(31)
+    let table = std.compress.deflate.inflate_zlib(zipped, std.compress.deflate.Options { max_out: length }) catch { _ => return false }
+    w.players.results.table = move table
+    w.players.results.delay = delay
+
+    for _ in 0..b.take(8) {
+        let player = b.take(8).to_i32()
+        let kills = b.signed(15)
+        let skill = b.signed(15)
+        let deaths = b.signed(15)
+        let score = b.signed(15)
+        let team_work = b.signed(15)
+        let command = b.signed(15)
+        let .Some(id) = game.rules.players.from_number(w, player) else { continue }
+        let i = game.rules.players.at(w, id)
+        w.players.list[i].score.kills = kills
+        w.players.list[i].score.skill = skill
+        w.players.list[i].score.deaths = deaths
+        w.players.list[i].score.score = score
+        w.players.list[i].score.team_work = team_work
+        w.players.list[i].score.command = command
+    }
+
+    w.players.results.rounds = []
+    for _ in 0..b.take(8) {
+        let places = b.take(8).to_i32()
+        let victory = b.signed(7)
+        let winner = b.take(8).to_i32()
+        let map = read_text(mut b)
+        let mode = read_text(mut b)
+        let sides = [read_side(mut b), read_side(mut b)]
+        w.players.results.rounds.push(Round { map, mode, places, victory, winner, sides: move sides })
+    }
+    true
+}
+
+priv fn read_side(mut b: game.rules.players.Bits) -> Side {
+    let name = read_text(mut b)
+    let tickets = b.signed(31)
+    Side { name, tickets }
+}
+
+/// Text ends at the first zero. Letters outside ASCII are Latin-1.
+priv fn read_text(mut b: game.rules.players.Bits) -> str {
+    let out: Vec<u8> = []
+    let ended = false
+    for _ in 0..b.take(8) {
+        let c = b.take(8)
+        ended = ended || c == 0
+        if ended { continue }
+        if c < 128 {
+            out.push(c.to_u8())
+        } else {
+            out.push((0xC0 | c >> 6).to_u8())
+            out.push((0x80 | c & 0x3F).to_u8())
+        }
+    }
+    out.to_str() catch { _ => "" }
+}
