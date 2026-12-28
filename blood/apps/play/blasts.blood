@@ -26,7 +26,7 @@ struct Blasts {
     /// Effects still to load, and how many of `Actors.weapons` have named theirs.
     to_load: Vec<str>
     marks_to_load: Vec<str>
-    /// The tracers of `Actors.weapons`, by the same index, and how many shots everybody has fired.
+    /// The tracers of `Actors.weapons`, by the same index, and how many shots of such weapons everybody has fired.
     tracers: Vec<Option<Shine>>
     fired: Map<u16, u32>
     weapons_seen: u64
@@ -159,6 +159,13 @@ struct Shooter { id: u16, floor: f32, eye: scene.V3, ahead: scene.V3, own_hands:
 /// Where a tracer and the player's line of sight meet.
 const MEETING: f32 = 20.0
 
+/// Counts a shot of the soldier `id`, and says whether its round shows: every `interval`-th does.
+fn shines(mut fired: Map<u16, u32>, id: u16, interval: u32) -> bool {
+    let count = (fired.get_cloned(id) ?? 0) + 1
+    fired.insert(id, count)
+    count % std.num.max(interval, 1) == 0
+}
+
 /// Starts the effects of one shot of `weapon`, whose first part stands at `place`.
 priv fn Blasts.flash(mut b: Blasts, mut painter: scene.Renderer, a: Actors, weapon: u64, place: [f32; 16], by: Shooter) {
     b.shots += 1
@@ -169,11 +176,9 @@ priv fn Blasts.flash(mut b: Blasts, mut painter: scene.Renderer, a: Actors, weap
         painter.toss(b.effects, f.effect, at, by.own_hands, by.floor)
         if f.effect.starts_with("e_muzz") { muzzle = at }
     }
-    let count = (b.fired.get_cloned(by.id) ?? 0) + 1
-    b.fired.insert(by.id, count)
     if weapon >= b.tracers.len() { return }
     let .Some(t) = b.tracers[weapon] else { return }
-    if count % t.tracer.interval != 0 { return }
+    if !shines(mut b.fired, by.id, t.tracer.interval) { return }
     let from = scene.v3(muzzle[12], muzzle[13], muzzle[14])
     let to = scene.v3(by.eye.x + by.ahead.x * MEETING - from.x, by.eye.y + by.ahead.y * MEETING - from.y, by.eye.z + by.ahead.z * MEETING - from.z)
     let far = std.num.max(std.f32.sqrt(to.x * to.x + to.y * to.y + to.z * to.z), 0.001)
