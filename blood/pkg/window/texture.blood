@@ -1,0 +1,118 @@
+/// Block-compressed (BC1, BC2, BC3) and plain RGBA8 textures with their mip chains.
+namespace window
+
+@derive(Copy, Eq)
+pub enum PixelFormat { Bc1, Bc2, Bc3, Rgba8 }
+
+/// Row 0 of the data is texture coordinate v = 0, so Direct3D coordinates and DDS files need no flip.
+@derive(Copy)
+pub struct Texture {
+    priv id: u32
+    width: u32
+    height: u32
+}
+
+/// How a texture is read between texels and past its edges. The default suits a compressed world texture with mips.
+@derive(Copy)
+pub struct Sampling {
+    linear: bool = true
+    repeat: bool = true
+    mipmaps: bool = true
+}
+
+/// Bytes one mip level of this size takes.
+pub fn PixelFormat.level_bytes(f: PixelFormat, width: u32, height: u32) -> u64 {
+    let blocks = ((width.to_u64() + 3) / 4) * ((height.to_u64() + 3) / 4)
+    match f {
+        .Bc1 => blocks * 8,
+        .Bc2 => blocks * 16,
+        .Bc3 => blocks * 16,
+        .Rgba8 => width.to_u64() * height.to_u64() * 4,
+    }
+}
+
+priv fn halved(size: u32, level: u64) -> u32 {
+    let out = size >> level.to_u32()
+    if out == 0 { 1 } else { out }
+}
+
+/// Checks that every mip level lies inside the data, so a damaged file cannot make the driver read past it.
+priv fn check_levels(width: u32, height: u32, format: PixelFormat, mips: [u64], length: u64) fails { Error } {
+    if width == 0 || height == 0 || width > 16384 || height > 16384 {
+        fail Error { call: "window.texture", detail: "$width x $height is not a texture size" }
+    }
+    if mips.len() == 0 || mips.len() > 15 {
+        fail Error { call: "window.texture", detail: "a texture has 1 to 15 mip levels, not ${mips.len()}" }
+    }
+    for level in 0..mips.len() {
+        let need = format.level_bytes(halved(width, level), halved(height, level))
+        if mips[level] > length || length - mips[level] < need {
+            fail Error { call: "window.texture", detail: "mip $level needs $need bytes at offset ${mips[level]}, the data holds $length" }
+        }
+    }
+}
+
+/// Uploads a texture: `mips` holds each level's offset in `bytes`, largest first. Repeats and filters linearly.
+pub fn texture(width: u32, height: u32, format: PixelFormat, mips: [u64], bytes: [u8]) -> Texture needs { Gl } fails { Error } {
+    check_levels(width, height, format, mips, bytes.len())?
+    let id: u32 = 0
+    Gl.active_texture(0x84C0)
+    gl_check("glActiveTexture")?
+    Gl.gen_texture(1, mut id)
+    gl_check("glGenTextures")?
+    Gl.bind_texture(0x0DE1, id)
+    gl_check("glBindTexture")?
+    for level in 0..mips.len() {
+        let w = halved(width, level)
+        let h = halved(height, level)
+        let size = format.level_bytes(w, h)
+        let data = bytes[mips[level]..mips[level] + size]
+        match format {
+            .Rgba8 => {
+                Gl.tex_image(0x0DE1, level.to_i32(), 0x8058, w.to_i32(), h.to_i32(), 0, 0x1908, 0x1401, data)
+                gl_check("glTexImage2D(mip $level)")?
+            },
+            _ => {
+                // GL_COMPRESSED_RGBA_S3TC_DXT1, DXT3 and DXT5.
+                let code: u32 = match format { .Bc1 => 0x83F1, .Bc2 => 0x83F2, _ => 0x83F3 }
+                Gl.compressed_image(0x0DE1, level.to_i32(), code, w.to_i32(), h.to_i32(), 0, size.to_i32(), data)
+                gl_check("glCompressedTexImage2D(mip $level)")?
+            },
+        }
+    }
+    // Without this a chain that stops above 1x1 leaves the texture incomplete and black.
+    Gl.tex_parameter(0x0DE1, 0x813D, (mips.len() - 1).to_i32())
+    gl_check("glTexParameteri(GL_TEXTURE_MAX_LEVEL)")?
+    let t = Texture { id, width, height }
+    t.set_sampling(Sampling { mipmaps: mips.len() > 1 })?
+    t
+}
+
+pub fn Texture.set_sampling(t: Texture, how: Sampling) needs { Gl } fails { Error } {
+    Gl.bind_texture(0x0DE1, t.id)
+    gl_check("glBindTexture")?
+    let small: i32 = if how.mipmaps { if how.linear { 0x2703 } else { 0x2700 } } else if how.linear { 0x2601 } else { 0x2600 }
+    Gl.tex_parameter(0x0DE1, 0x2801, small)
+    gl_check("glTexParameteri(GL_TEXTURE_MIN_FILTER)")?
+    Gl.tex_parameter(0x0DE1, 0x2800, if how.linear { 0x2601 } else { 0x2600 })
+    gl_check("glTexParameteri(GL_TEXTURE_MAG_FILTER)")?
+    let edge: i32 = if how.repeat { 0x2901 } else { 0x812F }
+    Gl.tex_parameter(0x0DE1, 0x2802, edge)
+    gl_check("glTexParameteri(GL_TEXTURE_WRAP_S)")?
+    Gl.tex_parameter(0x0DE1, 0x2803, edge)
+    gl_check("glTexParameteri(GL_TEXTURE_WRAP_T)")?
+}
+
+/// Makes the texture the one the sampler with this unit reads.
+pub fn bind_texture(t: Texture, unit: u32) needs { Gl } fails { Error } {
+    Gl.active_texture(0x84C0 + unit)
+    gl_check("glActiveTexture")?
+    Gl.bind_texture(0x0DE1, t.id)
+    gl_check("glBindTexture")?
+}
+
+pub fn free_texture(t: Texture) needs { Gl } fails { Error } {
+    let id = t.id
+    Gl.delete_texture(1, mut id)
+    gl_check("glDeleteTextures")?
+}

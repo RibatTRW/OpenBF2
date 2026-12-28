@@ -1,0 +1,70 @@
+/// Reading a frame back and writing it as PNG or raw bytes.
+namespace window
+
+/// The drawn frame as RGB bytes, top row first. Call before `swap`.
+pub fn read_frame(size: Size) -> Vec<u8> needs { Gl } fails { Error } {
+    let row = size.width.to_u64() * 3
+    let rows = size.height.to_u64()
+    let bottom_up: Vec<u8> = Vec.filled(row * rows, 0u8)
+    Gl.read_pixels(0, 0, size.width, size.height, 0x1907, 0x1401, mut bottom_up)
+    gl_check("glReadPixels")?
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(row * rows)
+    for y in 0..rows {
+        let start = (rows - 1 - y) * row
+        out.push_bytes(bottom_up.view_of()[start..start + row])
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn chunk(mut out: std.bytes.Bytes, kind: str, data: [u8]) needs { Zlib } {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    body.push_str(kind)
+    body.push_bytes(data)
+    out.push_u32_be(data.len().to_u32())
+    out.push_bytes(body.view_of())
+    out.push_u32_be(Zlib.crc32(0, body.view_of(), body.len().to_u32()).to_u32())
+}
+
+/// An 8-bit RGB PNG of `rgb`, top row first.
+pub fn png(size: Size, rgb: [u8]) -> Vec<u8> needs { Zlib } fails { Error } {
+    let row = size.width.to_u64() * 3
+    let rows = size.height.to_u64()
+    if rgb.len() != row * rows {
+        fail Error { call: "window.png", detail: "${size.width} x ${size.height} RGB takes ${row * rows} bytes, not ${rgb.len()}" }
+    }
+    let lines: std.bytes.Bytes = std.bytes.Bytes.with_capacity((row + 1) * rows)
+    for y in 0..rows {
+        // Filter 0: the row is stored as it is.
+        lines.push_byte(0)
+        lines.push_bytes(rgb[y * row..(y + 1) * row])
+    }
+    let bound = Zlib.compress_bound(lines.len())
+    let packed: Vec<u8> = Vec.filled(bound, 0u8)
+    let length = bound
+    let code = Zlib.compress(mut packed, mut length, lines.view_of(), lines.len(), 6)
+    if code != 0 { fail Error { call: "compress2", detail: "zlib error $code" } }
+    let header: std.bytes.Bytes = std.bytes.Bytes.new()
+    header.push_u32_be(size.width.to_u32())
+    header.push_u32_be(size.height.to_u32())
+    // Bit depth 8, colour type 2 (RGB), deflate, adaptive filtering, no interlace.
+    let form: [u8; 5] = [8, 2, 0, 0, 0]
+    header.push_bytes(form)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let signature: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    out.push_bytes(signature)
+    chunk(mut out, "IHDR", header.view_of())
+    chunk(mut out, "IDAT", packed.view_of()[0..length])
+    let empty: [u8; 0] = []
+    chunk(mut out, "IEND", empty)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn save_png(path: str, size: Size, rgb: [u8]) needs { Zlib, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let file = png(size, rgb)?
+    std.sys.Fs.write(path, file)?
+}
+
+/// Writes the RGB bytes alone: width x height x 3 of them, top row first.
+pub fn save_raw(path: str, rgb: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, std.slice.to_vec(rgb))?
+}

@@ -1,0 +1,194 @@
+/// 2D rectangles and text over the frame, in pixels from the top left.
+namespace window
+
+@derive(Copy)
+pub struct Rect { x: f32, y: f32, w: f32, h: f32 }
+
+@derive(Copy)
+struct Run { texture: Texture, first: u64, count: u64 }
+
+/// Quads collect until `flush`, which draws them in the order they were added.
+pub struct Draw2d {
+    priv program: Program
+    priv screen_at: i32
+    priv vao: u32
+    priv vbo: u32
+    priv white: Texture
+    priv font: Texture
+    priv vertices: Vec<f32>
+    priv runs: Vec<Run>
+}
+
+/// SDL's built-in 8x8 font for characters 32 to 126, 16 to a row, white with the shape in alpha.
+priv fn font_pixels() -> Vec<u8> needs { Sdl } fails { Error } {
+    // SDL_PIXELFORMAT_RGBA32 on little-endian machines.
+    let .Some(surface) = Sdl.create_surface(128, 48, 0x16762004) else { fail sdl_error("SDL_CreateSurface") }
+    defer Sdl.destroy_surface(surface)
+    let .Some(renderer) = Sdl.software_renderer(surface) else { fail sdl_error("SDL_CreateSoftwareRenderer") }
+    defer Sdl.destroy_renderer(renderer)
+    sdl_ok(Sdl.draw_color(renderer, 255, 255, 255, 255), "SDL_SetRenderDrawColor")?
+    for i in 0..95u64 {
+        let one: std.bytes.Bytes = std.bytes.Bytes.new()
+        one.push_byte((i + 32).to_u8())
+        let letter = one.to_str() ?? "?"
+        let drawn = true
+        provide { std.mem.Arena } {
+            let text = std.ffi.CStr.from_str(letter) ?? c"?"
+            drawn = Sdl.debug_text(renderer, (i % 16 * 8).to_f32(), (i / 16 * 8).to_f32(), text)
+        }
+        sdl_ok(drawn, "SDL_RenderDebugText")?
+    }
+    sdl_ok(Sdl.present(renderer), "SDL_RenderPresent")?
+    let out: Vec<u8> = Vec.with_capacity(128 * 48 * 4)
+    for y in 0..48i32 {
+        for x in 0..128i32 {
+            let red: u8 = 0
+            let green: u8 = 0
+            let blue: u8 = 0
+            let alpha: u8 = 0
+            sdl_ok(Sdl.surface_pixel(surface, x, y, mut red, mut green, mut blue, mut alpha), "SDL_ReadSurfacePixel")?
+            out.push(255)
+            out.push(255)
+            out.push(255)
+            out.push(alpha)
+        }
+    }
+    out
+}
+
+const VERTEX_2D: str = """
+    #version 330 core
+    layout(location = 0) in vec2 position;
+    layout(location = 1) in vec2 uv;
+    layout(location = 2) in vec4 color;
+    uniform vec2 screen;
+    out vec2 v_uv;
+    out vec4 v_color;
+    void main() {
+        v_uv = uv;
+        v_color = color;
+        gl_Position = vec4(position.x / screen.x * 2.0 - 1.0, 1.0 - position.y / screen.y * 2.0, 0.0, 1.0);
+    }
+    """
+
+const FRAGMENT_2D: str = """
+    #version 330 core
+    in vec2 v_uv;
+    in vec4 v_color;
+    uniform sampler2D image;
+    out vec4 frag;
+    void main() { frag = texture(image, v_uv) * v_color; }
+    """
+
+pub fn Draw2d.new() -> Draw2d needs { Sdl, Gl } fails { Error } {
+    let p = program(VERTEX_2D, FRAGMENT_2D)?
+    let screen_at = p.location("screen")?
+    let vao: u32 = 0
+    let vbo: u32 = 0
+    Gl.gen_vertex_array(1, mut vao)
+    gl_check("glGenVertexArrays")?
+    Gl.bind_vertex_array(vao)
+    gl_check("glBindVertexArray")?
+    Gl.gen_buffer(1, mut vbo)
+    gl_check("glGenBuffers")?
+    Gl.bind_buffer(0x8892, vbo)
+    gl_check("glBindBuffer")?
+    // 8 floats a vertex: position, texture coordinate, colour.
+    Gl.attribute_pointer(0, 2, 0x1406, 0, 32, 0)
+    gl_check("glVertexAttribPointer")?
+    Gl.attribute_pointer(1, 2, 0x1406, 0, 32, 8)
+    gl_check("glVertexAttribPointer")?
+    Gl.attribute_pointer(2, 4, 0x1406, 0, 32, 16)
+    gl_check("glVertexAttribPointer")?
+    for location in 0..3u32 {
+        Gl.enable_attribute(location)
+        gl_check("glEnableVertexAttribArray")?
+    }
+    Gl.bind_vertex_array(0)
+    gl_check("glBindVertexArray(0)")?
+    let solid: [u8; 4] = [255, 255, 255, 255]
+    let offsets: [u64; 1] = [0]
+    let white = texture(1, 1, .Rgba8, offsets, solid)?
+    let pixels = font_pixels()?
+    let font = texture(128, 48, .Rgba8, offsets, pixels)?
+    font.set_sampling(Sampling { linear: false, repeat: false, mipmaps: false })?
+    Draw2d { program: p, screen_at, vao, vbo, white, font, vertices: [], runs: [] }
+}
+
+priv fn corner(mut out: Vec<f32>, x: f32, y: f32, u: f32, v: f32, color: u32) {
+    out.push(x)
+    out.push(y)
+    out.push(u)
+    out.push(v)
+    out.push((color >> 24).to_f32() / 255.0)
+    out.push(((color >> 16) & 255).to_f32() / 255.0)
+    out.push(((color >> 8) & 255).to_f32() / 255.0)
+    out.push((color & 255).to_f32() / 255.0)
+}
+
+/// A textured rectangle: `uv` is in texture coordinates, `color` is 0xRRGGBBAA and multiplies the texture.
+pub fn Draw2d.quad(mut d: Draw2d, t: Texture, at: Rect, uv: Rect, color: u32) {
+    let first = d.vertices.len() / 8
+    let joined = d.runs.len() > 0 && d.runs[d.runs.len() - 1].texture.id == t.id
+    if joined { d.runs[d.runs.len() - 1].count += 6 } else { d.runs.push(Run { texture: t, first, count: 6 }) }
+    let right = at.x + at.w
+    let bottom = at.y + at.h
+    corner(mut d.vertices, at.x, at.y, uv.x, uv.y, color)
+    corner(mut d.vertices, right, at.y, uv.x + uv.w, uv.y, color)
+    corner(mut d.vertices, right, bottom, uv.x + uv.w, uv.y + uv.h, color)
+    corner(mut d.vertices, at.x, at.y, uv.x, uv.y, color)
+    corner(mut d.vertices, right, bottom, uv.x + uv.w, uv.y + uv.h, color)
+    corner(mut d.vertices, at.x, bottom, uv.x, uv.y + uv.h, color)
+}
+
+/// A filled rectangle of colour 0xRRGGBBAA.
+pub fn Draw2d.rect(mut d: Draw2d, at: Rect, color: u32) {
+    let t = d.white
+    d.quad(t, at, Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, color)
+}
+
+/// Text in an 8x8 font scaled by `scale`; `\n` starts a new line and other characters outside ASCII print as `?`.
+pub fn Draw2d.text(mut d: Draw2d, x: f32, y: f32, scale: f32, color: u32, text: str) {
+    let t = d.font
+    let step = 8.0f32 * scale
+    let cx = x
+    let cy = y
+    for c in text.chars() {
+        if c == 10 {
+            cx = x
+            cy = cy + step * 1.25
+        } else {
+            if c != 32 {
+                let index = if c > 32 && c < 127 { c - 32 } else { 31 }
+                let uv = Rect { x: (index % 16).to_f32() / 16.0, y: (index / 16).to_f32() / 6.0, w: 1.0f32 / 16.0, h: 1.0f32 / 6.0 }
+                d.quad(t, Rect { x: cx, y: cy, w: step, h: step }, uv, color)
+            }
+            cx = cx + step
+        }
+    }
+}
+
+/// Draws the collected quads over a drawable of this size, alpha blended and ignoring depth,
+/// then leaves depth testing on and blending off.
+pub fn Draw2d.flush(mut d: Draw2d, screen: Size) needs { Gl } fails { Error } {
+    if d.runs.len() == 0 { return }
+    set_depth(.Off)?
+    set_blend(.Alpha)?
+    set_cull(.Off, false)?
+    d.program.set_vec2(d.screen_at, screen.width.to_f32(), screen.height.to_f32())?
+    Gl.bind_vertex_array(d.vao)
+    gl_check("glBindVertexArray")?
+    Gl.bind_buffer(0x8892, d.vbo)
+    gl_check("glBindBuffer")?
+    Gl.buffer_f32(0x8892, (d.vertices.len() * 4).to_i64(), d.vertices, 0x88E0)
+    gl_check("glBufferData(2D)")?
+    for run in d.runs {
+        bind_texture(run.texture, 0)?
+        Gl.draw_arrays(4, run.first.to_i32(), run.count.to_i32())
+        gl_check("glDrawArrays")?
+    }
+    d.vertices.clear()
+    d.runs.clear()
+    set_depth(.ReadWrite)?
+    set_blend(.Off)?
+}

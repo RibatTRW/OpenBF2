@@ -1,0 +1,161 @@
+/// The window, its OpenGL 3.3 core context, the mouse capture and frame timing.
+namespace window
+
+pub struct Config {
+    title: str = "OpenBF2 Blood"
+    width: i32 = 800
+    height: i32 = 600
+    fullscreen: bool = false
+    vsync: bool = true
+}
+
+pub struct Window {
+    priv raw: SdlWindow
+    priv context: GlContext
+}
+
+/// A width and height in pixels unless a function says otherwise.
+@derive(Copy, Eq)
+pub struct Size { width: i32, height: i32 }
+
+/// Initialises SDL video, opens the window and makes its context current. Depth testing is on; blending and culling are off.
+pub fn open(config: Config) -> Window needs { Sdl, Gl } fails { Error } {
+    sdl_ok(Sdl.set_metadata(c"OpenBF2 Blood", c"0.1", c"openbf2-blood"), "SDL_SetAppMetadata")?
+    sdl_ok(Sdl.init(0x20), "SDL_Init")?
+    errdefer Sdl.quit()
+    // SDL_GLAttr: major 17, minor 18, profile mask 20 (1 is core), depth bits 6, double buffer 5.
+    sdl_ok(Sdl.attribute(17, 3), "SDL_GL_SetAttribute(major)")?
+    sdl_ok(Sdl.attribute(18, 3), "SDL_GL_SetAttribute(minor)")?
+    sdl_ok(Sdl.attribute(20, 1), "SDL_GL_SetAttribute(core profile)")?
+    sdl_ok(Sdl.attribute(6, 24), "SDL_GL_SetAttribute(depth)")?
+    sdl_ok(Sdl.attribute(5, 1), "SDL_GL_SetAttribute(double buffer)")?
+    // OpenGL 0x2, resizable 0x20, high pixel density 0x2000, fullscreen 0x1.
+    let flags: u64 = if config.fullscreen { 0x2023 } else { 0x2022 }
+    let made: Option<SdlWindow> = .None
+    provide { std.mem.Arena } {
+        let title = std.ffi.CStr.from_str(config.title) ?? c"OpenBF2 Blood"
+        made = Sdl.create_window(title, config.width, config.height, flags)
+    }
+    let .Some(raw) = made else { fail sdl_error("SDL_CreateWindow") }
+    errdefer Sdl.destroy_window(raw)
+    let .Some(context) = Sdl.create_context(raw) else { fail sdl_error("SDL_GL_CreateContext") }
+    sdl_ok(Sdl.swap_interval(if config.vsync { 1 } else { 0 }), "SDL_GL_SetSwapInterval")?
+    Gl.enable(0x0B71)
+    gl_check("glEnable(GL_DEPTH_TEST)")?
+    Gl.depth_func(0x0203)
+    gl_check("glDepthFunc")?
+    // Rows of RGB pixels and of small mips are not padded to 4 bytes.
+    Gl.pixel_store(0x0D05, 1)
+    gl_check("glPixelStorei(GL_PACK_ALIGNMENT)")?
+    Gl.pixel_store(0x0CF5, 1)
+    gl_check("glPixelStorei(GL_UNPACK_ALIGNMENT)")?
+    Window { raw, context }
+}
+
+/// Destroys the context and window and shuts SDL down. An OpenGL error nobody reported is reported here.
+pub fn close(move w: Window) needs { Sdl, Gl } fails { Error } {
+    defer Sdl.quit()
+    defer Sdl.destroy_window(w.raw)
+    gl_check("an OpenGL call before window.close")?
+    sdl_ok(Sdl.destroy_context(w.context), "SDL_GL_DestroyContext")?
+}
+
+/// The GPU and driver, for reports.
+pub fn gl_description() -> str needs { Gl } fails { Error } {
+    let renderer = if Gl.get_string(0x1F01) is .Some(s) { s.to_str() ?? "unreadable" } else { "none" }
+    gl_check("glGetString(GL_RENDERER)")?
+    let version = if Gl.get_string(0x1F02) is .Some(s) { s.to_str() ?? "unreadable" } else { "none" }
+    gl_check("glGetString(GL_VERSION)")?
+    "$renderer, OpenGL $version"
+}
+
+/// The drawable's size in pixels; on a scaled display it is larger than the window size.
+pub fn Window.pixel_size(w: Window) -> Size needs { Sdl } fails { Error } {
+    let width: i32 = 0
+    let height: i32 = 0
+    sdl_ok(Sdl.pixel_size(w.raw, mut width, mut height), "SDL_GetWindowSizeInPixels")?
+    Size { width, height }
+}
+
+/// The window's size in the units mouse positions use.
+pub fn Window.window_size(w: Window) -> Size needs { Sdl } fails { Error } {
+    let width: i32 = 0
+    let height: i32 = 0
+    sdl_ok(Sdl.size(w.raw, mut width, mut height), "SDL_GetWindowSize")?
+    Size { width, height }
+}
+
+/// Asks for a new window size. The compositor applies it later; `sync` waits for that.
+pub fn Window.set_size(w: Window, width: i32, height: i32) needs { Sdl } fails { Error } {
+    sdl_ok(Sdl.set_size(w.raw, width, height), "SDL_SetWindowSize")?
+}
+
+pub fn Window.set_fullscreen(w: Window, on: bool) needs { Sdl } fails { Error } {
+    sdl_ok(Sdl.set_fullscreen(w.raw, on), "SDL_SetWindowFullscreen")?
+}
+
+/// Waits for size and full screen changes. False when the compositor had not applied them in time.
+pub fn Window.sync(w: Window) -> bool needs { Sdl } { Sdl.sync_window(w.raw) }
+
+/// Captured: the pointer is hidden and held in the window, and motion arrives as `Input.dx` and `Input.dy`.
+pub fn Window.set_mouse_capture(w: Window, on: bool) needs { Sdl } fails { Error } {
+    sdl_ok(Sdl.relative_mouse(w.raw, on), "SDL_SetWindowRelativeMouseMode")?
+}
+
+/// Sets the viewport to the whole drawable and clears colour and depth. Returns the drawable's size.
+pub fn Window.begin_frame(w: Window, red: f32, green: f32, blue: f32) -> Size needs { Sdl, Gl } fails { Error } {
+    let size = w.pixel_size()?
+    Gl.viewport(0, 0, size.width, size.height)
+    gl_check("glViewport")?
+    // A clear only reaches the depth buffer while depth writes are on.
+    Gl.depth_mask(1)
+    gl_check("glDepthMask")?
+    Gl.clear_color(red, green, blue, 1.0)
+    gl_check("glClearColor")?
+    Gl.clear(0x4100)
+    gl_check("glClear")?
+    size
+}
+
+/// Shows the finished frame.
+pub fn Window.swap(w: Window) needs { Sdl } fails { Error } {
+    sdl_ok(Sdl.swap(w.raw), "SDL_GL_SwapWindow")?
+}
+
+/// Frame timing from SDL's nanosecond counter.
+@derive(Copy)
+pub struct Clock {
+    started_ns: u64
+    last_ns: u64
+    frames: u64
+    /// Seconds the last frame took.
+    dt: f32
+    /// Frames per second over the last full half second.
+    fps: f32
+    /// The longest frame since the first one, in seconds.
+    longest: f32
+    priv mark_ns: u64
+    priv mark_frames: u64
+}
+
+pub fn Clock.new() -> Clock needs { Sdl } {
+    let now = Sdl.ticks_ns()
+    Clock { started_ns: now, last_ns: now, frames: 0, dt: 0.0, fps: 0.0, longest: 0.0, mark_ns: now, mark_frames: 0 }
+}
+
+/// Call once per frame.
+pub fn Clock.tick(mut c: Clock) needs { Sdl } {
+    let now = Sdl.ticks_ns()
+    c.dt = (now - c.last_ns).to_f32() / 1000000000.0
+    c.last_ns = now
+    c.frames += 1
+    // The first frame includes start-up work and would hide every later stall.
+    if c.frames > 1 && c.dt > c.longest { c.longest = c.dt }
+    if now - c.mark_ns >= 500_000_000 {
+        c.fps = (c.frames - c.mark_frames).to_f32() / ((now - c.mark_ns).to_f32() / 1000000000.0)
+        c.mark_ns = now
+        c.mark_frames = c.frames
+    }
+}
+
+pub fn Clock.seconds(c: Clock) -> f64 { (c.last_ns - c.started_ns).to_f64() / 1000000000.0 }
