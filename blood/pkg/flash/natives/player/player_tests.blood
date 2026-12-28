@@ -150,9 +150,17 @@ fn mk_top() -> flash.script.Data {
     .List(pad(p, 17))
 }
 
+fn mk_summary_player(name: str, score: i64, team_score: i64, kills: i64, deaths: i64, field48: i64) -> flash.script.Data {
+    let n = name.clone()
+    .List([.Text(n), .Text(""), .Whole(score), .Whole(team_score), .Whole(kills), .Whole(deaths), .Whole(field48)])
+}
+
 fn mk_summary_team(name: str) -> flash.script.Data {
     let n = name.clone()
-    .List([.Text(n), .List([]), .Whole(5)])
+    let players: Vec<flash.script.Data> = []
+    players.push(mk_summary_player("soldier", 12, 8, 3, 4, 2))
+    players.push(mk_summary_player("medic", -5, 6, 1, 7, 0))
+    .List([.Text(n), .List(players), .Whole(5)])
 }
 
 fn mk_ticket() -> flash.script.Data {
@@ -328,6 +336,34 @@ fn probe_answer(mut m: flash.script.Machine<Probe>, what: str, args: Vec<flash.s
     else if what == "ISwiffHost.getCurrentMapMaxPlayers" { answer = .Whole(64) }
     else if what == "ISwiffHost.getTeamName" { answer = .Text("US") }
     else if what == "ISwiffHost.getModInfo" { answer = .Flag(true) }
+    else if what == "ISwiffHost.getSinglePlayerLevels" {
+        let levels: Vec<flash.script.Data> = []
+        levels.push(.List([.Whole(3), .Text("Wetlands"), .Text("wetlands"), .Text("gpm_cq")]))
+        levels.push(.List([.Whole(7), .Text("Dam"), .Text("dam"), .Text("gpm_sp")]))
+        levels.push(.List([.Whole(11), .Text("Divided City"), .Text("divided"), .Text("gpm_cq")]))
+        answer = flash.script.Data.List([.Flag(true), .List(levels)])
+    }
+    else if what == "ISwiffHost.getSearchForPlayer" { answer = .Flag(true) }
+    else if what == "ISearchForPlayer.getPlayers" {
+        let rows: Vec<flash.script.Data> = []
+        rows.push(.List([.Whole(101), .Text("alpha"), .Whole(5)]))
+        rows.push(.List([.Whole(102), .Text(""), .Whole(9)]))
+        rows.push(.List([.Whole(103), .Text("bravo"), .Whole(7)]))
+        answer = flash.script.Data.List([.Flag(true), .List(rows)])
+    }
+    else if what == "ISwiffHost.getModCount" { answer = flash.script.Data.List([.Flag(true), .Whole(2)]) }
+    else if what == "ISwiffHost.getEntriesEC8" {
+        let entries: Vec<flash.script.Data> = []
+        entries.push(.List([.Text("CreditKeyA"), .Whole(14)]))
+        entries.push(.List([.Text(""), .Whole(0)]))
+        entries.push(.List([.Text("CreditKeyC"), .Whole(7)]))
+        answer = flash.script.Data.List(entries)
+    }
+    else if what == "ISwiffHost.getModAt" {
+        let idx = if args.len() > 0 { flash.script.data_whole(args[0]) } else { 0 }
+        if idx == 0 { answer = flash.script.Data.List([.Flag(true), mk_mod_full()]) }
+        else { answer = flash.script.Data.List([.Flag(false), .List([])]) }
+    }
     else if what == "ISwiffHost.getServerNameString" { answer = .Text("hello|world") }
     else if what == "ISwiffHost.getSelectedPlayerId" { answer = .Whole(42) }
     else if what == "ISwiffHost.getRankCount" { answer = .Whole(12) }
@@ -683,6 +719,21 @@ fn hash_call(mut m: flash.script.Machine<Probe>, path: str, name: str) -> u32 {
         fixed.push([.Text("ranklist"), .Number(-1.0), .Number(10.0)])
         fixed.push([.Text("suggestNicks"), .Number(0.0), .Number(10.0)])
         fixed.push([.Text("suggestNicks"), .Number(1.0), .Number(1.0)])
+        fixed.push([.Text("missionList"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("missionList"), .Number(1.0), .Number(1.0)])
+        fixed.push([.Text("missionList"), .Number(-1.0), .Number(10.0)])
+        fixed.push([.Text("profileSearch"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("profileSearch"), .Number(1.0), .Number(1.0)])
+        fixed.push([.Text("profileSearch"), .Number(-1.0), .Number(10.0)])
+        fixed.push([.Text("mods"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("mods"), .Number(1.0), .Number(1.0)])
+        fixed.push([.Text("mods"), .Number(-1.0), .Number(10.0)])
+        fixed.push([.Text("mods"), .Number(0.0), .Number(-1.0)])
+        fixed.push([.Text("teamSummary 0"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("teamSummary 1"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("credits"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("credits"), .Number(1.0), .Number(1.0)])
+        fixed.push([.Text("credits"), .Number(-1.0), .Number(10.0)])
     }
     for args in fixed {
         if name == "voipStopTest" { m.player.voip_test_running = true }
@@ -857,7 +908,7 @@ test "General.getListRevision" {
 test "General.getListEntries" {
     let m = flash.script.new_machine(Probe { asked: [], mode: 0 }, probe_answer)
     let h = hash_call(mut m, "General", "getListEntries")
-    assert h == 4019289449u32
+    assert h == 4184904908u32
 }
 
 test "bf2.Logic.isGameRunning" {

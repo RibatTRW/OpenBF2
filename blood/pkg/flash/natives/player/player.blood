@@ -505,6 +505,147 @@ fn publish_eor_hud_server_info<H: Storable>(mut m: flash.script.Machine<H>, reco
     let _ = host(mut m, "HudInformationLayer.setServerInfo", [.Text(host_name), .Text(address), .Whole(port)])
 }
 
+
+fn in_window_u(i: u32, start: i32, end: i32) -> bool {
+    i >= start.to_u32() && i < end.to_u32()
+}
+
+fn path_after_slash(path: str) -> str {
+    let start = path.len()
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c == '/' || c == '\\' { start = i + 1; break }
+    }
+    if start >= path.len() { return "" }
+    path[start..path.len()].clone()
+}
+
+fn list_missions<H: Storable>(mut m: flash.script.Machine<H>, start: i32, end: i32) -> flash.script.Value {
+    let ans = host(mut m, "ISwiffHost.getSinglePlayerLevels", [])
+    if !bool_out(ans, 0) { return .Number(0.0) }
+    let levels = out_of(ans, 1)
+    let rows = flash.script.begin_rows(mut m)
+    let total: i32 = 0
+    let count = flash.script.data_len(levels)
+    for i in 0..count {
+        let lv = flash.script.data_at(levels, i)
+        if in_window_u(i.to_u32(), start, end) {
+            let idx = flash.script.data_whole(flash.script.data_at(lv, 0)).to_i32()
+            flash.script.begin_row_text(mut m, mut rows, "$idx")
+            flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(lv, 1)))
+            flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(lv, 3)))
+        }
+        total += 1
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
+fn list_profile_search<H: Storable>(mut m: flash.script.Machine<H>, start: i32, end: i32) -> flash.script.Value {
+    let _ = host(mut m, "ISwiffHost.getSearchForPlayer", [])
+    let ans = host(mut m, "ISearchForPlayer.getPlayers", [])
+    let players = out_of(ans, 1)
+    let rows = flash.script.begin_rows(mut m)
+    let total: i32 = 0
+    let count = flash.script.data_len(players)
+    for i in 0..count {
+        let pl = flash.script.data_at(players, i)
+        if in_window_u(i.to_u32(), start, end) {
+            let nick = flash.script.data_text(flash.script.data_at(pl, 1))
+            if nick.len() == 0 { continue }
+            flash.script.begin_row(mut m, mut rows, flash.script.data_whole(flash.script.data_at(pl, 0)).to_i32())
+            flash.script.push_whole(mut m, rows, i.to_i32() + 1)
+            flash.script.push_text(mut m, rows, nick)
+        }
+        total += 1
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
+fn list_mods<H: Storable>(mut m: flash.script.Machine<H>, start: i32, end: i32) -> flash.script.Value {
+    let cnt_ans = host(mut m, "ISwiffHost.getModCount", [])
+    let count = flash.script.data_whole(out_of(cnt_ans, 1)).to_i32()
+    let rows = flash.script.begin_rows(mut m)
+    let total: i32 = 0
+    let i: u32 = 0
+    while i < count.to_u32() {
+        if in_window_u(i, start, end) {
+            let ans = host(mut m, "ISwiffHost.getModAt", [.Whole(i.to_i64())])
+            if bool_out(ans, 0) {
+                let mod = out_of(ans, 1)
+                let path = flash.script.data_text(flash.script.data_at(mod, 0))
+                flash.script.begin_row(mut m, mut rows, i.to_i32())
+                flash.script.set_text(mut m, rows, "path", path.clone())
+                flash.script.set_text(mut m, rows, "logo", flash.script.data_text(flash.script.data_at(mod, 6)))
+                flash.script.set_text(mut m, rows, "url", flash.script.data_text(flash.script.data_at(mod, 4)))
+                flash.script.push_text(mut m, rows, path_after_slash(path))
+                push_localised_skip_empty(mut m, rows, flash.script.data_text(flash.script.data_at(mod, 2)))
+                flash.script.push_text(mut m, rows, flash.script.data_text(flash.script.data_at(mod, 8)))
+            }
+        }
+        total += 1
+        i += 1
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
+
+fn list_credits<H: Storable>(mut m: flash.script.Machine<H>, start: i32, end: i32) -> flash.script.Value {
+    let entries = host(mut m, "ISwiffHost.getEntriesEC8", [])
+    let rows = flash.script.begin_rows(mut m)
+    let total: i32 = 0
+    let count = flash.script.data_len(entries)
+    for i in 0..count {
+        if in_window_u(i.to_u32(), start, end) {
+            let e = flash.script.data_at(entries, i)
+            flash.script.begin_row(mut m, mut rows, 0)
+            push_localised_skip_empty(mut m, rows, flash.script.data_text(flash.script.data_at(e, 0)))
+            flash.script.set_whole(mut m, rows, "size", flash.script.data_whole(flash.script.data_at(e, 1)).to_i32())
+        }
+        total += 1
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
+fn list_team_summary<H: Storable>(mut m: flash.script.Machine<H>, word: str) -> flash.script.Value {
+    let team = atoi_text(word)
+    let rows = flash.script.begin_rows(mut m)
+    let ans = host(mut m, "ISwiffHost.getEndOfRoundSummary", [])
+    if !bool_out(ans, 0) {
+        flash.script.set_total(mut m, rows, 0)
+        return .Object(rows.list)
+    }
+    let summary = out_of(ans, 1)
+    let teams = flash.script.data_at(summary, 0)
+    let team_row = flash.script.data_at(teams, if team < 0 { 0u64 } else { team.to_u64() })
+    let players = flash.script.data_at(team_row, 1)
+    let count = flash.script.data_len(players)
+    let score: i32 = 0
+    let team_score: i32 = 0
+    let kills: i32 = 0
+    let deaths: i32 = 0
+    let field48: i32 = 0
+    for i in 0..count {
+        let pl = flash.script.data_at(players, i)
+        score += flash.script.data_whole(flash.script.data_at(pl, 2)).to_i32()
+        team_score += flash.script.data_whole(flash.script.data_at(pl, 3)).to_i32()
+        kills += flash.script.data_whole(flash.script.data_at(pl, 4)).to_i32()
+        deaths += flash.script.data_whole(flash.script.data_at(pl, 5)).to_i32()
+        field48 += flash.script.data_whole(flash.script.data_at(pl, 6)).to_i32()
+    }
+    flash.script.begin_row(mut m, mut rows, count.to_i32())
+    flash.script.push_whole(mut m, rows, score)
+    flash.script.push_whole(mut m, rows, team_score)
+    flash.script.push_whole(mut m, rows, kills)
+    flash.script.push_whole(mut m, rows, deaths)
+    flash.script.push_whole(mut m, rows, field48)
+    flash.script.set_total(mut m, rows, 1)
+    return .Object(rows.list)
+}
+
 fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
     let _ = host(mut m, "ISwiffHost.getStorageString", [.Text("SelectedModFilter"), .Text("bf2")])
     let id = flash.script.arg_text(m, call, 0)
@@ -1039,6 +1180,26 @@ fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: f
         }
         flash.script.set_total(mut m, rows, total)
         result = .Object(rows.list)
+        return
+    }
+    if tok0 == "missionList" {
+        result = list_missions(mut m, start, end)
+        return
+    }
+    if tok0 == "profileSearch" {
+        result = list_profile_search(mut m, start, end)
+        return
+    }
+    if tok0 == "mods" {
+        result = list_mods(mut m, start, end)
+        return
+    }
+    if tok0 == "credits" {
+        result = list_credits(mut m, start, end)
+        return
+    }
+    if tok0 == "teamSummary" {
+        result = list_team_summary(mut m, word_at(id, 1))
         return
     }
     if tok0 == "demobm" {

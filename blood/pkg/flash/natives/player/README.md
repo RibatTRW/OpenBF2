@@ -17,8 +17,8 @@ recorder host.
   `teamScore`, `ticketHistory`, `players`, `videoSettings`, `audioSettings`, `serverExtendedInfo`,
   `staticExtendedServerInfo`, `topPlayers`, `topSquads`, `hscoreKits`, `hscoreVehicles`,
   `hscores`, `serverList`, `serverListLAN`, `favouriteServers`, `installedMaps`, `eorsinfo`,
-  `demobm`, `demos`, `gender`, `modfilter`, `age`, `ranklist`, `suggestNicks`, `tempList`, and
-  the shared empty answer; it returns no result for `serverHistory`, as the shipped branch does.
+  `demobm`, `demos`, `gender`, `modfilter`, `age`, `ranklist`, `suggestNicks`, `missionList`,
+  `profileSearch`, `mods`, `teamSummary`, `credits`, `tempList`, and the shared empty answer; it returns no result for `serverHistory`, as the shipped branch does.
   The arms whose helpers live after line 4,522 in `SwiffPlayer.cpp` or in
   `SwiffNativesRecovered.inl` (`dateOfBirth`, `playerStats`, `wpstats`, `profileSelection`,
   `teams`, `kits`, `equipments`, `unlockeq`, awards, leaderboards, `mapList`, `gmodes`,
