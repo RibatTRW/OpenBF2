@@ -1,0 +1,376 @@
+/// The bytes of each event. `carry` describes an event once, for both ways: on a stream that writes it sends the fields
+/// it is given, on one that reads it gives back what came.
+namespace game.network.events
+
+/// How many bits the number of an event takes: enough for 69, the highest.
+const NUMBER_BITS: u32 = 7
+/// The most a data or a chat part, an event's data and a squad's name hold. What is longer is read and forgotten.
+pub const PART: u32 = 63
+const POST: u32 = 52
+const SQUAD_NAME: u32 = 31
+const MOD_NAME: u32 = 15
+/// Player names always take this much, with a zero at the end.
+const PLAYER_NAME: u32 = 32
+const ANSWER: u32 = 73
+const QUESTION: u32 = 10
+const SUM: u32 = 16
+
+/// The next event. None when its number is unknown or it was cut off; the stream can be used again, but nothing after
+/// it in the packet makes sense.
+pub fn read(mut s: net.BitStream) -> Option<Event> {
+    let .Some(e) = blank(s.take(NUMBER_BITS)) else { return .None }
+    let read = carry(mut s, e)
+    if s.error {
+        s.clear_error()
+        return .None
+    }
+    .Some(read)
+}
+
+/// False when it does not fit or a number in it is not allowed. The stream then has part of it.
+pub fn write(e: Event, mut s: net.BitStream) -> bool {
+    let _ = s.put(number_of(e), NUMBER_BITS)
+    // The C++ writer refuses these two before it writes the number.
+    let allowed = match e {
+        .ConnectionType { speed } => speed <= 6
+        .Rank { rank, .. } => rank >= -1 && rank <= 30
+        _ => true
+    }
+    if allowed { let _ = carry(mut s, e) }
+    if s.error || !allowed {
+        s.clear_error()
+        return false
+    }
+    true
+}
+
+priv fn carry(mut s: net.BitStream, e: Event) -> Event {
+    match e {
+        .Challenge { question, mod_name } => .Challenge { question: bytes(mut s, question, QUESTION), mod_name: text(mut s, mod_name, MOD_NAME) }
+        .ChallengeResponse { answer, check, version, game } => .ChallengeResponse {
+            answer: bytes(mut s, answer, ANSWER), check: bits(mut s, check, 32), version: bits(mut s, version, 32)
+            game: signed(mut s, game, 31)
+        }
+        .ConnectionType { speed } => .ConnectionType { speed: bits(mut s, speed, 3) }
+        .DataBlock { is_new, block, length, data } => {
+            let is_new = flag(mut s, is_new)
+            if is_new { .DataBlock { is_new, block: bits(mut s, block, 32), length: bits(mut s, length, 32) } }
+            else { .DataBlock { is_new, block, length, data: part(mut s, data, PART) } }
+        }
+        .CreatePlayer { team, spawn_group, remote, player, net, unknown, is_bot, name } => .CreatePlayer {
+            team: int(mut s, team, 3), spawn_group: int(mut s, spawn_group, 4), remote: flag(mut s, remote)
+            player: int(mut s, player, 8), net: bits(mut s, net, 16), unknown: bits(mut s, unknown, 16)
+            is_bot: flag(mut s, is_bot), name: fixed_text(mut s, name, PLAYER_NAME)
+        }
+        .CreateObject { template, net, team, count, position, rotation } => {
+            let template = bits(mut s, template, 32)
+            let net = bits(mut s, net, 16)
+            let team = int(mut s, team, 2)
+            if flag(mut s, count != 1) { .CreateObject { template, net, team, count: bits(mut s, count, 8), position, rotation } }
+            else { .CreateObject { template, net, team, position: if_any(mut s, position), rotation: if_any(mut s, rotation) } }
+        }
+        .DestroyObject { net } => .DestroyObject { net: bits(mut s, net, 16) }
+        .DestroyPlayer { player } => .DestroyPlayer { player: int(mut s, player, 8) }
+        .EnterVehicle { player, net, as_soldier } => .EnterVehicle {
+            player: int(mut s, player, 8), net: bits(mut s, net, 16), as_soldier: flag(mut s, as_soldier)
+        }
+        .ExitVehicle { player, at_exit } => .ExitVehicle { player: int(mut s, player, 8), at_exit: flag(mut s, at_exit) }
+        .Post { category, id, delay, data } => .Post {
+            category: bits(mut s, category, 4), id: bits(mut s, id, 32), delay: real(mut s, delay), data: part(mut s, data, POST)
+        }
+        .ChangePlayerName { player, name } => .ChangePlayerName {
+            player: int(mut s, player, 8), name: fixed_text(mut s, name, PLAYER_NAME)
+        }
+        .HandleDrop { player, kit, vehicle, position } => .HandleDrop {
+            player: int(mut s, player, 8), kit: bits(mut s, kit, 16), vehicle: bits(mut s, vehicle, 16), position: spot(mut s, position)
+        }
+        .HandlePickup { player, kit, vehicle } => .HandlePickup {
+            player: int(mut s, player, 8), kit: bits(mut s, kit, 16), vehicle: bits(mut s, vehicle, 16)
+        }
+        .StringBlock { is_new, length, data } => {
+            let is_new = flag(mut s, is_new)
+            if is_new { .StringBlock { is_new, length: bits(mut s, length, 8) } }
+            else { .StringBlock { is_new, length, data: part(mut s, data, PART) } }
+        }
+        .JoinSquad { team, player, squad } => .JoinSquad {
+            team: int(mut s, team, 8), player: int(mut s, player, 8), squad: int(mut s, squad, 8)
+        }
+        .LeaveSquad { team, player, squad, forget_invitation } => .LeaveSquad {
+            team: int(mut s, team, 8), player: int(mut s, player, 8), squad: int(mut s, squad, 8)
+            forget_invitation: flag(mut s, forget_invitation)
+        }
+        .Commander { what, team, player } => .Commander {
+            what: int(mut s, what, 4), team: int(mut s, team, 8), player: signed(mut s, player, 15)
+        }
+        .RadioMessage { message, sender, team, flags, channel, kind } => .RadioMessage {
+            message: bits(mut s, message, 8), sender: int(mut s, sender, 8), team: int(mut s, team, 2)
+            flags: bits(mut s, flags, 8), channel: bits(mut s, channel, 5), kind: bits(mut s, kind, 3)
+        }
+        .KilledBy { killer, victim, killer_lives, weapon, template, vehicle, bone, direction } => .KilledBy {
+            killer: int(mut s, killer, 8), victim: int(mut s, victim, 8), killer_lives: flag(mut s, killer_lives)
+            weapon: bits(mut s, weapon, 16), template: bits(mut s, template, 32), vehicle: bits(mut s, vehicle, 32)
+            bone: bits(mut s, bone, 8), direction: packed(mut s, direction)
+        }
+        .ChangeSquadName { squad, team, player, name } => .ChangeSquadName {
+            squad: int(mut s, squad, 8), team: int(mut s, team, 8), player: int(mut s, player, 8), name: text(mut s, name, SQUAD_NAME)
+        }
+        .SetPrivateSquad { squad, team, private } => .SetPrivateSquad {
+            squad: int(mut s, squad, 8), team: int(mut s, team, 8), private: flag(mut s, private)
+        }
+        .IssueSquadOrder { squad, team, order, target, points, from, accepted } => {
+            let squad = int(mut s, squad, 8)
+            let team = int(mut s, team, 8)
+            let order = int(mut s, order, 8)
+            let points = points
+            let target = target
+            if flag(mut s, target != 0) { target = bits(mut s, target, 16) } else {
+                // All three x first, then y, then z.
+                target = 0
+                for i in 0..3 { points[i].x = real(mut s, points[i].x) }
+                for i in 0..3 { points[i].y = real(mut s, points[i].y) }
+                for i in 0..3 { points[i].z = real(mut s, points[i].z) }
+            }
+            .IssueSquadOrder { squad, team, order, target, points, from: int(mut s, from, 8), accepted: flag(mut s, accepted) }
+        }
+        .Invite { team, player, squad, invited } => .Invite {
+            team: int(mut s, team, 8), player: int(mut s, player, 8), squad: int(mut s, squad, 8), invited: flag(mut s, invited)
+        }
+        .Rank { kind, rank, score, player } => .Rank {
+            kind: bits(mut s, kind, 2), rank: int(mut s, rank + 1, 6) - 1, score: bits(mut s, score, 32), player: int(mut s, player, 8)
+        }
+        .SetAcceptOrder { squad, team, accepted, from, order } => .SetAcceptOrder {
+            squad: int(mut s, squad, 8), team: int(mut s, team, 8), accepted: flag(mut s, accepted)
+            from: int(mut s, from, 8), order: int(mut s, order, 8)
+        }
+        .SetSquadLeader { team, player, squad } => .SetSquadLeader {
+            team: int(mut s, team, 8), player: int(mut s, player, 8), squad: int(mut s, squad, 8)
+        }
+        .Spotted { spotter, target, x, z, team, vehicle, message } => .Spotted {
+            spotter: bits(mut s, spotter, 16), target: bits(mut s, target, 16), x: real(mut s, x), z: real(mut s, z)
+            team: int(mut s, team, 8), vehicle: bits(mut s, vehicle, 32), message: bits(mut s, message, 32)
+        }
+        .Artillery { kind, team, x, z, gun, tick } => {
+            let kind = bits(mut s, kind, 2)
+            // Sent with 32 bits and kept with 8, as shipped.
+            let team = int(mut s, team, 32) & 0xFF
+            if kind == 1 { .Artillery { kind, team, x: real(mut s, x), z: real(mut s, z), gun, tick } }
+            else if kind == 2 { .Artillery { kind, team, x, z, gun: bits(mut s, gun, 16), tick: int(mut s, tick, 32) } }
+            else { .Artillery { kind, team, x, z, gun, tick } }
+        }
+        .CreateKit { template, net, position, place, unlock } => .CreateKit {
+            template: bits(mut s, template, 32), net: bits(mut s, net, 16), position: spot(mut s, position)
+            place: bits(mut s, place, 4), unlock: int(mut s, unlock + 1, 4) - 1
+        }
+        .StickyProjectile { projectile, target, part, child, player, ahead, right, up, position } => {
+            let projectile = bits(mut s, projectile, 16)
+            let target = bits(mut s, target, 16)
+            .StickyProjectile {
+                projectile, target
+                part: if target != 0 { bits(mut s, part, 8) } else { part }
+                child: if target != 0 { bits(mut s, child, 8) } else { child }
+                player: int(mut s, player, 8), ahead: spot(mut s, ahead), right: spot(mut s, right), up: spot(mut s, up)
+                position: spot(mut s, position)
+            }
+        }
+        .AmbientEffectArea { area, team, net, position } => .AmbientEffectArea {
+            area: bits(mut s, area, 16), team: int(mut s, team, 8), net: bits(mut s, net, 16), position: spot(mut s, position)
+        }
+        .VoipOnOff { player, on } => .VoipOnOff { player: int(mut s, player, 8), on: flag(mut s, on) }
+        .CommanderCam { position } => .CommanderCam { position: spot(mut s, position) }
+        .SupplyDrop { team, x, z } => .SupplyDrop { team: int(mut s, team, 32), x: real(mut s, x), z: real(mut s, z) }
+        .VoipPlayerMute { muted, player, by } => .VoipPlayerMute {
+            muted: flag(mut s, muted), player: int(mut s, player, 8), by: int(mut s, by, 8)
+        }
+        .Vote { item, option, votes_for, item_again, votes_against, needed, caster, status, kind, time } => .Vote {
+            item: int(mut s, item, 8), option: int(mut s, option, 8), votes_for: int(mut s, votes_for, 8)
+            item_again: int(mut s, item_again, 8), votes_against: int(mut s, votes_against, 8), needed: int(mut s, needed, 8)
+            caster: int(mut s, caster, 8), status: int(mut s, status, 8), kind: int(mut s, kind, 8), time: real(mut s, time)
+        }
+        .ToggleFreeCamera => .ToggleFreeCamera
+        .Medal { medal, player, grade } => .Medal { medal: int(mut s, medal, 32), player: int(mut s, player, 8), grade: int(mut s, grade, 4) }
+        .Unlock { kind, player, levels } => {
+            let kind = bits(mut s, kind, 2)
+            let player = int(mut s, player, 8)
+            let levels = levels
+            for team in 0..2 { for kit in 0..7 { levels[team][kit] = int(mut s, levels[team][kit], 4) } }
+            .Unlock { kind, player, levels }
+        }
+        .MissileInit { projectile, player, slot, from_soldier } => .MissileInit {
+            projectile: bits(mut s, projectile, 16), player: int(mut s, player, 8), slot: bits(mut s, slot, 4)
+            from_soldier: flag(mut s, from_soldier)
+        }
+        .UAV { x, z, team, scan } => .UAV { x: real(mut s, x), z: real(mut s, z), team: int(mut s, team, 8), scan: flag(mut s, scan) }
+        .ContentCheck { scripts, archives, level } => .ContentCheck {
+            scripts: bytes(mut s, scripts, SUM), archives: bytes(mut s, archives, SUM), level: bytes(mut s, level, SUM)
+        }
+        .TargetDirection { net, weapon, from, ahead } => .TargetDirection {
+            net: bits(mut s, net, 16), weapon: bits(mut s, weapon, 8), from: spot(mut s, from), ahead: spot(mut s, ahead)
+        }
+        .EndOfRound { round, winner, victory } => .EndOfRound {
+            round: int(mut s, round, 32), winner: int(mut s, winner, 32), victory: int(mut s, victory, 32)
+        }
+        .PythonCommand { command, player, count, values } => {
+            let command = int(mut s, command, 32)
+            let player = int(mut s, player, 8)
+            let count = bits(mut s, count, 4)
+            let values = values
+            for i in 0..count.to_u64() {
+                if i < 4 { values[i] = int(mut s, values[i], 32) } else if s.mode == net.READING { let _ = s.skip(32) }
+            }
+            .PythonCommand { command, player, count: if count > 4 { 4 } else { count }, values }
+        }
+        .Request { squad, team, kind } => .Request { squad: int(mut s, squad, 8), team: int(mut s, team, 8), kind: int(mut s, kind, 3) }
+        .DropVehicle { x, z, team, flag: f } => .DropVehicle {
+            x: real(mut s, x), z: real(mut s, z), team: int(mut s, team, 8), flag: flag(mut s, f)
+        }
+        .VoipSession { session } => .VoipSession { session: bits(mut s, session, 16) }
+        .KickBan { player, ban, unknown } => .KickBan { player: int(mut s, player, 8), ban: flag(mut s, ban), unknown: bits(mut s, unknown, 8) }
+        .BeginRound { state, tick } => .BeginRound { state: int(mut s, state, 32), tick: bits(mut s, tick, 32) }
+        .CreateSpawnGroup { group, team, active, bots_only, has_points, x, z, net } => .CreateSpawnGroup {
+            group: int(mut s, group, 8), team: int(mut s, team, 4), active: flag(mut s, active), bots_only: flag(mut s, bots_only)
+            has_points: flag(mut s, has_points), x: bits(mut s, x, 8), z: bits(mut s, z, 8), net: bits(mut s, net, 16)
+        }
+        .RemoveSpawnGroup { group, net } => .RemoveSpawnGroup { group: int(mut s, group, 8), net: bits(mut s, net, 16) }
+        .UpdateTrigger { trigger, net, least, most, first, second } => .UpdateTrigger {
+            trigger: bits(mut s, trigger, 32), net: bits(mut s, net, 16), least: spot(mut s, least), most: spot(mut s, most)
+            first: bits(mut s, first, 8), second: bits(mut s, second, 8)
+        }
+        .HookContainerCreate { player, rope, segment, along } => .HookContainerCreate {
+            player: int(mut s, player, 8), rope: bits(mut s, rope, 16), segment: bits(mut s, segment, 8), along: real(mut s, along)
+        }
+        .HookContainerUpdate { player, segment, along, speed } => .HookContainerUpdate {
+            player: int(mut s, player, 8), segment: bits(mut s, segment, 8), along: real(mut s, along), speed: real(mut s, speed)
+        }
+        .HookContainerDetach { player, position } => .HookContainerDetach { player: int(mut s, player, 8), position: spot(mut s, position) }
+        .HookCreate { rope, player, length, position, ahead } => .HookCreate {
+            rope: bits(mut s, rope, 16), player: int(mut s, player, 8), length: real(mut s, length)
+            position: spot(mut s, position), ahead: spot(mut s, ahead)
+        }
+        .HookUpdate { rope, segment, now, before, flag: f } => .HookUpdate {
+            rope: bits(mut s, rope, 16), segment: bits(mut s, segment, 8), now: packed(mut s, now), before: packed(mut s, before)
+            flag: flag(mut s, f)
+        }
+        .PlayerTearGassed { player, damage, first, second } => .PlayerTearGassed {
+            player: int(mut s, player, 8), damage: real(mut s, damage), first: real(mut s, first), second: real(mut s, second)
+        }
+        .SetNightVision { player, on } => .SetNightVision { player: int(mut s, player, 8), on: flag(mut s, on) }
+        .VerifyPlayerTeam { player_team, local_team, player, local } => .VerifyPlayerTeam {
+            player_team: int(mut s, player_team, 8), local_team: int(mut s, local_team, 8), player: int(mut s, player, 8), local: int(mut s, local, 8)
+        }
+        .FixPlayerTeam { player_team, local_team, player, local } => .FixPlayerTeam {
+            player_team: int(mut s, player_team, 8), local_team: int(mut s, local_team, 8), player: int(mut s, player, 8), local: int(mut s, local, 8)
+        }
+    }
+}
+
+// One field, either way.
+
+priv fn bits(mut s: net.BitStream, v: u32, n: u32) -> u32 {
+    if s.mode == net.READING { return s.take(n) }
+    let _ = s.put(v, n)
+    v
+}
+@overflow(wrap)
+priv fn int(mut s: net.BitStream, v: i32, n: u32) -> i32 { bits(mut s, v.to_u32(), n).to_i32() }
+
+priv fn flag(mut s: net.BitStream, v: bool) -> bool { bits(mut s, if v { 1 } else { 0 }, 1) == 1 }
+priv fn real(mut s: net.BitStream, v: f32) -> f32 { std.f32.from_bits(bits(mut s, std.f32.to_bits(v), 32)) }
+
+/// A bit for the sign, then the size in `n` bits.
+@overflow(wrap)
+priv fn signed(mut s: net.BitStream, v: i32, n: u32) -> i32 {
+    let negative = flag(mut s, v < 0)
+    let size = int(mut s, if v < 0 { 0 - v } else { v }, n)
+    if negative { 0 - size } else { size }
+}
+
+priv fn spot(mut s: net.BitStream, v: net.Vec3) -> net.Vec3 {
+    net.Vec3 { x: real(mut s, v.x), y: real(mut s, v.y), z: real(mut s, v.z) }
+}
+
+/// A vector with a bit before it that says whether it is there. Nearly zero counts as zero.
+priv fn if_any(mut s: net.BitStream, v: net.Vec3) -> net.Vec3 {
+    let least: f32 = 1.1920929e-7
+    let none = v.x <= least && v.x >= -least && v.y <= least && v.y >= -least && v.z <= least && v.z >= -least
+    if flag(mut s, !none) { spot(mut s, v) } else { net.Vec3 {} }
+}
+
+/// A place or a direction in thousands, packed from the stream's origin. A writer without one sends it whole.
+priv fn packed(mut s: net.BitStream, v: net.Vec3) -> net.Vec3 {
+    let origin = s.origin
+    if s.mode == net.READING { return s.read_vector(origin, 1000.0, .Normal) }
+    if s.has_origin { s.write_vector(v, origin, 1000.0, .Normal) } else {
+        let _ = s.put(0, 2)
+        let _ = spot(mut s, v)
+    }
+    v
+}
+
+/// Exactly `count` bytes. Zeros follow when there are fewer.
+priv fn bytes(mut s: net.BitStream, v: Vec<u8>, count: u32) -> Vec<u8> {
+    let all: Vec<u8> = Vec.filled(count.to_u64(), 0)
+    if s.mode == net.READING {
+        let _ = s.read_bits(mut all, count * 8)
+        return all
+    }
+    for i in 0..all.len() { if i < v.len() { all[i] = v[i] } }
+    let _ = s.write_bits(all.view_of(), count * 8)
+    v.clone()
+}
+
+/// A length in 8 bits, then that many bytes, of which at most `most` are kept.
+priv fn part(mut s: net.BitStream, v: Vec<u8>, most: u32) -> Vec<u8> {
+    let length = v.len().to_u32()
+    if s.mode == net.WRITING {
+        if length > most { length = most }
+        let _ = s.put(length, 8)
+        return bytes(mut s, v, length)
+    }
+    length = s.take(8)
+    let kept = if length > most { most } else { length }
+    let out = bytes(mut s, v, kept)
+    if length > kept { let _ = s.skip((length - kept) * 8) }
+    out
+}
+priv fn text(mut s: net.BitStream, v: str, most: u32) -> str { letters(part(mut s, bytes_of(v), most)) }
+
+/// Text that ends at its first zero, in a field of `count` bytes whose last one always is zero.
+priv fn fixed_text(mut s: net.BitStream, v: str, count: u32) -> str {
+    let all = bytes(mut s, kept(bytes_of(v), count - 1), count)
+    letters(kept(all, count - 1))
+}
+
+/// Up to the first zero and no more than `most`.
+priv fn kept(v: Vec<u8>, most: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in v {
+        if b == 0 || out.len() == most.to_u64() { break }
+        out.push(b)
+    }
+    out
+}
+
+/// The game's text is one byte a letter. Letters above 127 take the character with the same number, so that every
+/// name comes back as the bytes it was.
+pub fn letters(v: Vec<u8>) -> str {
+    let out: Vec<u8> = []
+    for b in v {
+        if b < 128 { out.push(b) } else {
+            out.push(0xC0 | (b >> 6))
+            out.push(0x80 | (b & 0x3F))
+        }
+    }
+    std.bytes.to_str(out) ?? ""
+}
+/// The way back. A character that has no letter in the game becomes a question mark.
+pub fn bytes_of(v: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let lead: u8 = 0
+    for b in std.bytes.of_str(v) {
+        if b < 128 { out.push(b) } else if b >= 0xC0 {
+            lead = b
+            if b > 0xC3 { out.push('?') }
+        } else if lead == 0xC2 || lead == 0xC3 { out.push((lead << 6) | (b & 0x3F)) }
+    }
+    out
+}
