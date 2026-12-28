@@ -78,16 +78,17 @@ CALLS = [
     "getQuestionManager", "getBuilder", "getScoreboard", "getVoip", "getVoteMap", "getSquadRadio",
     "getVehicleRadio", "getInfantryRadio", "getSquadLeaderRadio", "getCommanderRadio", "getKitSelection",
     "getInformationAdapter", "getAmmo", "getVehicleInformation", "getMap", "getSquad", "getCommander",
-    "getMessages", "selectBoolColor", "selectFloatColor",
+    "getMessages", "selectBoolColor", "selectFloatColor", "unignorePlayer", "isPlayerIgnored",
+    "setSquadOrder",
 ]
 
 OWNERS = ["map", "builder", "question", "kit", "score", "voip", "votemap", "ammo", "vehicleinfo", "loading",
           "squad", "commander", "chatleft", "chat", "messages", "init"]
 RADIO_OWNERS = ["radio_infantry", "radio_vehicle", "radio_squad", "radio_leader", "radio_commander"]
-FIELDS = ["mode", "prev", "sqtxt", "f350", "f354", "f358", "f35c", "sayall", "sayteam", "saysquad", "rename", "create", "fe6", "fe7", "paint", "upd",
+FIELDS = ["mode", "prev", "sqtxt", "f350", "f354", "f358", "f35c", "oid", "onet", "oflag", "sayall", "sayteam", "saysquad", "rename", "create", "fe6", "fe7", "paint", "upd",
           "loading", "f2fc", "f300", "f328", "f240", "f241", "f242", "f244", "f228", "f229", "f22a"]
 BOOL_FIELDS = {"sayall", "sayteam", "saysquad", "rename", "create", "fe6", "fe7", "paint", "upd", "loading",
-               "f2fc", "f240", "f241", "f242", "f228", "f229", "f22a", "f35c"}
+               "f2fc", "f240", "f241", "f242", "f228", "f229", "f22a", "f35c", "oflag"}
 
 
 class Script:
@@ -118,8 +119,17 @@ class Script:
                 self.lines.append(f"field {f} {r.randrange(2)}")
             elif f in ("f300", "f350", "f354", "f358"):
                 self.lines.append(f"field {f} {r.choice(FLOATS)}")
+            elif f == "onet":
+                self.lines.append(f"field onet {r.randrange(65536)}")
+            elif f == "oid":
+                self.lines.append(f"field oid {self.i()}")
             else:
                 self.lines.append(f"field {f} {self.i()}")
+        for _ in range(r.randint(0, 3)):
+            self.lines.append(f"ignore_add {r.randint(0, 5)}")
+        self.lines.append("ignore_add 2")
+        self.lines.append("call isPlayerIgnored 2")
+        self.lines.append("call unignorePlayer 2")
 
     def call(self, name):
         r, w = self.r, self.w
@@ -156,6 +166,12 @@ class Script:
             return f"call setSpottedPosition {r.choice(FLOATS)} {r.choice(FLOATS)} {r.choice(FLOATS)}"
         if name == "updateOrderPositionColor":
             return f"call updateOrderPositionColor {r.choice(FLOATS)} {r.choice(FLOATS)} {r.choice(FLOATS)}"
+        if name in ("unignorePlayer", "isPlayerIgnored"):
+            return f"call {name} {r.randint(0, 5)}"
+        if name == "setSquadOrder":
+            pts = [r.choice(["1.0", "1.25", "2.0", "3.75", "0.0", "-1.5"]) for _ in range(9)]
+            pts[0] = r.choice(["1.0", "1.25", "2.0", "3.75"])
+            return f"call setSquadOrder {self.i()} {r.randrange(65536)} {' '.join(pts)} {r.randrange(2)}"
         if name == "tickChatHook":
             return f"call tickChatHook {r.choice(FLOATS)}"
         if name == "queueConsoleCommand":

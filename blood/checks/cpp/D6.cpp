@@ -134,6 +134,12 @@ std::string joinList(const std::list<std::string>& v)
     for (const auto& s : v) { if (!first) out += ","; out += s; first = false; }
     return out;
 }
+std::string joinInts(const std::list<int>& v)
+{
+    std::string out; bool first = true;
+    for (int x : v) { if (!first) out += ","; out += std::to_string(x); first = false; }
+    return out;
+}
 struct Driver
 {
     BF2HudManager* m = nullptr;
@@ -148,6 +154,7 @@ struct Driver
     {
         m = new BF2HudManager();
         m->m_field178 = 0; // constructor leaves this handle untouched; start it at the Blood default
+        m->m_order.orderId = 0; m->m_order.targetNetId = 0; m->m_order.flag2C = false; // untouched by the constructor
         adapter = new HudInformationAdapter();
         for (int i = 0; i < 5; ++i) { new (&radios[i]) HudRadio(); radioResets[&radios[i]] = 0; }
         rec = new Recorder();
@@ -219,6 +226,8 @@ struct Driver
         I("e0", tok(m->m_field0b4[0])); I("e1", tok(m->m_field0b4[1])); I("e2", tok(m->m_field0e0));
         I("d0", tok(m->m_field0a8[0])); I("d1", tok(m->m_field0dc)); I("d2", tok(m->m_field0a8[1]));
         S("atlas", joinList(m->getAtlasList())); S("queued", joinList(m->m_field2e0));
+        S("ignored", joinInts(m->m_field0e8));
+        I("oid", m->m_order.orderId); I("onet", (long long)m->m_order.targetNetId); B("oflag", m->m_order.flag2C);
         std::string evs;
         for (size_t i = 0; i < rec->calls.size(); ++i)
         {
@@ -296,6 +305,7 @@ int main(int argc, char** argv)
             else if (k == "radio_leader") m->m_field114 = t ? &d.radios[t - 1] : nullptr;
             else if (k == "radio_commander") m->m_field118 = t ? &d.radios[t - 1] : nullptr;
         }
+        else if (op == "ignore_add") { d.m->m_field0e8.push_back(std::stoi(w[1])); }
         else if (op == "abool") { alog(d.adapter).bools["CommanderShow"] = std::stoi(w[1]) != 0; }
         else if (op == "radio")
         {
@@ -329,6 +339,9 @@ int main(int argc, char** argv)
             else if (k == "f228") m->m_field228 = std::stoi(w[2]) != 0;
             else if (k == "f229") m->m_field229 = std::stoi(w[2]) != 0;
             else if (k == "f22a") m->m_field22a = std::stoi(w[2]) != 0;
+            else if (k == "oid") m->m_order.orderId = std::stoi(w[2]);
+            else if (k == "onet") m->m_order.targetNetId = (unsigned short)std::stoi(w[2]);
+            else if (k == "oflag") m->m_order.flag2C = std::stoi(w[2]) != 0;
             else if (k == "f350") m->m_field350 = parseF(w[2]);
             else if (k == "f354") m->m_field354 = parseF(w[2]);
             else if (k == "f358") m->m_field358 = parseF(w[2]);
@@ -413,6 +426,18 @@ int main(int argc, char** argv)
             else if (f == "setSpottedPosition") { m->setSpottedPosition(Vec3{farg(2), farg(3), farg(4)}); }
             else if (f == "setAimThreshold") { m->setAimThreshold(farg(2)); }
             else if (f == "updateOrderPositionColor") { m->updateOrderPositionColor(Vec3{farg(2), farg(3), farg(4)}); }
+            else if (f == "unignorePlayer") { m->unignorePlayer(arg(2)); }
+            else if (f == "isPlayerIgnored") b(m->isPlayerIgnored(arg(2)));
+            else if (f == "setSquadOrder")
+            {
+                SquadOrder o;
+                o.orderId = (int)arg(2); o.targetNetId = (unsigned short)arg(3);
+                o.points[0] = Vec3{farg(4), farg(5), farg(6)};
+                o.points[1] = Vec3{farg(7), farg(8), farg(9)};
+                o.points[2] = Vec3{farg(10), farg(11), farg(12)};
+                o.flag2C = arg(13) != 0;
+                m->setSquadOrder(o);
+            }
             else if (f == "isPointerEnabled") b(m->isPointerEnabled());
             else if (f == "disablePointer") { m->disablePointer(); }
             else if (f == "setPaint") { m->setPaint(arg(2) != 0); }
