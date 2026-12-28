@@ -16,7 +16,7 @@ and compares them. `blood/checks/parts/meshes.py` runs the same comparison as th
 stream seams. The buffer seams keep what the loader writes into them.
 
 ```
-python3 blood/pkg/meshes/tools/check_meshes.py --game ~/Games/openbf2-blood
+python3 blood/pkg/meshes/tools/check_meshes.py --game ~/Games/openbf2-blood/game/pr-gaza2
 # or over an already extracted directory with static/ and bundled/:
 python3 blood/pkg/meshes/tools/check_meshes.py --data <dir>
 # or as part of the parity table:
@@ -50,8 +50,8 @@ than FLOAT2, FLOAT3 and D3DCOLOR; static alpha mode 1; versions the corpus lacks
 of them differs: the reader divides UDEC3 (type 13) by 1023, and D3D9 defines UDEC3 as
 unnormalised.
 
-`checks/gaza_2.json` is the record of an earlier, narrower comparison that sorted texture names and
-compared no vertex or index values.
+`checks/gaza_2.json` is the record of that run, written with `--out`: the counts, each differing
+field with an example, and the first twenty differing meshes.
 
 Deliberate damage: the parity part rebuilds the reader with the third FLOAT3 component taken from
 the second, and all 2,461 meshes then differ. Cutting `xp2_oiltruck_01_box.staticmesh` (static v11)

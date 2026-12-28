@@ -359,6 +359,9 @@ def main():
         ok = True
         for kind in KINDS:
             r = compare(kind, check, oracle, mesh_files(data, kind), tmp)
+            # The record is committed, so it names each mesh by its place in the game data.
+            for m in r['mismatches']:
+                m['path'] = Path(m['path']).relative_to(data).as_posix()
             r['differing_meshes'] = len(r['mismatches'])
             r['fields'] = by_field(r['mismatches'])
             r['mismatches'] = r['mismatches'][:20]
