@@ -64,5 +64,17 @@ May still change:
 ## Check
 
 ```
-blood test pkg/game                            # from blood/; needs no game files
+blood test pkg/game                                     # from blood/; needs no game files
+BLOOD=<blood tool> checks/parity.py --only objects,ammunition
 ```
+
+The second one plays the same random scripts on the C++ classes and on this folder. After every step both print each call that
+was made and every field, and all lines have to be the same. The C++ side stands in for what is not here yet: physics nodes,
+collision meshes and components are tables of functions that print their name. So it shows that they are called, in what order and
+with what, not what they do.
+
+A system that is filled in later keeps its `game.check.note` lines, or this check no longer sees the calls to it. When it needs
+fields of its own compared, print them in `checks/cpp/objects.cpp` and in `checks/programs/check_objects`.
+
+Not here, although the C++ classes have it: line tests, cullers and portals, latency compensation, bounding boxes, decals,
+console output, and everything that only runs on the server.
