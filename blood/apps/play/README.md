@@ -50,5 +50,7 @@ side there is no spawn point: the screen says so, and you spawn once your side t
 
 - `--script --seconds 600 --log --pictures DIR` lets a scripted player choose, walk, aim, fire, reload, throw a grenade,
   die and respawn. It ends with status 1 when a part did not happen. `--help` lists every option.
-- `SDL_VIDEO_DRIVER=offscreen` draws without a window, and `ALSOFT_DRIVERS=null` plays without a sound.
+- `SDL_VIDEO_DRIVER=offscreen` draws without a window, and `ALSOFT_DRIVERS=null` plays without a sound. Without a
+  window NVIDIA's driver keeps a list of what was drawn and never empties it, about 1.7 MiB a minute; with a window
+  the client's memory stays level.
 - `bf2-blood -- OPTIONS` passes options on to this program.
