@@ -107,6 +107,9 @@ namespace io { extern IBase* inputManager; }        // Core/Globals.cpp defines 
 // [CHOSEN, not recovered] The macOS counterparts of the Win32 pieces above (bottom of this file).
 static void restoreDesktopSettings();
 static int  bf2MessageHandler(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+#  if defined(BF2_LINUX_CLIENT)
+[[noreturn]] static void endClientProcess(int status);
+#  endif
 #endif
 
 BF2::BF2()
@@ -260,7 +263,11 @@ void BF2::handleInGameWinMessages()
     if (host::ClientHost::instance().pumpEvents())
     {
         restoreDesktopSettings();
+#if defined(BF2_LINUX_CLIENT)
+        endClientProcess(0);                        // no engine shutdown, as on Win32
+#else
         exit(0);                                    // no engine shutdown, as on Win32
+#endif
     }
 
 #if defined(__APPLE__)
@@ -322,6 +329,20 @@ static void restoreDesktopSettings()
     host.setRelativeMouseMode(false);
     host.preventDisplaySleep(false);
 }
+
+#if defined(BF2_LINUX_CLIENT)
+// [CHOSEN, not recovered] A quit ends the process without exit() or a return from main. Both destroy
+// static objects while the sound mixer, SDL's Wayland threads and DXVK's threads still run, and
+// those then fault on freed memory (seen in OpenAL Soft's HRTF store and SDL's cursor thread).
+// The kernel ends every thread before anything is freed. Static destructors and atexit handlers
+// do not run, so anything the client has to keep must be written before this call.
+static void endClientProcess(int status)
+{
+    std::cout.flush();
+    std::fflush(nullptr);
+    std::_Exit(status);
+}
+#endif
 
 // The menu key ring (declared in BF2.h); the console ring is defined in BF2Console.cpp.
 char menuKeyBuffer[256];
@@ -1063,7 +1084,11 @@ int main(int argc, const char** argv)
         std::cerr << "fatal error: argument parsing failed" << std::endl;
     if (dice::hfe::g_system)
         delete dice::hfe::g_system;
+#if defined(BF2_LINUX_CLIENT)
+    dice::hfe::endClientProcess(result);            // the quit that came out of the frame loop
+#else
     return result;
+#endif
 }
 
 #else
