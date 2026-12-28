@@ -295,29 +295,44 @@ pub fn format_edit_text_lines(
     text: str,
     world: Matrix,
 ) -> (Vec<str>, f32) {
-    let width_px = (rect_width(def.rect) / 20.0) * world.m00
-    let height_limit = (rect_height(def.rect) / 20.0) * 20.0 * world.m11
+    let height_px = (def.text_height * 0.05).to_i32()
+    // Match gameswf edit_text_character ctor: empty default_text returns early in set_text_value(),
+    // keeping the single initial line whose size was never updated by text_set_size.
+    if text.len() == 0 {
+        let one: Vec<str> = Vec.with_capacity(1)
+        one.push("")
+        return (one, height_px.to_f32())
+    }
+    let width_px = (rect_width(def.rect) * 0.05) * world.m00
+    let height_limit = ((rect_height(def.rect) * 0.05) * 20.0) * world.m11
     let lines: Vec<str> = Vec.new()
     let raw = std.bytes.of_str(text)
     let cur: Vec<u8> = Vec.new()
     let y: f32 = 0.0
+    let line_idx: i64 = 0
     let last_space: i64 = -1
     let overflowed = false
     let i: u64 = 0
-    let font_px = (def.text_height * 0.05).to_i32()
-    let char_w = font_px.to_f32() * 0.5
+    let char_w = height_px.to_f32() * 0.5
+    let last_c: u8 = 0
 
     loop {
         let c: u8 = if i < raw.len() { raw[i] } else { 0u8 }
         i = i + 1
+        last_c = c
         if y > height_limit {
             overflowed = true
             break
         }
         if c == 13 || c == 10 {
-            lines.push(std.text.from_utf8_lossy(cur))
+            let s = std.text.from_utf8_lossy(cur)
+            if line_idx.to_u64() < lines.len() {
+                lines[line_idx.to_u64()] = s
+            } else {
+                lines.push(s)
+            }
+            line_idx = line_idx + 1
             cur = Vec.new()
-            last_space = -1
             y = def.leading + def.text_height + y
         } else {
             if c == 32 {
@@ -325,6 +340,12 @@ pub fn format_edit_text_lines(
             }
             if c != 0 {
                 cur.push(c)
+            }
+            let s = std.text.from_utf8_lossy(cur)
+            if line_idx.to_u64() < lines.len() {
+                lines[line_idx.to_u64()] = s
+            } else {
+                lines.push(s)
             }
             if def.word_wrap && cur.len() > 0 {
                 let w = cur.len().to_f32() * char_w
@@ -334,7 +355,8 @@ pub fn format_edit_text_lines(
                 } else if last_space == -1 {
                     let moved = cur[cur.len() - 1]
                     let _ = cur.pop() ?? 0u8
-                    lines.push(std.text.from_utf8_lossy(cur))
+                    lines[line_idx.to_u64()] = std.text.from_utf8_lossy(cur)
+                    line_idx = line_idx + 1
                     cur = Vec.new()
                     cur.push(moved)
                     y = def.leading + def.text_height + y
@@ -348,7 +370,8 @@ pub fn format_edit_text_lines(
                     for k in 0..ls {
                         head.push(cur[k])
                     }
-                    lines.push(std.text.from_utf8_lossy(head))
+                    lines[line_idx.to_u64()] = std.text.from_utf8_lossy(head)
+                    line_idx = line_idx + 1
                     cur = tail
                     last_space = -1
                     y = def.leading + def.text_height + y
@@ -360,22 +383,38 @@ pub fn format_edit_text_lines(
         }
     }
 
-    if !overflowed && cur.len() > 0 {
-        lines.push(std.text.from_utf8_lossy(cur))
+    if overflowed {
+        line_idx = line_idx - 1
     }
-    if lines.len() == 0 && !overflowed {
-        lines.push("")
+    // Note: in gameswf, buf always has a trailing NUL so buf.size() == cur.len() + 1.
+    // On c == 0, buf got an extra NUL pushed, so buf.size() == cur.len() + 2 >= 2!
+    let buf_size_cpp: u64 = if last_c == 0 && !overflowed { cur.len() + 2 } else { cur.len() + 1 }
+    if (!overflowed || last_c == 0) && buf_size_cpp <= 1 {
+        line_idx = line_idx - 1
     }
-    (lines, width_px)
+    let count = lines.len().to_i64()
+    if line_idx >= count && line_idx > 0 {
+        line_idx = count - 1
+    }
+    let final_len: u64 = if line_idx + 1 >= 0 { (line_idx + 1).to_u64() } else { 0 }
+    let out_lines: Vec<str> = Vec.with_capacity(final_len)
+    for k in 0..final_len {
+        if k < lines.len() {
+            out_lines.push(lines[k].clone())
+        }
+    }
+    (out_lines, width_px)
 }
 
 /// Emits draw commands for an EditText instance following gameswf_text.cpp edit_text_character::display().
 pub fn display_edit_text(
     def: EditTextDef,
+    has_export_font: bool,
     font_name: str,
     text: str,
     world_mat: Matrix,
     world_cx: Cxform,
+    render_depth: i32,
     depth: i32,
     mut out: Vec<DrawCmd>,
 ) {
@@ -395,7 +434,7 @@ pub fn display_edit_text(
         fill_coords.push(shape_coord(c2.x)); fill_coords.push(shape_coord(c2.y))
         fill_coords.push(shape_coord(c3.x)); fill_coords.push(shape_coord(c3.y))
         out.push(DrawCmd.Mesh {
-            depth,
+            depth: render_depth,
             fill: DrawFill.Color { color: rgba(255, 255, 255, 255) },
             matrix: mat,
             cxform: world_cx,
@@ -409,7 +448,7 @@ pub fn display_edit_text(
         line_coords.push(shape_coord(c2.x)); line_coords.push(shape_coord(c2.y))
         line_coords.push(shape_coord(c0.x)); line_coords.push(shape_coord(c0.y))
         out.push(DrawCmd.Line {
-            depth,
+            depth: render_depth,
             color: rgba(0, 0, 0, 255),
             width: 1.0,
             matrix: mat,
@@ -418,7 +457,7 @@ pub fn display_edit_text(
         })
     }
 
-    if font_name.len() > 0 {
+    if has_export_font {
         let (lines, width_px) = format_edit_text_lines(def, text, world_mat)
         let left = def.indent + def.left_margin
         if !(left > 0.0) { left = 0.0 }

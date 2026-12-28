@@ -71,16 +71,18 @@ static std::string wide_to_utf8(const wchar_t* ws) {
     return out;
 }
 
+static float nz(float v) { return (v == 0.0f) ? 0.0f : v; }
+
 static void print_matrix(const gameswf::matrix& m) {
     std::printf("m=[%.4f %.4f %.4f %.4f %.4f %.4f]",
-        m.m_[0][0], m.m_[0][1], m.m_[0][2],
-        m.m_[1][0], m.m_[1][1], m.m_[1][2]);
+        nz(m.m_[0][0]), nz(m.m_[0][1]), nz(m.m_[0][2]),
+        nz(m.m_[1][0]), nz(m.m_[1][1]), nz(m.m_[1][2]));
 }
 
 static void print_cxform(const gameswf::cxform& cx) {
     std::printf("cx=[%.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f]",
-        cx.m_[0][0], cx.m_[1][0], cx.m_[2][0], cx.m_[3][0],
-        cx.m_[0][1], cx.m_[1][1], cx.m_[2][1], cx.m_[3][1]);
+        nz(cx.m_[0][0]), nz(cx.m_[1][0]), nz(cx.m_[2][0]), nz(cx.m_[3][0]),
+        nz(cx.m_[0][1]), nz(cx.m_[1][1]), nz(cx.m_[2][1]), nz(cx.m_[3][1]));
 }
 
 class OracleRenderHandler : public gameswf::render_handler {
@@ -118,8 +120,8 @@ public:
     virtual gameswf::bitmap_info* create_bitmap_info_file(const char* path) {
         return new OracleBitmapInfo(next_bitmap_id++, 4, 0, 0, path);
     }
-    virtual void delete_bitmap_info(gameswf::bitmap_info* bi) {
-        delete bi;
+    virtual void delete_bitmap_info(gameswf::bitmap_info* /*bi*/) {
+        // ~bitmap_info() calls delete_bitmap_info(this); do not delete bi again.
     }
 
     virtual void* text_create(const char* font_name, int height_px) {
@@ -193,7 +195,7 @@ public:
                                    const gameswf::matrix& m, bitmap_wrap_mode wm) {
         if (side == 0 || side == 1) {
             fill_mode[side] = 2;
-            const OracleBitmapInfo* obi = static_cast<const OracleBitmapInfo*>(bi);
+            const OracleBitmapInfo* obi = dynamic_cast<const OracleBitmapInfo*>(bi);
             fill_bitmap_id[side] = obi ? obi->id : 0;
             fill_bitmap_matrix[side] = m;
             fill_bitmap_wrap[side] = static_cast<int>(wm);
@@ -262,7 +264,7 @@ public:
         const gameswf::rect& uv_coords,
         gameswf::rgba color) {
         if (!emit_enabled) return;
-        const OracleBitmapInfo* obi = static_cast<const OracleBitmapInfo*>(bi);
+        const OracleBitmapInfo* obi = dynamic_cast<const OracleBitmapInfo*>(bi);
         std::printf("BITMAP id=%d ", obi ? obi->id : 0);
         print_matrix(m);
         std::printf(" coords=(%.2f,%.2f,%.2f,%.2f) uv=(%.4f,%.4f,%.4f,%.4f) color=(%u,%u,%u,%u)\n",

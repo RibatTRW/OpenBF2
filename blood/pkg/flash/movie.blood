@@ -67,6 +67,7 @@ pub struct MovieDef {
     pub bitmap_by_char_id: Map<i32, i32>,
     pub chars: Map<i32, CharDefKind>,
     pub exports: Map<str, i32>,
+    pub export_name_by_id: Map<i32, str>,
     pub next_bitmap_id: i32,
 }
 
@@ -163,6 +164,7 @@ pub fn load_movie_def(raw: [u8]) -> MovieDef fails { FlashError } {
     let bitmap_by_char_id: Map<i32, i32> = Map.new()
     let chars: Map<i32, CharDefKind> = Map.new()
     let exports: Map<str, i32> = Map.new()
+    let export_name_by_id: Map<i32, str> = Map.new()
     let next_bitmap_id: i32 = 1
     let cur_frame: u64 = 0
 
@@ -253,7 +255,8 @@ pub fn load_movie_def(raw: [u8]) -> MovieDef fails { FlashError } {
             for _ in 0..count {
                 let id = read_u16(mut s)?.to_i32()
                 let name = read_string(mut s)?
-                exports.insert(name, id)
+                exports.insert(name.clone(), id)
+                export_name_by_id.insert(id, name)
             }
         } else if tag == 59 {
             let sid = read_u16(mut s)?
@@ -263,6 +266,32 @@ pub fn load_movie_def(raw: [u8]) -> MovieDef fails { FlashError } {
             }
         }
         close_tag(mut s)?
+    }
+
+    // Propagate exported font names across duplicate DefineFont2 definitions with the same
+    // case-insensitive font name, matching gameswf_impl.cpp:957-979.
+    let exported_by_font_name: Map<str, str> = Map.new()
+    for f in fonts {
+        match export_name_by_id.lookup(f.id) {
+            .Some(ename) => {
+                exported_by_font_name.insert(lower_ascii_str(f.name), ename.clone())
+            }
+            .None => {}
+        }
+    }
+    for f in fonts {
+        let already = match export_name_by_id.lookup(f.id) {
+            .Some(_) => true,
+            .None => false,
+        }
+        if !already {
+            match exported_by_font_name.lookup(lower_ascii_str(f.name)) {
+                .Some(ename) => {
+                    export_name_by_id.insert(f.id, ename.clone())
+                }
+                .None => {}
+            }
+        }
     }
 
     MovieDef {
@@ -282,6 +311,7 @@ pub fn load_movie_def(raw: [u8]) -> MovieDef fails { FlashError } {
         bitmap_by_char_id,
         chars,
         exports,
+        export_name_by_id,
         next_bitmap_id,
     }
 }
@@ -347,6 +377,7 @@ pub struct MoviePlayer {
     pub pixel_scale: f32,
     pub timer: f32,
     pub on_event_load_called: bool,
+    pub last_render_depth: i32,
 }
 
 pub fn player_new(move def: MovieDef) -> MoviePlayer {
@@ -393,6 +424,7 @@ pub fn player_new(move def: MovieDef) -> MoviePlayer {
         pixel_scale: 1.0,
         timer: 0.0,
         on_event_load_called: false,
+        last_render_depth: 0,
     }
 }
 
@@ -437,7 +469,7 @@ priv fn create_char_inst(mut p: MoviePlayer, char_id: i32, parent_id: i64, name:
     match def_kind {
         .Shape { idx } => {
             p.insts.push(CharInst {
-                id, char_id, parent: parent_id, depth: 0, visible: true,
+                id, char_id, parent: parent_id, depth: -1, visible: true,
                 matrix: matrix_identity(), cxform: cxform_identity(),
                 ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
                 kind: CharKind.Shape { shape_idx: idx },
@@ -459,7 +491,7 @@ priv fn create_char_inst(mut p: MoviePlayer, char_id: i32, parent_id: i64, name:
                 first_frame_initialized: false,
             })
             p.insts.push(CharInst {
-                id, char_id, parent: parent_id, depth: 0, visible: true,
+                id, char_id, parent: parent_id, depth: -1, visible: true,
                 matrix: matrix_identity(), cxform: cxform_identity(),
                 ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
                 kind: CharKind.Sprite { rt_idx },
@@ -468,7 +500,7 @@ priv fn create_char_inst(mut p: MoviePlayer, char_id: i32, parent_id: i64, name:
         }
         .Text { idx } => {
             p.insts.push(CharInst {
-                id, char_id, parent: parent_id, depth: 0, visible: true,
+                id, char_id, parent: parent_id, depth: -1, visible: true,
                 matrix: matrix_identity(), cxform: cxform_identity(),
                 ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
                 kind: CharKind.Text { text_idx: idx },
@@ -478,7 +510,7 @@ priv fn create_char_inst(mut p: MoviePlayer, char_id: i32, parent_id: i64, name:
         .EditText { idx } => {
             let default_text = p.def.edit_texts[idx].default_text.clone()
             p.insts.push(CharInst {
-                id, char_id, parent: parent_id, depth: 0, visible: true,
+                id, char_id, parent: parent_id, depth: -1, visible: true,
                 matrix: matrix_identity(), cxform: cxform_identity(),
                 ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
                 kind: CharKind.EditText { edit_idx: idx, text: default_text, blink_time: 0.0 },
@@ -487,7 +519,7 @@ priv fn create_char_inst(mut p: MoviePlayer, char_id: i32, parent_id: i64, name:
         }
         .Button { idx } => {
             p.insts.push(CharInst {
-                id, char_id, parent: parent_id, depth: 0, visible: true,
+                id, char_id, parent: parent_id, depth: -1, visible: true,
                 matrix: matrix_identity(), cxform: cxform_identity(),
                 ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
                 kind: CharKind.Button { button_idx: idx, mouse_state: 0, record_insts: Vec.new() },
@@ -621,7 +653,7 @@ priv fn sprite_place_object2(mut p: MoviePlayer, sprite_inst_id: u64, po: PlaceO
             && p.sprite_states[rt].display_list[idx0].is_ref
             && p.sprite_states[rt].display_list[idx0].depth == depth {
             let old_id = p.sprite_states[rt].display_list[idx0].inst_id
-            if p.insts[old_id].char_id == po.char_id {
+            if p.insts[old_id].char_id == po.char_id && p.insts[old_id].name == po.name {
                 return
             }
         }
@@ -780,6 +812,7 @@ priv fn display_inst(mut p: MoviePlayer, inst_id: u64, mut out: Vec<DrawCmd>) {
             let mat = world_matrix(p, inst_id)
             let cx = world_cxform(p, inst_id)
             let depth = p.insts[inst_id].depth
+            p.last_render_depth = depth
             let fills = p.def.shapes[shape_idx].fill_styles
             let lines = p.def.shapes[shape_idx].line_styles
             display_shape_def(
@@ -824,14 +857,18 @@ priv fn display_inst(mut p: MoviePlayer, inst_id: u64, mut out: Vec<DrawCmd>) {
         }
         .EditText { edit_idx, text, .. } => {
             let def = p.def.edit_texts[edit_idx]
-            let font_name: str = match p.def.font_by_id.lookup(def.font_id) {
-                .Some(fi) => p.def.fonts[fi].name.clone(),
+            let has_export = match p.def.export_name_by_id.lookup(def.font_id) {
+                .Some(_) => true,
+                .None => false,
+            }
+            let font_name: str = match p.def.export_name_by_id.lookup(def.font_id) {
+                .Some(n) => n.clone(),
                 .None => "",
             }
             let mat = world_matrix(p, inst_id)
             let cx = world_cxform(p, inst_id)
             let depth = p.insts[inst_id].depth
-            display_edit_text(def, font_name, text, mat, cx, depth, mut out)
+            display_edit_text(def, has_export, font_name, text, mat, cx, p.last_render_depth, depth, mut out)
         }
         .Button { button_idx, mouse_state, record_insts } => {
             let recs = p.def.buttons[button_idx].records
