@@ -64,6 +64,10 @@ struct Game {
     has_lived: bool
     /// What the player's own weapon and body did, by the weapon's name, not heard yet.
     noises: Vec<(str, str)>
+    /// Rounds that left the player's weapon, not seen yet.
+    shots: u32
+    /// Where rounds landed, not seen yet.
+    impacts: Vec<bridge.Impact>
     lost_ticks: u64
     damaged: u64
 }
@@ -75,7 +79,7 @@ fn Game.new(script: bool) -> Game {
         playback: Playback.new(), reported: 0, look: Look.new(), display: hud.Hud.new(), script, player: Player.new(),
         kit: bridge.NO_KIT, spawn_point: 0, buttons: 0, tapped: 0, forward: 0.0, sideways: 0.0, slot: 0, again: .None, slots: [], to_load: [],
         paused: false, leaving: false, zoomed: false, zoom_at: 0.0, angle_now: PLAIN_ANGLE, hurt_until: 0.0,
-        eye: scene.v3(0.0, 0.0, 0.0), eye_height: 0.47, eye_yaw: 0.0, has_lived: false, noises: [], lost_ticks: 0, damaged: 0,
+        eye: scene.v3(0.0, 0.0, 0.0), eye_height: 0.47, eye_yaw: 0.0, has_lived: false, noises: [], shots: 0, impacts: [], lost_ticks: 0, damaged: 0,
     }
 }
 
@@ -103,6 +107,7 @@ fn Game.listen(mut g: Game, path: str, now: f64, level: hud.Level) needs { bridg
     while bridge.receive(mut g.links[0]) is .Some(s) { g.hear(move s, now) }
     g.damaged = g.links[0].damaged
     for e in bridge.take_events(mut g.links[0].tables) { g.tell(e, level) }
+    for i in bridge.take_impacts(mut g.links[0].tables) { g.impacts.push(i) }
 }
 
 fn Game.hear(mut g: Game, move s: bridge.State, now: f64) needs { std.sys.Stdio } {
@@ -118,7 +123,7 @@ fn Game.hear(mut g: Game, move s: bridge.State, now: f64) needs { std.sys.Stdio 
     if s.own.alive && old.alive {
         let name = bridge.name_of(g.links[0].tables, s.own.weapon)
         if s.own.weapon != old.weapon { g.noises.push(("deploy1p", name)) }
-        else if s.own.magazine < old.magazine { g.noises.push(("fire1p_outdoor", name)) }
+        else if s.own.magazine < old.magazine { g.noises.push(("fire1p_outdoor", name)); g.shots += 1 }
         if entity_in(s, s.own.entity) is .Some(me) {
             let before = if entity_in(g.state, old.entity) is .Some(was) { was.flags } else { 0 }
             if me.flags & bridge.RELOADING != 0 && before & bridge.RELOADING == 0 { g.noises.push(("reload1p", bridge.name_of(g.links[0].tables, s.own.weapon))) }
@@ -176,6 +181,9 @@ fn Game.own_noises(mut g: Game, actors: Actors, eye: scene.V3) -> Vec<Heard> {
         let kind = n.0.clone()
         // A weapon without a sound of its own for outdoors has one for everywhere.
         if weapon != NOTHING && kind == "fire1p_outdoor" && !actors.weapons[weapon].noises.any({ x => x.kind == "fire1p_outdoor" }) { kind = "fire1p" }
+        if weapon != NOTHING && actors.weapons[weapon].thrown && kind.starts_with("fire1p") {
+            for b in actors.bodies { if b.id == g.state.own.entity { kind = b.trail.throw_kind(kind) } }
+        }
         out.push(Heard { weapon, kind, at })
     }
     out
@@ -248,6 +256,14 @@ fn Game.take(mut g: Game, w: Wish, level: hud.Level, size: window.Size, mut acto
     }
 }
 
+/// Puts the game's name for the weapon in hand in the place of its template's.
+fn Game.name_weapon(mut g: Game, actors: Actors) {
+    let index = g.state.own.weapon.to_u64()
+    if index >= g.shown_tables.names.len() || g.links.is_empty() { return }
+    let .Some(weapon) = actors.weapon_index.get_cloned(plain(bridge.name_of(g.links[0].tables, g.state.own.weapon))) else { return }
+    if !actors.weapons[weapon].shown.is_empty() { g.shown_tables.names[index] = actors.weapons[weapon].shown.clone() }
+}
+
 /// Sends what the player does, 60 times a second. False when the server is gone.
 ///
 /// The server keeps the last spawn point it heard of, and no message takes one back. So it hears of
@@ -257,7 +273,7 @@ fn Game.send(mut g: Game, now: f64) -> bool needs { bridge.Sock } {
     g.next_send = if now > g.next_send + 0.1 { now + SEND_EVERY } else { g.next_send + SEND_EVERY }
     g.sequence += 1
     let sent = bridge.send_input(g.links[0], bridge.Input {
-        sequence: g.sequence, buttons: g.buttons | g.tapped | bridge.SEND_EVENTS, forward: g.forward, sideways: g.sideways,
+        sequence: g.sequence, buttons: g.buttons | g.tapped | bridge.SEND_EVENTS | bridge.SEND_IMPACTS, forward: g.forward, sideways: g.sideways,
         yaw: g.look.yaw, pitch: g.look.pitch, weapon_slot: if g.again.is_some() { 0 } else { g.slot }, kit: g.kit,
         spawn_point: if g.state.own.can_spawn { g.spawn_point } else { 0 },
     })

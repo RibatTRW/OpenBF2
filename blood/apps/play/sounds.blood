@@ -9,6 +9,11 @@ struct Heard { weapon: u64, kind: str, at: bridge.Vec3 }
 
 /// The kinds a weapon's scripts name and this program plays.
 const KINDS: [str; 7] = ["fire1p_outdoor", "fire1p", "fire3p", "reload1p", "reload3p", "deploy1p", "zoom"]
+/// What a thrown weapon's sound is called when its pin is pulled, and when it is thrown gently.
+const PIN: str = "_pin"
+const SOFT: str = "_soft"
+/// Seconds the arm must be back for the harder of the two throws, half of the engine's time to full strength.
+const HARD_THROW: f32 = 0.5
 const STEP: str = "step"
 const FLESH: str = "flesh"
 /// Metres a soldier covers with one step.
@@ -17,9 +22,11 @@ const VOICES: u64 = 32
 /// Voices kept free for the player's own sounds.
 const OWN_VOICES: u64 = 8
 
-/// Reads the sounds of a weapon's script. Where a sound has several files, the first counts.
+/// Reads the sounds of a weapon's script. Where a sound has several files, the first counts; but four are a thrown
+/// weapon's: a throw without a pull, the pin, a gentle throw and a hard one, as DefaultSoundComp in the engine picks them.
 fn noises_of(text: str) -> Vec<Noise> {
     let out: Vec<Noise> = []
+    let thrown: Vec<(u64, str, str)> = []
     let inside = false
     for line in text.lines() {
         let l = plain(line).trim()
@@ -33,41 +40,67 @@ fn noises_of(text: str) -> Vec<Noise> {
         if !inside { continue }
         let last = out.len() - 1
         let value = l[(l.find(" ") ?? l.len())..l.len()].trim()
-        if l.starts_with("objecttemplate.soundfilename ") { out[last].clip = value[0..(value.find(",") ?? value.len())].trim().clone() }
+        if l.starts_with("objecttemplate.soundfilename ") {
+            let files = value.split(",")
+            let first: u64 = if files.len() == 4 { 3 } else { 0 }
+            out[last].clip = files[first].trim().clone()
+            if files.len() == 4 { thrown.push((last, files[1].trim().clone(), files[2].trim().clone())) }
+        }
         if l.starts_with("objecttemplate.volume ") { out[last].volume = first_number([value.clone()], 1.0) }
         if l.starts_with("objecttemplate.mindistance ") { out[last].near = first_number([value.clone()], 1.0) }
+    }
+    // The volume and the distance follow the files in the script, so the other clips take them only here.
+    for (at, pin, soft) in thrown {
+        let volume = out[at].volume
+        let near = out[at].near
+        let kind = out[at].kind.clone()
+        out.push(Noise { kind: "$kind$PIN", clip: pin.clone(), volume, near })
+        out.push(Noise { kind: "$kind$SOFT", clip: soft.clone(), volume, near })
     }
     out
 }
 
 /// Where a soldier was and what he did at the last report, for what he is heard doing.
-struct Trail { place: bridge.Vec3, flags: u16, walked: f32, until_shot: f32 }
+struct Trail { place: bridge.Vec3, flags: u16, walked: f32, until_shot: f32, arm_back: f32 }
 
-fn Trail.new(place: bridge.Vec3) -> Trail { Trail { place, flags: 0, walked: 0.0, until_shot: 0.0 } }
+fn Trail.new(place: bridge.Vec3) -> Trail { Trail { place, flags: 0, walked: 0.0, until_shot: 0.0, arm_back: 0.0 } }
 
-/// Adds the sounds a soldier made in the `dt` seconds up to this report. The player's own shots and
-/// reloads are not among them: they are told from his magazine, which is exact.
-fn Trail.noises(mut b: Trail, e: bridge.Entity, weapon: u64, shot_time: f32, own: bool, dt: f32, mut out: Vec<Heard>) {
+/// Adds the sounds a soldier made in the `dt` seconds up to this report, and says whether his weapon fired a round.
+/// The player's own shots, throws and reloads are not among them: they are told from his magazine, which is exact.
+fn Trail.noises(mut b: Trail, e: bridge.Entity, weapon: u64, shot_time: f32, thrown: bool, own: bool, dt: f32, mut out: Vec<Heard>) -> bool {
     let x = e.position.x - b.place.x
     let z = e.position.z - b.place.z
     let moved = std.f32.sqrt(x * x + z * z)
     b.place = e.position
     let old = b.flags
     b.flags = e.flags
-    if e.health <= 0.0 { return }
+    if e.health <= 0.0 { return false }
     // A longer way in one tick is somebody spawning elsewhere.
     if moved < 2.0 && e.flags & (bridge.IN_AIR | bridge.PRONE) == 0 { b.walked += moved }
     if b.walked >= STRIDE { b.walked = 0.0; out.push(Heard { weapon: NOTHING, kind: STEP, at: e.position }) }
-    if own { return }
+    if thrown {
+        let back = e.flags & bridge.FIRING != 0
+        let was_back = old & bridge.FIRING != 0
+        if back && !was_back { b.arm_back = 0.0; out.push(Heard { weapon, kind: if own { "fire1p$PIN" } else { "fire3p$PIN" }, at: e.position }) }
+        if back { b.arm_back += dt }
+        if was_back && !back && !own { out.push(Heard { weapon, kind: b.throw_kind("fire3p"), at: e.position }) }
+        return false
+    }
+    if own { return false }
     if e.flags & bridge.RELOADING != 0 && old & bridge.RELOADING == 0 { out.push(Heard { weapon, kind: "reload3p", at: e.position }) }
     b.until_shot -= dt
-    if e.flags & bridge.FIRING == 0 { b.until_shot = std.num.max(b.until_shot, 0.0); return }
+    if e.flags & bridge.FIRING == 0 { b.until_shot = std.num.max(b.until_shot, 0.0); return false }
     if old & bridge.FIRING == 0 { b.until_shot = 0.0 }
     if b.until_shot <= 0.0 {
         out.push(Heard { weapon, kind: "fire3p", at: e.position })
         b.until_shot += shot_time
+        return true
     }
+    false
 }
+
+/// The sound of the throw that follows the arm's last way back.
+fn Trail.throw_kind(b: Trail, kind: str) -> str { if b.arm_back < HARD_THROW { "$kind$SOFT" } else { kind.clone() } }
 
 struct Ears {
     engine: sound.Engine

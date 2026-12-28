@@ -291,6 +291,8 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
     let actors = Actors.new(game, LEVEL, s)?
     actors.recruit(level.team_codes)?
     let pictures = load_pictures(game, actors.files, level)?
+    let blasts = Blasts.new(actors)
+    while blasts.prepare(mut s, mut actors)? {}
     let ears = Ears.new(std.sys.Env.var("BF2_BLOOD_SOUNDS") ?? "", actors.files)
     let fog = fog_of(s)
     let path = bridge.default_path()
@@ -357,6 +359,7 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
             continue
         }
         g.move_on(mut actors, level, now, dt)?
+        g.name_weapon(actors)
         if g.playback.behind() <= 0.0 { starved += 1 }
 
         let haze = s.level.fog.color
@@ -364,12 +367,19 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
         let aspect = size.width.to_f32() / std.num.max(size.height, 1).to_f32()
         let view = g.camera(s, angle, now, dt)
         ears.prepare(actors)
+        let _ = blasts.prepare(mut s, mut actors)?
+        blasts.fire(mut actors, g.playback, std.mem.replace(mut g.shots, 0), view, now)
+        blasts.land(mut actors, std.mem.take(mut g.impacts), g.links[0].tables, now)
         let own_noises = g.own_noises(actors, view.camera.eye)
         ears.frame(mut actors, move own_noises, view.camera.eye, view.yaw, view.pitch)
         painter.seconds = now
         let _ = painter.frame(s, view.camera, size)?
         let shown = actors.draw(g.playback, view.camera, aspect, fog, g.state.own.entity, view.own_eyes)?
-        if view.own_eyes { actors.draw_arms(view.camera.eye, view.yaw, view.pitch, aspect, fog, g.aimed(actors, now))? }
+        let _ = painter.bursts(s, blasts.world, view.camera, size, now)?
+        if view.own_eyes {
+            actors.draw_arms(view.camera.eye, view.yaw, view.pitch, aspect, fog, g.aimed(actors, now))?
+            let _ = painter.bursts(s, blasts.hands, arms_camera(view.camera.eye, view.yaw, view.pitch), size, now)?
+        }
         let hurt = g.hurt_until - now
         if hurt > 0.0 {
             let red = (hurt / HURT_TIME * 90.0).to_u32()
@@ -379,11 +389,13 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
         draw_frame(mut letters, g.display.draw(level, g.shown_tables, g.shown_state, true, pictures.have, hud.Size { width: size.width, height: size.height }), pictures, g.zoomed)
         g.banners(mut letters, size, level, now, alive)
         letters.flush(size)?
-        if o.script && !g.player.picture.is_empty() && !o.pictures.is_empty() && !size.is_empty() {
-            let file = "${o.pictures}/${g.player.picture}.png"
-            window.save_png(file, size, window.read_frame(size)?)?
+        if now >= g.player.picture_at {
+            if o.script && !g.player.picture.is_empty() && !o.pictures.is_empty() && !size.is_empty() {
+                let file = "${o.pictures}/${g.player.picture}.png"
+                window.save_png(file, size, window.read_frame(size)?)?
+            }
+            g.player.picture = ""
         }
-        g.player.picture = ""
         screen.swap()?
         frames += 1
         since += 1
@@ -404,6 +416,8 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
     for r in actors.pictures.missing { std.sys.Stdio.eprintln("  missing picture $r") }
     for r in ears.refused { std.sys.Stdio.eprintln("  $r") }
     std.sys.Stdio.eprintln("${ears.played} sounds played")
+    std.sys.Stdio.eprintln("${blasts.shots} shots, ${blasts.impacts} impacts and ${blasts.explosions} explosions seen")
+    for r in blasts.effects.refused { std.sys.Stdio.eprintln("  no effect $r") }
     sound.close(mut ears.engine)
     if o.script && !g.player.verdict() { ok = false }
     window.close(move screen)?

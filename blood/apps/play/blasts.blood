@@ -1,0 +1,181 @@
+/// Which effects a shot, a hit and an explosion start, by the scripts of the weapon and of its round.
+namespace play
+
+/// An effect that a weapon's shots start, by its place on the weapon.
+struct Flash { effect: str, place: [f32; 16] }
+
+/// What a round's script says about its end.
+struct Round { material: u16 = 0, ends_as: str = "", explosive: u16 = 0, by_ground: bool = false }
+
+/// The bones that a weapon's first part follows, as `read_weapon` in the soldiers package puts it on them.
+const OWN_WEAPON_BONE: u64 = 54
+const WEAPON_BONE: u64 = 64
+
+/// The most emitters at work at once. A second of fire from all sixteen soldiers starts about half as many.
+const MOST_PLUMES: u64 = 1024
+
+struct Blasts {
+    effects: scene.Effects
+    /// What stands in the world, and what is at the player's own weapon, which has a camera of its own.
+    world: Vec<scene.Plume>
+    hands: Vec<scene.Plume>
+    rounds: Map<str, Round>
+    /// Effects still to load, and how many of `Actors.weapons` have named theirs.
+    to_load: Vec<str>
+    weapons_seen: u64
+    shots: u64
+    impacts: u64
+    explosions: u64
+}
+
+priv fn numbers(text: str) -> [f32; 3] {
+    let out: [f32; 3] = [0.0; 3]
+    let parts = text.split("/")
+    for i in 0..std.num.min(parts.len(), 3) { out[i] = first_number([parts[i].trim().clone()], 0.0) }
+    out
+}
+
+/// The effects of a weapon's shots: its muzzle flash and the case it throws out.
+fn flashes_of(text: str) -> Vec<Flash> {
+    let out: Vec<Flash> = []
+    let at: [f32; 3] = [0.0; 3]
+    let turn: [f32; 3] = [0.0; 3]
+    let inside = false
+    for line in text.lines() {
+        let l = plain(line).trim()
+        let value = l[(l.find(" ") ?? l.len())..l.len()].trim()
+        if l.starts_with("objecttemplate.addtemplate ") {
+            inside = value.starts_with("e_muzz") || value.starts_with("e_shellejection")
+            at = [0.0; 3]
+            turn = [0.0; 3]
+            if inside { out.push(Flash { effect: value.clone(), place: scene.world_matrix(scene.v3(0.0, 0.0, 0.0), 0.0, 0.0, 0.0) }) }
+            continue
+        }
+        if !inside { continue }
+        if l.starts_with("objecttemplate.setposition ") { at = numbers(value) }
+        else if l.starts_with("objecttemplate.setrotation ") { turn = numbers(value) }
+        else { continue }
+        let last = out.len() - 1
+        out[last].place = scene.world_matrix(scene.v3(at[0], at[1], at[2]), turn[0], turn[1], turn[2])
+    }
+    out
+}
+
+/// What the script `text` says about the round `name`, which may share it with its weapon.
+fn round_of(text: str, name: str) -> Round {
+    let out = Round {}
+    let inside = false
+    for line in text.lines() {
+        let l = plain(line).trim()
+        let value = l[(l.find(" ") ?? l.len())..l.len()].trim()
+        if l.starts_with("objecttemplate.create ") || l.starts_with("objecttemplate.active") {
+            inside = value.ends_with(" ${plain(name)}")
+            continue
+        }
+        if !inside { continue }
+        if l.starts_with("objecttemplate.material ") { out.material = first_number([value.clone()], 0.0).to_u16() }
+        if l.starts_with("objecttemplate.detonation.endeffecttemplate ") { out.ends_as = value.clone() }
+        if l.starts_with("objecttemplate.detonation.explosionmaterial ") { out.explosive = first_number([value.clone()], 0.0).to_u16() }
+        if l.starts_with("objecttemplate.detonation.usemmonendeffect ") { out.by_ground = first_number([value.clone()], 0.0) != 0.0 }
+    }
+    out
+}
+
+/// A round's script is a file of its own or stands in its weapon's.
+fn Blasts.round(mut b: Blasts, mut a: Actors, name: str) -> Round needs { std.sys.Fs } {
+    let key = plain(name)
+    if b.rounds.get_cloned(key) is .Some(known) { return known }
+    let text = ""
+    for file in ["$key.con", "$key.tweak", "${key.replace("_projectile", "")}.tweak"] {
+        if a.paths.get_cloned(file) is .Some(p) { text = "$text\n${a.text(p)}" }
+    }
+    let found = round_of(text, key)
+    b.rounds.insert(key, found.clone())
+    found
+}
+
+fn Blasts.new(a: Actors) -> Blasts needs { std.sys.Fs } {
+    Blasts {
+        effects: scene.Effects.new(a.files), world: [], hands: [], rounds: Map.new(), to_load: [], weapons_seen: 0,
+        shots: 0, impacts: 0, explosions: 0,
+    }
+}
+
+/// Loads the next effect that a weapon of the round may need. False when all are there.
+fn Blasts.prepare(mut b: Blasts, mut s: scene.Scene, mut a: Actors) -> bool needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    if b.weapons_seen < a.weapons.len() {
+        for f in a.weapons[b.weapons_seen].flashes { b.to_load.push(f.effect.clone()) }
+        let name = a.weapons[b.weapons_seen].round.clone()
+        b.weapons_seen += 1
+        if name.is_empty() { return true }
+        let r = b.round(mut a, name)
+        b.to_load.push(r.ends_as.clone())
+        for e in b.effects.table.all_of(r.material) { b.to_load.push(e.clone()) }
+        if r.by_ground { for e in b.effects.table.all_of(r.explosive) { b.to_load.push(e.clone()) } }
+        return true
+    }
+    let name = b.to_load.pop() catch { _ => return false }
+    b.effects.load(mut s, a.files, name)?
+    true
+}
+
+/// Forgets what has burnt out.
+priv fn sweep(mut plumes: Vec<scene.Plume>, now: f64) {
+    let i: u64 = 0
+    while i < plumes.len() {
+        if !plumes[i].over(now) { i += 1; continue }
+        let last = plumes.len() - 1
+        if i < last { plumes.swap(i, last) }
+        let _ = plumes.pop() ?? { break }
+    }
+}
+
+/// Starts the effects of one shot of `weapon`, whose first part stands at `place`.
+priv fn Blasts.flash(mut b: Blasts, a: Actors, weapon: u64, place: [f32; 16], own_hands: bool, now: f64) {
+    b.shots += 1
+    for f in a.weapons[weapon].flashes {
+        let at = scene.multiply(f.place, place)
+        if own_hands { b.effects.start(f.effect, at, true, now, mut b.hands) } else { b.effects.start(f.effect, at, false, now, mut b.world) }
+    }
+}
+
+/// Starts the flashes of every weapon that has fired since the last frame. `own` counts the player's own shots,
+/// seen through his own eyes.
+fn Blasts.fire(mut b: Blasts, mut a: Actors, p: Playback, own: u32, view: View, now: f64) {
+    sweep(mut b.world, now)
+    sweep(mut b.hands, now)
+    for id in std.mem.take(mut a.shots) {
+        for i in 0..a.bodies.len() {
+            if a.bodies[i].id != id || b.world.len() >= MOST_PLUMES { continue }
+            let .Some(spot) = p.spot(id) else { continue }
+            let bones: view Vec<soldiers.Mat4> = a.bodies[i].soldier.pose.world
+            if bones.len() <= WEAPON_BONE { continue }
+            let at = scene.world_matrix(scene.v3(spot.position.x, spot.position.y, spot.position.z), spot.yaw, 0.0, 0.0)
+            b.flash(a, a.bodies[i].weapon, scene.multiply(bones[WEAPON_BONE].m, at), false, now)
+        }
+    }
+    if own == 0 || !view.own_eyes || a.arms.is_empty() { return }
+    let bones: view Vec<soldiers.Mat4> = a.arms[0].soldier.pose.world
+    if bones.len() <= OWN_WEAPON_BONE { return }
+    b.flash(a, a.arms[0].weapon, scene.multiply(bones[OWN_WEAPON_BONE].m, scene.world_matrix(view.camera.eye, view.yaw, view.pitch, 0.0)), true, now)
+}
+
+/// Starts what the server said landed or blew up.
+fn Blasts.land(mut b: Blasts, mut a: Actors, impacts: Vec<bridge.Impact>, names: bridge.Tables, now: f64) needs { std.sys.Fs } {
+    for i in impacts {
+        if b.world.len() >= MOST_PLUMES { return }
+        let place = scene.landing(
+            scene.v3(i.position.x, i.position.y, i.position.z), scene.v3(i.normal.x, i.normal.y, i.normal.z),
+            scene.v3(i.direction.x, i.direction.y, i.direction.z),
+        )
+        let by_ground = b.effects.table.effect(i.own, i.other, i.how)
+        if i.kind == bridge.BLEW_UP {
+            let r = b.round(mut a, bridge.name_of(names, i.round))
+            if r.ends_as.is_empty() { continue }
+            b.explosions += 1
+            b.effects.start(r.ends_as, place, false, now, mut b.world)
+            if !r.by_ground { continue }
+        } else { b.impacts += 1 }
+        b.effects.start(by_ground, place, false, now, mut b.world)
+    }
+}

@@ -37,11 +37,18 @@ side there is no spawn point: the screen says so, and you spawn once your side t
   count, so that messages that come unevenly do not show. The mouse turns the picture at once.
 - The server does not say what other soldiers carry. All of a side show its rifleman's kit and rifle.
 - Other soldiers do not raise their sights, the dead lie down without falling, and bullets in flight are not shown.
-- Sounds are each weapon's own, one set of steps, hits and the town. Without a sound device the match is silent.
+- Shots, hits and explosions show the effects that the game's own scripts name: the weapon's for its muzzle, its
+  round's for an explosion, and `materialmanagersettings.con` for what a round raises on each kind of ground. The
+  server says where rounds land. Their sparks, stones and empty cases are meshes, which are not drawn, and neither are
+  the light a flash casts, tracers and the marks that hits leave. A burning vehicle's effects are not started: the
+  round played here has no vehicles.
+- Weapons have the names their scripts give the game's own display.
+- Sounds are each weapon's own, one set of steps, hits and the town. Without a sound device the match is silent. A
+  grenade is heard when its pin is pulled and when it is thrown.
 
 ## Checks
 
-- `--script --seconds 600 --log --pictures DIR` lets a scripted player choose, walk, aim, fire, reload, die and
-  respawn. It ends with status 1 when a part did not happen. `--help` lists every option.
+- `--script --seconds 600 --log --pictures DIR` lets a scripted player choose, walk, aim, fire, reload, throw a grenade,
+  die and respawn. It ends with status 1 when a part did not happen. `--help` lists every option.
 - `SDL_VIDEO_DRIVER=offscreen` draws without a window, and `ALSOFT_DRIVERS=null` plays without a sound.
 - `bf2-blood -- OPTIONS` passes options on to this program.

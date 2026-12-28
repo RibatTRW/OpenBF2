@@ -34,6 +34,11 @@ struct Weapon {
     /// The number by which the game's display scripts know this weapon while aiming.
     sight: u32
     noises: Vec<Noise>
+    /// What the game calls it for the player, or nothing.
+    shown: str
+    flashes: Vec<Flash>
+    /// The template of what it fires or throws.
+    round: str
 }
 
 /// One soldier of the round.
@@ -77,6 +82,8 @@ struct Actors {
     matrices: Vec<f32>
     /// Sounds made since somebody last listened.
     heard: Vec<Heard>
+    /// Whose weapon fired since somebody last looked, once for each shot. The player's own are not among them.
+    shots: Vec<u16>
     /// Files that did not load, once each.
     refused: Vec<str>
 }
@@ -166,6 +173,17 @@ fn settings(text: str, name: str) -> Vec<str> {
     out
 }
 
+/// The name that a weapon's script gives the display, as it is written there.
+fn shown_name(text: str) -> str {
+    for line in text.lines() {
+        if !plain(line).trim().starts_with("objecttemplate.weaponhud.hudname ") { continue }
+        let l = line.trim()
+        let value = l[(l.find(" ") ?? l.len())..l.len()].clone()
+        return value.replace("\"", "").trim().clone()
+    }
+    ""
+}
+
 fn first_number(values: Vec<str>, otherwise: f32) -> f32 {
     if values.is_empty() { return otherwise }
     (std.num.parse_f64(values[0]) catch { _ => return otherwise }).to_f32()
@@ -198,7 +216,7 @@ fn Actors.new(game: str, level: str, s: scene.Scene) -> Actors needs { std.sys.F
     let library = soldiers.new_library()
     let a = Actors {
         files, paths, pictures: scene.Assets.new("gaza")?, library: move library, sets: [], models: [], model_index: Map.new(),
-        weapons: [], weapon_index: Map.new(), bodies: [], arms: [], at, matrices: [], heard: [], refused: [],
+        weapons: [], weapon_index: Map.new(), bodies: [], arms: [], at, matrices: [], heard: [], shots: [], refused: [],
     }
     let holders = a.text("objects/soldiers/common/animations/valueholders.inc")
     a.library.read_holders(holders)
@@ -299,7 +317,8 @@ fn Actors.weapon(mut a: Actors, name: str, first_person: bool) -> u64 needs { st
             zoom_delay: first_number(settings(text, "objecttemplate.zoom.zoomdelay"), 0.0),
             zoom_detail: std.num.max(first_number(settings(text, "objecttemplate.zoom.zoomlod"), 0.0), 0.0).to_u64(),
             sight: first_number(settings(text, "objecttemplate.weaponhud.altguiindex"), 0.0).to_u32(),
-            noises: noises_of(text),
+            noises: noises_of(text), shown: shown_name(text), flashes: flashes_of(text),
+            round: settings(text, "objecttemplate.projectiletemplate").get_cloned(0) ?? "",
         })
         a.weapon_index.insert(key.clone(), index)
     }
@@ -388,7 +407,10 @@ fn Actors.report(mut a: Actors, s: bridge.State, t: bridge.Tables, team_codes: [
         a.bodies[found].seen = true
         let r = soldiers.Report { place: bone_place(e.position), turn: bone_place(e.rotation), health: e.health, flags: e.flags }
         a.bodies[found].soldier.report(r, dt)
-        a.bodies[found].trail.noises(e, a.bodies[found].weapon, a.weapons[a.bodies[found].weapon].shot_time, e.id == s.own.entity, dt, mut a.heard)
+        let weapon = a.bodies[found].weapon
+        let shot_time = a.weapons[weapon].shot_time
+        let thrown = a.weapons[weapon].thrown
+        if a.bodies[found].trail.noises(e, weapon, shot_time, thrown, e.id == s.own.entity, dt, mut a.heard) { a.shots.push(e.id) }
         if e.id == s.own.entity { for i in 0..a.arms.len() { a.arms[i].soldier.report(r, dt) } }
     }
     let i: u64 = 0

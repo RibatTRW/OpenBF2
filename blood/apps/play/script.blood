@@ -26,7 +26,7 @@ fn no_wish() -> Wish {
 }
 
 @derive(Copy, Eq)
-enum Step { Side, SideBack, Choose, Wait, Look, Walk, Draw, Aim, Shoot, Lower, Reload, Crouch, Prone, Jump, Fight, Down }
+enum Step { Side, SideBack, Choose, Wait, Look, Walk, Draw, Hip, Aim, Shoot, Lower, Reload, Throw, Watch, Crouch, Prone, Jump, Fight, Down }
 
 /// What the ten minutes must show, in the order of `DONE_NAMES`.
 const DONE_NAMES: [str; 14] = [
@@ -65,6 +65,7 @@ struct Player {
     key_at: f64
     seen_reloading: bool
     picture: str
+    picture_at: f64
     waited: f64
     wait_from: f64
 }
@@ -74,7 +75,7 @@ fn Player.new() -> Player {
     Player {
         step: .Side, since: 0.0, done: [false; 14], next: no_wish(), turn_yaw: 0.0, turn_pitch: 0.0, home: 0, from: zero,
         last: zero, looked: 0.0, stuck: 0.0, detour: 0.0, stops: 0, owners: [], lives: 0, deaths: 0, was_alive: false, health: 0.0, lowest: 100.0,
-        magazine: 0, shots: 0, reloads: 0, kills: 0, key_at: 0.0, seen_reloading: false, picture: "", waited: 0.0, wait_from: 0.0,
+        magazine: 0, shots: 0, reloads: 0, kills: 0, key_at: 0.0, seen_reloading: false, picture: "", picture_at: 0.0, waited: 0.0, wait_from: 0.0,
     }
 }
 
@@ -100,7 +101,10 @@ priv fn flat_distance(a: bridge.Vec3, b: bridge.Vec3) -> f32 {
 }
 
 /// Asks the frame to save a picture under this name.
-priv fn Player.show(mut p: Player, name: str) { p.picture = name.clone() }
+priv fn Player.show(mut p: Player, name: str) { p.picture = name.clone(); p.picture_at = 0.0 }
+
+/// Asks for a picture `later` seconds from `now`, for what takes a moment to show.
+priv fn Player.show_later(mut p: Player, name: str, now: f64, later: f64) { p.picture = name.clone(); p.picture_at = now + later }
 
 priv fn Player.press(mut p: Player, key: hud.Key, now: f64) {
     p.next.controls.keys.push(key)
@@ -188,7 +192,7 @@ priv fn Player.choose(mut p: Player, s: bridge.State, t: bridge.Tables, h: hud.H
             for k in t.kits { if k.team == h.team { kits += 1 } }
             if kits == 0 { return }
             // Another kit for every life, the rifleman's first.
-            let wanted = (5 + p.lives * 3) % kits
+            let wanted = (2 + p.lives * 3) % kits
             if h.column == 0 { p.press(.Right, now); return }
             if h.column == 1 && h.kit_row != wanted { p.press(if h.kit_row < wanted { .Down } else { .Up }, now); p.key_at = now + 0.1; return }
             if h.column == 1 { p.finish(1, now); p.press(.Right, now); return }
@@ -228,8 +232,14 @@ priv fn Player.act(mut p: Player, s: bridge.State, t: bridge.Tables, me: bridge.
         },
         .Draw => {
             p.next.weapon_slot = 3
-            if held > 4.0 && s.own.magazine > 1 { p.next.aim = true; p.enter(.Aim, now) }
+            if held > 4.0 && s.own.magazine > 1 { p.enter(.Hip, now) }
             else if held > 12.0 { say("no loaded weapon in slot 3"); p.enter(.Crouch, now) }
+        },
+        .Hip => {
+            // From the hip the sight does not cover where the rounds land.
+            p.next.buttons = if held % 0.5 < 0.15 { bridge.FIRE } else { 0 }
+            if s.own.magazine < before { p.show_later("hip-${s.own.magazine}", now, 0.01) }
+            if held > 1.5 { p.next.aim = true; p.enter(.Aim, now) }
         },
         .Aim => {
             p.next.buttons = if held < 0.2 { bridge.ALT_FIRE } else { 0 }
@@ -238,7 +248,7 @@ priv fn Player.act(mut p: Player, s: bridge.State, t: bridge.Tables, me: bridge.
         },
         .Shoot => {
             p.next.buttons = if held % 0.5 < 0.15 { bridge.FIRE } else { 0 }
-            if s.own.magazine < before { p.finish(6, now); if s.own.magazine % 2 == 0 { p.show("firing") } }
+            if s.own.magazine < before { p.finish(6, now); p.show_later("firing-${s.own.magazine}", now, 0.01) }
             if held > 3.0 { p.next.aim = true; p.enter(.Lower, now) }
         },
         .Lower => {
@@ -248,8 +258,27 @@ priv fn Player.act(mut p: Player, s: bridge.State, t: bridge.Tables, me: bridge.
         .Reload => {
             p.next.buttons = if held < 0.2 { bridge.RELOAD } else { 0 }
             if held > 2.0 && held < 2.05 { p.show("reloading") }
-            if held > 1.0 && !p.seen_reloading && p.reloads > 0 { p.finish(7, now); p.enter(.Crouch, now) }
+            if held > 1.0 && !p.seen_reloading && p.reloads > 0 { p.finish(7, now); p.enter(.Throw, now) }
             else if held > 15.0 { say("the weapon did not reload"); p.enter(.Crouch, now) }
+        },
+        .Throw => {
+            // The rifleman of either side has hand grenades in slot 5.
+            p.next.weapon_slot = 5
+            p.next.buttons = if held > 2.5 && held < 4.0 { bridge.FIRE } else { 0 }
+            // Back along the way he walked, which is known to be open: a wall ahead would return the grenade.
+            if held > 2.0 && held < 2.04 {
+                p.turn_yaw = wrapped(std.f32.atan2(p.from.x - me.position.x, p.from.z - me.position.z) * 57.29578 - me.rotation.x)
+                p.turn_pitch = -10.0 - me.rotation.y
+            }
+            if held > 3.8 && held < 3.84 { p.show("throwing") }
+            if held > 4.5 { p.enter(.Watch, now) }
+        },
+        .Watch => {
+            p.next.weapon_slot = 5
+            // The fuse burns from the pull of the pin, and the smoke stands for some seconds after it.
+            if held < 0.04 { p.turn_pitch = 4.0 - me.rotation.y }
+            if held > 1.4 && held < 6.0 && held * 10.0 % 2.0 < 0.34 { p.show("explosion-${(held * 10.0).to_u64()}") }
+            if held > 8.0 { p.next.weapon_slot = 3; p.enter(.Crouch, now) }
         },
         .Crouch => {
             p.next.buttons = bridge.CROUCH
