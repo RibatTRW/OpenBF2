@@ -1,0 +1,486 @@
+/// A soldier's body: its motion (SoldierPhysicsNode.cpp) and how contacts push it back
+/// (SoldierResponse.cpp, ResponsePhysicsManager.cpp). Only single-precision client arithmetic is kept.
+namespace walk
+
+/// What a surface does to a soldier who touches it.
+@derive(Copy) pub struct Material {
+    id: i64
+    friction: f32
+    elasticity: f32
+    resistance: f32
+    barbed: bool
+}
+
+/// The ground below a point. A `height` far below everything stands for "no ground here".
+@derive(Copy) pub struct Ground { height: f32, normal: V3, material: i64 }
+
+/// One placed object. `layer` indexes `World.layers`; `reach` is the radius of its mesh's first layer,
+/// which the engine uses to find objects near a soldier.
+pub struct Solid {
+    layer: u64
+    placed: Placed
+    reach: f32
+    /// Set on a ladder: touching it can mount the soldier.
+    ladder: bool
+}
+
+pub struct World {
+    layers: Vec<Layer>
+    solids: Vec<Solid>
+    materials: Vec<Material>
+    gravity: f32
+    /// Height of the water surface; far below everything means none.
+    water: f32
+}
+
+@derive(Copy, Eq) pub enum Pose {
+    Stand,
+    Crouch,
+    Prone,
+    Swim,
+}
+
+pub struct Body {
+    at: M4
+    /// Where the last tick ended.
+    before: V3
+    speed: V3
+    push: V3
+    grip: V3
+    drift: V3
+    extra: V3
+    under_water: f32
+    mass: f32
+    drag: f32
+    weight: f32
+    move_by: V3
+    slow_by: V3
+    slide: V3
+    surface_speed: V3
+    touches: u32
+    friction: f32
+    elasticity: f32
+    resistance: f32
+    stuck: bool
+    grounded: bool
+    floating: bool
+    feet: V3
+    /// Touched barbed wire, which slows the next tick's walking to a third.
+    met_wire: bool
+}
+
+pub const TICK: f32 = 0.033333335
+const SNAP: f32 = 0.000001
+const RADIUS: f32 = 0.25
+/// Half of a standing soldier: positions are this far above the feet.
+const PIVOT: f32 = 1.0
+const STAND_HEIGHT: f32 = 1.7
+const CROUCH_HEIGHT: f32 = 1.39999998
+const PRONE_HEIGHT: f32 = 0.80000001
+/// The radius share the settling rounds test with, so a resolved touch does not count again.
+const SHRINK: f32 = 0.99899995
+const ROUNDS: u64 = 8
+/// Rounds that follow surface normals; later ones back out along the path instead.
+const NORMAL_ROUNDS: u64 = 3
+/// Material of a soldier's own collision capsule ("Human_body").
+const OWN_MATERIAL: i64 = 24
+/// The engine's one frictionless material.
+const SLICK: i64 = 7001
+const FEET: [V3; 5] = [
+    V3 { x: 0.0, y: -1.0, z: 0.0 },
+    V3 { x: -0.2, y: -0.6, z: -0.2 },
+    V3 { x: 0.2, y: -0.6, z: -0.2 },
+    V3 { x: 0.2, y: -0.6, z: 0.2 },
+    V3 { x: -0.2, y: -0.6, z: 0.2 }
+]
+/// Farthest corner of the capsule's box, 0.4 wide each way and 1.0 deep, from its centre.
+pub const CAPSULE_REACH: f32 = 1.1489125
+
+pub fn new_body(at: M4, mass: f32, drag: f32, weight: f32) -> Body {
+    let o = v3_zero()
+    Body {
+        at: at, before: translation(at), speed: o, push: o, grip: o, drift: o, extra: o
+        under_water: 0.0, mass: mass, drag: drag, weight: weight
+        move_by: o, slow_by: o, slide: o, surface_speed: o, touches: 0
+        friction: 1.0, elasticity: 0.0, resistance: 0.0
+        stuck: false, grounded: false, floating: false, feet: o, met_wire: false
+    }
+}
+
+pub fn set_speed(mut b: Body, v: V3) {
+    let sq = v.y * v.y + v.x * v.x + v.z * v.z
+    b.speed = snap3(if sq > 2250000.0 { scale(v, 1500.0 / std.f32.sqrt(sq)) } else { v }, SNAP)
+}
+
+pub fn add_speed(mut b: Body, v: V3) { set_speed(mut b, add(b.speed, v)) }
+
+pub fn add_push(mut b: Body, v: V3) { b.push = snap3(add(b.push, v), SNAP) }
+
+/// Stops all motion. The next tick still starts with gravity's pull.
+pub fn stop(mut b: Body, gravity: f32) {
+    b.speed = v3_zero()
+    b.push = v3(0.0, gravity * b.weight, 0.0)
+    b.extra = v3_zero()
+    b.drift = v3_zero()
+    b.grip = v3_zero()
+}
+
+/// Forgets last tick's contacts, before new ones are found.
+pub fn forget_contacts(mut b: Body) {
+    b.move_by = v3_zero()
+    b.slow_by = v3_zero()
+    b.slide = v3_zero()
+    b.touches = 0
+    b.grounded = false
+    b.feet = v3(0.0, 0.5, 0.0)
+}
+
+priv fn onto_axis(v: V3, axis: V3) -> V3 {
+    let sq = len2_xyz(axis)
+    if abs(sq) > FLT_EPSILON { scale(axis, dot(v, axis) / sq) } else { v3_zero() }
+}
+
+/// Drag may take away all of a speed and never turn it round.
+priv fn clip_drag(speed: f32, drag: f32) -> f32 {
+    if speed >= 0.0 {
+        if speed > drag { drag } else { speed }
+    } else if speed <= drag { drag } else { speed }
+}
+
+priv fn pull_of_air(b: Body) -> V3 {
+    let u = if b.under_water < 1.0 { b.under_water } else { 1.0 }
+    let factor = 1.0 - u + u * 25.0
+    let v = scale(b.speed, factor)
+    let size = std.f32.sqrt(len2_xyz(v)) * -b.drag / b.mass
+    let x = onto_axis(v, row(b.at, 0))
+    let y = onto_axis(v, row(b.at, 1))
+    let z = onto_axis(v, row(b.at, 2))
+    let wx = size * 0.89999998
+    let wy = size * 0.25
+    let wz = size * 0.25
+    let d = v3(x.x * wx + y.x * wy + z.x * wz, x.y * wx + y.y * wy + z.y * wz, x.z * wx + y.z * wy + z.z * wz)
+    let step = scale(d, TICK)
+    v3(clip_drag(b.speed.x, step.x) * 30.0, clip_drag(b.speed.y, step.y) * 30.0, clip_drag(b.speed.z, step.z) * 30.0)
+}
+
+/// One step of motion. Gravity joins after the move, so it works from the next step on.
+pub fn move_body(mut b: Body, gravity: f32, dt: f32) {
+    if b.drag > 0.0 { add_push(mut b, pull_of_air(b)) }
+    let push_sq = len2_xyz(b.push)
+    if push_sq > 1000000.0 { b.push = scale(b.push, 1000.0 / std.f32.sqrt(push_sq)) }
+    // Too much friction is dropped, not limited.
+    if len2_xyz(b.grip) > 62500.0 { b.grip = v3_zero() }
+    add_speed(mut b, b.extra)
+    let first = b.speed
+    add_speed(mut b, scale(add(b.push, b.grip), dt))
+    let u = if b.under_water >= 1.0 { 1.0 } else { b.under_water }
+    if u > 0.050000001 && u < 0.5 { u = 0.5 }
+    let damping = (1.0 - u) * 0.99000001 + u * 0.89999998
+    b.speed = scale(b.speed, damping)
+    b.drift = scale(add(b.speed, first), 0.5)
+    b.at = with_translation(b.at, add(translation(b.at), scale(b.drift, dt)))
+    b.push = v3_zero()
+    b.grip = v3_zero()
+    b.extra = v3_zero()
+    b.push.y = gravity * b.weight + b.push.y
+}
+
+/// Two pushes in the same direction do not add up: the larger one counts. Opposite ones do.
+priv fn join(now: f32, v: f32) -> f32 {
+    if now == 0.0 { return v }
+    if now > 0.0 {
+        if v > 0.0 { return if v <= now { now } else { v } }
+        return v + now
+    }
+    if v >= 0.0 { return v + now }
+    if now <= v { now } else { v }
+}
+
+priv fn join3(now: V3, v: V3) -> V3 { v3(join(now.x, v.x), join(now.y, v.y), join(now.z, v.z)) }
+
+/// The mean of `n` earlier values and one more.
+priv fn mean3(now: V3, v: V3, n: u32) -> V3 {
+    let k = n.to_f32()
+    let k1 = (n + 1).to_f32()
+    snap3(v3((now.x * k + v.x) / k1, (now.y * k + v.y) / k1, (k * now.z + v.z) / k1), SNAP)
+}
+
+/// The surface values of a material; an unknown number uses material 0.
+pub fn material_of(world: World, id: i64) -> Material {
+    let base = Material { id: 0, friction: 1.0, elasticity: 1.0, resistance: 1.0, barbed: false }
+    for m in world.materials {
+        if m.id == id { return m }
+        if m.id == 0 { base = m }
+    }
+    base
+}
+
+/// Notes one touch: how far to move out, how much speed to lose, and the surface's grip.
+priv fn touch(world: World, mut b: Body, speed: V3, normal: V3, depth: f32, own: i64, other: i64) {
+    let nn = normal.y * normal.y + normal.x * normal.x + normal.z * normal.z
+    let lost = v3_zero()
+    if abs(nn) > FLT_EPSILON {
+        let k = (-speed.y * normal.y + -speed.x * normal.x + -speed.z * normal.z) / nn
+        lost = scale(normal, k)
+    }
+    b.move_by = join3(b.move_by, scale(normal, -depth))
+    b.slow_by = join3(b.slow_by, lost)
+    b.slide = mean3(b.slide, speed, b.touches)
+    b.touches += 1
+    if own == 0 { return }
+    let mine = material_of(world, own)
+    let its = material_of(world, other)
+    b.friction = if other == SLICK { 0.0 } else { (its.friction + mine.friction) * 0.5 }
+    b.elasticity = (its.elasticity + mine.elasticity) * 0.5
+    b.resistance = (its.resistance + mine.resistance) * 0.5
+}
+
+/// Spheres that stand for a pose: how many, and how far apart.
+pub fn pose_spheres(pose: Pose) -> (u64, f32) {
+    match pose {
+        .Stand => (5, (STAND_HEIGHT - (RADIUS + RADIUS)) / 4.0)
+        .Prone => (1, 0.0)
+        .Crouch | .Swim => (3, (CROUCH_HEIGHT - (RADIUS + RADIUS)) / 2.0)
+    }
+}
+
+/// The five foot points against the ground, and at full size the water. Returns the deepest one.
+priv fn meet_ground(world: World, ground: (f32, f32) -> Ground, mut b: Body, size: f32) -> f32 {
+    let here = translation(b.at)
+    let deepest: f32 = 0.0
+    let lowest: f32 = std.f32.MAX
+    for i in 0u64..5 {
+        let p = add(rotate(b.at, scale(FEET[i], size)), here)
+        let g = ground(p.x, p.z)
+        let depth = p.y - g.height
+        if !(0.0 < depth) {
+            if depth <= deepest { deepest = depth }
+            if size < 1.0 { depth = 2.0 / size * depth }
+            let speed = b.speed
+            touch(world, mut b, speed, g.normal, depth * g.normal.y, OWN_MATERIAL, g.material)
+            if i == 0 && g.normal.y > b.feet.y {
+                b.feet = g.normal
+                b.grounded = true
+            }
+        }
+        if lowest > p.y { lowest = p.y }
+    }
+    if size < 1.0 { return deepest }
+    let above = lowest - world.water
+    if above >= 0.0 {
+        b.under_water = 0.0
+        b.floating = false
+        return deepest
+    }
+    b.under_water = -above
+    if above < -0.30000001 {
+        let share = above
+        if above > -1.0 {
+            let sq = above * above
+            share = -(if sq >= 1.0 { 1.0 } else { sq })
+        }
+        add_push(mut b, v3(0.0, b.weight * (world.gravity * share), 0.0))
+    }
+    // Starts to float a little deeper than it stops, so the soldier does not flicker between the two.
+    if -above >= 0.99000001 { b.floating = true } else if 0.89999998 > -above { b.floating = false }
+    if b.floating {
+        b.feet = v3(0.0, 1.0, 0.0)
+        b.friction = 1.0
+        b.slide = b.speed
+    }
+    deepest
+}
+
+/// The pose's spheres, swept from the last tick's place to this one, against one object.
+/// Returns the deepest touch, zero or less.
+priv fn meet_solid(world: World, solid: Solid, pose: Pose, mut b: Body, size: f32, by_normal: bool) -> f32 {
+    let now = translation(b.at)
+    let travel = sub(now, b.before)
+    let base = sub(now, travel)
+    let (count, gap) = pose_spheres(pose)
+    let lift = RADIUS - PIVOT
+    let heading = normalize(travel)
+    let ahead = scale(heading, RADIUS * 0.5 * size * 0.89999998)
+    let hits: Vec<Hit> = []
+    for i in 0..count {
+        let centre = v3(base.x, base.y + i.to_f32() * gap + lift, base.z)
+        sphere_hits(world.layers[solid.layer], solid.placed, sub(centre, ahead), add(travel, ahead), RADIUS * size, mut hits)
+    }
+    let deepest: f32 = 0.0
+    if hits.len() == 0 { return deepest }
+    // Every touch of one object takes the first one's material, as in the engine.
+    let other = hits[0].material.to_i64()
+    for h in hits {
+        if !(h.depth < 0.0) { continue }
+        if h.depth < deepest { deepest = h.depth }
+        let normal = if by_normal { h.normal } else { v3(-heading.x, -heading.y, -heading.z) }
+        let depth = if by_normal { h.depth } else { h.back }
+        if size < 1.0 {
+            touch(world, mut b, v3_zero(), normal, 2.0 / size * depth, 0, other)
+            continue
+        }
+        let speed = b.speed
+        let fast = len2_zyx(speed)
+        if (fast > 0.0 || other == 666) && material_of(world, other).barbed {
+            b.met_wire = true
+            return deepest
+        }
+        touch(world, mut b, speed, normal, depth, OWN_MATERIAL, other)
+        if base.y + lift + -0.039999999 > h.position.y && normal.y > b.feet.y {
+            b.feet = normal
+            b.grounded = true
+        }
+    }
+    deepest
+}
+
+/// The objects near enough to touch this tick, in placement order.
+pub fn solids_in_reach(world: World, b: Body, dt: f32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let here = translation(b.at)
+    for i in 0..world.solids.len() {
+        let s = world.solids[i]
+        let layer = world.layers[s.layer]
+        let there = translation(s.placed.to_world)
+        let reach = CAPSULE_REACH + layer.radius - std.f32.sqrt(len2_zyx(b.drift)) * dt
+        let away = sub(here, there)
+        if !(len2_zyx(away) <= reach * reach) { continue }
+        if !(layer.radius <= CAPSULE_REACH) && !in_box(layer, s.placed, away) { continue }
+        out.push(i)
+    }
+    out
+}
+
+priv fn in_box(layer: Layer, placed: Placed, away: V3) -> bool {
+    let p = rotate(placed.to_object, away)
+    let r = CAPSULE_REACH
+    p.x >= layer.box_min.x - r && layer.box_max.x + r >= p.x
+        && p.y >= layer.box_min.y - r && layer.box_max.y + r >= p.y
+        && p.z >= layer.box_min.z - r && r + layer.box_max.z >= p.z
+}
+
+/// Finds this tick's contacts. `near` is `solids_in_reach`'s answer.
+pub fn find_contacts(world: World, ground: (f32, f32) -> Ground, near: [u64], pose: Pose, mut b: Body) {
+    for i in near { let _ = meet_solid(world, world.solids[i], pose, mut b, 1.0, true) }
+    let _ = meet_ground(world, ground, mut b, 1.0)
+}
+
+/// Moves the body out of what it touches, in up to eight rounds. The speed into the surface goes at the start
+/// of the next tick, so until then `speed` still holds it.
+/// A body that still touches something after the last round goes back to where the tick began, at rest.
+pub fn settle(world: World, ground: (f32, f32) -> Ground, pose: Pose, mut b: Body) {
+    let lost = b.slow_by
+    let bounce = b.elasticity
+    leave(mut b)
+    let touches = b.touches
+    let slide = b.slide
+    let here = translation(b.at)
+    let near: Vec<u64> = []
+    for i in 0..world.solids.len() {
+        let s = world.solids[i]
+        let reach = s.reach + CAPSULE_REACH
+        if len2_zyx(sub(here, translation(s.placed.to_world))) < reach * reach { near.push(i) }
+    }
+    let settled = for round in 0..ROUNDS {
+        b.touches = 0
+        b.slide = v3_zero()
+        for i in near { let _ = meet_solid(world, world.solids[i], pose, mut b, SHRINK, round < NORMAL_ROUNDS) }
+        let _ = meet_ground(world, ground, mut b, SHRINK)
+        if b.touches == 0 { break true }
+        leave(mut b)
+    } else { false }
+    if settled {
+        if len2_xyz(lost) > 0.0 { b.extra = snap3(add(b.extra, scale(lost, bounce + 1.0)), SNAP) }
+        b.touches = touches
+        b.slide = slide
+        return
+    }
+    stop(mut b, world.gravity)
+    b.grounded = true
+    b.feet = v3(0.0, 1.0, 0.0)
+    b.at = with_translation(b.at, b.before)
+    b.touches = 1
+    b.slide = v3_zero()
+}
+
+priv fn leave(mut b: Body) {
+    b.at = with_translation(b.at, add(b.move_by, translation(b.at)))
+    b.move_by = v3_zero()
+    b.slow_by = v3_zero()
+}
+
+priv fn shorten(v: V3, sq: f32, limit: f32) -> V3 { scale(v, abs(limit) / std.f32.sqrt(sq)) }
+
+/// Friction between the feet and what they stand on: it drives walking and holds a soldier on a slope.
+pub fn rub(mut b: Body, gravity: f32) {
+    if !b.grounded && !b.floating {
+        b.stuck = false
+        return
+    }
+    let n = b.feet.y
+    let n5 = n * (n * n * (n * n))
+    let hold = b.friction * 7.1999998 * 9.8199997 * n5 / 30.0
+    let keep = b.friction * 4.8000002 * 9.8199997 * n5 / 30.0
+    let rel = sub(b.slide, b.surface_speed)
+    rel.y += gravity / 30.0
+    let nn = b.feet.y * b.feet.y + b.feet.x * b.feet.x + b.feet.z * b.feet.z
+    let into = v3_zero()
+    if abs(nn) > FLT_EPSILON {
+        into = scale(b.feet, (rel.y * b.feet.y + b.feet.x * rel.x + rel.z * b.feet.z) / nn)
+    }
+    let along = sub(rel, into)
+    let want = v3(-along.x, -along.y, -along.z)
+    if b.resistance > 0.0 { add_push(mut b, scale(want, b.resistance)) }
+    let sq = len2_zyx(want)
+    if b.stuck {
+        if sq > hold * hold && sq > 0.0000010000001 {
+            b.stuck = false
+            want = shorten(want, sq, hold)
+            let left = len2_zyx(want)
+            if left > keep * keep && left > 0.0000010000001 { want = shorten(want, left, keep) }
+        }
+    } else if sq <= keep * keep || sq <= 0.0000010000001 {
+        b.stuck = true
+    } else {
+        want = shorten(want, sq, keep)
+    }
+    b.grip = scale(want, 30.0)
+    b.surface_speed = v3_zero()
+    b.touches = 0
+    b.slide = v3_zero()
+}
+
+/// Whether the wanted pose fits among the objects in `near`. Only growing is tested; lying down always fits.
+pub fn pose_fits(world: World, near: [u64], pose: Pose, wanted: Pose, b: Body) -> bool {
+    if pose == .Swim { return false }
+    let height = match wanted {
+        .Stand => STAND_HEIGHT
+        .Crouch => if pose == .Stand { return true } else { CROUCH_HEIGHT }
+        .Prone | .Swim => { return wanted == .Prone }
+    }
+    let foot = translation(b.at)
+    foot.y -= PIVOT
+    let up = v3(0.0, foot.y + (height - RADIUS) - foot.y, 0.0)
+    let hits: Vec<Hit> = []
+    for i in near {
+        let s = world.solids[i]
+        if sphere_hits(world.layers[s.layer], s.placed, foot, up, RADIUS * 0.94999999, mut hits) { return false }
+    }
+    true
+}
+
+/// Whether a soldier in `pose` could stand at `place` without touching any object.
+pub fn room_at(world: World, pose: Pose, place: V3) -> bool {
+    let (count, gap) = pose_spheres(pose)
+    let lift = RADIUS - PIVOT
+    let hits: Vec<Hit> = []
+    for s in world.solids {
+        let reach = s.reach + CAPSULE_REACH
+        if !(len2_zyx(sub(place, translation(s.placed.to_world))) < reach * reach) { continue }
+        for i in 0..count {
+            let centre = v3(place.x, place.y + i.to_f32() * gap + lift, place.z)
+            if sphere_hits(world.layers[s.layer], s.placed, centre, v3_zero(), RADIUS, mut hits) { return false }
+        }
+    }
+    true
+}

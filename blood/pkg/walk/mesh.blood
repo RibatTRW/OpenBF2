@@ -1,0 +1,418 @@
+/// `.collisionmesh` files and the face trees inside them, after CollisionMeshTemplate.cpp and BspV8.cpp.
+///
+/// A file holds geometries (0 whole, 1 wreck), each with up to four layers: 0 projectiles, 1 vehicles,
+/// 2 soldiers, 3 AI navigation. A layer owns faces, vertices, a box and a tree over the faces.
+namespace walk
+
+pub struct BadMesh { why: str, at: u64 }
+
+/// The layer a soldier collides with.
+pub const SOLDIER_LAYER: u64 = 2
+
+@derive(Copy) pub struct Face {
+    a: u64
+    b: u64
+    c: u64
+    material: u64
+    /// Unit normal, worked out from the vertices when the file is read.
+    normal: V3
+}
+
+@derive(Copy) pub struct Node {
+    split: f32
+    /// Bits 0-1 the axis, bit 2 and 3 "child is a leaf", then a face count per child from bit 16.
+    flags: u32
+    child: [u32; 2]
+}
+
+pub struct Layer {
+    kind: u64
+    faces: Vec<Face>
+    vertices: Vec<V3>
+    materials: Vec<u64>
+    box_min: V3
+    box_max: V3
+    /// Distance from the object's origin to the farthest box corner.
+    radius: f32
+    has_tree: bool
+    tree_min: V3
+    tree_max: V3
+    nodes: Vec<Node>
+    order: Vec<u64>
+}
+
+pub struct Geometry {
+    layers: Vec<Layer>
+    /// For each layer kind, the index in `layers`, or -1. Vehicles and soldiers fall back as in the engine.
+    remap: [i64; 5]
+}
+
+pub struct Mesh {
+    version: u32
+    parts: Vec<Vec<Geometry>>
+    /// Which geometry of a part is the undamaged object: the first, or the second when no part has a first.
+    whole: u64
+}
+
+@derive(Copy) priv struct Reader { at: u64 }
+
+priv fn need(r: Reader, data: [u8], count: u64, size: u64) fails { BadMesh } {
+    let left = data.len() - r.at
+    if count > left / size { fail BadMesh { why: "the file ends inside a record", at: r.at } }
+}
+
+priv fn u8_at(mut r: Reader, data: [u8]) -> u32 fails { BadMesh } {
+    need(r, data, 1, 1)?
+    let v = data[r.at].to_u32()
+    r.at += 1
+    v
+}
+
+priv fn u16_at(mut r: Reader, data: [u8]) -> u32 fails { BadMesh } {
+    need(r, data, 1, 2)?
+    let v = data[r.at].to_u32() | (data[r.at + 1].to_u32() << 8u32)
+    r.at += 2
+    v
+}
+
+priv fn u32_at(mut r: Reader, data: [u8]) -> u32 fails { BadMesh } {
+    need(r, data, 1, 4)?
+    let v = data[r.at].to_u32() | (data[r.at + 1].to_u32() << 8u32) | (data[r.at + 2].to_u32() << 16u32) | (data[r.at + 3].to_u32() << 24u32)
+    r.at += 4
+    v
+}
+
+priv fn f32_at(mut r: Reader, data: [u8]) -> f32 fails { BadMesh } {
+    let v = std.f32.from_bits(u32_at(mut r, data)?)
+    if !std.f32.is_finite(v) { fail BadMesh { why: "a coordinate is not a number", at: r.at - 4 } }
+    v
+}
+
+priv fn v3_at(mut r: Reader, data: [u8]) -> V3 fails { BadMesh } {
+    let x = f32_at(mut r, data)?
+    let y = f32_at(mut r, data)?
+    let z = f32_at(mut r, data)?
+    V3 { x: x, y: y, z: z }
+}
+
+priv fn count_at(mut r: Reader, data: [u8], size: u64) -> u64 fails { BadMesh } {
+    let n = u32_at(mut r, data)?.to_u64()
+    need(r, data, n, size)?
+    n
+}
+
+/// The unit normal of a face, zero for one without area; the sign convention is the engine's.
+pub fn face_normal(a: V3, b: V3, c: V3) -> V3 {
+    let e1 = sub(c, b)
+    let e2 = sub(b, a)
+    let n = V3 {
+        x: e1.y * e2.z - e1.z * e2.y
+        y: e2.x * e1.z - e2.z * e1.x
+        z: e2.y * e1.x - e2.x * e1.y
+    }
+    let sq = n.y * n.y + n.x * n.x + n.z * n.z
+    if abs(sq - 1.0) >= FLT_EPSILON {
+        if abs(sq) >= FLT_EPSILON { return scale(n, 1.0 / std.f32.sqrt(sq)) }
+        return v3_zero()
+    }
+    n
+}
+
+/// Distance from the origin to the farthest corner of a box.
+pub fn radius_from_origin(lo: V3, hi: V3) -> f32 {
+    let far: f32 = 0.0
+    for i in 0u64..8 {
+        let corner = V3 {
+            x: if i & 1 == 1 { hi.x } else { lo.x }
+            y: if i & 2 == 2 { hi.y } else { lo.y }
+            z: if i & 4 == 4 { hi.z } else { lo.z }
+        }
+        let d = len2_xyz(corner)
+        if d > far { far = d }
+    }
+    std.f32.sqrt(far)
+}
+
+priv fn read_layer(mut r: Reader, data: [u8], version: u32, kind: u64) -> Layer fails { BadMesh } {
+    let face_count = count_at(mut r, data, 8)?
+    let raw: Vec<[u64; 4]> = Vec.with_capacity(face_count)
+    for _ in 0..face_count {
+        let a = u16_at(mut r, data)?.to_u64()
+        let b = u16_at(mut r, data)?.to_u64()
+        let c = u16_at(mut r, data)?.to_u64()
+        let material = u16_at(mut r, data)?.to_u64()
+        raw.push([a, b, c, material])
+    }
+    let vertex_count = count_at(mut r, data, 12)?
+    let vertices: Vec<V3> = Vec.with_capacity(vertex_count)
+    for _ in 0..vertex_count { vertices.push(v3_at(mut r, data)?) }
+    let faces: Vec<Face> = Vec.with_capacity(face_count)
+    for f in raw {
+        if f[0] >= vertex_count || f[1] >= vertex_count || f[2] >= vertex_count {
+            fail BadMesh { why: "a face names a missing vertex", at: r.at }
+        }
+        let normal = face_normal(vertices[f[0]], vertices[f[1]], vertices[f[2]])
+        faces.push(Face { a: f[0], b: f[1], c: f[2], material: f[3], normal: normal })
+    }
+    let materials: Vec<u64> = Vec.filled(vertex_count, 0u64)
+    if version >= 7 {
+        need(r, data, vertex_count, 2)?
+        for i in 0..vertex_count { materials[i] = u16_at(mut r, data)?.to_u64() }
+    } else {
+        for f in faces {
+            materials[f.a] = f.material
+            materials[f.b] = f.material
+            materials[f.c] = f.material
+        }
+    }
+    let box_min = v3_at(mut r, data)?
+    let box_max = v3_at(mut r, data)?
+    let layer = Layer {
+        kind: kind
+        faces: faces
+        vertices: vertices
+        materials: materials
+        box_min: box_min
+        box_max: box_max
+        radius: radius_from_origin(box_min, box_max)
+        has_tree: false
+        tree_min: v3_zero()
+        tree_max: v3_zero()
+        nodes: []
+        order: []
+    }
+    // The flag is the character 1 or 0, not a number.
+    let flag = u8_at(mut r, data)?
+    if flag == 49 { read_tree(mut r, data, mut layer)? }
+    if version >= 10 && (layer.has_tree || kind == 3) {
+        let n = count_at(mut r, data, 4)?
+        for _ in 0..n {
+            let other = u32_at(mut r, data)?
+            if other != 0xFFFFFFFF && other.to_u64() >= face_count && kind != 3 {
+                fail BadMesh { why: "a neighbour names a missing face", at: r.at }
+            }
+        }
+    }
+    layer
+}
+
+priv fn read_tree(mut r: Reader, data: [u8], mut layer: Layer) fails { BadMesh } {
+    layer.has_tree = true
+    layer.tree_min = v3_at(mut r, data)?
+    layer.tree_max = v3_at(mut r, data)?
+    let node_count = count_at(mut r, data, 16)?
+    for _ in 0..node_count {
+        let split = f32_at(mut r, data)?
+        let flags = u32_at(mut r, data)?
+        let near = u32_at(mut r, data)?
+        let far = u32_at(mut r, data)?
+        layer.nodes.push(Node { split: split, flags: flags, child: [near, far] })
+    }
+    let index_count = count_at(mut r, data, 2)?
+    for _ in 0..index_count {
+        let f = u16_at(mut r, data)?.to_u64()
+        if f >= layer.faces.len() { fail BadMesh { why: "the tree names a missing face", at: r.at } }
+        layer.order.push(f)
+    }
+    for i in 0..node_count {
+        let node = layer.nodes[i]
+        if node.flags & 3 == 3 { fail BadMesh { why: "a tree node has no axis", at: r.at } }
+        for side in 0u64..2 {
+            let start = node.child[side].to_u64()
+            if is_leaf(node, side) {
+                if start + leaf_count(node, side) > index_count {
+                    fail BadMesh { why: "a leaf runs past the face list", at: r.at }
+                }
+            } else if start <= i || start >= node_count {
+                fail BadMesh { why: "a tree node points at a wrong child", at: r.at }
+            }
+        }
+    }
+}
+
+priv fn is_leaf(node: Node, side: u64) -> bool {
+    let bit: u32 = if side == 0 { 4 } else { 8 }
+    node.flags & bit != 0
+}
+
+priv fn leaf_count(node: Node, side: u64) -> u64 {
+    let shift: u32 = if side == 0 { 16 } else { 24 }
+    ((node.flags >> shift) & 0xFF).to_u64()
+}
+
+/// Reads a whole file. Damaged bytes fail with the reason and the offset, never with a partial mesh.
+pub fn read_mesh(data: [u8]) -> Mesh fails { BadMesh } {
+    let r = Reader { at: 0 }
+    let major = u32_at(mut r, data)?
+    let minor = u32_at(mut r, data)?
+    if major != 0 || minor < 8 || minor > 10 { fail BadMesh { why: "not a version 0.8 to 0.10 mesh", at: 0 } }
+    let part_count = count_at(mut r, data, 4)?
+    let parts: Vec<Vec<Geometry>> = []
+    for _ in 0..part_count {
+        let geometry_count = count_at(mut r, data, 4)?
+        let geometries: Vec<Geometry> = []
+        for _ in 0..geometry_count { geometries.push(read_geometry(mut r, data, minor)?) }
+        parts.push(move geometries)
+    }
+    // One shipped mesh carries bytes after its last part, and the engine never looks at them.
+    let first = if parts.any(|p| p.len() > 0 && p[0].layers.len() > 0) { 0 } else { 1 }
+    Mesh { version: minor, parts: parts, whole: first }
+}
+
+priv fn read_geometry(mut r: Reader, data: [u8], version: u32) -> Geometry fails { BadMesh } {
+    let layer_count = count_at(mut r, data, 4)?
+    let layers: Vec<Layer> = []
+    let remap: [i64; 5] = [-1, -1, -1, -1, -1]
+    for k in 0..layer_count {
+        let kind = if version >= 9 { u32_at(mut r, data)?.to_u64() } else { k }
+        if kind > 4 { fail BadMesh { why: "an unknown layer kind", at: r.at - 4 } }
+        let layer = read_layer(mut r, data, version, kind)?
+        // The engine reads past the navigation layer and does not keep it.
+        if kind != 3 {
+            remap[kind] = layers.len().to_i64()
+            layers.push(move layer)
+        }
+    }
+    // Layer 0 never stands in for a missing one: a bush with only a projectile layer stays passable.
+    if remap[2] == -1 { remap[2] = remap[1] }
+    if remap[3] == -1 { remap[3] = remap[2] }
+    Geometry { layers: layers, remap: remap }
+}
+
+// Queries
+
+/// The three constants of one tree walk.
+@derive(Copy) priv struct Sweep {
+    origin: V3
+    dir: V3
+    radius: f32
+    epsilon: f32
+    /// A standing query keeps faces whichever way they point.
+    any_facing: bool
+}
+
+/// Indices of the faces whose tree cells the moving sphere touches, in the engine's visiting order.
+pub fn faces_near(layer: Layer, p0: V3, p1: V3, radius: f32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if layer.nodes.is_empty() { return out }
+    let dir = sub(p1, p0)
+    let sq = len2_zyx(dir)
+    if sq <= 0.000000000000014210855 {
+        let q = Sweep { origin: p0, dir: dir, radius: radius, epsilon: 0.001, any_facing: true }
+        if sphere_meets_box(p0, radius, layer.tree_min, layer.tree_max) { walk_sphere(layer, 0, q, mut out) }
+    } else {
+        let q = Sweep {
+            origin: p0
+            dir: dir
+            radius: radius
+            epsilon: 0.000099999997 / std.f32.sqrt(sq)
+            any_facing: false
+        }
+        let grown_min = V3 { x: layer.tree_min.x - radius, y: layer.tree_min.y - radius, z: layer.tree_min.z - radius }
+        let grown_max = V3 { x: layer.tree_max.x + radius, y: layer.tree_max.y + radius, z: layer.tree_max.z + radius }
+        if ray_box(p0, dir, grown_min, grown_max) is .Some(span) { walk_sweep(layer, 0, span.0, span.1, q, mut out) }
+    }
+    out
+}
+
+priv fn take_leaf(layer: Layer, start: u64, count: u64, q: Sweep, mut out: Vec<u64>) {
+    for i in start..start + count {
+        let id = layer.order[i]
+        if out.contains(id) { continue }
+        if q.any_facing || !(dot(q.dir, layer.faces[id].normal) >= 0.0) { out.push(id) }
+    }
+}
+
+priv fn walk_sweep(layer: Layer, index: u64, t_min: f32, t_max: f32, q: Sweep, mut out: Vec<u64>) {
+    let node = layer.nodes[index]
+    let axis = (node.flags & 3).to_u64()
+    let t0 = t_min - q.epsilon
+    if t0 <= 0.0 { t0 = 0.0 }
+    let t1 = q.epsilon + t_max
+    if t1 > 1.0 { t1 = 1.0 }
+    if !(t0 < t1) { return }
+    let dir = axis_of(q.dir, axis)
+    let origin = axis_of(q.origin, axis)
+    let p = dir * t0 + origin
+    let seg = dir * (t1 - t0)
+    let near: u64 = if p >= node.split { 1 } else { 0 }
+    if is_leaf(node, near) {
+        take_leaf(layer, node.child[near].to_u64(), leaf_count(node, near), q, mut out)
+    } else {
+        walk_sweep(layer, node.child[near].to_u64(), t_min, t_max, q, mut out)
+    }
+    let t_split = t_min
+    if near == 0 {
+        let plane = node.split - q.radius
+        if plane > p {
+            if dir <= 0.0 { return }
+            if plane - p > seg { return }
+            t_split = (plane - origin) / dir
+        }
+    } else {
+        let plane = q.radius + node.split
+        if !(p < plane) {
+            if !(dir < 0.0) { return }
+            if !(seg < plane - p) { return }
+            t_split = (plane - origin) / dir
+        }
+    }
+    let far = 1 - near
+    if is_leaf(node, far) {
+        take_leaf(layer, node.child[far].to_u64(), leaf_count(node, far), q, mut out)
+    } else {
+        walk_sweep(layer, node.child[far].to_u64(), t_split, t_max, q, mut out)
+    }
+}
+
+priv fn walk_sphere(layer: Layer, index: u64, q: Sweep, mut out: Vec<u64>) {
+    let node = layer.nodes[index]
+    let c = axis_of(q.origin, (node.flags & 3).to_u64())
+    let near: u64 = if c >= node.split { 1 } else { 0 }
+    if is_leaf(node, near) {
+        take_leaf(layer, node.child[near].to_u64(), leaf_count(node, near), q, mut out)
+    } else {
+        walk_sphere(layer, node.child[near].to_u64(), q, mut out)
+    }
+    let reaches = if near == 1 { c <= q.radius + node.split } else { node.split - q.radius <= c }
+    if !reaches { return }
+    let far = 1 - near
+    if is_leaf(node, far) {
+        take_leaf(layer, node.child[far].to_u64(), leaf_count(node, far), q, mut out)
+    } else {
+        walk_sphere(layer, node.child[far].to_u64(), q, mut out)
+    }
+}
+
+pub fn sphere_meets_box(centre: V3, radius: f32, lo: V3, hi: V3) -> bool {
+    let d: f32 = 0.0
+    for i in 0u64..3 {
+        let c = axis_of(centre, i)
+        let l = axis_of(lo, i)
+        let h = axis_of(hi, i)
+        if l > c { d += (c - l) * (c - l) } else if c > h { d += (c - h) * (c - h) }
+    }
+    radius * radius >= d
+}
+
+/// Where a segment enters and leaves a box, as fractions of `dir`; none when it misses.
+/// A zero direction component divides to infinity on purpose, as the engine does.
+pub fn ray_box(origin: V3, dir: V3, lo: V3, hi: V3) -> Option<(f32, f32)> {
+    let (t0, t1) = slab(origin.x, dir.x, lo.x, hi.x)
+    let (y0, y1) = slab(origin.y, dir.y, lo.y, hi.y)
+    if t0 > y1 { return .None }
+    if y0 > t1 { return .None }
+    if !(y0 <= t0) { t0 = y0 }
+    if t1 > y1 { t1 = y1 }
+    let (z0, z1) = slab(origin.z, dir.z, lo.z, hi.z)
+    if t0 > z1 { return .None }
+    if z0 > t1 { return .None }
+    if !(z0 <= t0) { t0 = z0 }
+    if t1 > z1 { t1 = z1 }
+    if t0 <= 1.0 && t1 >= 0.0 { .Some((t0, t1)) } else { .None }
+}
+
+priv fn slab(o: f32, d: f32, lo: f32, hi: f32) -> (f32, f32) {
+    let inv = 1.0 / d
+    if inv < 0.0 { ((hi - o) * inv, (lo - o) * inv) } else { ((lo - o) * inv, (hi - o) * inv) }
+}

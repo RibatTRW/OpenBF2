@@ -1,0 +1,85 @@
+/// `walk replay <scene>` prints a soldier's path through a recorded scene, one line per tick.
+/// `walk open <folder>` reads every collision mesh in a folder and reports the ones it cannot read.
+namespace walk
+
+const USAGE: str = "usage: walk replay <scene> | walk open <folder>\n"
+
+/// Project Reality's soldiers: mass, drag and sprint numbers from its soldier templates.
+priv fn soldier_kind(eyes: [V3; 4]) -> Kind {
+    Kind {
+        mass: 200.0, drag: 1.0, gravity: 1.0, sprint_time: 30.0, recover_time: 30.0
+        sprint_limit: 0.5, jump_cost: 0.25, eyes: eyes
+    }
+}
+
+priv fn replay(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow, BadMesh } {
+    let scene = read_scene(path)?
+    let s = new_soldier(move soldier_kind(scene.eyes), scene.start, scene.yaw)
+    s.armed = false
+    let out = ""
+    let tick = 0u64
+    for r in scene.runs {
+        for _ in 0..r.ticks {
+            step(scene.world, |x, z| ground_at(scene.field, x, z), mut s, r.input, TICK)
+            tick += 1
+            let p = translation(s.body.at)
+            let v = s.body.speed
+            let on = if s.body.grounded { "1" } else { "0" }
+            out.push("${tick} ${p.x} ${p.y} ${p.z} ${v.x} ${v.y} ${v.z} ${s.facing} ${pose_index(s.pose)} ${on}\n")
+        }
+    }
+    out
+}
+
+priv fn open_all(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = ""
+    let good = 0u64
+    let faces = 0u64
+    let solid = 0u64
+    let bad = 0u64
+    for entry in std.sys.Fs.list(folder)? {
+        let name = entry.name
+        if !name.ends_with(".collisionmesh") { continue }
+        let data = std.sys.Fs.read("${folder}/${name}")?
+        let mesh = try { read_mesh(data)? } catch {
+            BadMesh { why, at } => {
+                bad += 1
+                out.push("${name}: ${why} at byte ${at}\n")
+                continue
+            }
+        }
+        good += 1
+        for part in mesh.parts {
+            for g in part {
+                for l in g.layers { faces += l.faces.len() }
+            }
+        }
+        if soldier_layer(mesh) is .Some(_) { solid += 1 }
+    }
+    out.push("opened ${good}, refused ${bad}; ${solid} stop a soldier; ${faces} faces\n")
+    out
+}
+
+priv fn answer(args: [str]) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow, BadMesh } {
+    if args.len() != 2 { return USAGE }
+    if args[0] == "replay" { return replay(args[1])? }
+    if args[0] == "open" { return open_all(args[1])? }
+    USAGE
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, BadMesh } {
+    provide { std.sys.Host } {
+        let text = try { answer(std.os.args())? } catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("walk: ${path}: ${kind}")
+                fail std.sys.IoError { kind, path }
+            }
+            BadMesh { why, at } => {
+                std.sys.Stdio.eprintln("walk: ${why} at ${at}")
+                fail BadMesh { why, at }
+            }
+            _ => ?
+        }
+        std.sys.Stdio.write_out(text)?
+    }
+}
