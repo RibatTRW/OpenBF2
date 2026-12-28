@@ -195,7 +195,9 @@ pub fn look_at(eye: game.Vec3, target: game.Vec3, up: game.Vec3) -> game.Mat4 {
         let out = [0.0f32; 16]
         out[0] = 1.0
         out[5] = 1.0
-        out[10] = 1.0
+        out[8] = f[8]
+        out[9] = f[9]
+        out[10] = f[10]
         out[15] = 1.0
         return game.Mat4 { m: out }
     }
@@ -231,6 +233,132 @@ pub fn look_at(eye: game.Vec3, target: game.Vec3, up: game.Vec3) -> game.Mat4 {
     f[13] = eye.y
     f[14] = eye.z
     game.Mat4 { m: f }
+}
+
+priv fn cross3(a: game.Vec3, b: game.Vec3) -> game.Vec3 {
+    game.Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+priv fn normalise_if_needed(v: game.Vec3) -> (game.Vec3, bool) {
+    let ls = v.x * v.x + v.y * v.y + v.z * v.z
+    if std.f32.abs(ls - 1.0) < 1.19209290e-7 { return (v, true) }
+    if std.f32.abs(ls) < 1.19209290e-7 { return (v, false) }
+    let inv = 1.0 / std.f32.sqrt(ls)
+    (game.Vec3 { x: v.x * inv, y: v.y * inv, z: v.z * inv }, true)
+}
+
+priv fn snap_small(v: game.Vec3) -> game.Vec3 {
+    let out = v
+    if std.f32.abs(out.x) < 1.19209290e-7 { out.x = 0.0 }
+    if std.f32.abs(out.y) < 1.19209290e-7 { out.y = 0.0 }
+    if std.f32.abs(out.z) < 1.19209290e-7 { out.z = 0.0 }
+    out
+}
+
+priv fn orthonormal_basis(axis: game.Vec3) -> (game.Vec3, game.Vec3, game.Vec3) {
+    let forward = axis
+    let up = game.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    if std.f32.abs(forward.x) < 0.1 && std.f32.abs(forward.y) < 0.1 {
+        up.y = 1.0
+        up.z = 0.0
+    }
+    let right = game.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let nf = normalise_if_needed(forward)
+    forward = nf.0
+    if !nf.1 { return (right, game.NOWHERE, up) }
+    let nu = normalise_if_needed(up)
+    up = nu.0
+    if !nu.1 { return (right, forward, game.NOWHERE) }
+    right = cross3(forward, up)
+    let nr = normalise_if_needed(right)
+    right = nr.0
+    if !nr.1 { return (game.NOWHERE, forward, up) }
+    up = cross3(right, forward)
+    let nu2 = normalise_if_needed(up)
+    up = nu2.0
+    if !nu2.1 { up = game.NOWHERE }
+    forward = cross3(up, right)
+    let nf2 = normalise_if_needed(forward)
+    forward = nf2.0
+    if !nf2.1 { return (snap_small(right), game.NOWHERE, snap_small(up)) }
+    (snap_small(right), snap_small(forward), snap_small(up))
+}
+
+priv fn affine_mult(lhs: game.Mat4, rhs: game.Mat4, rotation_only: bool) -> game.Mat4 {
+    let out = lhs
+    let affine_order = [0i32, 1, 2, 1, 0, 2, 0, 2, 1,
+                        2, 1, 0, 2, 1, 0, 0, 2, 1,
+                        2, 1, 0, 2, 1, 0, 0, 2, 1,
+                        2, 1, 0, 2, 1, 0, 0, 2, 1]
+    let rotation_order = [0i32, 1, 2, 2, 1, 0, 2, 1, 0]
+    if rotation_only {
+        for column in 0..3 {
+            for row in 0..3 {
+                let base: u64 = if column == 2 { row * 3 } else { row * 9 + column * 3 }
+                let o0 = if column == 2 { rotation_order[base] } else { affine_order[base] }
+                let o1 = if column == 2 { rotation_order[base + 1] } else { affine_order[base + 1] }
+                let o2 = if column == 2 { rotation_order[base + 2] } else { affine_order[base + 2] }
+                let v0 = lhs.m[row * 4 + o0.to_u64()] * rhs.m[o0.to_u64() * 4 + column]
+                let v1 = lhs.m[row * 4 + o1.to_u64()] * rhs.m[o1.to_u64() * 4 + column]
+                let v2 = lhs.m[row * 4 + o2.to_u64()] * rhs.m[o2.to_u64() * 4 + column]
+                let value = v0 + v1
+                value = value + v2
+                out.m[row * 4 + column] = value
+            }
+        }
+    } else {
+        for column in 0..3 {
+            for row in 0..4 {
+                let base: u64 = row * 9 + column * 3
+                let o0 = affine_order[base]
+                let o1 = affine_order[base + 1]
+                let o2 = affine_order[base + 2]
+                let v0 = lhs.m[row * 4 + o0.to_u64()] * rhs.m[o0.to_u64() * 4 + column]
+                let v1 = lhs.m[row * 4 + o1.to_u64()] * rhs.m[o1.to_u64() * 4 + column]
+                let v2 = lhs.m[row * 4 + o2.to_u64()] * rhs.m[o2.to_u64() * 4 + column]
+                let value = v0 + v1
+                value = value + v2
+                if row == 3 { value = value + rhs.m[12 + column] }
+                out.m[row * 4 + column] = value
+            }
+        }
+        out.m[3] = 0.0
+        out.m[7] = 0.0
+        out.m[11] = 0.0
+        out.m[15] = 1.0
+    }
+    out
+}
+
+priv fn set_rotate_about_line(degrees: f32, axis: game.Vec3) -> game.Mat4 {
+    let basis_axes = orthonormal_basis(axis)
+    let right = basis_axes.0
+    let line = basis_axes.1
+    let up = basis_axes.2
+    let basis = game.Mat4 { m: [0.0f32; 16] }
+    basis.m[0] = right.x; basis.m[1] = right.y; basis.m[2] = right.z; basis.m[3] = 0.0
+    basis.m[4] = up.x; basis.m[5] = up.y; basis.m[6] = up.z; basis.m[7] = 0.0
+    basis.m[8] = line.x; basis.m[9] = line.y; basis.m[10] = line.z
+    basis.m[11] = 0.0; basis.m[12] = 0.0; basis.m[13] = 0.0; basis.m[14] = 0.0; basis.m[15] = 1.0
+    let rotation = game.Mat4 { m: [0.0f32; 16] }
+    rotation.m[0] = basis.m[0]; rotation.m[1] = basis.m[4]; rotation.m[2] = basis.m[8]
+    rotation.m[4] = basis.m[1]; rotation.m[5] = basis.m[5]; rotation.m[6] = basis.m[9]
+    rotation.m[8] = basis.m[2]; rotation.m[9] = basis.m[6]; rotation.m[10] = basis.m[10]
+    rotation.m[12] = -((basis.m[12] * rotation.m[0] + rotation.m[4] * basis.m[13]) + basis.m[14] * rotation.m[8])
+    rotation.m[13] = -((basis.m[14] * rotation.m[9] + rotation.m[5] * basis.m[13]) + basis.m[12] * rotation.m[1])
+    rotation.m[14] = -((basis.m[14] * rotation.m[10] + basis.m[13] * rotation.m[6]) + basis.m[12] * rotation.m[2])
+    rotation.m[11] = 0.0; rotation.m[7] = 0.0; rotation.m[3] = 0.0; rotation.m[15] = 1.0
+    let radians = degrees * 0.0174532924
+    let sine = std.f64.sin(radians.to_f64()).to_f32()
+    let cosine = std.f64.cos(radians.to_f64()).to_f32()
+    let zrot = game.Mat4 { m: [0.0f32; 16] }
+    zrot.m[0] = 1.0; zrot.m[5] = 1.0; zrot.m[10] = 1.0; zrot.m[15] = 1.0
+    zrot.m[0] = cosine; zrot.m[1] = -sine; zrot.m[4] = sine; zrot.m[5] = cosine
+    let scratch = rotation
+    rotation = affine_mult(scratch, zrot, true)
+    let scratch2 = rotation
+    rotation = affine_mult(scratch2, basis, false)
+    rotation
 }
 
 /// Math/Quat.cpp slerp, the client arm: unordered dot takes the short way.
@@ -447,8 +575,9 @@ pub fn update_camera_recoil(mut w: game.World, id: CameraId, dt: f32) {
         w.camera.cameras[i].camera_recoil_x = 0.0
     }
     let arg = TWO_PI * w.camera.cameras[i].camera_recoil_x
-    let amp = RECOIL_AMPLITUDE * w.camera.cameras[i].recoil_impulse_size
-    w.camera.cameras[i].camera_recoil_y = std.f32.sin(arg) * amp
+    let size = w.camera.cameras[i].recoil_impulse_size
+    let t = (std.f64.sin(arg.to_f64()) * size.to_f64()).to_f32()
+    w.camera.cameras[i].camera_recoil_y = t * RECOIL_AMPLITUDE
 }
 
 /// updateCameraShake. The ground's parent and physics speed are inputs: the caller reads them from the world.
@@ -466,7 +595,8 @@ pub fn update_camera_shake(mut w: game.World, id: CameraId, dt: f32, on_foot: bo
                 if 0.0 > scale { scale = 0.0 } else if scale > 1.0 { scale = 1.0 }
             }
             let phase = fmod(w.camera.cameras[i].speed_shake_time * SPEED_SHAKE_FREQUENCY, TWO_PI)
-            w.camera.cameras[i].speed_shake_roll = std.f32.sin(phase) * (scale * SPEED_SHAKE_AMP)
+            let t = (std.f64.sin(phase.to_f64()) * scale.to_f64()).to_f32()
+            w.camera.cameras[i].speed_shake_roll = t * SPEED_SHAKE_AMP
         } else {
             w.camera.cameras[i].speed_shake_roll = 0.0
         }
@@ -474,8 +604,9 @@ pub fn update_camera_shake(mut w: game.World, id: CameraId, dt: f32, on_foot: bo
     if on_foot && w.camera.cameras[i].soldier_shake_x > 0.0 {
         w.camera.cameras[i].close_vehicle_shake_phase_x = dt * VEHICLE_SHAKE_FREQUENCY + w.camera.cameras[i].close_vehicle_shake_phase_x
         if w.camera.cameras[i].close_vehicle_shake_phase_x > 1.0 { w.camera.cameras[i].close_vehicle_shake_phase_x -= 1.0 }
-        w.camera.cameras[i].soldier_shake_roll = std.f32.sin(TWO_PI * w.camera.cameras[i].close_vehicle_shake_phase_x)
-            * (w.camera.cameras[i].soldier_shake_x * VEHICLE_SHAKE_AMPLITUDE)
+        let arg = TWO_PI * w.camera.cameras[i].close_vehicle_shake_phase_x
+        let t = (std.f64.sin(arg.to_f64()) * VEHICLE_SHAKE_AMPLITUDE.to_f64()).to_f32()
+        w.camera.cameras[i].soldier_shake_roll = t * w.camera.cameras[i].soldier_shake_x
     } else {
         w.camera.cameras[i].close_vehicle_shake_phase_x = 0.0
         w.camera.cameras[i].soldier_shake_roll = 0.0
@@ -483,8 +614,9 @@ pub fn update_camera_shake(mut w: game.World, id: CameraId, dt: f32, on_foot: bo
     if on_foot && w.camera.cameras[i].soldier_shake_y > 0.0 {
         w.camera.cameras[i].close_vehicle_shake_phase_y = dt * VEHICLE_SHAKE_FREQUENCY + w.camera.cameras[i].close_vehicle_shake_phase_y
         if w.camera.cameras[i].close_vehicle_shake_phase_y > 1.0 { w.camera.cameras[i].close_vehicle_shake_phase_y -= 1.0 }
-        w.camera.cameras[i].soldier_shake_pitch = std.f32.sin(TWO_PI * w.camera.cameras[i].close_vehicle_shake_phase_y)
-            * (w.camera.cameras[i].soldier_shake_y * VEHICLE_SHAKE_AMPLITUDE)
+        let arg = TWO_PI * w.camera.cameras[i].close_vehicle_shake_phase_y
+        let t = (std.f64.sin(arg.to_f64()) * VEHICLE_SHAKE_AMPLITUDE.to_f64()).to_f32()
+        w.camera.cameras[i].soldier_shake_pitch = t * w.camera.cameras[i].soldier_shake_y
     } else {
         w.camera.cameras[i].close_vehicle_shake_phase_y = 0.0
         w.camera.cameras[i].soldier_shake_pitch = 0.0
@@ -492,9 +624,11 @@ pub fn update_camera_shake(mut w: game.World, id: CameraId, dt: f32, on_foot: bo
     if w.camera.cameras[i].explosion_shake_time_remaining > 0.0 {
         w.camera.cameras[i].explosion_shake_time_remaining -= dt
         let progress = 1.0 - w.camera.cameras[i].explosion_shake_time_remaining / EXPLOSION_SHAKE_TIME
-        let amplitude = (1.0 - progress) * (EXPLOSION_SHAKE_AMPLITUDE * w.camera.cameras[i].explosion_shake_magnitude)
-        let angle = progress * TWO_PI * EXPLOSION_SHAKE_FREQUENCY
-        w.camera.cameras[i].explosion_shake_roll = std.f32.sin(angle) * amplitude
+        let angle = progress * EXPLOSION_SHAKE_FREQUENCY * TWO_PI
+        let comp = 1.0 - progress
+        let a = (std.f64.sin(angle.to_f64()) * comp.to_f64()).to_f32()
+        let b = a * w.camera.cameras[i].explosion_shake_magnitude
+        w.camera.cameras[i].explosion_shake_roll = b * EXPLOSION_SHAKE_AMPLITUDE
     } else {
         w.camera.cameras[i].explosion_shake_time_remaining = 0.0
         w.camera.cameras[i].explosion_shake_roll = 0.0
@@ -621,30 +755,9 @@ priv fn trans_inside(mut w: game.World, id: CameraId) -> game.Mat4 {
     let roll = w.camera.cameras[id.at].explosion_shake_roll + w.camera.cameras[id.at].soldier_shake_roll
              + w.camera.cameras[id.at].camera_recoil_y + w.camera.cameras[id.at].speed_shake_roll
     if std.f32.abs(roll) > FLT_EPSILON {
-        // Rotate the basis about the current forward axis. In radians (the C++ passes degrees; the
-        // shipped caller only ever passes the small accumulated roll).
         let f = game.Vec3 { x: m.m[8], y: m.m[9], z: m.m[10] }
-        let a = roll * 0.017453293
-        let c = std.f32.cos(a)
-        let s = std.f32.sin(a)
-        let r = [0.0f32; 9]
-        // Rodrigues around the unit forward axis.
-        let ax = f.x; let ay = f.y; let az = f.z
-        r[0] = c + ax * ax * (1.0 - c)
-        r[1] = ay * ax * (1.0 - c) + az * s
-        r[2] = az * ax * (1.0 - c) - ay * s
-        r[3] = ax * ay * (1.0 - c) - az * s
-        r[4] = c + ay * ay * (1.0 - c)
-        r[5] = az * ay * (1.0 - c) + ax * s
-        r[6] = ax * az * (1.0 - c) + ay * s
-        r[7] = ay * az * (1.0 - c) - ax * s
-        r[8] = c + az * az * (1.0 - c)
-        let old = m
-        for row in 0..3 {
-            for col in 0..3 {
-                m.m[row * 4 + col] = old.m[row * 4] * r[col] + old.m[row * 4 + 1] * r[3 + col] + old.m[row * 4 + 2] * r[6 + col]
-            }
-        }
+        let rotation = set_rotate_about_line(roll, f)
+        m = affine_mult(m, rotation, true)
     }
     let ground = w.camera.ground + INSIDE_SURFACE_CLEARANCE
     if ground > m.m[13] { m.m[13] = ground }
@@ -675,7 +788,12 @@ priv fn trans_chase(mut w: game.World, id: CameraId, dt: f32, front: bool) -> ga
     if std.f32.sqrt(length_squared(t.chase_offset)) != 0.0 {
         target = transform_point(rt, t.chase_offset)
     }
-    let soldier_child = false
+    let root_is_soldier = w.objects.templates[game.objects.get(w, root_id).template].class == .Soldier
+    let parent_is_soldier = match parent_of(w, id) {
+        .Some(p) => w.objects.templates[game.objects.get(w, p).template].class == .Soldier
+        .None => false
+    }
+    let soldier_child = parent_is_soldier && !root_is_soldier
     let desired_distance = t.chase_distance
     if desired_distance == -1.0 || soldier_child {
         let radius = radius_of(w, root_id)
@@ -725,8 +843,11 @@ priv fn trans_fly_by(mut w: game.World, id: CameraId) -> game.Mat4 {
     let root_id = root ?? game.objects.ObjectId { at: 0, generation: 0 }
     let rt = game.objects.placement(mut w, root_id)
     let radius = radius_of(w, root_id)
+    let speed = w.camera.velocity
     let motion = game.Vec3 {
-        x: rt.m[8] * (radius * 1.2), y: rt.m[9] * (radius * 1.2), z: rt.m[10] * (radius * 1.2)
+        x: rt.m[8] * (radius * 1.2) + speed.x * 0.30000001,
+        y: rt.m[9] * (radius * 1.2) + speed.y * 0.30000001,
+        z: rt.m[10] * (radius * 1.2) + speed.z * 0.30000001
     }
     let here = absolute_of(mut w, id)
     let cam_pos = game.Vec3 { x: here.m[12], y: here.m[13], z: here.m[14] }
@@ -744,6 +865,7 @@ priv fn trans_fly_by(mut w: game.World, id: CameraId) -> game.Mat4 {
         m.m[13] = terrain
         let adjusted = game.Vec3 { x: m.m[12], y: m.m[13], z: m.m[14] }
         m = look_at(adjusted, cam_pos, game.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+        w.camera.cameras[edit(mut w, id)].default_transformation = m
     }
     m
 }

@@ -26,7 +26,7 @@ import common  # noqa: E402
 
 NAME = "cameras"
 ENGINE = REPO / "Code" / "BF2"
-FLAGS = ["-std=gnu++14", "-O2", "-w", "-fpermissive", "-fno-access-control", "-fno-strict-aliasing", "-fwrapv",
+FLAGS = ["-std=gnu++14", "-O2", "-g", "-w", "-fpermissive", "-fno-access-control", "-fno-strict-aliasing", "-fwrapv",
          "-fno-delete-null-pointer-checks", "-ffp-contract=off", "-fno-omit-frame-pointer", "-fno-devirtualize",
          "-fno-devirtualize-speculatively", "-ffunction-sections", "-fdata-sections", "-DDEDICATED=0",
          "-DBF2_PLATFORM_POSIX", "-D_LINUX", "-DBF2_LINUX_CLIENT=1", "-DBF2_STATIC_PLUGINS=1",
@@ -41,7 +41,9 @@ SOURCES = [
                                         "Base/Camera", "Base/FreeCamera", "Game/OverheadCamera")),
     *(f"Core/{f}.cpp" for f in ("EventManager", "System", "Debug", "StringUtil", "SettingsRepostitory", "Globals")),
     "Animation/BoneAnimation/CameraSpring.cpp",
-    "IO/Network/NetworkManager.cpp", "IO/Network/INetworkable.cpp", "Math/Mat4.cpp", "Math/Vec3.cpp", "Game/Utility/Vars.cpp"]
+    "IO/Network/NetworkManager.cpp", "IO/Network/INetworkable.cpp", "Math/Mat4.cpp", "Math/Vec3.cpp", "Game/Utility/Vars.cpp",
+    "Game/GameServer/ServerInfo.cpp", "Game/Objects/RotationalBundleTemplate.cpp",
+    "Game/Objects/Game/RotationalBundle.cpp"]
 LINK = ["-Wl,--gc-sections", "-Wl,--unresolved-symbols=ignore-all", "-pthread"]
 
 # For each camera function, one edit to Blood that changes its answer on an input the script generator makes.
@@ -79,7 +81,7 @@ DAMAGES = [
     ("overhead_pan", "pkg/game/camera/camera.blood", "y += height", "y += height * 0.5"),
     ("spring_merge", "pkg/game/camera/camera.blood", "if !spring_is_zero(other.amplitude) { a.amplitude = other.amplitude }", ""),
     ("spring_is_zero", "pkg/game/camera/camera.blood", "std.f32.abs(v.x) <= FLT_EPSILON && std.f32.abs(v.y) <= FLT_EPSILON", "std.f32.abs(v.x) < 0.0 && std.f32.abs(v.y) <= FLT_EPSILON"),
-    ("normalize", "pkg/game/camera/camera.blood", "let inv = 1.0 / std.f32.sqrt(ls)", "let inv = 0.5 / std.f32.sqrt(ls)"),
+    ("normalize", "pkg/game/camera/camera.blood", "let inv = 1.0 / std.f32.sqrt(ls)\n            return game.Vec3", "let inv = 0.5 / std.f32.sqrt(ls)\n            return game.Vec3"),
     ("look_at", "pkg/game/camera/camera.blood", "f[2] = f[9] * up.x - up.y * f[8]", "f[2] = -f[9] * up.x + up.y * f[8]"),
     ("slerp", "pkg/game/camera/camera.blood", "scale0 = std.f32.sin((1.0 - t) * theta) / sin_theta\n            scale1 = std.f32.sin(t * theta) / sin_theta", "scale0 = (1.0 - t)\n            scale1 = t"),
     ("fmod", "pkg/game/camera/camera.blood", "x - q.to_f32() * y", "x + q.to_f32() * y"),
@@ -206,7 +208,7 @@ def script(seed=20261229, blocks=90):
         else:
             lines.append(f"tset shakestart {bits(0.0)}")
             lines.append(f"tset shakemax {bits(0.0)}")
-        lines.append(f"tset ground {bits(r.choice([200.0, 400.0]) if everything and block % 2 else r.uniform(0.0, 60.0))}")
+        lines.append(f"tset ground {bits(r.choice([0.0, 3.0, 7.0, 16.0, 60.0]))}" if not everything or block % 2 == 0 else f"tset ground {bits(r.choice([200.0, 400.0]))}")
         lines.append(f"tset water {bits(r.uniform(0.0, 30.0))}")
         lines.append(f"tset mapdim {r.choice([512, 1024, 2048])}")
         lines.append(f"tset exacttime {bits(r.uniform(0, 5000))}")
@@ -297,7 +299,7 @@ def script(seed=20261229, blocks=90):
                 elif op == "fov":
                     lines.append("fov")
                 else:
-                    lines.append(f"overpan 0 0 -1.0")
+                    lines.append(f"overpan 0 0 {bits(-1.0)}")
             lines.append("trans 0.05")
     return "\n".join(lines) + "\n"
 
@@ -320,19 +322,38 @@ def workspace(ctx, mutations):
 
 
 def compile_cpp(ctx):
+    """Builds the C++ harness, recompiling only sources whose bytes changed since the last run."""
+    import hashlib
     folder = ctx.work / "cameras"
     folder.mkdir(parents=True, exist_ok=True)
     engine = folder / "camera"
-    if not engine.exists():
-        ctx.cxx_compile([HERE / "camera.cpp", *(ENGINE / s for s in SOURCES)], FLAGS, engine,
-                        includes=INCLUDES, link=LINK)
+    objdir = folder / "camera.o"
+    objdir.mkdir(exist_ok=True)
+    sources = [HERE / "camera.cpp", *(ENGINE / s for s in SOURCES)]
+    objects, changed = [], False
+    for i, source in enumerate(sources):
+        obj = objdir / f"{i}-{pathlib.Path(source).stem}.o"
+        stamp = objdir / f"{i}.sha"
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        if not obj.exists() or (stamp.exists() and stamp.read_text() != digest):
+            ctx.run(["nice", "-n", "15", ctx.cxx, *FLAGS, *[f"-I{inc}" for inc in INCLUDES], "-c", source, "-o", obj], cwd=REPO)
+            stamp.write_text(digest)
+            changed = True
+        elif not stamp.exists():
+            if source.name == "camera.cpp":
+                ctx.run(["nice", "-n", "15", ctx.cxx, *FLAGS, *[f"-I{inc}" for inc in INCLUDES], "-c", source, "-o", obj], cwd=REPO)
+                changed = True
+            stamp.write_text(digest)
+        objects.append(obj)
+    if changed or not engine.exists():
+        ctx.run(["nice", "-n", "15", ctx.cxx, "-no-pie", *objects, *LINK, "-o", engine])
     return engine
 
 
 def build_blood(ctx, mutations, tag):
     port = ctx.work / "cameras" / f"check_camera-{tag}"
-    if not port.exists():
-        ctx.blood_build(workspace(ctx, mutations), "check_camera.main", port)
+    port.unlink(missing_ok=True)
+    ctx.blood_build(workspace(ctx, mutations), "check_camera.main", port)
     return port
 
 
