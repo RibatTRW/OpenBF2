@@ -144,9 +144,9 @@ pub struct System {
 
 pub fn System.new(width: f32, height: f32) -> System {
     System {
-        bounds: Rect { x: 0.0, y: 0.0, w: width, h: height, z: 0.0 }
+        bounds: Rect { x: width * -0.5, y: height * -0.5, w: width, h: height, z: 0.0 }
         root: NONE_ID
-        interaction_state: NodeState.default_on()
+        interaction_state: NodeState.make(2.0, 2.0, true)
         pointer_x: 0.0
         pointer_y: 0.0
         prev_pointer_x: 0.0
@@ -168,6 +168,8 @@ pub fn System.new(width: f32, height: f32) -> System {
 }
 
 pub fn System.set_size(mut sys: System, width: f32, height: f32) {
+    sys.bounds.x = width * -0.5
+    sys.bounds.y = height * -0.5
     sys.bounds.w = width
     sys.bounds.h = height
 }
@@ -631,12 +633,29 @@ pub fn update_node(mut sys: System, id: Id, state: NodeState, bounds: Rect, delt
         return true
     }
     if tag == 8 {
-        let eff_x = f0 + (if id0.is_some() { eval_data_float(sys, id0) } else { 0.0 })
-        let eff_y = f1 + (if id1.is_some() { eval_data_float(sys, id1) } else { 0.0 })
-        let moved = Rect { x: bounds.x + eff_x, y: bounds.y + eff_y, w: bounds.w, h: bounds.h, z: bounds.z }
+        // Bf2TransformListNode arranges borrowed transform children in update, then traverses next.
         let i = 0u64
+        let y_cursor = f1
         while i < tl_kids.len() {
-            if !update_node(mut sys, tl_kids[i], state, moved, delta) { return false }
+            let kid = tl_kids[i]
+            if sys.node_valid(kid) {
+                let kslot = kid.idx.to_u64() - 1
+                let ok = false; let kch = NONE_ID; let ksw = 0.0f32; let ksh = 0.0f32
+                let kox = 0.0f32; let koy = 0.0f32; let kpvx = NONE_ID; let kpvy = NONE_ID; let kst = NodeState.default_on()
+                match sys.nodes[kslot].kind {
+                    NodeKind.Transform { child, size_w, size_h, offset_x, offset_y, pos_var_x, pos_var_y, state: ks, .. } => {
+                        ok = true; kch = child; ksw = size_w; ksh = size_h; kox = offset_x; koy = offset_y; kpvx = pos_var_x; kpvy = pos_var_y; kst = ks
+                    },
+                    _ => {},
+                }
+                if ok {
+                    sys.nodes[kslot].kind = NodeKind.Transform {
+                        child: kch, pos_x: f0, pos_y: y_cursor, size_w: ksw, size_h: ksh,
+                        offset_x: kox, offset_y: koy, pos_var_x: kpvx, pos_var_y: kpvy, state: kst
+                    }
+                    y_cursor = y_cursor + ksh
+                }
+            }
             i += 1
         }
         if next.is_some() { return update_node(mut sys, next, state, bounds, delta) }
@@ -909,14 +928,7 @@ pub fn paint_node(
         return
     }
     if tag == 15 {
-        let eff_x = f0 + (if id0.is_some() { eval_data_float(sys, id0) } else { 0.0 })
-        let eff_y = f1 + (if id1.is_some() { eval_data_float(sys, id1) } else { 0.0 })
-        let moved = Rect { x: bounds.x + eff_x, y: bounds.y + eff_y, w: bounds.w, h: bounds.h, z: bounds.z }
-        let i = 0u64
-        while i < tl_kids.len() {
-            paint_node(mut sys, tl_kids[i], state, moved, has_clip, clip, ctx_idx)
-            i += 1
-        }
+        // Bf2TransformListNode does not override paint; borrowed children paint under their own parents.
         if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx) }
         return
     }
