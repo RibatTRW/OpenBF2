@@ -40,9 +40,14 @@ fn noises_of(text: str) -> Vec<Noise> {
     out
 }
 
-/// The sounds a soldier made in the `dt` seconds up to this report. The player's own shots and
+/// Where a soldier was and what he did at the last report, for what he is heard doing.
+struct Trail { place: bridge.Vec3, flags: u16, walked: f32, until_shot: f32 }
+
+fn Trail.new(place: bridge.Vec3) -> Trail { Trail { place, flags: 0, walked: 0.0, until_shot: 0.0 } }
+
+/// Adds the sounds a soldier made in the `dt` seconds up to this report. The player's own shots and
 /// reloads are not among them: they are told from his magazine, which is exact.
-fn Body.noises(mut b: Body, e: bridge.Entity, own: bool, shot_time: f32, dt: f32, mut out: Vec<Heard>) {
+fn Trail.noises(mut b: Trail, e: bridge.Entity, weapon: u64, shot_time: f32, own: bool, dt: f32, mut out: Vec<Heard>) {
     let x = e.position.x - b.place.x
     let z = e.position.z - b.place.z
     let moved = std.f32.sqrt(x * x + z * z)
@@ -54,12 +59,12 @@ fn Body.noises(mut b: Body, e: bridge.Entity, own: bool, shot_time: f32, dt: f32
     if moved < 2.0 && e.flags & (bridge.IN_AIR | bridge.PRONE) == 0 { b.walked += moved }
     if b.walked >= STRIDE { b.walked = 0.0; out.push(Heard { weapon: NOTHING, kind: STEP, at: e.position }) }
     if own { return }
-    if e.flags & bridge.RELOADING != 0 && old & bridge.RELOADING == 0 { out.push(Heard { weapon: b.weapon, kind: "reload3p", at: e.position }) }
+    if e.flags & bridge.RELOADING != 0 && old & bridge.RELOADING == 0 { out.push(Heard { weapon, kind: "reload3p", at: e.position }) }
     b.until_shot -= dt
     if e.flags & bridge.FIRING == 0 { b.until_shot = std.num.max(b.until_shot, 0.0); return }
     if old & bridge.FIRING == 0 { b.until_shot = 0.0 }
     if b.until_shot <= 0.0 {
-        out.push(Heard { weapon: b.weapon, kind: "fire3p", at: e.position })
+        out.push(Heard { weapon, kind: "fire3p", at: e.position })
         b.until_shot += shot_time
     }
 }
@@ -100,7 +105,8 @@ fn Ears.has(mut e: Ears, files: archives.Archives, clip: str) -> bool needs { so
         std.sys.Fs.write("${e.folder}/$name", files.read(clip)?)?
         sound.load(mut e.engine, clip, name, e.folder)
     } catch { _ => false }
-    let _ = try { std.sys.Fs.remove("${e.folder}/$name")? } catch { _ => {} }
+    let gone = try { std.sys.Fs.remove("${e.folder}/$name")?; true } catch { _ => false }
+    if !gone { e.refused.push("a sound file was left in ${e.folder}") }
     if !ok { e.refused.push("sound $clip") }
     e.clips.insert(clip.clone(), ok)
     ok

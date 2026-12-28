@@ -1,0 +1,43 @@
+# blood-play
+
+Plays Project Reality's Gaza against 16 bots. The client is written in Blood. The server and its bots are this
+repository's C++ dedicated server; the two talk over a local socket (`Code/BloodBridge/README.md`).
+
+`tools/linux/bf2-blood` starts both together, full screen or with `--window` in a window, and closing the window ends
+both. To install it for the current user, with an app menu entry named "Project Reality in Blood":
+
+```sh
+cd blood
+blood build play.main --release -o /some/folder/blood-play
+../tools/linux/install-bf2-blood /some/folder/blood-play /path/to/server
+```
+
+`/path/to/server` is a server folder ready for Gaza with bots: `bf2`, `libaidll.so` and `libdice_py.so` of the
+`linux-x64` build with `BF2_BLOOD_BRIDGE` on, beside the server's game data. No game file is part of this repository.
+
+| Key | |
+|---|---|
+| W A S D, Shift, Space | walk, sprint, jump |
+| Ctrl or C, Z | crouch, lie down |
+| Mouse, left and right button | look, fire, aim (press again to stop aiming) |
+| R, E, G, K | reload, use, drop the kit, give up |
+| 1 to 9, wheel | weapon |
+| Esc, F11 | free the mouse, then quit; full screen |
+
+On the spawn screen, click a side, a kit and a spawn point, then the button. When the bots hold every flag of your
+side there is no spawn point: the screen says so, and you spawn once your side takes one back or you change sides.
+
+## What the client adds to the server's word
+
+- The picture stays one and a half server ticks behind the newest one and moves between ticks by the server's own
+  count, so that messages that come unevenly do not show. The mouse turns the picture at once.
+- The server does not say what other soldiers carry. All of a side show its rifleman's kit and rifle.
+- Other soldiers do not raise their sights, the dead lie down without falling, and bullets in flight are not shown.
+- Sounds are each weapon's own, one set of steps, hits and the town. Without a sound device the match is silent.
+
+## Checks
+
+- `--script --seconds 600 --log --pictures DIR` lets a scripted player choose, walk, aim, fire, reload, die and
+  respawn. It ends with status 1 when a part did not happen. `--help` lists every option.
+- `SDL_VIDEO_DRIVER=offscreen` draws without a window, and `ALSOFT_DRIVERS=null` plays without a sound.
+- `bf2-blood -- OPTIONS` passes options on to this program.
