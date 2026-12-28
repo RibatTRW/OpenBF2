@@ -1,6 +1,6 @@
 /// Plays a script against the HUD figures port and prints every field after every call.
 /// checks/cpp/figures.cpp plays the same script with the C++ classes and must print the same.
-/// Usage: check_figures <blink|colors|widescreen|occupied> <script>
+/// Usage: check_figures <blink|colors|widescreen|occupied|kit|ammo> <script>
 namespace check_figures
 
 priv fn num(s: str) -> i32 { (std.num.parse_i64(s) ?? 0).to_i32() }
@@ -39,112 +39,89 @@ priv fn show_blink(entries: Vec<menu.figures.Entry>) -> str {
 
 priv fn blink_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let text = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
-    let entries: Vec<menu.figures.Entry> = []
+    let manager = menu.figures.BlinkManager.new()
     let out: Vec<str> = []
     for line in text.lines() {
         let f = line.split(" ")
         let op = f[0]
         if op == "new" {
-            entries.clear()
+            manager = menu.figures.BlinkManager.new()
             out.push("new")
         } else if op == "n" || op == "h" {
             let has_src = num(f[1]) != 0
             let has_out = num(f[2]) != 0
             let b = menu.figures.Blinker.new(0.0, has_src, has_out, real(f[3]), real(f[4]),
                 real(f[5]), real(f[6]), num(f[7]) != 0)
-            if op == "h" { entries.push(menu.figures.Entry.High(b)) }
-            else { entries.push(menu.figures.Entry.Normal(b)) }
-            out.push(show_blink(entries))
+            if op == "h" { menu.figures.add_high(mut manager, move b) }
+            else { menu.figures.add_normal(mut manager, move b) }
+            out.push(show_blink(manager.entries.clone()))
         } else if op == "f" {
             let b = menu.figures.FloatBlinker.new(num(f[1]) != 0, num(f[2]) != 0, num(f[3]) != 0,
                 num(f[4]) != 0, real(f[5]), real(f[6]), num(f[7]) != 0)
-            entries.push(menu.figures.Entry.Float(b))
-            out.push(show_blink(entries))
+            menu.figures.add_float(mut manager, move b)
+            out.push(show_blink(manager.entries.clone()))
         } else if op == "src" {
             let i = num(f[1]).to_u64()
             let v = real(f[2])
-            match entries[i] {
+            match manager.entries[i] {
                 menu.figures.Entry.Normal(b) => {
                     let c = b
                     c.has_source = true
                     c.source = v
-                    entries[i] = menu.figures.Entry.Normal(c)
+                    manager.entries[i] = menu.figures.Entry.Normal(c)
                 },
                 menu.figures.Entry.High(b) => {
                     let c = b
                     c.has_source = true
                     c.source = v
-                    entries[i] = menu.figures.Entry.High(c)
+                    manager.entries[i] = menu.figures.Entry.High(c)
                 },
                 menu.figures.Entry.Float(b) => {
-                    let c = b
-                    c.has_source = false
-                    c.source = 0.0
-                    entries[i] = menu.figures.Entry.Float(c)
+                    manager.entries[i] = menu.figures.Entry.Float(b)
                 },
             }
-            out.push(show_blink(entries))
+            out.push(show_blink(manager.entries.clone()))
         } else if op == "out" {
             let i = num(f[1]).to_u64()
             let v = real(f[2])
-            match entries[i] {
+            match manager.entries[i] {
                 menu.figures.Entry.Normal(b) => {
                     let c = b
                     c.has_output = true
                     c.output = v != 0.0
-                    entries[i] = menu.figures.Entry.Normal(c)
+                    manager.entries[i] = menu.figures.Entry.Normal(c)
                 },
                 menu.figures.Entry.High(b) => {
                     let c = b
                     c.has_output = true
                     c.output = v != 0.0
-                    entries[i] = menu.figures.Entry.High(c)
+                    manager.entries[i] = menu.figures.Entry.High(c)
                 },
                 menu.figures.Entry.Float(b) => {
                     let c = b
                     c.has_float_output = true
                     c.float_output = v
-                    entries[i] = menu.figures.Entry.Float(c)
+                    manager.entries[i] = menu.figures.Entry.Float(c)
                 },
             }
-            out.push(show_blink(entries))
+            out.push(show_blink(manager.entries.clone()))
         } else if op == "gate" {
             let i = num(f[1]).to_u64()
             let v = num(f[2]) != 0
-            match entries[i] {
+            match manager.entries[i] {
                 menu.figures.Entry.Float(b) => {
                     let c = b
                     c.has_gate = true
                     c.gate = v
-                    entries[i] = menu.figures.Entry.Float(c)
+                    manager.entries[i] = menu.figures.Entry.Float(c)
                 },
                 _ => {},
             }
-            out.push(show_blink(entries))
+            out.push(show_blink(manager.entries.clone()))
         } else if op == "up" {
             let dt = real(f[1])
-            let i = 0u64
-            while i < entries.len() {
-                match entries[i] {
-                    menu.figures.Entry.Normal(b) => {
-                        let c = b
-                        menu.figures.update(mut c, dt)
-                        entries[i] = menu.figures.Entry.Normal(c)
-                    },
-                    menu.figures.Entry.High(b) => {
-                        let c = b
-                        menu.figures.update_high(mut c, dt)
-                        entries[i] = menu.figures.Entry.High(c)
-                    },
-                    menu.figures.Entry.Float(b) => {
-                        let c = b
-                        menu.figures.update_float(mut c, dt)
-                        entries[i] = menu.figures.Entry.Float(c)
-                    },
-                }
-                i += 1
-            }
-            out.push(show_blink(entries))
+            menu.figures.update_manager(mut manager, dt)
+            out.push(show_blink(manager.entries.clone()))
         } else if op == "flush" {
             out.push("flush")
         }

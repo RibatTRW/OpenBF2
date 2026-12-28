@@ -1,9 +1,11 @@
-"""The HUD figures: blinking, colours, widescreen layout, occupied-vehicle node and data.
+"""The HUD figures: blinking, colours, widescreen layout, occupied-vehicle node and data, kit
+selection and the ammunition display state.
 
 The same random scripts are played by the game's own HudBlinker family, HudColors tables,
-HudWidescreen policy, BfOccupiedVehicleData and BfOccupiedVehicleNode (cpp/figures.cpp) and by
-pkg/menu/figures (programs/check_figures), and every field is printed after every call. A case is
-one printed line. The names and numbers are made up here; no game file is read.
+HudWidescreen policy, BfOccupiedVehicleData, BfOccupiedVehicleNode, HudKitSelection and HudAmmo
+(cpp/figures.cpp) and by pkg/menu/figures (programs/check_figures), and every field is printed
+after every call. A case is one printed line. The names and numbers are made up here; no game file
+is read.
 """
 import itertools
 import random
@@ -98,7 +100,10 @@ NAMES = ["IngameHudRight", "BottomRightAnimateHud", "BottomRightStaticHud", "Cha
          "BottomLeftStaticHud", "BottomLeftAnimateHud", "Ah1zTVFrame", "F15TVFrame", "F18TVFrame",
          "HavocTVFrame", "Su30TVFrame", "Su34TVFrame", "Z10TVFrame", "WhiteOutScreen", "TicketInfo",
          "WarningIcon", "CloseToMedic", "ParachuteIcon", "MinSizeMap", "VoipList", "IngameChatInput",
-         "PlayerNames", "SomethingElse"]
+         "PlayerNames", "SomethingElse", "ItemSelectionHud", "WarningIconBackground",
+         "CloseToMedicBackground", "CloseToRepairBackground", "CloseToRepair", "CloseToAmmoBackground",
+         "CloseToAmmo", "CloseToMineBackground", "CloseToMine", "ParachuteBackground", "MedalArea",
+         "MinSizeAlpha"]
 
 
 def widescreen_script(seed, scenarios, steps):
@@ -107,8 +112,18 @@ def widescreen_script(seed, scenarios, steps):
     paths = ["mods/bf2", "mods/bf2/", "MODS\\BF2", "/x/mods/bf2", "mods/bf2x", "mods/pr", "x/mods/bf2/",
              "C:\\Games\\BF2\\mods\\bf2\\", "mods/BF2\\", "mods/bf2/extra"]
     for _ in range(scenarios):
+        lines.append("state")
+        lines.append("policy")
         lines.append("mod " + r.choice(paths))
         lines.append("policy")
+        for name in NAMES:
+            lines.append("names " + name)
+        lines.append("attach 1")
+        lines.append(f"viewport 1 {bits(1920.0)} {bits(1080.0)}")
+        for name in ("IngameHudLeft", "IngameHudRight", "Ah1zTVFrame", "SomethingElse",
+                     "CloseToMine", "VoipList"):
+            lines.append(f"bounds 1 {name} {number(r)} {number(r)} {number(r)} {number(r)}")
+        lines.append("detach 1")
         ids = [0, 1, 2, -3]
         for _ in range(steps):
             op = r.random()
@@ -221,8 +236,10 @@ def ammo_script(seed, scenarios, steps):
                 lines.append(f"pointer {r.randrange(2)}")
             else:
                 lines.append("sync")
-        lines.append(f"f20 {r.choice([0, 1065353216, 1107296256, 1084227584, 3221225472])}")
+        lines.append(f"f20 {r.choice([0, 1065353216, 1107296256, 1084227584, 3221225472, 1140555776])}")
         lines.append("sync")
+        lines.append("sync")
+        lines.append("pointer 1")
         lines.append("pointer 1")
     return "\n".join(lines) + "\n"
 
@@ -248,7 +265,7 @@ def check(ctx, damaged):
     if not engine.exists():
         ctx.cxx_compile([common.CHECKS / "cpp/figures.cpp", *(ENGINE / s for s in SOURCES)], FLAGS, engine,
                         includes=INCLUDES, link=["-Wl,--gc-sections", "-Wl,--unresolved-symbols=ignore-all", "-pthread"])
-    mutations = [DAMAGES[mode] for mode in SCRIPTS]
+    mutations = [DAMAGES[mode] for mode in SCRIPTS] if damaged else []
     if damaged:
         mutations.append(COLOR_DAMAGE)
     tag = "damaged" if damaged else "clean"
@@ -258,9 +275,9 @@ def check(ctx, damaged):
                         "check_figures.main", port)
     lines = different = 0
     seconds = [0.0, 0.0]
-    modes = [("colors", [])] + [(mode, [text]) for mode, text in SCRIPTS.items()]
+    modes = [("colors", None)] + list(SCRIPTS.items())
     for mode, extra in modes:
-        if extra:
+        if extra is not None:
             steps = folder / f"{mode}.txt"
             steps.write_text(extra)
             args = [mode, str(steps)]
@@ -277,4 +294,4 @@ def check(ctx, damaged):
     if not lines:
         raise common.Failed(f"{NAME}: nothing was printed")
     return [common.Row(NAME, "functions", lines, different, seconds[0] * 1e9 / lines, seconds[1] * 1e9 / lines,
-                       "blinking, colours, widescreen layout, occupied vehicle data and node, every field after every call")]
+                       "blinking, colours, widescreen layout, occupied vehicle data and node, kit selection, ammo display state, every field after every call")]
