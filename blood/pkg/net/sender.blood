@@ -12,6 +12,9 @@ const SPEEDS: [Speed; 6] = [
 ]
 /// The actions, the events and the objects, in the order they lie in a packet.
 const PARTS: u32 = 3
+/// The bits of `pending`.
+pub const ACTIONS: u32 = 1
+pub const EVENTS: u32 = 2
 
 pub struct Sender {
     stream: BitStream
@@ -27,6 +30,8 @@ pub struct Sender {
     packets: u32
     /// For each packet whose fate is not known: one bit for each part that put something in it.
     pending: Vec<u32>
+    /// The same bits for the packet being put together.
+    said: u32
     actions: Actions
     /// Round trips in seconds, one for each packet that arrived.
     trips: [f32; 32]
@@ -37,7 +42,7 @@ pub struct Sender {
 
 pub fn sender() -> Sender {
     Sender {
-        stream: stream(1024), speed: 0, rate: 20, size: 1400, timer: 0.0, stuck: false, packets: 0, pending: []
+        stream: stream(1024), speed: 0, rate: 20, size: 1400, timer: 0.0, stuck: false, packets: 0, pending: [], said: 0
         actions: Actions {}, trips: [0.0; 32], trip: 0, mean_trip: 0.0
     }
 }
@@ -55,25 +60,31 @@ priv fn Sender.start_packet(mut s: Sender) {
     s.stream.limit = s.size * 8
 }
 
-/// Puts the next packet together in `stream`, which stays empty when there is nothing to say.
-/// False when a part did not fit.
-pub fn Sender.fill(mut s: Sender) -> bool {
-    if s.stuck { return true }
+/// Starts a packet with the actions in it and leaves `stream` ready for the events, which the caller writes there: one 0
+/// bit when there are none. Not to be called while the last packet is `stuck`. False when the actions did not fit.
+pub fn Sender.begin(mut s: Sender) -> bool {
     s.start_packet()
     // Each part may use one bit more than the one before, so the last can always say that it has nothing.
-    let shared = s.stream.limit - PARTS
-    s.stream.limit = shared
+    s.stream.limit -= PARTS
+    s.said = 0
     let any = false
     let _ = s.actions.write(mut s.stream, mut any, 0)
     if s.actions.error != 0 { return false }
-    // The events and the objects have nothing to say yet.
-    s.stream.limit = shared + 1
-    let _ = s.stream.put(0, 1)
-    s.stream.limit = shared + 2
+    if any { s.said = ACTIONS }
+    s.stream.limit += 1
+    true
+}
+
+/// Ends the packet after the events; `with_events` says whether there were any. `stream` is empty afterwards when no part
+/// had something to say. False when it did not fit.
+pub fn Sender.finish(mut s: Sender, with_events: bool) -> bool {
+    if with_events { s.said |= EVENTS }
+    // A client has no objects to tell of.
+    s.stream.limit += 1
     let _ = s.stream.put(0, 1)
     if !went_well(mut s.stream) { return false }
-    if any {
-        s.pending.push(1)
+    if s.said != 0 {
+        s.pending.push(s.said)
         s.packets += 1
     } else {
         s.start_packet()
@@ -81,9 +92,19 @@ pub fn Sender.fill(mut s: Sender) -> bool {
     true
 }
 
-/// Takes in whether the oldest pending packet arrived. False when none is pending, which ends the connection.
-pub fn Sender.settle(mut s: Sender, arrived: bool, ping_ms: i32) -> bool {
-    if s.pending.is_empty() { return false }
+/// Puts a packet without events together. False when a part did not fit.
+pub fn Sender.fill(mut s: Sender) -> bool {
+    if s.stuck { return true }
+    if !s.begin() { return false }
+    let _ = s.stream.put(0, 1)
+    s.finish(false)
+}
+
+/// Takes in whether the oldest pending packet arrived, and gives its `pending` bits, so that each part of it can be told.
+/// None when none is pending, which ends the connection.
+pub fn Sender.settle(mut s: Sender, arrived: bool, ping_ms: i32) -> Option<u32> {
+    if s.pending.is_empty() { return .None }
+    let said = s.pending[0]
     if arrived {
         s.trips[s.trip] = ping_ms.to_f32() / 1000.0
         s.trip += 1
@@ -103,24 +124,34 @@ pub fn Sender.settle(mut s: Sender, arrived: bool, ping_ms: i32) -> bool {
         }
     }
     s.pending.drop_front(1)
+    .Some(said)
+}
+
+/// Whether the next packet is due: `steps` world steps and `seconds` went by since the last time.
+pub fn Sender.is_due(mut s: Sender, steps: i32, seconds: f64) -> bool {
+    s.timer -= seconds.to_f32()
+    if !(s.timer <= 0.0 || (steps > 0 && s.speed != 0)) { return false }
+    s.timer = 1.0 / s.rate.to_f32()
     true
 }
 
-/// One frame's sending: `steps` world steps and `seconds` went by since the last.
+/// Hands the packet in `stream` to the connection. One that did not fit in is `stuck` and offered again the next time.
+pub fn Sender.offer(mut s: Sender, mut c: Client) needs { Os } {
+    let n = s.stream.byte_count().to_u64()
+    if n == 0 { return }
+    let answer = c.queue(s.stream.bytes.view_of()[0..n])
+    if answer == FULL { s.stuck = true } else if answer == OK { s.stuck = false }
+}
+
+/// One frame's sending of the actions alone: `steps` world steps and `seconds` went by since the last.
 pub fn Sender.step(mut s: Sender, mut c: Client, steps: i32, seconds: f64) needs { Os } {
     while c.link.delivery() is .Some(arrived) {
-        if !s.settle(arrived, c.link.ping.to_i32()) { let _ = c.close(DISCONNECTED.to_u32()) }
+        if s.settle(arrived, c.link.ping.to_i32()).is_none() { let _ = c.close(DISCONNECTED.to_u32()) }
     }
-    s.timer -= seconds.to_f32()
-    if s.timer <= 0.0 || (steps > 0 && s.speed != 0) {
-        s.timer = 1.0 / s.rate.to_f32()
+    if s.is_due(steps, seconds) {
         // C++ drops this answer too: a packet that did not fit goes out as far as it got.
         let _ = s.fill()
-        let n = s.stream.byte_count().to_u64()
-        if n != 0 {
-            let answer = c.queue(s.stream.bytes.view_of()[0..n])
-            if answer == FULL { s.stuck = true } else if answer == OK { s.stuck = false }
-        }
+        s.offer(mut c)
     }
     let _ = c.send()
 }

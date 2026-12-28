@@ -1,0 +1,392 @@
+/// One stay on a server, from asking to be let in until leaving. README.md of `game` shows how a program uses it.
+namespace game.network.join
+
+/// What the network events 3 to 10 of the server mean.
+const PLAY: u32 = 3
+const READY: u32 = 4
+const COUNT_IDS: u32 = 5
+const ROUND_STARTS: u32 = 6
+const SPAWNED: u32 = 9
+const KILLED: u32 = 10
+/// What the client says once it has loaded the map.
+const LOADED: u32 = 2
+
+/// Ids below this belong to what is on the map from the start.
+const FIRST_ID: u32 = 642
+
+// Why a connection ended, where the client itself decides. The other reasons come from the server.
+const DAMAGED: i32 = 8
+const NO_KEY: i32 = 7
+
+/// The game and its extra, as the server's list of keys counts them.
+const GAME: i32 = 1059
+const EXTRA: i32 = 1256
+
+pub enum Next {
+    Go
+    /// The server's map, `State.map`, has to be loaded. Nothing more is taken from the server until `loaded` is called;
+    /// call `hold` now and then so that the server does not give up.
+    Load
+    /// `Session.over` says why. The world is empty again.
+    Over
+}
+
+/// Why the client is no longer connected. The numbers are the C++ game's: `reason` is what it counts, 0 when nobody told;
+/// `message` is what it shows.
+pub struct Over { reason: i32 = 0, message: i32 = 0, words: Vec<u8> = [] }
+
+/// The keys of the game and of its extra, for servers that ask. They are only ever sent as sums.
+pub struct Keys { game: str = "", extra: str = "" }
+
+pub struct Session {
+    client: net.Client
+    sender: net.Sender
+    queue: Queue
+    parcels: Parcels
+    me: ClientInfo
+    keys: Keys
+    /// The player's line, 1 to 5, as the settings say. Until the game runs the slowest, 0, is used.
+    speed: u32
+    input: net.BitStream
+    /// The game runs, and the server sends what happens in it.
+    is_running: bool
+    /// The server has nothing more to say about the map.
+    is_ready: bool
+    is_loading: bool
+    /// The packet in `input` still has its part about the objects.
+    objects_next: bool
+    over: Option<Over>
+    /// How many steps of the world a frame may take now.
+    steps: i32
+}
+
+pub fn session(move client: net.Client, me: ClientInfo, keys: Keys, speed: u32) -> Session {
+    Session {
+        client, sender: net.sender(), queue: Queue.new(), parcels: Parcels.new(), speed, input: net.stream(1)
+        me: ClientInfo { name: me.name.clone(), clan_tag: me.clan_tag.clone(), name_hash: me.name_hash, profile: me.profile, account: me.account.clone() }
+        keys: Keys { game: keys.game.clone(), extra: keys.extra.clone() }
+        is_running: false, is_ready: false, is_loading: false, objects_next: false, over: .None, steps: 1
+    }
+}
+
+/// Asks the server to let us in. Call it again while it answers `net.WAITING`; `net.OK` means that we are in.
+pub fn Session.join(mut s: Session, to: net.Address, join: net.Join, wait_ms: u32) -> i32 needs { net.Os } {
+    let answer = s.client.connect(to, join, wait_ms)
+    if answer != net.OK { return answer }
+    s.sender = net.sender()
+    s.queue = Queue.new()
+    s.parcels = Parcels.new()
+    s.is_running = false
+    s.is_ready = false
+    s.is_loading = false
+    s.objects_next = false
+    s.over = .None
+    s.set_speed(0)
+    answer
+}
+
+/// What the C++ game shows when a server does not let us in, by the answer of `join`.
+pub fn refusal(answer: i32) -> i32 {
+    match answer { 17 => 2, 30 => 3, 23 => 4, 24 => 5, 2 => 6, 31 => 7, 36 => 8, 22 => 9, _ => 0 }
+}
+
+priv fn Session.set_speed(mut s: Session, speed: u32) {
+    if speed > 5 { return }
+    s.sender.set_speed(speed)
+    s.queue.waiting.push(.ConnectionType { speed })
+}
+
+/// Takes in what the server sent. The first thing in a frame.
+pub fn Session.receive(mut s: Session, mut w: game.World) -> Next needs { net.Os } {
+    if s.over.is_some() { return .Over }
+    s.client.pump()
+    if s.is_loading || !s.hear_packet(mut w) { return .Load }
+    let end: Option<Over> = .None
+    loop {
+        let code = s.client.receive(mut s.input)
+        if code == net.EMPTY || code == net.NOT_READY { break }
+        if code != net.OK {
+            end = after(move end, code, s.client.farewell)
+            continue
+        }
+        let good = s.sender.actions.read(mut s.input)
+        if !s.queue.read(mut s.input) { good = false }
+        s.objects_next = true
+        if !good { end = .Some(Over { reason: DAMAGED, message: 23 }) }
+        if !s.hear_packet(mut w) { break }
+    }
+    if end.is_some() && s.over.is_none() { s.over = move end }
+    if s.over.is_some() {
+        s.leave(mut w)
+        return .Over
+    }
+    if s.is_loading { .Load } else { .Go }
+}
+
+/// What the server's last word, or its silence, means. Some of these numbers do not end the connection.
+priv fn after(move before: Option<Over>, code: i32, words: Vec<u8>) -> Option<Over> {
+    let was = before ?? Over {}
+    let is_over = match code { 10 | 13 | 19 | 20 | 21 | 22 | 25 | 26 | 27 | 34 | 35 | 37 => true, _ => false }
+    if !is_over { return if was.reason == 0 && was.message == 0 { .None } else { .Some(move was) } }
+    let reason = match code { 19 => 3, 20 => 2, 21 => 4, 22 => 6, 26 => 10, 27 => 11, 34 => 5, 35 => 15, 37 => 16, _ => was.reason }
+    let message = match code {
+        19 => 4, 20 => 5, 21 => 1, 22 => 2, 25 => 10, 26 => 7, 27 => 6, 34 => 22, 35 => 24, 37 => 25
+        _ => if was.message == 0 { 3 } else { was.message }
+    }
+    .Some(Over { reason, message, words: words.clone() })
+}
+
+/// Carries out the events that came, then what the packet says about objects. False when a map has to be loaded first.
+priv fn Session.hear_packet(mut s: Session, mut w: game.World) -> bool needs { net.Os } {
+    while !s.queue.received.is_empty() {
+        let e = s.queue.received.remove(0) catch { _ => break }
+        s.hear(mut w, e)
+        if s.is_loading { return false }
+    }
+    if s.objects_next {
+        s.objects_next = false
+        read_objects(mut w, mut s.input)
+    }
+    true
+}
+
+/// What the packet says about the objects, after its events. To be filled by game.network.ghosts, which GhostManager.cpp's
+/// `processReceivedPacket` belongs to.
+pub fn read_objects(mut w: game.World, mut from: net.BitStream) {
+    if from.take(1) == 1 { game.network.events.miss(mut w, "ghosts", from.room().to_u64()) }
+    from.clear_error()
+}
+
+priv fn Session.hear(mut s: Session, mut w: game.World, e: game.network.events.Event) needs { net.Os } {
+    match e {
+        .Challenge { question, mod_name } => s.prove(question, mod_name)
+        .DataBlock { is_new, block, length, data } => {
+            if s.parcels.take_block(is_new, block, length, data) is .Some(p) { s.open(mut w, p) }
+        }
+        .StringBlock { is_new, length, data } => {
+            if s.parcels.take_chat(is_new, length, data) is .Some(c) { w.network.join.chats.push(move c) }
+        }
+        .Vote { .. } => hear_vote(mut w, e)
+        .Post { category: 6, id, data, .. } => s.hear_network(mut w, id, data)
+        _ => game.network.events.act(mut w, e)
+    }
+}
+
+/// Answers the server's question about our key, and a second time for a server that plays the extra.
+priv fn Session.prove(mut s: Session, question: Vec<u8>, mod_name: str) needs { net.Os } {
+    let has_extra = mod_name.lower() == "xpack"
+    if s.keys.game.is_empty() || (has_extra && s.keys.extra.is_empty()) {
+        s.over = .Some(Over { reason: NO_KEY })
+        return
+    }
+    let now = s.client.line.clock().to_u64()
+    s.send_proof(s.keys.game.clone(), GAME, question, now)
+    if has_extra { s.send_proof(s.keys.extra.clone(), EXTRA, question, now + 1) }
+}
+priv fn Session.send_proof(mut s: Session, key: str, number: i32, question: Vec<u8>, now: u64) {
+    let check: u32 = 0
+    for i in 0..4u64 { check |= (question.get(i) ?? 0).to_u32() << (i * 8).to_u32() }
+    let random = (std.rand.splitmix_mix(now) & 0xFFFF_FFFF).to_u32()
+    s.queue.waiting.push(.ChallengeResponse { answer: answer(key, question, random), check, version: net.NETWORK_VERSION, game: number })
+}
+
+/// A parcel of the server is complete.
+priv fn Session.open(mut s: Session, mut w: game.World, p: Parcel) {
+    match p.number {
+        SERVER => {
+            let .Some(info) = read_server(p.bytes) else { return }
+            w.players.radio = game.rules.players.RadioLimit { most: info.radio_most, interval: info.radio_interval, blocked: info.radio_blocked }
+            s.me.voice = info.voice
+            if info.asks { s.parcels.send(CLIENT, write_client(s.me)) }
+            w.network.join.server = move info
+        }
+        MAP => {
+            let .Some(info) = read_map(p.bytes) else { return }
+            s.is_loading = !info.name.is_empty()
+            if s.is_loading { s.is_ready = false } else {
+                s.is_running = false
+                unload(mut w)
+            }
+            w.network.join.map = move info
+            if s.is_loading {
+                let _ = game.events.post(mut w, .Hud, 63, .Nothing, 4.0)
+                let _ = game.events.post(mut w, .Core, 2, .Nothing, 0.0)
+            }
+        }
+        MAPS => if read_maps(p.bytes) is .Some(list) { w.network.join.maps = move list }
+        CONSOLE => w.network.join.console.push(game.network.events.letters(p.bytes))
+        RESULTS => w.network.join.results = .Some(p.bytes.clone())
+        DEMO => w.network.join.demo = .Some(p.bytes.clone())
+        // 4 asks a computer to work out light maps, which only the makers' own did.
+        _ => ()
+    }
+}
+
+/// The program loaded the map that `Next.Load` asked for, or could not. `sums` is needed when the server checks files:
+/// `State.server.checks_content`.
+pub fn Session.loaded(mut s: Session, mut w: game.World, good: bool, sums: Option<Sums>) {
+    if !s.is_loading { return }
+    s.is_loading = false
+    if !good {
+        s.is_running = false
+        unload(mut w)
+        return
+    }
+    w.rules.level_loaded = true
+    let _ = game.events.post(mut w, .Core, 3, .Nothing, 0.0)
+    let _ = game.events.post(mut w, .Core, 7, .Nothing, 0.0)
+    s.queue.waiting.push(network(LOADED, .None))
+    if w.network.join.server.checks_content && sums is .Some(v) {
+        s.queue.waiting.push(.ContentCheck { scripts: v.scripts.clone(), archives: v.archives.clone(), level: v.level.clone() })
+    }
+}
+
+/// Keeps the connection open while a map is loaded.
+pub fn Session.hold(mut s: Session) needs { net.Os } {
+    s.client.pump()
+    let _ = s.client.send()
+}
+
+priv fn Session.hear_network(mut s: Session, mut w: game.World, id: u32, data: Vec<u8>) {
+    let who: Option<game.rules.players.PlayerId> = if game.network.events.first_number(data) is .Some(n) { game.rules.players.from_number(w, n) } else { .None }
+    match id {
+        PLAY => {
+            s.is_running = true
+            s.set_speed(s.speed)
+        }
+        READY => {
+            s.queue.waiting.push(network(READY, .None))
+            s.is_ready = true
+        }
+        COUNT_IDS => {
+            count_again(mut w)
+            s.queue.waiting.push(network(COUNT_IDS, .None))
+        }
+        ROUND_STARTS => if w.players.local.is_some() { let _ = game.events.post(mut w, .Game, 7, .Nothing, 0.0) }
+        SPAWNED => if who is .Some(id) {
+            game.rules.players.set_living(mut w, id, true)
+            let _ = game.events.post(mut w, .Game, 6, .Player(id), 0.0)
+        }
+        KILLED => if who is .Some(id) {
+            game.rules.players.set_mask(mut w, id, 2)
+            game.network.events.kill(mut w, id)
+        }
+        _ => ()
+    }
+}
+
+/// The ids that the server gives next follow the highest one in use. `regressNetworkableIds`.
+priv fn count_again(mut w: game.World) {
+    let n = w.network.known.len()
+    let next = if n == 0 { 0 } else { w.network.known[n - 1].net + 1 }
+    w.network.next = std.num.max(next, FIRST_ID) & 0xffff
+}
+
+/// How many of the `steps` that are due the world may take in this frame: after a long wait only one, then more again.
+pub fn Session.steps_now(mut s: Session, steps: i32) -> i32 {
+    if !s.is_running { return 0 }
+    if steps > s.steps {
+        s.steps = 1
+        return 1
+    }
+    if s.steps < 3 { s.steps += 1 }
+    steps
+}
+
+/// Sends what there is to say. The last thing in a frame: `steps` steps of the world were due and `seconds` went by.
+pub fn Session.send(mut s: Session, mut w: game.World, steps: i32, seconds: f64) needs { net.Os } {
+    if s.over.is_some() { return }
+    s.collect(mut w)
+    while s.client.link.delivery() is .Some(arrived) {
+        let .Some(parts) = s.sender.settle(arrived, s.client.link.ping.to_i32()) else {
+            let _ = s.client.close(net.DISCONNECTED.to_u32())
+            continue
+        }
+        if parts & net.EVENTS != 0 { s.queue.settle(arrived) }
+    }
+    if s.sender.is_due(steps, seconds) {
+        // A packet that did not fit goes out as far as it got.
+        if !s.sender.stuck { let _ = s.fill() }
+        s.sender.offer(mut s.client)
+    }
+    let _ = s.client.send()
+}
+
+priv fn Session.fill(mut s: Session) -> bool {
+    s.parcels.update(mut s.queue)
+    if !s.sender.begin() { return false }
+    let any = false
+    if !s.queue.write(mut s.sender.stream, mut any) { return false }
+    s.sender.finish(any)
+}
+
+/// Turns what the rest of the client wants to say into events.
+priv fn Session.collect(mut s: Session, mut w: game.World) {
+    for t in std.mem.replace(mut w.players.outbox, []) {
+        s.queue.waiting.push(match t {
+            .CheckTeam { player, team, local, local_team } => .VerifyPlayerTeam { player, player_team: team, local, local_team }
+            .Voice { player, on } => .VoipOnOff { player, on }
+            .JoinSquad { team, squad, player } => .JoinSquad { team, squad, player }
+            .LeaveSquad { team, squad, player, forget_invitation } => .LeaveSquad { team, squad, player, forget_invitation }
+            .Invite { team, squad, player, invited } => .Invite { team, squad, player, invited }
+            .SquadLeader { team, squad, player } => .SetSquadLeader { team, squad, player }
+            .SquadName { team, squad, player, name } => .ChangeSquadName { team, squad, player, name: name.clone() }
+            .PrivateSquad { team, squad, private } => .SetPrivateSquad { team, squad, private }
+            .AcceptOrder { team, squad, accepted, from, request } => .SetAcceptOrder { team, squad, accepted, from, order: request }
+            .GiveOrder { team, squad, from, order } => .IssueSquadOrder {
+                team, squad, order: order.kind, target: order.target, from, accepted: order.accepted
+                points: [point(order.points[0]), point(order.points[1]), point(order.points[2])]
+            }
+            .Commander { what, team, player } => .Commander { what, team, player }
+        })
+    }
+    for e in std.mem.replace(mut w.network.join.outbox, []) { s.queue.waiting.push(e.clone()) }
+}
+priv fn point(v: game.Vec3) -> net.Vec3 { net.Vec3 { x: v.x, y: v.y, z: v.z } }
+
+/// Says something to whom `channel` names. False when the text is empty or too long.
+pub fn Session.say(mut s: Session, w: game.World, text: str, channel: i32, flags: u32) -> bool {
+    let sender = if w.players.local is .Some(id) { game.rules.players.number_of(w, id) } else { -1 }
+    s.parcels.say(Chat { channel, kind: 2, sender, target: 255, flags, text: game.network.events.bytes_of(text) })
+}
+
+/// Sends a line to the server's scripts.
+pub fn Session.tell_scripts(mut s: Session, line: str) { s.parcels.send(PYTHON, game.network.events.bytes_of(line)) }
+
+/// Leaves the server and empties the world. The session can `join` again.
+pub fn Session.leave(mut s: Session, mut w: game.World) needs { net.Os } {
+    s.is_running = false
+    s.is_ready = false
+    s.is_loading = false
+    if s.over.is_none() { s.over = .Some(Over {}) }
+    unload(mut w)
+    for id in w.players.playing.clone() {
+        game.rules.players.remove(mut w, id)
+        game.rules.players.delete(mut w, id)
+    }
+    w.network.known.clear()
+    count_again(mut w)
+    let _ = s.client.close(net.DISCONNECTED.to_u32())
+    s.client.shut_down()
+}
+
+/// Empties the world for another map. The players stay. After GameLogic.cpp's `unload`; what other systems keep of a map
+/// they forget themselves when they hear of it: core event 13.
+pub fn unload(mut w: game.World) {
+    w.rules.level_loaded = false
+    let _ = game.events.post(mut w, .Logic, 6, .Nothing, 0.0)
+    for id in w.players.playing.clone() { game.network.events.kill(mut w, id) }
+    game.objects.delete_all(mut w)
+    for id in w.players.playing.clone() {
+        w.players.list[game.rules.players.at(w, id)].vehicle = .None
+        w.players.list[game.rules.players.at(w, id)].soldier = .None
+        game.rules.players.reset(mut w, id)
+    }
+    w.players.time = 0.0
+    w.tick = 0
+    game.rules.players.squads.reset_all(mut w)
+    forget_vote(mut w)
+    w.objects.templates.clear()
+    w.network.known.clear()
+    let _ = game.events.post(mut w, .Core, 13, .Nothing, 0.0)
+}

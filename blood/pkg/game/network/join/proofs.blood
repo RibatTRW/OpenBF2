@@ -1,0 +1,64 @@
+/// What the server wants proved: that the game's files are the same as its own, and that we have a key. After
+/// IO/ChecksumContext.cpp, and gcd_compute_response of GameSpy's CD key library.
+namespace game.network.join
+
+/// The scripts that belong to the first sum, in this order. One that is missing is left out.
+pub const PROVED_SCRIPTS: [str; 4] = ["ClientArchives.con", "ServerArchives.con", "Init.con", "GameLogicInit.con"]
+
+const BLOCK: u64 = 0x4000
+/// Of so many blocks one is read.
+const EVERY: u64 = 10
+
+/// An archive that is open now: by what name the game opened it, and where it lies.
+pub struct Mounted { name: str, path: str }
+
+pub struct Sums { scripts: Vec<u8>, archives: Vec<u8>, level: Vec<u8> }
+
+/// Takes the content of the scripts, and `from` out of the map's description, `MapInfo.check_from`.
+pub fn sums(scripts: Vec<Vec<u8>>, archives: Vec<Mounted>, from: i32) -> Sums needs { std.sys.Fs } {
+    let first = Md5 {}
+    for s in scripts { first.add(s.view_of()) }
+    let common = Md5 {}
+    let level = Md5 {}
+    let left: Vec<(str, u64)> = [(archives[i].name.lower(), i) for i in 0..archives.len()]
+    left.sort_by(|a, b| a.0.cmp(b.0))
+    for (name, i) in left {
+        if name.contains("/levels/") { add_archive(mut level, archives[i].path, from) } else { add_archive(mut common, archives[i].path, from) }
+    }
+    Sums { scripts: first.sum(), archives: common.sum(), level: level.sum() }
+}
+
+/// One that cannot be read is left out.
+@overflow(wrap)
+priv fn add_archive(mut m: Md5, path: str, from: i32) needs { std.sys.Fs } {
+    let file = std.sys.Fs.open(path, .Read) catch { _ => return }
+    let size = (std.sys.Fs.size(file) ?? 0) & 0xFFFF_FFFF
+    // A number below 0 counts as a very high one, so nothing but the size is read.
+    let n = if from < 0 { size } else { from.to_u64() }
+    while n < size / BLOCK + 1 {
+        if n * BLOCK < size {
+            let bytes = std.sys.Fs.read_exact_at(file, n * BLOCK, std.num.min(BLOCK, size - n * BLOCK)) ?? []
+            m.add(bytes.view_of())
+        }
+        n += EVERY
+    }
+    m.add(std.bytes.of_str("${size.to_u32().to_i32()}"))
+    std.sys.Fs.close_quiet(move file)
+}
+
+/// The answer to the server's `question`: 73 letters that show that we have the key without telling it.
+pub fn answer(key: str, question: Vec<u8>, random: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    add_hex(mut out, std.crypto.md5(std.bytes.of_str(key)))
+    out.push_hex(random.to_u64(), 8, .Lower)
+    let whole: Vec<u8> = []
+    for b in std.bytes.of_str("$key${random % 0xFFFF}") { whole.push(b) }
+    for b in question {
+        if b == 0 { break }
+        whole.push(b)
+    }
+    add_hex(mut out, std.crypto.md5(whole.view_of()))
+    out.push(0)
+    out
+}
+priv fn add_hex(mut out: Vec<u8>, sum: [u8; 16]) { for b in sum { out.push_hex(b.to_u64(), 2, .Lower) } }
