@@ -322,12 +322,15 @@ int main()
     // Exercise every scalar family with NaN, signed zeros, infinities, halves,
     // and extreme magnitudes. Expected cases are stated above; here check the
     // shared unordered and invalid-conversion invariants across all samples.
+    // Expected orderings read the sample from memory: once same() has shown GCC that it is NaN,
+    // GCC 14 and older turn (sample>=10)==false into sample<10 and take the wrong branch.
+    // GCC 15 no longer has that rewrite (simplify_control_stmt_condition_1, tree-ssa-threadedge.cc).
     for (float sample:samples) {
         same(multiply(sample,1),sample);
         same(offset(sample,0,0),std::isnan(sample) ? nan : sample==0 ? 0.0f : sample);
         same(center(sample,0),sample);
         same(multiplyAdd(sample,1,0),sample==0 ? 0.0f : sample);
-        CHECK(sumNotLess(sample,0,0)==!(sample<0));
+        CHECK(sumNotLess(sample,0,0)==!(opaque(sample)<0));
         same(fade(sample,0,1,true),sample>1 ? 1.0f : sample==0 ? 0.0f : sample);
         same(fade(sample,0,1,false),sample<0 ? 0.0f : sample);
         value=37; CHECK(chooseValue(sample,sample,1,1,1,true,value)==false && value==37);
@@ -357,7 +360,7 @@ int main()
         same(ammoRatio(0,sample,true),sample==0 ? 0.0f : sample*0.5f);
         value=37;
         const bool denied=waitRemaining(0,sample,0,remaining);
-        CHECK(denied==(!(sample<=0)));
+        CHECK(denied==(!(opaque(sample)<=0)));
         if (denied) same(static_cast<float>(remaining),sample);
         bool busy=false; float remainingField=37,deadlineField=37;
         beginCooldown(0,sample,remainingField,busy,deadlineField,true);
@@ -377,9 +380,9 @@ int main()
         { same(position[0],sample); same(position[1],sample); }
         value=sample; clampCoordinate(value,-1,2);
         same(value,sample < -1 ? -1.0f : sample>1 ? 1.0f : sample);
-        value=sample; CHECK(subtractTimer(value,0,false)==(sample<0));
+        value=sample; CHECK(subtractTimer(value,0,false)==(opaque(sample)<0));
         same(value,sample);
-        value=sample; CHECK(addDemoTimer(value,0)==(sample>=10));
+        value=sample; CHECK(addDemoTimer(value,0)==(opaque(sample)>=10));
         same(value,sample==0 ? 0.0f : sample);
         CHECK(abilityPosition(sample,-4000));
         packedRotation(sample,si,ci);
