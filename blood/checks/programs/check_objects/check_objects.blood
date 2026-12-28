@@ -1,0 +1,668 @@
+/// Plays a script of steps against game.World and prints every field after every step.
+/// checks/cpp/objects.cpp plays the same script with the C++ classes and must print the same.
+///
+/// Usage: check_objects <pool|no-pool> <script>
+namespace check_objects
+
+
+priv fn number(s: str) -> i32 { (std.num.parse_i64(s) ?? 0).to_i32() }
+priv fn word(s: str) -> u32 { (std.num.parse_i64(s) ?? 0).to_u32() }
+priv fn real(s: str) -> f32 { std.f32.from_bits(word(s)) }
+priv fn bits(f: f32) -> u32 { std.f32.to_bits(f) }
+priv fn vec_at(v: Vec<str>, i: u64) -> game.Vec3 { game.Vec3 { x: real(v[i]), y: real(v[i + 1]), z: real(v[i + 2]) } }
+priv fn mat_at(v: Vec<str>, i: u64) -> game.Mat4 {
+    let t = game.IDENTITY
+    for k in 0..12 { t.m[k / 3 * 4 + k % 3] = real(v[i + k]) }
+    t
+}
+
+priv fn show(v: game.Vec3) -> str { "${bits(v.x)},${bits(v.y)},${bits(v.z)}" }
+priv fn show_place(t: game.Mat4) -> str {
+    let plain = true
+    for i in 0..16 { if bits(t.m[i]) != bits(game.IDENTITY.m[i]) { plain = false } }
+    if plain { return "I" }
+    let cells: Vec<str> = []
+    for row in 0..4 { for col in 0..3 { cells.push("${bits(t.m[row * 4 + col])}") } }
+    std.text.join(cells, ",")
+}
+priv fn yes(b: bool) -> u32 { if b { 1 } else { 0 } }
+priv fn known(w: game.World, id: Option<game.objects.ObjectId>) -> u32 { if id is .Some(o) { game.objects.number_of(w, o) } else { 0 } }
+
+priv fn say(mut w: game.World, text: str) { w.check.notes.push(text.clone()) }
+priv fn say_number(mut w: game.World, what: str, n: u64) { w.check.notes.push("$what$n") }
+
+priv fn class_named(name: str) -> game.objects.Class {
+    match name {
+        "Plain" => .Plain
+        "Simple" => .Simple
+        "Bundle" => .Bundle
+        "LightSource" => .LightSource
+        "Soldier" => .Soldier
+        "PlayerControlObject" => .PlayerControlObject
+        "Engine" => .Engine
+        "GenericFireArm" => .GenericFireArm
+        "EffectBundle" => .EffectBundle
+        "AirDraftEffectBundle" => .AirDraftEffectBundle
+        "WheelEffectBundle" => .WheelEffectBundle
+        "OverheadCamera" => .OverheadCamera
+        "Zipline" => .Zipline
+        _ => .GrapplingHookRope
+    }
+}
+priv fn category(s: str) -> game.events.Category {
+    match number(s) {
+        0 => .Logic
+        1 => .Game
+        2 => .Hud
+        3 => .Bots
+        4 => .Sound
+        5 => .Core
+        6 => .Network
+        7 => .Seven
+        8 => .Editor
+        9 => .Physics
+        10 => .Ten
+        _ => .Eleven
+    }
+}
+priv fn category_number(c: game.events.Category) -> u32 {
+    match c {
+        .Logic => 0
+        .Game => 1
+        .Hud => 2
+        .Bots => 3
+        .Sound => 4
+        .Core => 5
+        .Network => 6
+        .Seven => 7
+        .Editor => 8
+        .Physics => 9
+        .Ten => 10
+        .Eleven => 11
+    }
+}
+
+/// The object that a step means: the place in the list of all, counted round.
+priv fn pick(w: game.World, s: str) -> Option<game.objects.ObjectId> {
+    let count = w.objects.registered.len()
+    if count == 0 { return .None }
+    .Some(w.objects.registered[word(s).to_u64() % count].id)
+}
+priv fn pooled(w: game.World, id: game.objects.ObjectId) -> bool { game.objects.get(w, id).cache_id != 0 || game.objects.has(w, id, game.objects.POOLED) }
+priv fn pooled_below(w: game.World, id: game.objects.ObjectId) -> bool {
+    if pooled(w, id) { return true }
+    let child = game.objects.get(w, id).child
+    while child is .Some(c) {
+        if pooled_below(w, c) { return true }
+        child = game.objects.get(w, c).sibling
+    }
+    false
+}
+priv fn has_seat(w: game.World, id: game.objects.ObjectId) -> bool { game.objects.class_of(w, id) == .PlayerControlObject }
+
+priv fn wanted(mut w: game.World, s: str) -> game.objects.Test {
+    let v = std.text.split(s, ":")
+    match v[0] {
+        "any" => .Any
+        "flags" => .Flags(word(v[1]))
+        "flagsnot" => .FlagsAndNot { set: word(v[1]), clear: word(v[2]) }
+        "not" => match pick(w, v[1]) {
+            .Some(id) => .Not { id, flags: word(v[2]) }
+            .None => .Any
+        }
+        "family" => match pick(w, v[1]) {
+            .Some(id) => game.objects.not_family_of(mut w, id, word(v[2]))
+            .None => .Any
+        }
+        "is" => .Is { class: class_named(v[1]), flags: word(v[2]) }
+        "isnot" => .IsNot { class: class_named(v[1]), flags: word(v[2]) }
+        _ => {
+            let root: Option<game.objects.ObjectId> = .None
+            if v[1] != "-" && pick(w, v[1]) is .Some(id) { root = .Some(game.objects.root_of(mut w, id)) }
+            .Hittable { root, ignore_soldiers: v[2] == "1" }
+        }
+    }
+}
+priv fn list(mut w: game.World, ids: Vec<game.objects.ObjectId>) {
+    let s = "= list"
+    for id in ids { s = "$s ${game.objects.number_of(w, id)}" }
+    say(mut w, s)
+}
+
+/// The kinds of calls in which a step may change who belongs to whom.
+priv fn is_deep(w: game.World) -> bool {
+    let count = w.check.notes.len()
+    count > 0 && (w.check.notes[count - 1].starts_with("update ") || w.check.notes[count - 1].starts_with("message "))
+}
+priv fn inner_step(mut w: game.World, step: str) {
+    let deep = is_deep(w)
+    say(mut w, "+ $step")
+    let looks: Vec<Option<game.objects.WeakId>> = []
+    run(mut w, mut looks, step, true, deep)
+}
+
+priv fn run(mut w: game.World, mut looks: Vec<Option<game.objects.WeakId>>, step: str, inside: bool, deep: bool) {
+    let v = std.text.split(step, " ")
+    let op = v[0]
+    let shallow = inside && !deep
+    match op {
+        "create" => {
+            if w.objects.templates.is_empty() || shallow || w.objects.registered.len() > 40 { return say(mut w, "skip") }
+            let t = word(v[1]).to_u64() % w.objects.templates.len()
+            let place: Option<game.Mat4> = if v[3] == "-" { .None } else { .Some(mat_at(v, 3)) }
+            let id = game.objects.create(mut w, t, word(v[2]), place)
+            let n = game.objects.number_of(w, id)
+            return say_number(mut w, "= made ", n.to_u64())
+        }
+        "tick" => { w.tick = word(v[1]); return }
+        "level" => { w.rules.level_loaded = v[1] == "1"; return }
+        "coop" => { w.rules.coop = v[1] == "1"; return }
+        "precache" => { w.objects.precaching = v[1] == "1"; return }
+        "drops" => {
+            w.rules.drops = [if v[1] == "-" { "" } else { v[1].clone() }, if v[2] == "-" { "" } else { v[2].clone() }]
+            return
+        }
+        "camera" => {
+            w.objects.camera = vec_at(v, 1)
+            w.objects.view_distance = real(v[4]) / real(v[5])
+            return
+        }
+        "arm" => { w.check.steps.push(step[4..step.len()].clone()); return }
+        "event" | "nextevent" => {
+            let what = if op == "event" { v[4].clone() } else { v[3].clone() }
+            let about: game.events.About = .Nothing
+            if what.starts_with("#") {
+                about = .Number(number(what[1..what.len()]))
+            } else if what != "-" {
+                let .Some(id) = pick(w, what) else { return say(mut w, "skip") }
+                about = .Object(id)
+            }
+            let n = if op == "event" { game.events.post(mut w, category(v[1]), word(v[2]), about, real(v[3])) } else { game.events.post_next(mut w, category(v[1]), word(v[2]), about) }
+            return say_number(mut w, "= waits ", n.to_u64())
+        }
+        "find" => {
+            let n = known(w, game.objects.find_name(w, v[1]))
+            return say_number(mut w, "= found ", n.to_u64())
+        }
+        "netdrop" => {
+            if game.network.object_of(w, word(v[1])).is_none() { return say(mut w, "skip") }
+            return game.network.remove(mut w, word(v[1]))
+        }
+        "netfind" => {
+            let n = known(w, game.network.object_of(w, word(v[1])))
+            return say_number(mut w, "= found ", n.to_u64())
+        }
+        "all" => {
+            let want = wanted(mut w, v[1])
+            let found: Vec<game.objects.ObjectId> = []
+            for o in w.objects.registered { if game.objects.passes(mut w, o.id, want) { found.push(o.id) } }
+            return list(mut w, found)
+        }
+        "ingrid" => return list(mut w, game.objects.all_in_grid(w))
+        _ => ()
+    }
+    if op == "listen" || op == "unlisten" || op == "events" || op == "forget" || op == "update" || op == "frame" || op == "grid" || op == "flush" || op == "clear" {
+        if inside { return say(mut w, "skip") }
+        return pass(mut w, op, v)
+    }
+    if op == "new" { return }
+    if op == "look" {
+        let n: u32 = 0
+        if looks[word(v[1]).to_u64()] is .Some(weak) { n = known(w, game.objects.find_weak(w, weak)) }
+        return say_number(mut w, "= weak ", n.to_u64())
+    }
+    if op == "active" && v[1] == "-" { w.objects.active = .None; return }
+    let .Some(id) = pick(w, if op == "weak" { v[2] } else { v[1] }) else { return say(mut w, "skip") }
+    if op == "weak" {
+        if inside { return say(mut w, "skip") }
+        looks[word(v[1]).to_u64()] = .Some(game.objects.weak(w, id))
+        return
+    }
+    if ask(mut w, op, v, id) { return }
+
+    let asleep = game.objects.has(w, id, game.objects.POOLED)
+    if op == "kill" {
+        if shallow || pooled_below(w, id) { return say(mut w, "skip") }
+        return game.objects.destroy(mut w, id, true)
+    }
+    if op == "drop" {
+        if shallow || asleep || game.objects.get(w, id).cache_id == 0 && pooled_below(w, id) { return say(mut w, "skip") }
+        return game.objects.destroy_object(mut w, id)
+    }
+    if asleep { return say(mut w, "skip") }
+    if op == "add" {
+        let .Some(c) = pick(w, v[2]) else { return say(mut w, "skip") }
+        if shallow || !may_add(w, id, c) { return say(mut w, "skip") }
+        return game.objects.add_child(mut w, id, c)
+    }
+    if op == "detach" {
+        let parent = game.objects.get(w, id).parent
+        let ending = game.objects.get(w, id).destroyed && !game.objects.get(w, id).leaving
+        if shallow || ending { return say(mut w, "skip") }
+        if parent is .Some(p) { return game.objects.remove_child(mut w, p, id) }
+        return say(mut w, "skip")
+    }
+    if op == "noai" {
+        if shallow || v[2] == "1" && pooled_below(w, id) { return say(mut w, "skip") }
+        return game.objects.set_not_in_ai(mut w, id, v[2] == "1")
+    }
+    if change(mut w, op, v, id) { return }
+    if inside { return say(mut w, "skip") }
+    equip(mut w, op, v, id)
+}
+
+priv fn may_add(w: game.World, id: game.objects.ObjectId, c: game.objects.ObjectId) -> bool {
+    let child = game.objects.get(w, c)
+    if c == id || game.objects.get(w, id).destroyed || child.destroyed || child.flags & game.objects.POOLED != 0 { return false }
+    if child.leaving || child.parent == .Some(id) { return false }
+    if game.objects.get(w, id).cache_id == 0 && pooled_below(w, c) { return false }
+    let above: Option<game.objects.ObjectId> = .Some(id)
+    while above is .Some(o) {
+        if o == c || game.objects.get(w, o).template == game.objects.get(w, c).template { return false }
+        above = game.objects.get(w, o).parent
+    }
+    true
+}
+
+/// Lets time pass or ends things: only as a step of its own.
+priv fn pass(mut w: game.World, op: str, v: Vec<str>) {
+    match op {
+        "listen" => game.events.listen(mut w, category(v[1]), .Check(word(v[2])), number(v[3]))
+        "unlisten" => {
+            let was = game.events.stop_listening(mut w, category(v[1]), .Check(word(v[2])))
+            say_number(mut w, "= listened ", yes(was).to_u64())
+        }
+        "events" => game.events.update(mut w, real(v[1]))
+        "forget" => {
+            let was = game.events.forget(mut w, word(v[1]))
+            say_number(mut w, "= forgot ", yes(was).to_u64())
+        }
+        "update" => game.objects.update_objects(mut w, real(v[1]), number(v[2]))
+        "frame" => game.objects.update_frames(mut w, real(v[1]))
+        "grid" => game.objects.update_grid(mut w)
+        "flush" => game.objects.delete_leaving(mut w)
+        _ => {
+            w.check.steps.clear()
+            game.objects.delete_all(mut w)
+        }
+    }
+}
+
+/// Steps that only ask. False when `op` is not one of them.
+priv fn ask(mut w: game.World, op: str, v: Vec<str>, id: game.objects.ObjectId) -> bool {
+    match op {
+        "active" => w.objects.active = .Some(id)
+        "place" => {
+            let t = game.objects.placement(mut w, id)
+            say(mut w, "= place ${show_place(t)}")
+        }
+        "back" => {
+            let t = game.objects.way_back(mut w, id)
+            say(mut w, "= back ${show_place(t)}")
+        }
+        "within" => {
+            let t = game.objects.placement_within(w, id)
+            say(mut w, "= within ${show_place(t)}")
+        }
+        "seen" => {
+            let r = game.objects.seen_radius(mut w, id)
+            say_number(mut w, "= seen ", bits(r).to_u64())
+        }
+        "hit" => {
+            let r = game.objects.hit_radius(mut w, id)
+            say_number(mut w, "= hit ", bits(r).to_u64())
+        }
+        "root" => {
+            let r = game.objects.root_of(mut w, id)
+            let n = game.objects.number_of(w, r)
+            say_number(mut w, "= root ", n.to_u64())
+        }
+        "seat" => {
+            let t = game.objects.seat_place(w, id)
+            say(mut w, "= seat ${show_place(t)}")
+        }
+        "from" => {
+            let found: Vec<game.objects.ObjectId> = []
+            let want = wanted(mut w, v[2])
+            game.objects.enabled_from(mut w, id, want, mut found)
+            list(mut w, found)
+        }
+        "children" => {
+            let include = wanted(mut w, v[2])
+            let stop: Option<game.objects.Test> = if v[3] == "-" { .None } else { .Some(wanted(mut w, v[3])) }
+            let found = game.objects.family_of(mut w, id, include, stop)
+            list(mut w, found)
+        }
+        "first" => {
+            let n = known(w, game.objects.first_child_of(w, id, class_named(v[2])))
+            say_number(mut w, "= first ", n.to_u64())
+        }
+        "named" => {
+            let n = known(w, game.objects.with_template(w, id, v[2]))
+            say_number(mut w, "= named ", n.to_u64())
+        }
+        "above" => {
+            let n = known(w, game.objects.networked_above(w, id))
+            say_number(mut w, "= above ", n.to_u64())
+        }
+        _ => return false
+    }
+    true
+}
+
+/// Steps that change one object. False when `op` is not one of them.
+priv fn change(mut w: game.World, op: str, v: Vec<str>, id: game.objects.ObjectId) -> bool {
+    match op {
+        "flags" => game.objects.update_flags(mut w, id, word(v[2]), word(v[3]))
+        "below" => game.objects.update_flags_below(mut w, id, word(v[2]), word(v[3]))
+        "off" => game.objects.set_children_off(mut w, id, v[2] == "1")
+        "pos" => game.objects.set_position(mut w, id, vec_at(v, 2))
+        "abs" => game.objects.set_placement(mut w, id, mat_at(v, 2))
+        "relpos" => game.objects.set_position_within(mut w, id, vec_at(v, 2))
+        "rel" => game.objects.set_placement_within(mut w, id, mat_at(v, 2))
+        "name" => game.objects.set_name(mut w, id, v[2])
+        "input" => game.objects.set_input_id(mut w, id, number(v[2]).to_i8())
+        "childid" => w.objects.list[id.at].child_id = number(v[2]).to_i8()
+        "set" => match v[2] {
+            "layer" => w.objects.list[id.at].layer = number(v[3]).to_u8()
+            "layerid" => w.objects.list[id.at].layer_id = number(v[3]).to_i8()
+            "group" => w.objects.list[id.at].group = number(v[3]).to_u8()
+            "over" => w.objects.list[id.at].overgrowth = v[3] == "1"
+            "tickgroup" => w.objects.list[id.at].update_group = number(v[3])
+            "second" => w.objects.list[id.at].second_place = vec_at(v, 3)
+            _ => w.objects.list[id.at].second_turn = vec_at(v, 3)
+        }
+        "tell" => game.objects.handle_message(mut w, id, number(v[2]))
+        "post" => game.objects.post_message(mut w, id, number(v[2]), real(v[3]))
+        "unpost" => game.objects.drop_messages(mut w, id)
+        _ => return false
+    }
+    true
+}
+
+/// Steps that put something on an object or take it off.
+priv fn equip(mut w: game.World, op: str, v: Vec<str>, id: game.objects.ObjectId) {
+    let n = game.objects.number_of(w, id).to_u64()
+    match op {
+        "node" => {
+            if w.objects.templates[game.objects.get(w, id).template].explode_part { return say(mut w, "skip") }
+            game.objects.set_node(mut w, id, if v[2] == "1" { .Some(1000 + n) } else { .None })
+        }
+        "response" => game.objects.set_response(mut w, id, if v[2] == "1" { .Some(2000 + n) } else { .None })
+        "mesh" => game.objects.set_mesh(mut w, id, if v[2] == "-" { .None } else { .Some(real(v[2])) })
+        "armour" => game.objects.set_armour(mut w, id, if v[2] == "-" { .None } else { .Some(word(v[2]).to_u64()) })
+        "net" => {
+            if (game.objects.get(w, id).net ?? 0) != 0 { return say(mut w, "skip") }
+            game.objects.set_net(mut w, id, if v[2] == "1" { .Some(0) } else { .None })
+        }
+        "part" => game.objects.set_part(mut w, id, word(v[2]), .Check { updates: v[3] == "1" })
+        "unpart" => game.objects.drop_part(mut w, id, word(v[2]))
+        "netadd" => {
+            if game.objects.get(w, id).parent.is_some() && !has_seat(w, id) { return say(mut w, "skip") }
+            if (game.objects.get(w, id).net ?? 0) != 0 { return say(mut w, "skip") }
+            let net = word(v[2])
+            for k in w.network.known { if net != 0 && k.net >= net && k.net <= net + 40 { return say(mut w, "skip") } }
+            let seats = game.objects.family_of(mut w, id, .Is { class: .PlayerControlObject, flags: 0 }, .None)
+            for s in seats { if game.objects.get(w, s).net != .Some(0) { return say(mut w, "skip") } }
+            let given = game.network.add_object(mut w, id, net)
+            say_number(mut w, "= known as ", given.to_u64())
+        }
+        _ => game.stop("an unknown step: $op")
+    }
+}
+
+// What is printed after a step.
+
+priv fn numbers(list: Vec<game.objects.Numbered>) -> str {
+    let out: Vec<str> = []
+    for n in list { out.push("${n.number}") }
+    std.text.join(out, ",")
+}
+
+priv fn print_objects(w: game.World, mut out: Vec<str>) {
+    let o = w.objects
+    let leaving: Vec<str> = []
+    for id in o.leaving[o.leaving_at] { leaving.push("${game.objects.number_of(w, id)}") }
+    let s = "M ${o.last_number} updating=${numbers(o.updating)} framing=${numbers(o.framing)} leaving=${std.text.join(leaving, ",")}"
+    s = "$s refresh=${o.refresh.len()} active=${known(w, o.active)} tick=${o.client_tick} closed=${yes(o.still_lists_closed)} clock=${std.f64.to_bits(o.clock)}"
+    for m in o.messages { s = "$s ${std.f64.to_bits(m.due)}:${known(w, game.objects.find_weak(w, m.to))}:${m.what}" }
+    out.push(s)
+    s = "P ${o.last_cache_id}"
+    for p in o.pools {
+        s = "$s ${p.template}="
+        for n in p.waiting { s = "$s${n.number}:${game.objects.number_of(w, n.id)}," }
+    }
+    out.push(s)
+    s = "N ${w.network.next}"
+    for k in w.network.known { s = "$s ${k.net}:${game.objects.number_of(w, k.id)}" }
+    out.push(s)
+    s = "E ${w.events.next_number} ${w.events.updates} ${std.f64.to_bits(w.events.time)}"
+    for e in w.events.waiting { s = "$s ${e.number}:${std.f64.to_bits(e.due)}:${category_number(e.category)}:${e.id}" }
+    out.push(s)
+    s = "T"
+    for t in o.templates { s = "$s ${t.flags}:${bits(t.floater)}" }
+    out.push(s)
+    for r in o.registered { print_object(w, r.id, mut out) }
+}
+
+priv fn print_object(w: game.World, id: game.objects.ObjectId, mut out: Vec<str>) {
+    let o = game.objects.get(w, id)
+    let parts = ""
+    for p in o.parts { match p.what { .Check { updates } => parts = "$parts${p.id}:${yes(updates)}," } }
+    let back = if o.back is .Some(t) { show_place(t) } else { "-" }
+    let spot = "-"
+    if o.spot is .Some(at) {
+        let place: u32 = match at.list { .Still => 0, .Moving => 1, .StillUntouched => 2, .MovingUntouched => 3 }
+        spot = "$place,${show(at.place)},${bits(at.radius)}"
+    }
+    let net = if o.net is .Some(n) { n.to_i64() } else { -1 }
+    let mesh = if o.mesh is .Some(r) { "${bits(r)}" } else { "-" }
+    let s = "O ${o.number} ${w.objects.templates[o.template].name} f=${o.flags} p=${known(w, o.parent)},${known(w, o.sibling)},${known(w, o.child)},${known(w, o.root)}"
+    s = "$s at=${show_place(o.place)} back=$back in=${show_place(o.within)} two=${show(o.second_place)},${show(o.second_turn)}"
+    s = "$s r=${bits(o.seen_radius)},${bits(o.hit_radius)} parts=$parts name=${o.name} often=${o.update_frequency},${o.update_group}"
+    s = "$s pool=${o.cache_id},${o.cache_flags} ids=${o.input_id},${o.child_id},${o.layer_id},${o.layer},${o.group}"
+    s = "$s is=${yes(o.destroyed)}${yes(o.leaving)}${yes(o.overgrowth)}${yes(o.not_in_ai)}${yes(o.children_off)}${yes(o.waits_for_grid)}"
+    out.push("$s spot=$spot has=${o.node ?? 0},${o.response ?? 0},${o.armour ?? 0},$net,$mesh")
+}
+
+// Players. A step means one by the order in which they were made.
+
+priv fn index_of(people: Vec<game.rules.players.PlayerId>, w: game.World, id: Option<game.rules.players.PlayerId>) -> i64 {
+    let .Some(player) = id else { return -1 }
+    if !game.rules.players.is_there(w, player) { return -1 }
+    for i in 0..people.len() { if people[i] == player { return i.to_i64() } }
+    -1
+}
+priv fn show_players(people: Vec<game.rules.players.PlayerId>, w: game.World, name: str, ids: Vec<game.rules.players.PlayerId>) -> str {
+    let s = name.clone()
+    for id in ids { s = "$s ${index_of(people, w, .Some(id))}" }
+    s
+}
+priv fn show_numbers(people: Vec<game.rules.players.PlayerId>, w: game.World, list: Vec<game.rules.players.ByNumber>) -> str {
+    let s = ""
+    for n in list { s = "$s${n.number}:${index_of(people, w, .Some(n.id))}," }
+    s
+}
+priv fn print_players(people: Vec<game.rules.players.PlayerId>, w: game.World, mut out: Vec<str>) {
+    let p = w.players
+    out.push("A ${index_of(people, w, p.active)} ${index_of(people, w, p.local)} by=${show_numbers(people, w, p.numbers)} away=${show_numbers(people, w, p.away)}")
+    out.push(show_players(people, w, "playing", p.playing))
+    for i in 0..people.len() {
+        if !game.rules.players.is_there(w, people[i]) { continue }
+        let o = game.rules.players.get(w, people[i])
+        let asked: u32 = 0
+        for squad in 0..10 { if o.invited.contains(squad.to_i32()) { asked = asked | 1 << squad.to_u32() } }
+        let s = "p $i ${o.number} ${o.name} ${o.team} ${o.squad} ${yes(o.commander)}${yes(o.squad_leader)}${yes(o.is_bot)}${yes(o.remote)}${yes(o.connected)}"
+        out.push("$s $asked ${o.score.score} ${o.score.kills} ${o.score.deaths} ${o.score.rank} found=${index_of(people, w, game.rules.players.from_name(w, o.name))}")
+    }
+}
+
+priv fn play(mut w: game.World, mut people: Vec<game.rules.players.PlayerId>, v: Vec<str>) {
+    let found: Option<Option<game.rules.players.PlayerId>> = .None
+    match v[0] {
+        "p-make" => { people.push(game.rules.players.make(mut w, number(v[1]), v[2])); return }
+        "p-create" => {
+            let made = game.rules.players.create(mut w, number(v[1]), v[2])
+            if made is .Some(id) { people.push(id) }
+            found = .Some(made)
+        }
+        "p-dropid" => { game.rules.players.remove_number(mut w, number(v[1])); return }
+        "p-away" => {
+            let done = game.rules.players.deactivate(mut w, number(v[1]))
+            return say_number(mut w, "= away ", yes(done).to_u64())
+        }
+        "p-back" => {
+            let done = game.rules.players.reactivate(mut w, number(v[1]))
+            return say_number(mut w, "= back ", yes(done).to_u64())
+        }
+        "p-name" => found = .Some(game.rules.players.from_name(w, v[1]))
+        "p-id" => found = .Some(game.rules.players.from_number(w, number(v[1])))
+        "p-text" => found = .Some(game.rules.players.from_text(w, if v.len() > 1 { v[1].clone() } else { "" }))
+        "p-after" => found = .Some(game.rules.players.after(w, number(v[1])))
+        "p-lists" => return lists(mut w, people, number(v[1]), number(v[2]))
+        _ => ()
+    }
+    if found is .Some(id) {
+        let n = index_of(people, w, id) + 1
+        return say_number(mut w, "= player ", n.to_u64())
+    }
+    let alive = [id for id in people if game.rules.players.is_there(w, id)]
+    if alive.is_empty() { return say(mut w, "skip") }
+    let id = alive[word(v[1]).to_u64() % alive.len()]
+    match v[0] {
+        "p-add" => game.rules.players.add(mut w, id)
+        "p-remove" => game.rules.players.remove(mut w, id)
+        "p-local" => w.players.local = .Some(id)
+        "p-rename" => {
+            let done = game.rules.players.rename(mut w, id, v[2])
+            say_number(mut w, "= renamed ", yes(done).to_u64())
+        }
+        "p-delete" => {
+            let p = w.players
+            let known = p.active == .Some(id) || p.local == .Some(id) || p.playing.contains(id)
+            for n in p.numbers { if n.id == id { known = true } }
+            for n in p.away { if n.id == id { known = true } }
+            for n in p.names { if n.id == id { known = true } }
+            if known { return say(mut w, "skip") }
+            game.rules.players.delete(mut w, id)
+        }
+        _ => set_player(mut w, id.at, v[2], number(v[3]))
+    }
+}
+priv fn set_player(mut w: game.World, i: u64, field: str, n: i32) {
+    match field {
+        "team" => w.players.list[i].team = n
+        "squad" => w.players.list[i].squad = n
+        "commander" => w.players.list[i].commander = n == 1
+        "leader" => w.players.list[i].squad_leader = n == 1
+        "invited" => {
+            let left = [s for s in w.players.list[i].invited if s != n]
+            if left.len() == w.players.list[i].invited.len() { left.push(n) }
+            w.players.list[i].invited = left
+        }
+        "bot" => w.players.list[i].is_bot = n == 1
+        "remote" => w.players.list[i].remote = n == 1
+        "connected" => w.players.list[i].connected = n == 1
+        "time" => w.players.list[i].time_connected = n.to_f64() * 0.5
+        "score" => w.players.list[i].score.score = n
+        "kills" => w.players.list[i].score.kills = n
+        "deaths" => w.players.list[i].score.deaths = n
+        _ => w.players.list[i].score.rank = n.to_u32()
+    }
+}
+priv fn lists(mut w: game.World, people: Vec<game.rules.players.PlayerId>, team: i32, squad: i32) {
+    let all = w.players.playing.clone()
+    let mine = game.rules.players.in_team(w, team)
+    let near = game.rules.players.in_squad(w, team, squad)
+    say(mut w, show_players(people, w, "= score", game.rules.players.by_score(w, all)))
+    say(mut w, show_players(people, w, "= rank", game.rules.players.by_rank(w, all)))
+    say(mut w, show_players(people, w, "= team", mine))
+    say(mut w, show_players(people, w, "= team score", game.rules.players.by_score(w, mine)))
+    say(mut w, show_players(people, w, "= team rank", game.rules.players.by_rank(w, mine)))
+    say(mut w, show_players(people, w, "= squad", near))
+    say(mut w, show_players(people, w, "= squad score", game.rules.players.by_score(w, near)))
+    say(mut w, show_players(people, w, "= squad rank", game.rules.players.by_rank(w, near)))
+    say(mut w, show_players(people, w, "= leaders", game.rules.players.squad_leaders(w, team)))
+    say(mut w, show_players(people, w, "= invited", game.rules.players.invited(w, team, squad)))
+    let a = "${all.len()} ${game.rules.players.count_people(w)} ${game.rules.players.count_connected_people(w)} ${mine.len()}"
+    let b = "${game.rules.players.count_in_squads(w, team)} ${game.rules.players.count_in_squad(w, team, squad)} ${game.rules.players.active_squads(w, team)}"
+    say(mut w, "= counts $a $b")
+}
+
+priv fn declare(mut w: game.World, v: Vec<str>) {
+    let last = w.objects.templates.len()
+    match v[0] {
+        "template" => {
+            let kind: game.objects.TemplateKind = match v[1] { "P" => .Plain, "S" => .Simple, _ => .Bundle }
+            let _ = game.objects.add_template(mut w, game.objects.Template {
+                name: v[2].clone(), number: last.to_u32() + 1, class: class_named(v[3]), kind, flags: word(v[4])
+                physics_flags: number(v[5]).to_u8(), update_frequency: number(v[6]), has_node: v[7] == "1", has_response: v[8] == "1"
+                mesh: if v[9] == "-" { .None } else { .Some(real(v[9])) }, special_materials: number(v[10]).to_u8()
+                offset: vec_at(v, 11), explode_part: v[14] == "1"
+            })
+        }
+        "tpart" => {
+            let id = word(v[1])
+            let parts = w.objects.templates[last - 1].parts
+            let i: u64 = 0
+            while i < parts.len() && parts[i].id < id { i += 1 }
+            let part = game.objects.Part { id, what: .Check { updates: v[2] == "1" } }
+            if i < parts.len() && parts[i].id == id { w.objects.templates[last - 1].parts[i] = part } else { w.objects.templates[last - 1].parts.insert(i, part) catch { _ => () } }
+        }
+        _ => {
+            let i = game.objects.add_entry(mut w.objects.templates[last - 1], v[1])
+            w.objects.templates[last - 1].entries[i].input_id = number(v[2])
+            w.objects.templates[last - 1].entries[i].place = mat_at(v, 3)
+        }
+    }
+}
+
+priv fn write(out: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.text.join(out, "\n")
+    std.sys.Stdio.write_out(std.bytes.of_str("$text\n"))?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let script = std.sys.Fs.read_text(args[1]) catch { _ => return 2 }
+    let w = game.World.new()
+    let people: Vec<game.rules.players.PlayerId> = []
+    let looks: Vec<Option<game.objects.WeakId>> = []
+    let with_players = false
+    let out: Vec<str> = []
+    for line in std.text.split(script, "\n") {
+        if line.is_empty() { continue }
+        if line == "new" {
+            w = game.World.new()
+            w.objects.use_pool = args[0] == "pool"
+            w.check.on = true
+            w.check.take = inner_step
+            people = []
+            looks = [.None, .None, .None, .None]
+            with_players = false
+        }
+        let v = std.text.split(line, " ")
+        if v[0] == "template" || v[0] == "tpart" || v[0] == "entry" {
+            declare(mut w, v)
+            continue
+        }
+        say(mut w, "> $line")
+        if line.starts_with("p-") {
+            with_players = true
+            play(mut w, mut people, v)
+        } else {
+            run(mut w, mut looks, line, false, false)
+        }
+        for n in w.check.notes { out.push(n.clone()) }
+        w.check.notes.clear()
+        if with_players { print_players(people, w, mut out) } else { print_objects(w, mut out) }
+        if out.len() > 4000 {
+            write(out) catch { _ => return 2 }
+            out.clear()
+        }
+    }
+    if !out.is_empty() {
+        write(out) catch { _ => return 2 }
+    }
+    0
+}
