@@ -1,0 +1,699 @@
+/// Script runner for the D9 control comparison. Reads a made-up operation script
+/// and writes one TSV row per operation after applying it to the Blood controls.
+/// The C++ oracle in check/oracle.cpp reads the same script and writes the same columns.
+namespace menu
+
+pub struct Slot {
+    kind: i32 // 0 empty, 1 button, 2 bf2button, 3 slider, 4 edit, 5 listdata, 6 listnode
+    self_id: i32
+    btn: ButtonCtl
+    bf2: Bf2ButtonCtl
+    sld: SliderCtl
+    ed: EditCtl
+    ld: ListDataCtl
+    ln: ListCtl
+}
+
+pub fn slot_empty(self_id: i32) -> Slot {
+    Slot {
+        kind: 0
+        self_id
+        btn: button_new(0, self_id)
+        bf2: bf2_button_new(self_id, "", 20, 20, 0, 0, 0)
+        sld: slider_new(0, self_id, "")
+        ed: edit_new(0, self_id, "")
+        ld: list_data_new("")
+        ln: list_node_new(self_id, "")
+    }
+}
+
+pub fn parse_bool(tok: str) -> bool { parse_i32_simple(tok) != 0 }
+
+pub fn empty_rect() -> Rect { Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0, z: 0.0 } }
+
+pub fn dump_button(c: ButtonCtl) -> str {
+    "${c.current_picture}\t${b2i(c.inside)}\t${c.status}\t${b2i(c.was_over)}\t${c.index}\t${c.width}\t${c.height}"
+}
+
+pub fn b2i(v: bool) -> i32 { if v { 1 } else { 0 } }
+
+pub fn dump_bf2(c: Bf2ButtonCtl) -> str {
+    "${c.current_texture}\t${b2i(c.pointer_held)}\t${b2i(c.pointer_released)}\t${c.mouse_area_x}\t${c.mouse_area_y}\t${c.mouse_area_w}\t${c.mouse_area_h}\t${b2i(c.mouse_over_color_set)}\t${b2i(c.debug)}\t${c.mouse_over_color.r}\t${c.mouse_over_color.g}\t${c.mouse_over_color.b}\t${c.mouse_over_color.a}"
+}
+
+pub fn dump_slider(c: SliderCtl) -> str {
+    "${c.grab_offset}\t${c.thumb_offset}\t${c.minimum}\t${c.maximum}\t${c.thumb_span}\t${c.step}\t${c.state.target}\t${c.state.current}\t${c.release_timer}\t${b2i(c.has_child)}"
+}
+
+pub fn dump_edit(c: EditCtl) -> str {
+    "${c.cursor}\t${c.first_visible}\t${b2i(c.focused)}\t${c.blink_time}\t${c.pending_input}\t${b2i(c.ignore_click)}\t${b2i(c.slow_blink)}\t${b2i(c.skip_char)}\t${b2i(c.limit_width)}\t${b2i(c.outline)}\t${c.color.r}\t${c.color.g}\t${c.color.b}\t${c.color.a}\t${c.int_cursor}\t${c.int_first_visible}\t${b2i(c.int_focused)}\t${c.int_blink_time}\t${c.int_pending_input}\t${b2i(c.int_ignore_click)}\t${b2i(c.int_slow_blink)}\t${b2i(c.int_skip_char)}\t${b2i(c.int_refresh)}\t${c.int_cached}\t${c.int_min}\t${c.int_max}"
+}
+
+pub fn dump_listdata(d: ListDataCtl) -> str {
+    let out = "${d.row}\t${d.column}\t${d.column_count}\t${d.active_column}\t${d.field028}\t${d.field021}\t${d.field022}\t${d.field023}\t${d.outline}\t${d.field024}"
+    let ci = 0u64
+    while ci < d.columns.len() {
+        let col = d.columns[ci]
+        out = "\tC:${col.width},${b2i(col.enabled)},${b2i(col.field019)},${b2i(col.field01a)},${col.field01c},${col.field020},${col.cells.len()}"
+
+        let ri = 0u64
+        while ri < col.cells.len() {
+            let c = col.cells[ri]
+            out = "\tX:${c.narrow}|${c.wide}|${b2i(c.is_wide)}|${c.color.r},${c.color.g},${c.color.b},${c.color.a}|${c.texture}|${c.image_w},${c.image_h},${c.image_x},${c.image_y}|${b2i(c.is_image)}|${c.field064}|${c.field068}|${b2i(c.field06c)}|${c.hl_080},${c.hl_084},${c.hl_088}|${c.resource_index}|${c.field090}"
+            ri += 1
+        }
+        ci += 1
+    }
+    out
+}
+
+pub fn dump_listnode(n: ListCtl) -> str {
+    "${n.first_row}\t${n.row_count}\t${n.visible_rows}\t${n.row_height}\t${n.spacing}\t${n.border_width}\t${n.scroll_width}\t${n.field028}\t${n.field02c}\t${n.field030}\t${n.select_action}\t${n.field04c}\t${n.focus_action}\t${n.field054}\t${n.field058}\t${n.field05c}\t${n.field060}\t${n.field064}\t${n.sound068}\t${n.sound06c}\t${n.sound070}\t${b2i(n.field074)}\t${n.field078}\t${b2i(n.field07c)}\t${n.field080}\t${n.pending.len()}\t${n.width}\t${b2i(n.selectable)}\t${b2i(n.border)}\t${n.top}\t${n.bottom}\t${n.left}\t${n.right}\t${n.scroll_offset}\t${n.field0fc}\t${n.field100}\t${n.field104}\t${b2i(n.field108)}\t${b2i(n.field109)}\t${n.field10c[0]}\t${n.field10c[1]}\t${b2i(n.field128)}"
+}
+
+pub fn run_lists_main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: list-runner <script> <out.tsv>")
+        return
+    }
+    let raw = std.sys.Fs.read(args[0].clone())?
+    let content = std.text.from_utf8_lossy(std.bytes.Bytes.from_vec(raw))
+    let lines: Vec<str> = []
+    let nlen = content.len()
+    let start = 0u64
+    let i = 0u64
+    while i < nlen {
+        if content.byte(i) == 10 {
+            let end = if i > start && content.byte(i - 1) == 13 { i - 1 } else { i }
+            lines.push(content[start..end].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < nlen {
+        let end = if content.byte(nlen - 1) == 13 { nlen - 1 } else { nlen }
+        lines.push(content[start..end].clone())
+    }
+
+    let lab = Lab.new()
+    let slot_a = slot_empty(1)
+    let slot_b = slot_empty(2)
+    let rect = empty_rect()
+    let st = NodeState.make(1.0, 1.0, false)
+    let out = std.bytes.Bytes.new()
+    let op_index = 0u64
+    let row = 0u64
+    while row < lines.len() {
+        let toks = tokenize_con_line(lines[row].clone())
+        if toks.len() >= 2 {
+            let target = ascii_lower(toks[0].clone())
+            let op = ascii_lower(toks[1].clone())
+            lab.clear_op()
+            let res = true
+            if target == "sys" {
+                if op == "ptr" && toks.len() >= 4 {
+                    lab.ptr_x = parse_f32_simple(toks[2].clone())
+                    lab.ptr_y = parse_f32_simple(toks[3].clone())
+                } else if op == "owner" && toks.len() >= 3 {
+                    lab.owner = parse_i32_simple(toks[2].clone())
+                } else if op == "lock" && toks.len() >= 3 {
+                    lab.lock = parse_i32_simple(toks[2].clone())
+                } else if op == "mouse" && toks.len() >= 3 {
+                    lab.mouse_down = parse_bool(toks[2].clone())
+                } else if op == "data" && toks.len() >= 4 {
+                    let kind = ascii_lower(toks[2].clone())
+                    if kind == "f" { lab.set_float_data(toks[1].clone(), parse_f32_simple(toks[3].clone())) }
+                    else { lab.set_string_data(toks[1].clone(), toks[3].clone()) }
+                } else if op == "editdata" && toks.len() >= 3 {
+                    lab.ensure_edit_data(toks[2].clone())
+                }
+                out.push_str("${op_index}\t${op}\tsys\t${b2i(res)}\t${lab.acted}\t${join_i32(lab.sounds)}\t${join_str(lab.draws)}\n")
+                op_index += 1
+                row += 1
+                continue
+            }
+            let is_a = target == "a"
+            // Snapshot of the targeted slot before/after; use helper functions to avoid borrow trouble.
+            let dump_cols: Vec<str> = []
+            let line = ""
+            if is_a {
+                res = run_op(mut lab, mut slot_a, mut slot_b, mut rect, mut st, toks, op)
+                let extra = dump_slot(mut lab, slot_a, slot_b)
+                line = "${op_index}\t${op}\ta\t${b2i(res)}\t${lab.acted}\t${join_i32(lab.sounds)}\t${join_str(lab.draws)}\t${extra}\n"
+            } else {
+                res = run_op(mut lab, mut slot_b, mut slot_a, mut rect, mut st, toks, op)
+                let extra = dump_slot(mut lab, slot_b, slot_a)
+                line = "${op_index}\t${op}\tb\t${b2i(res)}\t${lab.acted}\t${join_i32(lab.sounds)}\t${join_str(lab.draws)}\t${extra}\n"
+            }
+            out.push_str(line)
+            op_index += 1
+        }
+        row += 1
+    }
+    std.sys.Fs.write(args[1].clone(), std.bytes.Bytes.into_vec(move out))?
+}
+
+pub fn join_i32(v: Vec<i32>) -> str {
+    let s = ""
+    let i = 0u64
+    while i < v.len() {
+        if i > 0 { s = "," }
+        s = "${s}${v[i]}"
+        i += 1
+    }
+    s
+}
+
+pub fn join_str(v: Vec<str>) -> str {
+    let s = ""
+    let i = 0u64
+    while i < v.len() {
+        if i > 0 { s = ";" }
+        s = "${s}${v[i]}"
+        i += 1
+    }
+    s
+}
+
+/// Runs one operation on `slot`; `other` is the peer slot (list data or node).
+pub fn run_op(
+    mut lab: Lab,
+    mut slot: Slot,
+    mut other: Slot,
+    mut rect: Rect,
+    mut st: NodeState,
+    toks: Vec<str>,
+    op: str,
+) -> bool {
+    if op == "new" && toks.len() >= 3 {
+        let kind = ascii_lower(toks[2].clone())
+        lab.clear_op()
+        if kind == "button" { slot.kind = 1; slot.btn = button_new(0, slot.self_id); return true }
+        if kind == "navbutton" { slot.kind = 1; slot.btn = button_new(1, slot.self_id); return true }
+        if kind == "selectbutton" { slot.kind = 1; slot.btn = button_new(2, slot.self_id); return true }
+        if kind == "bf2button" {
+            let name = if toks.len() >= 4 { toks[3].clone() } else { "".clone() }
+            slot.kind = 2
+            slot.bf2 = bf2_button_new(slot.self_id, name, 20, 20, 0, 0, 0)
+            return true
+        }
+        if kind == "slider" { slot.kind = 3; slot.sld = slider_new(0, slot.self_id, ""); return true }
+        if kind == "fixedslider" { slot.kind = 3; slot.sld = slider_new(1, slot.self_id, ""); return true }
+        if kind == "bf2slider" { slot.kind = 3; slot.sld = slider_new(2, slot.self_id, ""); return true }
+        if kind == "bf2fixedslider" { slot.kind = 3; slot.sld = slider_new(3, slot.self_id, ""); return true }
+        if kind == "edit" { slot.kind = 4; slot.ed = edit_new(0, slot.self_id, ""); return true }
+        if kind == "editint" { slot.kind = 4; slot.ed = edit_new(1, slot.self_id, ""); return true }
+        if kind == "bf2edit" { slot.kind = 4; slot.ed = edit_new(2, slot.self_id, ""); return true }
+        if kind == "listdata" { slot.kind = 5; slot.ld = list_data_new("LD"); return true }
+        if kind == "listnode" { slot.kind = 6; slot.ln = list_node_new(slot.self_id, "LN"); return true }
+        return true
+    }
+
+    if slot.kind == 1 {
+        if op == "bounds" && toks.len() >= 6 {
+            rect = Rect { x: parse_f32_simple(toks[2].clone()), y: parse_f32_simple(toks[3].clone()),
+                w: parse_f32_simple(toks[4].clone()), h: parse_f32_simple(toks[5].clone()), z: 0.0 }
+            return true
+        }
+        if op == "ext" && toks.len() >= 4 {
+            st = NodeState.make(parse_f32_simple(toks[2].clone()), parse_f32_simple(toks[3].clone()), false)
+            return true
+        }
+        if op == "tex" && toks.len() >= 5 {
+            slot.btn.picture = parse_i32_simple(toks[2].clone()).to_u32()
+            slot.btn.over_picture = parse_i32_simple(toks[3].clone()).to_u32()
+            slot.btn.clicked_picture = parse_i32_simple(toks[4].clone()).to_u32()
+            return true
+        }
+        if op == "action" && toks.len() >= 3 { slot.btn.action = parse_i32_simple(toks[2].clone()); return true }
+        if op == "size" && toks.len() >= 4 {
+            slot.btn.width = parse_f32_simple(toks[2].clone())
+            slot.btn.height = parse_f32_simple(toks[3].clone())
+            return true
+        }
+        if op == "index" && toks.len() >= 3 { slot.btn.index = parse_i32_simple(toks[2].clone()); return true }
+        if op == "overbutton" && toks.len() >= 3 { slot.btn.over_button = parse_bool(toks[2].clone()); return true }
+        if op == "datanames" && toks.len() >= 5 {
+            slot.btn.over_index = toks[2].clone()
+            slot.btn.clicked_index = toks[3].clone()
+            slot.btn.over_active = toks[4].clone()
+            return true
+        }
+        if op == "field44" && toks.len() >= 3 { slot.btn.field44 = parse_bool(toks[2].clone()); return true }
+        if op == "update" && toks.len() >= 3 {
+            return button_update(mut lab, mut slot.btn, rect)
+        }
+        if op == "e1" && toks.len() >= 5 {
+            return button_e1(mut lab, mut slot.btn, rect, parse_i32_simple(toks[2].clone()),
+                parse_i32_simple(toks[3].clone()), parse_i32_simple(toks[4].clone()))
+        }
+        if op == "paint" { button_paint(mut lab, slot.btn, rect); return true }
+        return true
+    }
+
+    if slot.kind == 2 {
+        if op == "bounds" && toks.len() >= 6 {
+            rect = Rect { x: parse_f32_simple(toks[2].clone()), y: parse_f32_simple(toks[3].clone()),
+                w: parse_f32_simple(toks[4].clone()), h: parse_f32_simple(toks[5].clone()), z: 0.0 }
+            return true
+        }
+        if op == "ext" && toks.len() >= 4 {
+            st = NodeState.make(parse_f32_simple(toks[2].clone()), parse_f32_simple(toks[3].clone()), false)
+            return true
+        }
+        if op == "tex" && toks.len() >= 5 {
+            let index = parse_i32_simple(toks[2].clone())
+            let tex = parse_i32_simple(toks[3].clone()).to_u32()
+            return bf2_button_set_texture(mut slot.bf2, index, tex)
+        }
+        if op == "action" && toks.len() >= 4 {
+            let idx = parse_i32_simple(toks[2].clone())
+            if idx >= 0 && idx < 4 { slot.bf2.actions[idx.to_u64()] = parse_i32_simple(toks[3].clone()) }
+            return true
+        }
+        if op == "altaction" && toks.len() >= 4 {
+            let idx = parse_i32_simple(toks[2].clone())
+            if idx >= 0 && idx < 4 { slot.bf2.alt_actions[idx.to_u64()] = parse_i32_simple(toks[3].clone()) }
+            return true
+        }
+        if op == "mouse" && toks.len() >= 6 {
+            slot.bf2.mouse_area_x = parse_f32_simple(toks[2].clone())
+            slot.bf2.mouse_area_y = parse_f32_simple(toks[3].clone())
+            slot.bf2.mouse_area_w = parse_f32_simple(toks[4].clone())
+            slot.bf2.mouse_area_h = parse_f32_simple(toks[5].clone())
+            return true
+        }
+        if op == "debug" && toks.len() >= 3 { slot.bf2.debug = parse_bool(toks[2].clone()); return true }
+        if op == "overcolor" && toks.len() >= 6 {
+            slot.bf2.mouse_over_color = Color { r: parse_f32_simple(toks[2].clone()), g: parse_f32_simple(toks[3].clone()),
+                b: parse_f32_simple(toks[4].clone()), a: parse_f32_simple(toks[5].clone()) }
+            slot.bf2.mouse_over_color_set = true
+            return true
+        }
+        if op == "update" { return bf2_button_update(mut lab, mut slot.bf2, rect) }
+        if op == "e1" && toks.len() >= 5 {
+            return bf2_button_e1(mut lab, mut slot.bf2, rect, parse_i32_simple(toks[2].clone()),
+                parse_i32_simple(toks[3].clone()), parse_i32_simple(toks[4].clone()))
+        }
+        if op == "e2" && toks.len() >= 4 {
+            return bf2_button_e2(mut lab, mut slot.bf2, parse_i32_simple(toks[2].clone()))
+        }
+        if op == "e3" && toks.len() >= 3 {
+            return bf2_button_e3(mut slot.bf2, parse_i32_simple(toks[2].clone()))
+        }
+        if op == "paint" { bf2_button_paint(mut lab, slot.bf2, rect); return true }
+        return true
+    }
+
+    if slot.kind == 3 {
+        if op == "bounds" && toks.len() >= 6 {
+            rect = Rect { x: parse_f32_simple(toks[2].clone()), y: parse_f32_simple(toks[3].clone()),
+                w: parse_f32_simple(toks[4].clone()), h: parse_f32_simple(toks[5].clone()), z: 0.0 }
+            return true
+        }
+        if op == "ext" && toks.len() >= 4 {
+            st = NodeState.make(parse_f32_simple(toks[2].clone()), parse_f32_simple(toks[3].clone()), false)
+            return true
+        }
+        if op == "data" && toks.len() >= 3 { slot.sld.data = toks[2].clone(); return true }
+        if op == "nums" && toks.len() >= 6 {
+            slot.sld.minimum = parse_f32_simple(toks[2].clone())
+            slot.sld.maximum = parse_f32_simple(toks[3].clone())
+            slot.sld.thumb_span = parse_f32_simple(toks[4].clone())
+            slot.sld.step = parse_f32_simple(toks[5].clone())
+            return true
+        }
+        if op == "child" && toks.len() >= 3 { slot.sld.has_child = parse_bool(toks[2].clone()); return true }
+        if op == "update" && toks.len() >= 3 {
+            return slider_update_self(mut lab, mut slot.sld, rect, parse_f32_simple(toks[2].clone()), st)
+        }
+        if op == "tick" && toks.len() >= 3 {
+            return slider_update(mut lab, mut slot.sld, rect, st, parse_f32_simple(toks[2].clone()))
+        }
+        if op == "e1" && toks.len() >= 5 {
+            return slider_e1(mut lab, mut slot.sld, rect, st, parse_i32_simple(toks[2].clone()), parse_i32_simple(toks[4].clone()))
+        }
+        if op == "e2" && toks.len() >= 3 {
+            return slider_e2(mut lab, mut slot.sld, rect, parse_i32_simple(toks[2].clone()))
+        }
+        if op == "e3" && toks.len() >= 4 {
+            return slider_e3(mut lab, mut slot.sld, rect, st, parse_i32_simple(toks[2].clone()), parse_i32_simple(toks[3].clone()))
+        }
+        return true
+    }
+
+    if slot.kind == 4 {
+        if op == "bounds" && toks.len() >= 6 {
+            rect = Rect { x: parse_f32_simple(toks[2].clone()), y: parse_f32_simple(toks[3].clone()),
+                w: parse_f32_simple(toks[4].clone()), h: parse_f32_simple(toks[5].clone()), z: 0.0 }
+            return true
+        }
+        if op == "ext" && toks.len() >= 4 {
+            st = NodeState.make(parse_f32_simple(toks[2].clone()), parse_f32_simple(toks[3].clone()), false)
+            return true
+        }
+        if op == "editdata" && toks.len() >= 3 {
+            lab.ensure_edit_data(toks[2].clone())
+            slot.ed.edit_data = toks[2].clone()
+            slot.ed.int_edit_data = toks[2].clone()
+            let idx = lab.find_edit_data(toks[2].clone())
+            if idx >= 0 {
+                lab.editdatas[idx.to_u64()].active_node = slot.self_id
+                lab.editdatas[idx.to_u64()].nodes.push(slot.self_id)
+            }
+            return true
+        }
+        if op == "strdata" && toks.len() >= 3 { slot.ed.string_data = toks[2].clone(); slot.ed.int_string = toks[2].clone(); return true }
+        if op == "valdata" && toks.len() >= 3 { slot.ed.int_value = toks[2].clone(); return true }
+        if op == "max" && toks.len() >= 3 { slot.ed.max_chars = parse_i32_simple(toks[2].clone()); return true }
+        if op == "intmax" && toks.len() >= 3 { slot.ed.int_max_chars = parse_i32_simple(toks[2].clone()); return true }
+        if op == "minmax" && toks.len() >= 4 {
+            slot.ed.int_min = parse_i32_simple(toks[2].clone())
+            slot.ed.int_max = parse_i32_simple(toks[3].clone())
+            return true
+        }
+        if op == "action" && toks.len() >= 3 {
+            slot.ed.select_action = parse_i32_simple(toks[2].clone())
+            slot.ed.int_action = parse_i32_simple(toks[2].clone())
+            return true
+        }
+        if op == "flags" && toks.len() >= 6 {
+            slot.ed.ignore_click = parse_bool(toks[2].clone())
+            slot.ed.slow_blink = parse_bool(toks[3].clone())
+            slot.ed.limit_width = parse_bool(toks[4].clone())
+            slot.ed.outline = parse_bool(toks[5].clone())
+            slot.ed.int_ignore_click = parse_bool(toks[2].clone())
+            slot.ed.int_slow_blink = parse_bool(toks[3].clone())
+            return true
+        }
+        if op == "color" && toks.len() >= 6 {
+            slot.ed.color = Color { r: parse_f32_simple(toks[2].clone()), g: parse_f32_simple(toks[3].clone()),
+                b: parse_f32_simple(toks[4].clone()), a: parse_f32_simple(toks[5].clone()) }
+            return true
+        }
+        if op == "focused" && toks.len() >= 3 {
+            slot.ed.focused = parse_bool(toks[2].clone())
+            slot.ed.int_focused = parse_bool(toks[2].clone())
+            return true
+        }
+        if op == "cursor" && toks.len() >= 3 { slot.ed.cursor = parse_i32_simple(toks[2].clone()); return true }
+        if op == "update" && toks.len() >= 3 {
+            let delta = parse_f32_simple(toks[2].clone())
+            if slot.ed.kind == 1 { return editint_update_self(mut lab, mut slot.ed, rect, st, delta) }
+            return edit_update_self(mut lab, mut slot.ed, rect, st, delta)
+        }
+        if op == "e1" && toks.len() >= 5 {
+            let key = parse_i32_simple(toks[2].clone())
+            let index = parse_i32_simple(toks[3].clone())
+            let second = parse_i32_simple(toks[4].clone())
+            if slot.ed.kind == 1 { return editint_e1(mut lab, mut slot.ed, rect, st, key, index, second) }
+            return edit_e1(mut lab, mut slot.ed, rect, st, key, index, second)
+        }
+        if op == "e4" && toks.len() >= 5 {
+            let ch = parse_i32_simple(toks[2].clone())
+            let index = parse_i32_simple(toks[3].clone())
+            let second = parse_i32_simple(toks[4].clone())
+            if slot.ed.kind == 1 { return editint_e4(mut lab, mut slot.ed, rect, ch, index, second) }
+            return edit_e4(mut slot.ed, mut lab, rect, ch, index, second)
+        }
+        if op == "clear" {
+            let idx = lab.find_edit_data(slot.ed.edit_data.clone())
+            if idx >= 0 {
+                let e = lab.editdatas[idx.to_u64()].clone()
+                edit_data_clear(mut lab, mut e, mut slot.ed)
+                lab.editdatas[idx.to_u64()] = e
+            }
+            return true
+        }
+        if op == "dsetfocus" && toks.len() >= 3 {
+            let idx = lab.find_edit_data(slot.ed.edit_data.clone())
+            if idx >= 0 {
+                let e = lab.editdatas[idx.to_u64()].clone()
+                edit_data_set_focus(mut e, mut slot.ed, parse_bool(toks[2].clone()))
+                lab.editdatas[idx.to_u64()] = e
+            }
+            return true
+        }
+        if op == "dqueuekey" && toks.len() >= 3 {
+            let idx = lab.find_edit_data(slot.ed.edit_data.clone())
+            if idx >= 0 {
+                let e = lab.editdatas[idx.to_u64()].clone()
+                edit_data_queue_key(mut e, mut slot.ed, parse_i32_simple(toks[2].clone()))
+                lab.editdatas[idx.to_u64()] = e
+            }
+            return true
+        }
+        if op == "dqueuechar" && toks.len() >= 3 {
+            let idx = lab.find_edit_data(slot.ed.edit_data.clone())
+            if idx >= 0 {
+                let e = lab.editdatas[idx.to_u64()].clone()
+                edit_data_queue_char(mut e, mut slot.ed, parse_i32_simple(toks[2].clone()))
+                lab.editdatas[idx.to_u64()] = e
+            }
+            return true
+        }
+        if op == "dsetcursor" && toks.len() >= 3 {
+            let idx = lab.find_edit_data(slot.ed.edit_data.clone())
+            if idx >= 0 {
+                let e = lab.editdatas[idx.to_u64()].clone()
+                edit_data_set_cursor(mut e, mut slot.ed, parse_i32_simple(toks[2].clone()))
+                lab.editdatas[idx.to_u64()] = e
+            }
+            return true
+        }
+        return true
+    }
+
+    if slot.kind == 5 {
+        // List data operations.
+        if op == "addcol" && toks.len() >= 5 {
+            return list_data_add_column(mut slot.ld, parse_i32_simple(toks[2].clone()), parse_bool(toks[3].clone()), parse_bool(toks[4].clone()))
+        }
+        if op == "addhidden" { return list_data_add_hidden_column(mut slot.ld) }
+        if op == "addicon" && toks.len() >= 5 {
+            return list_data_add_icon_column(mut slot.ld, parse_i32_simple(toks[2].clone()), parse_i32_simple(toks[3].clone()), parse_bool(toks[4].clone()))
+        }
+        if op == "append" && toks.len() >= 9 {
+            return list_data_append_cell(mut slot.ld, parse_i32_simple(toks[2].clone()), toks[3].clone(),
+                parse_f32_simple(toks[4].clone()), parse_f32_simple(toks[5].clone()),
+                parse_f32_simple(toks[6].clone()), parse_f32_simple(toks[7].clone()), parse_i32_simple(toks[8].clone()))
+        }
+        if op == "appendpos" && toks.len() >= 11 {
+            return list_data_append_positioned_cell(mut slot.ld, parse_i32_simple(toks[2].clone()), toks[3].clone(),
+                parse_f32_simple(toks[4].clone()), parse_f32_simple(toks[5].clone()),
+                parse_f32_simple(toks[6].clone()), parse_f32_simple(toks[7].clone()),
+                parse_f32_simple(toks[8].clone()), parse_f32_simple(toks[9].clone()), parse_i32_simple(toks[10].clone()))
+        }
+        if op == "appendimg" && toks.len() >= 12 {
+            return list_data_append_image_cell(mut slot.ld, parse_i32_simple(toks[2].clone()), parse_i32_simple(toks[3].clone()).to_u32(),
+                parse_f32_simple(toks[4].clone()), parse_f32_simple(toks[5].clone()),
+                parse_f32_simple(toks[6].clone()), parse_f32_simple(toks[7].clone()),
+                parse_f32_simple(toks[8].clone()), parse_f32_simple(toks[9].clone()),
+                parse_f32_simple(toks[10].clone()), parse_f32_simple(toks[11].clone()))
+        }
+        if op == "setcell" && toks.len() >= 11 {
+            return list_data_set_cell(mut slot.ld, parse_i32_simple(toks[2].clone()), parse_i32_simple(toks[3].clone()), toks[4].clone(),
+                parse_f32_simple(toks[5].clone()), parse_f32_simple(toks[6].clone()),
+                parse_f32_simple(toks[7].clone()), parse_f32_simple(toks[8].clone()),
+                parse_i32_simple(toks[9].clone()), parse_i32_simple(toks[10].clone()))
+        }
+        if op == "setposcell" && toks.len() >= 13 {
+            return list_data_set_positioned_cell(mut slot.ld, parse_i32_simple(toks[2].clone()), parse_i32_simple(toks[3].clone()), toks[4].clone(),
+                parse_f32_simple(toks[5].clone()), parse_f32_simple(toks[6].clone()),
+                parse_f32_simple(toks[7].clone()), parse_f32_simple(toks[8].clone()),
+                parse_f32_simple(toks[9].clone()), parse_f32_simple(toks[10].clone()),
+                parse_i32_simple(toks[11].clone()), parse_i32_simple(toks[12].clone()))
+        }
+        if op == "setimgcell" && toks.len() >= 14 {
+            return list_data_set_image_cell(mut slot.ld, parse_i32_simple(toks[2].clone()), parse_i32_simple(toks[3].clone()),
+                parse_i32_simple(toks[4].clone()).to_u32(), parse_f32_simple(toks[5].clone()), parse_f32_simple(toks[6].clone()),
+                parse_f32_simple(toks[7].clone()), parse_f32_simple(toks[8].clone()),
+                parse_f32_simple(toks[9].clone()), parse_f32_simple(toks[10].clone()),
+                parse_f32_simple(toks[11].clone()), parse_f32_simple(toks[12].clone()), parse_i32_simple(toks[13].clone()))
+        }
+        if op == "clearrows" { return list_data_clear_rows(mut slot.ld) }
+        if op == "highlight" && toks.len() >= 11 {
+            return list_data_set_row_highlight(mut slot.ld, parse_i32_simple(toks[2].clone()),
+                parse_f32_simple(toks[3].clone()), parse_f32_simple(toks[4].clone()), parse_f32_simple(toks[5].clone()),
+                parse_f32_simple(toks[6].clone()), parse_f32_simple(toks[7].clone()), parse_f32_simple(toks[8].clone()),
+                parse_f32_simple(toks[9].clone()))
+        }
+        if op == "clearcell" && toks.len() >= 4 {
+            return list_data_clear_cell(mut slot.ld, parse_i32_simple(toks[2].clone()), parse_i32_simple(toks[3].clone()))
+        }
+        if op == "clearrow" && toks.len() >= 3 { return list_data_clear_row(mut slot.ld, parse_i32_simple(toks[2].clone())) }
+        if op == "copyrow" && toks.len() >= 4 {
+            return list_data_copy_row(mut slot.ld, parse_i32_simple(toks[2].clone()), parse_i32_simple(toks[3].clone()))
+        }
+        if op == "moverow" && toks.len() >= 4 {
+            return list_data_move_row(mut slot.ld, parse_i32_simple(toks[2].clone()), parse_i32_simple(toks[3].clone()))
+        }
+        if op == "insertcell" && toks.len() >= 8 {
+            return list_data_insert_cell(mut slot.ld, parse_i32_simple(toks[2].clone()), parse_i32_simple(toks[3].clone()), toks[4].clone(),
+                parse_f32_simple(toks[5].clone()), parse_f32_simple(toks[6].clone()),
+                parse_f32_simple(toks[7].clone()), parse_f32_simple(toks[2].clone()) * 0.0 + 1.0)
+        }
+        if op == "column" && toks.len() >= 3 { list_data_select_active_column(mut slot.ld, parse_i32_simple(toks[2].clone())); return true }
+        if op == "selectrow" && toks.len() >= 4 {
+            let emit = list_data_select_row(mut slot.ld, parse_i32_simple(toks[2].clone()), parse_bool(toks[3].clone()))
+            return emit
+        }
+        if op == "row" && toks.len() >= 3 { slot.ld.row = parse_i32_simple(toks[2].clone()); return true }
+        if op == "cfg" && toks.len() >= 5 {
+            let what = ascii_lower(toks[2].clone())
+            if what == "outline" { slot.ld.outline = parse_bool(toks[3].clone()); return true }
+            if what == "visible" { slot.ld.visible_rows = parse_i32_simple(toks[3].clone()); return true }
+            if what == "flags" {
+                slot.ld.field021 = parse_bool(toks[3].clone())
+                slot.ld.field022 = parse_bool(toks[4].clone())
+                return true
+            }
+            return true
+        }
+        if op == "bind" && toks.len() >= 3 {
+            let node_id = parse_i32_simple(toks[2].clone())
+            slot.ld.m_node = node_id
+            return true
+        }
+        return true
+    }
+
+    if slot.kind == 6 {
+        // List node operations; `other` holds the data slot (listdata).
+        if op == "bounds" && toks.len() >= 6 {
+            rect = Rect { x: parse_f32_simple(toks[2].clone()), y: parse_f32_simple(toks[3].clone()),
+                w: parse_f32_simple(toks[4].clone()), h: parse_f32_simple(toks[5].clone()), z: 0.0 }
+            return true
+        }
+        if op == "ext" && toks.len() >= 4 {
+            st = NodeState.make(parse_f32_simple(toks[2].clone()), parse_f32_simple(toks[3].clone()), false)
+            return true
+        }
+        if op == "bind" {
+            if other.kind == 5 {
+                slot.ln.data = "LD"
+                other.ld.m_node = slot.self_id
+                return true
+            }
+            slot.ln.name = ""
+            return true
+        }
+        if op == "cfg" && toks.len() >= 4 {
+            let what = ascii_lower(toks[2].clone())
+            if what == "selectable" { slot.ln.selectable = parse_bool(toks[3].clone()); return true }
+            if what == "border" { slot.ln.border = parse_bool(toks[3].clone()); return true }
+            if what == "setfont" {
+                // setFontForHud(font, index): refuses index >= 5, returns index != 0.
+                let index = parse_i32_simple(toks[3].clone())
+                if index < 5 && index >= 0 { slot.ln.fonts[index.to_u64()] = toks[4].clone().len().to_u32() + 1 }
+                return index != 0
+            }
+            if what == "rowheight" { slot.ln.row_height = parse_f32_simple(toks[3].clone()); return true }
+            if what == "spacing" { slot.ln.spacing = parse_f32_simple(toks[3].clone()); return true }
+            if what == "bordersize" && toks.len() >= 4 {
+                let v = parse_i32_simple(toks[3].clone())
+                slot.ln.top = v; slot.ln.bottom = v; slot.ln.left = v; slot.ln.right = v
+                return true
+            }
+            if what == "borderpart" && toks.len() >= 5 {
+                let part = toks[4].clone()
+                let v = parse_i32_simple(toks[3].clone())
+                if part == "top" { slot.ln.top = v } else if part == "bottom" { slot.ln.bottom = v }
+                else if part == "left" { slot.ln.left = v } else if part == "right" { slot.ln.right = v }
+                return true
+            }
+            if what == "scrollwidth" { slot.ln.scroll_width = parse_f32_simple(toks[3].clone()); return true }
+            if what == "scrolloffset" { slot.ln.scroll_offset = parse_f32_simple(toks[3].clone()); return true }
+            if what == "field109" { slot.ln.field109 = parse_bool(toks[3].clone()); return true }
+            if what == "width" { slot.ln.width = parse_f32_simple(toks[3].clone()); return true }
+            return true
+        }
+        if op == "action" && toks.len() >= 4 {
+            let which = toks[2].clone()
+            let id = parse_i32_simple(toks[3].clone())
+            if which == "select" { slot.ln.select_action = id }
+            else if which == "field4c" { slot.ln.field04c = id }
+            else if which == "focus" { slot.ln.focus_action = id }
+            else if which == "field54" { slot.ln.field054 = id }
+            return true
+        }
+        if op == "sound" && toks.len() >= 4 {
+            let which = toks[2].clone()
+            let id = parse_i32_simple(toks[3].clone())
+            if which == "68" { slot.ln.sound068 = id }
+            else if which == "6c" { slot.ln.sound06c = id }
+            else if which == "70" { slot.ln.sound070 = id }
+            return true
+        }
+        if op == "enqueue" && toks.len() >= 3 { slot.ln.pending.push(parse_i32_simple(toks[2].clone())); return true }
+        if op == "firstrow" && toks.len() >= 3 { slot.ln.first_row = parse_i32_simple(toks[2].clone()); return true }
+        if op == "field028" && toks.len() >= 3 { slot.ln.field028 = parse_f32_simple(toks[2].clone()); return true }
+        if op == "field030" && toks.len() >= 3 { slot.ln.field030 = parse_f32_simple(toks[2].clone()); return true }
+        if op == "field02c" && toks.len() >= 3 { slot.ln.field02c = parse_f32_simple(toks[2].clone()); return true }
+        if op == "field074" && toks.len() >= 3 { slot.ln.field074 = parse_bool(toks[2].clone()); return true }
+        if op == "field07c" && toks.len() >= 3 { slot.ln.field07c = parse_bool(toks[2].clone()); return true }
+        if op == "field080" && toks.len() >= 3 { slot.ln.field080 = parse_i32_simple(toks[2].clone()); return true }
+        if op == "update" && toks.len() >= 3 {
+            let delta = parse_f32_simple(toks[2].clone())
+            return list_node_update_self(mut lab, mut slot.ln, mut other.ld, rect, st, delta)
+        }
+        if op == "e1" && toks.len() >= 3 {
+            let first = parse_i32_simple(toks[2].clone())
+            return list_node_e1(mut lab, mut slot.ln, mut other.ld, rect, st, first)
+        }
+        if op == "e2" && toks.len() >= 3 {
+            let first = parse_i32_simple(toks[2].clone())
+            return list_node_e2(mut lab, mut slot.ln, mut other.ld, rect, st, first)
+        }
+        if op == "e3" && toks.len() >= 3 {
+            let first = parse_i32_simple(toks[2].clone())
+            return list_node_e3(mut lab, mut slot.ln, mut other.ld, rect, st, first)
+        }
+        return true
+    }
+    true
+}
+
+pub fn dump_slot(mut lab: Lab, slot: Slot, other: Slot) -> str {
+    if slot.kind == 1 { return dump_button(slot.btn) }
+    if slot.kind == 2 { return dump_bf2(slot.bf2) }
+    if slot.kind == 3 { return dump_slider(slot.sld) }
+    if slot.kind == 4 {
+        let sname = slot.ed.string_data.clone()
+        let vname = slot.ed.int_value.clone()
+        let isname = slot.ed.int_string.clone()
+        let sval = if sname.len() > 0 { lab.get_string(sname) } else { "".clone() }
+        let ival = if isname.len() > 0 { lab.get_string(isname) } else { "".clone() }
+        let vval = lab.get_float(vname)
+        let vset = if vname.len() > 0 {
+            let idx = lab.find_data(vname)
+            if idx >= 0 { lab.datas[idx.to_u64()].set_count } else { 0 }
+        } else { 0 }
+        let scount = if sname.len() > 0 {
+            let idx = lab.find_data(sname)
+            if idx >= 0 { lab.datas[idx.to_u64()].set_count } else { 0 }
+        } else { 0 }
+        let edname = ""
+        let has_ed = 0i32
+        let ed_active = 0i32
+        let ed_locked = 0i32
+        if slot.ed.edit_data.len() > 0 {
+            let idx = lab.find_edit_data(slot.ed.edit_data.clone())
+            if idx >= 0 {
+                edname = lab.editdatas[idx.to_u64()].name.clone()
+                has_ed = 1
+                ed_active = lab.editdatas[idx.to_u64()].active_node
+                ed_locked = b2i(lab.editdatas[idx.to_u64()].focus_locked)
+            }
+        }
+        return "${sval}\t${ival}\t${vval}\t${scount}\t${vset}\t${has_ed}\t${edname}\t${ed_active}\t${ed_locked}\t"
+    }
+    if slot.kind == 5 { return dump_listdata(slot.ld) }
+    if slot.kind == 6 {
+        let out = dump_listnode(slot.ln)
+        if other.kind == 5 { out = "\t" }
+        return out
+    }
+    ""
+}
