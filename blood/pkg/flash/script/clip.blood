@@ -1,0 +1,88 @@
+/// What script asks of a movie clip. The machine keeps a clip's variables; everything the player
+/// draws or plays is behind `ClipCall`. Follows the `movie` interface in gameswf_impl.h.
+namespace flash.script
+
+pub enum ClipCall {
+    /// `get_member`; `None` where the clip has no such member.
+    Get { name: str },
+    Set { name: str, value: Value },
+    /// `get_relative_target`: "." "..", "_root", "_level0" or a child's name.
+    Child { name: str },
+    /// `enumerate`: the clip pushes its names with `push_operand` on `env`.
+    Enumerate { env: u32 },
+    /// `get_current_frame`, answered as a number.
+    Frame,
+    /// `goto_frame`: the frame is built when the clip next advances.
+    GotoFrame { frame: i32 },
+    /// `apply_goto_frame`: the frame is built at once.
+    ApplyFrame { frame: i32 },
+    /// `goto_labeled_frame`.
+    GotoLabel { label: str },
+    /// `queue_goto_labeled_frame`.
+    QueueLabel { label: str },
+    Play,
+    Stop,
+    /// `call_frame_actions`: a frame's number or label.
+    CallFrame { frame: Value },
+    /// `clone_display_object`.
+    Clone { name: str, new_name: str, depth: i32 },
+    /// `remove_display_object`.
+    Remove { name: str },
+    /// `set_drag_state`, asked of the dragged clip. `bound` is empty, or x0, y0, x1, y1.
+    StartDrag { center: bool, bound: Vec<f64> },
+    /// Asked of the root.
+    StopDrag,
+    /// `get_timer`: seconds since the movie started.
+    Timer,
+    /// `getURL("FSCommand:...")`: asked of the clip whose script runs.
+    Command { command: str, argument: str },
+    /// Color.setRGB: the clip's colour becomes this and its alpha stays.
+    Tint { rgb: i32 },
+    /// Object.registerClass, asked of the root: the clip an exported name makes gets this class.
+    Class { name: str, class: FunctionId },
+}
+
+/// Installs the player's side. Until then a clip keeps its variables and answers the rest with nothing.
+pub fn set_clip_side<H: Storable>(
+    mut m: Machine<H>, side: fn(mut Machine<H>, ObjectId, ClipCall, mut Option<Value>) -> (),
+) { m.clip_side = side }
+
+/// A new clip with its own environment. The first one becomes the root.
+pub fn new_clip<H: Storable>(mut m: Machine<H>) -> ObjectId {
+    let id = make(mut m, .Clip { text: .None })
+    m.objects[id.at.to_u64()].env = m.envs.len().to_u32()
+    m.envs.push(new_environment(id))
+    if is_no_object(m.root) { m.root = id }
+    id
+}
+
+pub fn set_root<H: Storable>(mut m: Machine<H>, clip: ObjectId) { m.root = clip }
+pub fn root<H: Storable>(m: Machine<H>) -> ObjectId { m.root }
+
+/// The environment a clip's scripts run in.
+pub fn environment_of<H: Storable>(m: Machine<H>, clip: ObjectId) -> u32 {
+    m.objects[clip.at.to_u64()].env
+}
+
+/// Asks a clip; nothing happens where the C++ would follow a null pointer.
+fn ask_clip<H: Storable>(mut m: Machine<H>, clip: ObjectId, call: ClipCall) -> Option<Value> {
+    if is_no_object(clip) { return .None }
+    let side = m.clip_side
+    let out: Option<Value> = .None
+    side(mut m, clip, call, mut out)
+    out.clone()
+}
+
+/// A clip without a player: its variables, itself and the root.
+pub fn bare_clip<H: Storable>(mut m: Machine<H>, clip: ObjectId, call: ClipCall, mut answer: Option<Value>) {
+    let e = environment_of(m, clip)
+    match call {
+        .Get { name } => { answer = variable(m, e, name) },
+        .Set { name, value } => { set_variable(mut m, e, name, value) },
+        .Child { name } => {
+            if name == "." || name == "this" { answer = .Some(.Object(clip)) }
+            if name == "_root" || name == "_level0" { answer = .Some(.Object(m.root)) }
+        },
+        _ => {},
+    }
+}

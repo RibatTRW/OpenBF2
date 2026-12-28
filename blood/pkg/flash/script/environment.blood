@@ -1,0 +1,290 @@
+/// The state one clip's scripts run in: operands, registers, variables, locals and the receiver.
+/// Follows as_environment in gameswf_action.cpp. `e` is always a place in `Machine.envs`.
+namespace flash.script
+
+pub struct Environment {
+    stack: Vec<Value>,
+    /// 256 once a script touches one.
+    registers: Vec<Value>,
+    pub target: ObjectId,
+    pub variables: Members<Value>,
+    locals: Vec<(str, Value)>,
+    this: ObjectId,
+    super_constructor: FunctionId,
+}
+
+/// One open `with` block; it ends where the code reaches `end`.
+struct With { object: ObjectId, end: i32 }
+
+fn new_environment(target: ObjectId) -> Environment {
+    Environment {
+        stack: [], registers: [], target, variables: no_members(), locals: [], this: no_object(),
+        super_constructor: no_function(),
+    }
+}
+
+pub fn depth_of<H: Storable>(m: Machine<H>, e: u32) -> i32 { m.envs[e.to_u64()].stack.len().to_i32() }
+
+/// Operand `n` from the top; `Undefined` below the bottom.
+pub fn top<H: Storable>(m: Machine<H>, e: u32, n: i32) -> Value {
+    bottom(m, e, depth_of(m, e) - 1 - n)
+}
+
+fn bottom<H: Storable>(m: Machine<H>, e: u32, at: i32) -> Value {
+    if at < 0 || at >= depth_of(m, e) { return .Undefined }
+    m.envs[e.to_u64()].stack[at.to_u64()].clone()
+}
+
+fn set_top<H: Storable>(mut m: Machine<H>, e: u32, n: i32, value: Value) {
+    let at = depth_of(m, e) - 1 - n
+    if at < 0 || at >= depth_of(m, e) { return }
+    m.envs[e.to_u64()].stack[at.to_u64()] = value.clone()
+}
+
+pub fn push_operand<H: Storable>(mut m: Machine<H>, e: u32, value: Value) {
+    m.envs[e.to_u64()].stack.push(value.clone())
+}
+
+pub fn pop_operand<H: Storable>(mut m: Machine<H>, e: u32) -> Value {
+    if m.envs[e.to_u64()].stack.len() == 0 { return .Undefined }
+    m.envs[e.to_u64()].stack.pop() ?? .Undefined
+}
+
+/// A count below zero adds undefined operands, as the C++ resize does.
+pub fn drop_operands<H: Storable>(mut m: Machine<H>, e: u32, count: i32) {
+    resize_stack(mut m, e, depth_of(m, e).to_i64() - count.to_i64())
+}
+
+fn resize_stack<H: Storable>(mut m: Machine<H>, e: u32, wanted: i64) {
+    let size: u64 = if wanted < 0 { 0 } else { wanted.to_u64() }
+    let at = e.to_u64()
+    if m.envs[at].stack.len() > size { m.envs[at].stack.truncate(size) }
+    while m.envs[at].stack.len() < size { m.envs[at].stack.push(.Undefined) }
+}
+
+fn register<H: Storable>(m: Machine<H>, e: u32, n: i32) -> Value {
+    let at = e.to_u64()
+    if m.envs[at].registers.len() == 0 { return .Undefined }
+    m.envs[at].registers[(n & 0xFF).to_u64()].clone()
+}
+
+fn set_register<H: Storable>(mut m: Machine<H>, e: u32, n: i32, value: Value) {
+    let at = e.to_u64()
+    if m.envs[at].registers.len() == 0 { for _ in 0..256 { m.envs[at].registers.push(.Undefined) } }
+    m.envs[at].registers[(n & 0xFF).to_u64()] = value.clone()
+}
+
+/// The latest local with this spelling, or -1. A local without a name ends the search.
+fn find_local<H: Storable>(m: Machine<H>, e: u32, name: str) -> i64 {
+    let at = e.to_u64()
+    let i = m.envs[at].locals.len()
+    while i > 0 {
+        i -= 1
+        if m.envs[at].locals[i].0.len() == 0 { return -1 }
+        if m.envs[at].locals[i].0 == name { return i.to_i64() }
+    }
+    -1
+}
+
+fn add_local<H: Storable>(mut m: Machine<H>, e: u32, name: str, value: Value) {
+    m.envs[e.to_u64()].locals.push((name.clone(), value.clone()))
+}
+
+/// Writes a local that exists; false where there is none.
+fn write_local<H: Storable>(mut m: Machine<H>, e: u32, name: str, value: Value) -> bool {
+    let at = find_local(m, e, name)
+    if at < 0 { return false }
+    m.envs[e.to_u64()].locals[at.to_u64()].1 = value.clone()
+    true
+}
+
+/// `as_environment::get_member`: locals, then the clip's own variables.
+pub fn variable<H: Storable>(m: Machine<H>, e: u32, name: str) -> Option<Value> {
+    let at = find_local(m, e, name)
+    if at >= 0 { return .Some(m.envs[e.to_u64()].locals[at.to_u64()].1.clone()) }
+    find(m.envs[e.to_u64()].variables, name)
+}
+
+/// `as_environment::set_member`.
+pub fn set_variable<H: Storable>(mut m: Machine<H>, e: u32, name: str, value: Value) {
+    if write_local(mut m, e, name, value) { return }
+    put(mut m.envs[e.to_u64()].variables, name, value)
+}
+
+/// `get_variable`: a name or a path. `receiver` changes where a `with` block or the root has it.
+fn read_name<H: Storable>(
+    mut m: Machine<H>, e: u32, name: str, withs: Vec<With>, mut receiver: ObjectId,
+) -> Value {
+    if split_path(name) is .Some((path, last)) {
+        let object = find_path(mut m, e, path, no_object())
+        if is_no_object(object) {
+            log_line(mut m, "find_target(\"$path\") failed")
+            return .Number(0.0)
+        }
+        return get_member(mut m, object, last) ?? .Undefined
+    }
+    read_plain(mut m, e, name, withs, mut receiver)
+}
+
+/// `get_variable_raw`: with blocks, locals, "this", its members, the clip's, the root, the modules,
+/// the root's members, `_global`.
+fn read_plain<H: Storable>(
+    mut m: Machine<H>, e: u32, name: str, withs: Vec<With>, mut receiver: ObjectId,
+) -> Value {
+    let i = withs.len()
+    while i > 0 {
+        i -= 1
+        let object = withs[i].object
+        if !is_no_object(object) {
+            if get_member(mut m, object, name) is .Some(v) {
+                receiver = object
+                return v
+            }
+        }
+    }
+    let local = find_local(m, e, name)
+    if local >= 0 { return m.envs[e.to_u64()].locals[local.to_u64()].1.clone() }
+    let this = m.envs[e.to_u64()].this
+    let clip = m.envs[e.to_u64()].target
+    if name == "this" { return .Object(if is_no_object(this) { clip } else { this }) }
+    if !is_no_object(this) {
+        if get_member(mut m, this, name) is .Some(v) { return v }
+    }
+    if get_member(mut m, clip, name) is .Some(v) { return v }
+    if name == "_root" || name == "_level0" { return .Object(m.root) }
+    if find(m.modules, name) is .Some(v) { return v }
+    let root = m.root
+    if get_member(mut m, root, name) is .Some(v) {
+        receiver = m.root
+        return v
+    }
+    let global = global_object(m)
+    get_member(mut m, global, name) ?? .Undefined
+}
+
+/// `set_variable`: a path that leads nowhere changes nothing.
+fn write_name<H: Storable>(mut m: Machine<H>, e: u32, name: str, value: Value, withs: Vec<With>) {
+    if split_path(name) is .Some((path, last)) {
+        let object = find_path(mut m, e, path, no_object())
+        if !is_no_object(object) { set_member(mut m, object, last, value) }
+        return
+    }
+    let i = withs.len()
+    while i > 0 {
+        i -= 1
+        let object = withs[i].object
+        if !is_no_object(object) {
+            if get_member(mut m, object, name) is .Some(_) {
+                set_member(mut m, object, name, value)
+                return
+            }
+        }
+    }
+    if write_local(mut m, e, name, value) { return }
+    if name == "this" {
+        if value is .Object(id) { m.envs[e.to_u64()].this = id }
+        return
+    }
+    let clip = m.envs[e.to_u64()].target
+    set_member(mut m, clip, name, value)
+}
+
+/// `parse_path`: the part before the first colon, or else before the last period, and the rest.
+fn split_path(name: str) -> Option<(str, str)> {
+    let n = name.len()
+    let at = n
+    for i in 0..n {
+        if name.byte(i) == 58 {
+            at = i
+            break
+        }
+    }
+    if at == n {
+        while at > 0 && name.byte(at - 1) != 46 { at -= 1 }
+        if at == 0 { return .None }
+        at -= 1
+    }
+    let end = at
+    if at > 0 && name.byte(at - 1) == 47 { end = at - 1 }
+    .Some((slice(name, 0, end), slice(name, at + 1, n)))
+}
+
+/// Bytes `from` up to `to`; both stand beside an ASCII character, so no character is cut.
+fn slice(t: str, from: u64, to: u64) -> str {
+    let out: Vec<u8> = []
+    for i in from..to { out.push(t.byte(i)) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// `find_target`: the object itself, or the one a path names.
+fn find_target<H: Storable>(mut m: Machine<H>, e: u32, value: Value) -> ObjectId {
+    match value {
+        .Object(id) => id,
+        .Text(path) => find_path(mut m, e, path, no_object()),
+        _ => {
+            log_line(mut m, "error: invalid path; neither string nor object")
+            no_object()
+        },
+    }
+}
+
+/// `find_object_path`: walks "a.b" or "/a/b" from `start`, or from the clip. A walk that fails is
+/// tried again from `_global`.
+fn find_path<H: Storable>(mut m: Machine<H>, e: u32, path: str, start: ObjectId) -> ObjectId {
+    let clip = m.envs[e.to_u64()].target
+    let from = if is_no_object(start) { clip } else { start }
+    if path.len() == 0 { return clip }
+    let at = from
+    let i: u64 = 0
+    if path.byte(0) == 47 {
+        at = step(mut m, at, "_level0")
+        i = 1
+    }
+    loop {
+        // The C++ crashes on an absolute path without a root; here the walk has failed.
+        if is_no_object(at) { break }
+        let end = separator(path, i)
+        if end == i && i < path.len() {
+            log_line(mut m, "error: invalid path '$path'")
+            break
+        }
+        at = step(mut m, at, slice(path, i, end))
+        if is_no_object(at) || end == path.len() { break }
+        i = end + 1
+    }
+    if is_no_object(at) {
+        let global = global_object(m)
+        if from != global { return find_path(mut m, e, path, global) }
+    }
+    at
+}
+
+/// The next '.' or '/' at or after `from`, skipping "..", or the end.
+fn separator(path: str, from: u64) -> u64 {
+    let i = from
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == 46 && i + 1 < path.len() && path.byte(i + 1) == 46 {
+            i += 2
+        } else if b == 46 || b == 47 {
+            return i
+        } else {
+            i += 1
+        }
+    }
+    path.len()
+}
+
+/// `resolve_path_element`.
+fn step<H: Storable>(mut m: Machine<H>, object: ObjectId, name: str) -> ObjectId {
+    if m.objects[object.at.to_u64()].kind is .Clip { text: _ } {
+        if ask_clip(mut m, object, .Child { name: name.clone() }) is .Some(.Object(child)) {
+            if !is_no_object(child) { return child }
+        }
+    } else {
+        if name == "." || name == "this" { return object }
+        if name == ".." || name == "_level0" || name == "_root" { return no_object() }
+    }
+    if get_member(mut m, object, name) is .Some(v) { return as_object(m, v) }
+    no_object()
+}

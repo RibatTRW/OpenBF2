@@ -1,0 +1,242 @@
+/// Reading and writing members: accessors, the special names, the object's own table and the two
+/// links behind it. Follows as_object in gameswf_action.cpp.
+namespace flash.script
+
+/// `to_object`: a function gives the object that holds its static members.
+fn as_object<H: Storable>(m: Machine<H>, value: Value) -> ObjectId {
+    match value {
+        .Object(id) => id,
+        .Function(f) => if is_no_function(f) { no_object() } else { m.functions[f.at.to_u64()].statics },
+        _ => no_object(),
+    }
+}
+
+/// `object->get_member(name, &value)`, `None` where the C++ answers false; may run a script getter.
+pub fn get_member<H: Storable>(mut m: Machine<H>, object: ObjectId, name: str) -> Option<Value> {
+    m.lost = false
+    look(mut m, object, name, 0)
+}
+
+/// Links that form a ring end the search here; the C++ runs out of stack.
+const DEEPEST_LINK: i32 = 200
+
+fn look<H: Storable>(mut m: Machine<H>, object: ObjectId, name: str, depth: i32) -> Option<Value> {
+    if is_no_object(object) || m.lost { return .None }
+    if depth > DEEPEST_LINK {
+        m.lost = true
+        return .None
+    }
+    let at = object.at.to_u64()
+    match m.objects[at].kind {
+        .Clip { text: _ } => { return ask_clip(mut m, object, .Get { name: name.clone() }) },
+        .Bag => {
+            if name == "prototype" { return .Some(.Object(m.objects[at].instance_prototype)) }
+            if find(m.objects[at].members, name) is .Some(v) { return .Some(v) }
+            return look(mut m, m.objects[at].instance_prototype, name, depth + 1)
+        },
+        .List => {
+            if name == "length" { return .Some(.Number(m.objects[at].items.len().to_f64())) }
+            let digits = leading_digits(name)
+            if name.len() > 0 && (digits == name.len() || name.byte(digits) == 46) {
+                let index = place_of(name, digits)
+                if index >= m.objects[at].items.len() { return .None }
+                return .Some(m.objects[at].items[index].clone())
+            }
+        },
+        .Words { narrow, wide } => {
+            if same_name(name, "length") {
+                let units = wide_units(wide)
+                return .Some(.Number((if units > 0 { units } else { byte_len(narrow) + m.objects[at].more }).to_f64()))
+            }
+        },
+        .Plain => {},
+        .Truth { value: _ } => {},
+        .Count { value: _ } => {},
+        .Paint { rgb: _, clip: _ } => {},
+    }
+    let getter = accessor(m, object, name, true)
+    if !is_no_function(getter) {
+        let e = property_environment(m, object)
+        let answer = call_property(mut m, getter, e, object, .Undefined)
+        m.call_super = m.objects[at].constructor
+        return .Some(answer)
+    }
+    if name == "prototype" { return .Some(.Object(m.objects[at].instance_prototype)) }
+    if name == "__proto__" { return .Some(.Object(m.objects[at].prototype)) }
+    if name == "__constructor__" { return .Some(.Function(m.objects[at].constructor)) }
+    if find(m.objects[at].members, name) is .Some(v) {
+        m.call_super = m.objects[at].constructor
+        return .Some(v)
+    }
+    if look(mut m, m.objects[at].instance_prototype, name, depth + 1) is .Some(v) { return .Some(v) }
+    look(mut m, m.objects[at].prototype, name, depth + 1)
+}
+
+fn leading_digits(t: str) -> u64 {
+    let n: u64 = 0
+    while n < t.len() && is_digit(t.byte(n)) { n += 1 }
+    n
+}
+
+/// `atoi` of the first `digits` digits; a place past any list for a longer number.
+fn place_of(t: str, digits: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..digits { if n < 100000000000 { n = n * 10 + (t.byte(i) - 48).to_u64() } }
+    n
+}
+
+fn wide_units(t: str) -> i32 {
+    let n = 0
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b & 0xC0 != 0x80 { n += if b >= 0xF0 { 2 } else { 1 } }
+    }
+    n
+}
+
+/// The getter or setter for a name: the object's own, then along `__proto__` up to a clip.
+fn accessor<H: Storable>(m: Machine<H>, object: ObjectId, name: str, getter: bool) -> FunctionId {
+    let at = object
+    let steps = 0
+    while !is_no_object(at) && steps < m.objects.len().to_i32() {
+        let n = at.at.to_u64()
+        if m.objects[n].kind is .Clip { text: _ } { return no_function() }
+        if find(m.objects[n].accessors, name) is .Some(a) {
+            let f = if getter { a.getter } else { a.setter }
+            if !is_no_function(f) { return f }
+        }
+        at = m.objects[n].prototype
+        steps += 1
+    }
+    no_function()
+}
+
+/// The environment an accessor runs in: the running script's, the clip's own, or a spare one.
+fn property_environment<H: Storable>(m: Machine<H>, object: ObjectId) -> u32 {
+    if m.running != 0 { return m.running }
+    m.objects[object.at.to_u64()].env
+}
+
+/// A getter gets one argument as well, undefined.
+fn call_property<H: Storable>(
+    mut m: Machine<H>, function: FunctionId, e: u32, this: ObjectId, argument: Value,
+) -> Value {
+    push_operand(mut m, e, argument)
+    let answer = call_method(mut m, .Function(function), e, this, 1, depth_of(m, e) - 1)
+    drop_operands(mut m, e, 1)
+    answer
+}
+
+/// `object->set_member(name, value)`; may run a script setter.
+pub fn set_member<H: Storable>(mut m: Machine<H>, object: ObjectId, name: str, value: Value) {
+    if is_no_object(object) { return }
+    let at = object.at.to_u64()
+    let given: ObjectId = if value is .Object(id) { id } else { no_object() }
+    match m.objects[at].kind {
+        .Clip { text: _ } => {
+            let _ = ask_clip(mut m, object, .Set { name: name.clone(), value: value.clone() })
+            return
+        },
+        .Bag => {
+            if name == "prototype" { m.objects[at].instance_prototype = given } else { put(mut m.objects[at].members, name, value) }
+            return
+        },
+        .List => {
+            let digits = leading_digits(name)
+            if digits > 0 && digits == name.len() {
+                let index = place_of(name, digits)
+                while m.objects[at].items.len() <= index { m.objects[at].items.push(.Undefined) }
+                m.objects[at].items[index] = value.clone()
+                return
+            }
+        },
+        .Words { narrow: _, wide: _ } => {},
+        .Plain => {},
+        .Truth { value: _ } => {},
+        .Count { value: _ } => {},
+        .Paint { rgb: _, clip: _ } => {},
+    }
+    let setter = accessor(m, object, name, false)
+    if !is_no_function(setter) {
+        let e = property_environment(m, object)
+        let _ = call_property(mut m, setter, e, object, value)
+        return
+    }
+    if name == "__proto__" {
+        m.objects[at].prototype = given
+    } else if name == "__constructor__" {
+        m.objects[at].constructor = if value is .Function(f) { f } else { no_function() }
+    } else {
+        put(mut m.objects[at].members, name, value)
+    }
+}
+
+/// `enumerate`: pushes the names a script's for-in sees, `__proto__` first.
+fn list_names<H: Storable>(mut m: Machine<H>, object: ObjectId, e: u32) {
+    let chain: Vec<ObjectId> = []
+    let at = object
+    while !is_no_object(at) && chain.len() < DEEPEST_LINK.to_u64() {
+        chain.push(at)
+        let n = at.at.to_u64()
+        if m.objects[n].kind is .Clip { text: _ } { break }
+        if m.objects[n].kind is .List { break }
+        at = m.objects[n].prototype
+    }
+    let i = chain.len()
+    while i > 0 {
+        i -= 1
+        let n = chain[i].at.to_u64()
+        if m.objects[n].kind is .Clip { text: _ } {
+            let _ = ask_clip(mut m, chain[i], .Enumerate { env: e })
+            continue
+        }
+        if m.objects[n].kind is .List {
+            for k in 0..m.objects[n].items.len() { push_operand(mut m, e, .Text("$k")) }
+            continue
+        }
+        for name in names(m.objects[n].members) {
+            if find(m.objects[n].members, name) is .Some(v) {
+                let seen = match v {
+                    .Undefined => false,
+                    .Null => true,
+                    .Flag(_) => true,
+                    .Text(_) => true,
+                    .Number(_) => true,
+                    .Object(_) => true,
+                    .Native(_) => false,
+                    .Function(_) => false,
+                }
+                if seen { push_operand(mut m, e, .Text(name.clone())) }
+            }
+        }
+    }
+}
+
+/// Object.addProperty(name, getter, setter). Equal names keep separate places in the table.
+fn add_property<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if call.args.len() != 3 {
+        log_line(mut m, "Object::addProperty needs three arguments")
+        return
+    }
+    if is_no_object(call.this) { return }
+    let at = call.this.at.to_u64()
+    if m.objects[at].kind is .Clip { text: _ } { return }
+    let getter = if call.args[1] is .Function(f) { f } else { no_function() }
+    let setter = if call.args[2] is .Function(f) { f } else { no_function() }
+    let name = text_of(m, call.args[0])
+    add(mut m.objects[at].accessors, name, Accessor { getter, setter })
+}
+
+/// Object.registerClass(name, class).
+fn register_class<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if call.args.len() != 2 {
+        log_line(mut m, "Object::registerClass need two arguments")
+        return
+    }
+    let class = if call.args[1] is .Function(f) { f } else { no_function() }
+    let name = text_of(m, call.args[0])
+    let root = m.root
+    let _ = ask_clip(mut m, root, .Class { name, class })
+}
+
+fn do_nothing<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {}

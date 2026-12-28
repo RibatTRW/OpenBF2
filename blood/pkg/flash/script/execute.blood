@@ -1,0 +1,760 @@
+/// The menus' bytecode. Follows action_buffer in gameswf_action.cpp, action by action; the shipped
+/// player's faults stay, such as "or" that behaves as "and".
+namespace flash.script
+
+/// One block of bytecode with its word list.
+struct Program { bytes: Vec<u8>, words: Vec<str>, words_at: i32 }
+
+/// One run of a block.
+struct Run {
+    e: u32,
+    p: u32,
+    pc: i32,
+    stop: i32,
+    next: i32,
+    withs: Vec<With>,
+    clip: ObjectId,
+    ended: bool,
+}
+
+/// `action_buffer::read`: keeps the actions up to the first end action. The place of the block.
+pub fn add_program<H: Storable>(mut m: Machine<H>, bytes: [u8]) -> u32 {
+    let kept: Vec<u8> = []
+    let i: u64 = 0
+    loop {
+        let action: u8 = if i < bytes.len() { bytes[i] } else { 0 }
+        kept.push(action)
+        i += 1
+        if action & 0x80 != 0 {
+            let low: u8 = if i < bytes.len() { bytes[i] } else { 0 }
+            let high: u8 = if i + 1 < bytes.len() { bytes[i + 1] } else { 0 }
+            let size = low.to_u64() + high.to_u64() * 256
+            for k in 0..size + 2 { kept.push(if i + k < bytes.len() { bytes[i + k] } else { 0 }) }
+            i += size + 2
+        }
+        if action == 0 { break }
+    }
+    m.programs.push(Program { bytes: kept, words: [], words_at: -1 })
+    (m.programs.len() - 1).to_u32()
+}
+
+/// `action_buffer::execute(env)`: runs a whole block for a clip.
+pub fn run_program<H: Storable>(mut m: Machine<H>, clip: ObjectId, program: u32) {
+    let unused: Value = .Undefined
+    let size = m.programs[program.to_u64()].bytes.len().to_i32()
+    execute(mut m, environment_of(m, clip), program, 0, size, mut unused)
+}
+
+fn byte_at<H: Storable>(m: Machine<H>, p: u32, i: i32) -> i32 {
+    if i < 0 || i >= m.programs[p.to_u64()].bytes.len().to_i32() { return 0 }
+    m.programs[p.to_u64()].bytes[i.to_u64()].to_i32()
+}
+
+fn pair_at<H: Storable>(m: Machine<H>, p: u32, i: i32) -> i32 { byte_at(m, p, i) | byte_at(m, p, i + 1) << 8 }
+
+fn signed_pair_at<H: Storable>(m: Machine<H>, p: u32, i: i32) -> i32 {
+    let v = pair_at(m, p, i)
+    if v >= 0x8000 { v - 0x10000 } else { v }
+}
+
+fn four_at<H: Storable>(m: Machine<H>, p: u32, i: i32) -> u32 {
+    pair_at(m, p, i).to_u32() | pair_at(m, p, i + 2).to_u32() << 16
+}
+
+/// The bytes up to the next zero byte; its length moves the reader on.
+fn text_at<H: Storable>(m: Machine<H>, p: u32, i: i32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at = i
+    while byte_at(m, p, at) != 0 {
+        out.push(byte_at(m, p, at).to_u8())
+        at += 1
+    }
+    out
+}
+
+fn execute<H: Storable>(mut m: Machine<H>, e: u32, p: u32, start: i32, stop: i32, mut result: Value) {
+    let before = m.running
+    m.running = e
+    let depth = depth_of(m, e)
+    let clip = m.envs[e.to_u64()].target
+    let run = Run { e, p, pc: start, stop, next: 0, withs: [], clip, ended: false }
+    while run.pc < run.stop {
+        while run.withs.len() > 0 && run.pc >= run.withs[run.withs.len() - 1].end { run.withs.truncate(run.withs.len() - 1) }
+        let action = byte_at(m, p, run.pc)
+        if action & 0x80 == 0 {
+            simple(mut m, mut run, action, mut result)
+            if run.ended { break }
+            run.pc += 1
+        } else {
+            run.next = run.pc + pair_at(m, p, run.pc + 1) + 3
+            extended(mut m, mut run, action)
+            run.pc = run.next
+        }
+    }
+    // The end action leaves the clip that "set target" chose; running off the end does not.
+    if !run.ended { m.envs[e.to_u64()].target = clip }
+    m.running = before
+    resize_stack(mut m, e, depth.to_i64())
+}
+
+fn number_at<H: Storable>(m: Machine<H>, e: u32, n: i32) -> f64 { number_of(m, top(m, e, n)) }
+fn text_top<H: Storable>(m: Machine<H>, e: u32, n: i32) -> str { text_of(m, top(m, e, n)) }
+
+/// Replaces the two top operands by one.
+fn answer_two<H: Storable>(mut m: Machine<H>, e: u32, value: Value) {
+    set_top(mut m, e, 1, value)
+    drop_operands(mut m, e, 1)
+}
+
+fn target_of<H: Storable>(m: Machine<H>, e: u32) -> ObjectId { m.envs[e.to_u64()].target }
+
+fn tell<H: Storable>(mut m: Machine<H>, e: u32, call: ClipCall) { let _ = ask_clip(mut m, target_of(m, e), call) }
+
+fn hex2(n: i32) -> str {
+    let digits = "0123456789ABCDEF"
+    "${slice(digits, (n >> 4).to_u64(), (n >> 4).to_u64() + 1)}${slice(digits, (n & 15).to_u64(), (n & 15).to_u64() + 1)}"
+}
+
+fn callable(v: Value) -> bool {
+    match v {
+        .Native(_) => true,
+        .Function(_) => true,
+        _ => false,
+    }
+}
+
+fn is_text(v: Value) -> bool { if v is .Text(_) { true } else { false } }
+
+fn simple<H: Storable>(mut m: Machine<H>, mut run: Run, action: i32, mut result: Value) {
+    let e = run.e
+    match action {
+        0x00 => { run.ended = true },
+        0x04 => step_frame(mut m, e, 1),
+        0x05 => step_frame(mut m, e, -1),
+        0x06 => tell(mut m, e, .Play),
+        0x07 => tell(mut m, e, .Stop),
+        0x0A => {
+            let right = number_at(m, e, 0)
+            answer_two(mut m, e, .Number(number_at(m, e, 1) + right))
+        },
+        0x0B => answer_two(mut m, e, .Number(number_at(m, e, 1) - number_at(m, e, 0))),
+        0x0C => {
+            let right = number_at(m, e, 0)
+            answer_two(mut m, e, .Number(number_at(m, e, 1) * right))
+        },
+        0x0D => answer_two(mut m, e, .Number(number_at(m, e, 1) / number_at(m, e, 0))),
+        0x0E | 0x49 => answer_two(mut m, e, .Flag(equal(m, top(m, e, 1), top(m, e, 0)))),
+        0x0F => answer_two(mut m, e, .Flag(number_at(m, e, 1) < number_at(m, e, 0))),
+        0x10 | 0x11 => answer_two(mut m, e, .Flag(flag_of(m, top(m, e, 1)) && flag_of(m, top(m, e, 0)))),
+        0x12 => {
+            let v = flag_of(m, top(m, e, 0))
+            set_top(mut m, e, 0, .Flag(!v))
+        },
+        0x13 => answer_two(mut m, e, .Flag(text_top(m, e, 1) == text_top(m, e, 0))),
+        0x14 => {
+            let size = byte_len(text_top(m, e, 0))
+            set_top(mut m, e, 0, .Number(size.to_f64()))
+        },
+        // The part of the text is worked out and thrown away.
+        0x15 => drop_operands(mut m, e, 2),
+        0x17 => drop_operands(mut m, e, 1),
+        0x18 => {
+            let v = whole(number_at(m, e, 0).floor())
+            set_top(mut m, e, 0, .Number(v.to_f64()))
+        },
+        0x1C => {
+            let name = text_of(m, pop_operand(mut m, e))
+            let found = no_object()
+            let v = read_name(mut m, e, name, run.withs, mut found)
+            push_operand(mut m, e, v)
+        },
+        0x1D => {
+            write_name(mut m, e, text_top(m, e, 1), top(m, e, 0), run.withs)
+            drop_operands(mut m, e, 2)
+        },
+        0x21 => answer_two(mut m, e, .Text(join(text_top(m, e, 1), text_top(m, e, 0)))),
+        0x22 => {
+            let clip = find_target(mut m, e, top(m, e, 1))
+            let v: Value = .Number(0.0)
+            if !is_no_object(clip) { v = read_property(mut m, clip, whole(number_at(m, e, 0))) }
+            answer_two(mut m, e, v)
+        },
+        0x23 => {
+            let clip = find_target(mut m, e, top(m, e, 2))
+            if !is_no_object(clip) { write_property(mut m, clip, whole(number_at(m, e, 1)), top(m, e, 0)) }
+            drop_operands(mut m, e, 3)
+        },
+        0x24 => {
+            let depth = (whole64(number_at(m, e, 0)) & 0xFFFF).to_i32()
+            tell(mut m, e, .Clone { name: text_top(m, e, 2), new_name: text_top(m, e, 1), depth })
+            drop_operands(mut m, e, 3)
+        },
+        0x25 => {
+            tell(mut m, e, .Remove { name: text_top(m, e, 0) })
+            drop_operands(mut m, e, 1)
+        },
+        0x26 => {
+            log_line(mut m, text_top(m, e, 0))
+            drop_operands(mut m, e, 1)
+        },
+        0x27 => start_drag(mut m, e),
+        0x28 => {
+            let clip = m.root
+            let _ = ask_clip(mut m, clip, .StopDrag)
+        },
+        // Both operands stay: the shipped action drops neither.
+        0x29 => {
+            let less = order(text_top(m, e, 1), text_top(m, e, 0)) < 0
+            set_top(mut m, e, 1, .Flag(less))
+        },
+        0x30 => {
+            let most = whole(number_at(m, e, 0))
+            if most < 1 { most = 1 }
+            let v = next_random(mut m.random) % most.to_u32()
+            set_top(mut m, e, 0, .Number(v.to_f64()))
+        },
+        0x20 | 0x31 | 0x35 | 0x37 | 0x3A | 0x44 | 0x45 | 0x46 | 0x54 => {
+            log_line(mut m, "todo opcode: ${hex2(action)}")
+        },
+        0x32 => {
+            let b = to_bytes(text_top(m, e, 0))
+            let first: i32 = if b.len() > 0 { b[0].to_i32() } else { 0 }
+            set_top(mut m, e, 0, .Number((if first > 127 { first - 256 } else { first }).to_f64()))
+        },
+        0x33 => {
+            let b = (whole64(number_at(m, e, 0)) & 0xFF).to_u8()
+            set_top(mut m, e, 0, .Text(from_bytes([b])))
+        },
+        0x34 => {
+            let seconds = 0.0
+            if ask_clip(mut m, target_of(m, e), .Timer) is .Some(.Number(v)) { seconds = v }
+            push_operand(mut m, e, .Number((seconds * 1000.0).to_f32().to_f64().floor().to_f32().to_f64()))
+        },
+        0x3B => {
+            let found = no_object()
+            let _ = read_plain(mut m, e, text_top(m, e, 0), run.withs, mut found)
+            log_line(mut m, "todo opcode: ${hex2(action)}")
+        },
+        0x3C => {
+            let value = pop_operand(mut m, e)
+            let name = text_of(m, pop_operand(mut m, e))
+            if !write_local(mut m, e, name, value) { add_local(mut m, e, name, value) }
+        },
+        0x3D => call_named(mut m, run),
+        0x3E => {
+            result = top(m, e, 0)
+            drop_operands(mut m, e, 1)
+            run.pc = run.stop
+        },
+        0x3F => {
+            let y = number_of(m, pop_operand(mut m, e))
+            let x = number_of(m, pop_operand(mut m, e))
+            push_operand(mut m, e, if y != 0.0 { .Number(remainder(x, y)) } else { .Undefined })
+        },
+        0x40 => make_named(mut m, run),
+        0x41 => {
+            let name = text_top(m, e, 0)
+            if find_local(m, e, name) < 0 { add_local(mut m, e, name, .Undefined) }
+            drop_operands(mut m, e, 1)
+        },
+        0x42 => {
+            let list = new_list(mut m)
+            let size = whole(number_of(m, pop_operand(mut m, e)))
+            for _ in 0..size {
+                let v = pop_operand(mut m, e)
+                push(mut m, list, v)
+            }
+            push_operand(mut m, e, .Object(list))
+        },
+        0x43 => {
+            let object = new_object(mut m)
+            let size = whole(number_of(m, pop_operand(mut m, e)))
+            for _ in 0..size {
+                let value = pop_operand(mut m, e)
+                let name = text_of(m, pop_operand(mut m, e))
+                set_member(mut m, object, name, value)
+            }
+            push_operand(mut m, e, .Object(object))
+        },
+        0x47 => answer_two(mut m, e, sum(m, top(m, e, 1), top(m, e, 0))),
+        0x48 => {
+            let left = top(m, e, 1)
+            let less = if is_text(left) { order(text_of(m, left), text_top(m, e, 0)) < 0 } else { number_of(m, left) < number_at(m, e, 0) }
+            answer_two(mut m, e, .Flag(less))
+        },
+        0x4A => set_top(mut m, e, 0, .Number(number_at(m, e, 0))),
+        0x4B => set_top(mut m, e, 0, .Text(text_top(m, e, 0))),
+        0x4C => push_operand(mut m, e, top(m, e, 0)),
+        0x4D => {
+            let below = top(m, e, 1)
+            set_top(mut m, e, 1, top(m, e, 0))
+            set_top(mut m, e, 0, below)
+        },
+        0x4E => read_member(mut m, e),
+        0x4F => {
+            let object = as_object(m, top(m, e, 2))
+            if !is_no_object(object) { set_member(mut m, object, text_top(m, e, 1), top(m, e, 0)) }
+            drop_operands(mut m, e, 3)
+        },
+        0x50 => set_top(mut m, e, 0, .Number(number_at(m, e, 0) + 1.0)),
+        0x51 => set_top(mut m, e, 0, .Number(number_at(m, e, 0) - 1.0)),
+        0x52 => call_member(mut m, e),
+        0x53 => make_member(mut m, e),
+        0x55 => {
+            let v = pop_operand(mut m, e)
+            push_operand(mut m, e, .Text("NULL"))
+            // The C++ crashes on anything but an object.
+            if v is .Object(id) { list_names(mut m, id, e) }
+        },
+        0x60 | 0x61 | 0x62 | 0x63 | 0x64 | 0x65 => {
+            answer_two(mut m, e, .Number(bits(action, whole(number_at(m, e, 1)), whole(number_at(m, e, 0)))))
+        },
+        0x66 => {
+            let left = top(m, e, 1)
+            let right = top(m, e, 0)
+            answer_two(mut m, e, .Flag(tag(left) == tag(right) && equal(m, left, right)))
+        },
+        0x67 => {
+            let left = top(m, e, 1)
+            let more = if is_text(left) { order(text_of(m, left), text_top(m, e, 0)) > 0 } else { number_of(m, left) > number_at(m, e, 0) }
+            answer_two(mut m, e, .Flag(more))
+        },
+        0x68 => answer_two(mut m, e, .Flag(order(text_top(m, e, 1), text_top(m, e, 0)) > 0)),
+        0x69 => {
+            let parent = pop_operand(mut m, e)
+            let child = pop_operand(mut m, e)
+            let above = if parent is .Function(f) { f } else { no_function() }
+            if child is .Function(f) {
+                set_member(mut m, prototype_of(m, f), "__constructor__", .Function(above))
+                set_member(mut m, prototype_of(m, f), "__proto__", .Object(prototype_of(m, above)))
+            }
+        },
+        // 0x08 toggles quality and 0x09 stops sounds; neither does anything, as any unknown action.
+        _ => {},
+    }
+}
+
+fn extended<H: Storable>(mut m: Machine<H>, mut run: Run, action: i32) {
+    let e = run.e
+    let p = run.p
+    let at = run.pc + 3
+    match action {
+        0x81 => tell(mut m, e, .GotoFrame { frame: pair_at(m, p, at) }),
+        0x83 => {
+            let url = text_at(m, p, at)
+            let argument = text_at(m, p, at + url.len().to_i32() + 1)
+            command(mut m, e, from_bytes(url), from_bytes(argument))
+        },
+        0x87 => set_register(mut m, e, byte_at(m, p, at), top(m, e, 0)),
+        0x88 => read_words(mut m, run),
+        0x8A => log_line(mut m, "todo opcode: ${hex2(action)}"),
+        0x8B => { if byte_at(m, p, at) == 0 { m.envs[e.to_u64()].target = run.clip } },
+        0x8C => {
+            tell(mut m, e, .QueueLabel { label: from_bytes(text_at(m, p, at)) })
+            tell(mut m, e, .Stop)
+        },
+        0x8E => declare(mut m, mut run, true),
+        0x94 => {
+            if run.withs.len() < 8 {
+                let object = if top(m, e, 0) is .Object(id) { id } else { no_object() }
+                run.withs.push(With { object, end: run.next + pair_at(m, p, at) })
+            }
+            drop_operands(mut m, e, 1)
+        },
+        0x96 => push_data(mut m, run),
+        0x99 => { run.next += signed_pair_at(m, p, at) },
+        0x9A => {
+            command(mut m, e, text_top(m, e, 1), text_top(m, e, 0))
+            drop_operands(mut m, e, 2)
+        },
+        0x9B => declare(mut m, mut run, false),
+        0x9D => {
+            let taken = flag_of(m, top(m, e, 0))
+            drop_operands(mut m, e, 1)
+            if taken {
+                run.next += signed_pair_at(m, p, at)
+                if run.next > run.stop {
+                    log_line(mut m, "branch to offset ${run.next} -- this section only runs to ${run.stop}")
+                }
+            }
+        },
+        0x9E => {
+            tell(mut m, e, .CallFrame { frame: top(m, e, 0) })
+            drop_operands(mut m, e, 1)
+        },
+        0x9F => {
+            let v = top(m, e, 0)
+            if v is .Text(label) {
+                tell(mut m, e, .GotoLabel { label: label.clone() })
+            } else {
+                tell(mut m, e, .ApplyFrame { frame: whole(number_of(m, v)) })
+            }
+            tell(mut m, e, if byte_at(m, p, at) != 0 { .Play } else { .Stop })
+            drop_operands(mut m, e, 1)
+        },
+        _ => {},
+    }
+}
+
+fn step_frame<H: Storable>(mut m: Machine<H>, e: u32, by: i32) {
+    let clip = target_of(m, e)
+    if ask_clip(mut m, clip, .Frame) is .Some(v) {
+        let frame = whole(number_of(m, v)) + by
+        let _ = ask_clip(mut m, clip, .ApplyFrame { frame })
+    }
+}
+
+fn command<H: Storable>(mut m: Machine<H>, e: u32, url: str, argument: str) {
+    if url.len() < 10 || url.byte(9) != 58 { return }
+    if slice(url, 0, 10) != "FSCommand:" { return }
+    tell(mut m, e, .Command { command: slice(url, 10, url.len()), argument: argument.clone() })
+}
+
+/// The left operand's type decides; objects compare by their text, which holds their address.
+fn equal<H: Storable>(m: Machine<H>, left: Value, right: Value) -> bool {
+    if right is .Null { return equal(m, left, .Undefined) }
+    match left {
+        .Text(t) => t == text_of(m, right),
+        .Number(n) => n == number_of(m, right),
+        .Flag(b) => b == flag_of(m, right),
+        .Object(id) => (if is_no_object(id) { "undefined" } else { text_of(m, left) }) == text_of(m, right),
+        .Undefined => tag(right) == 0,
+        .Null => tag(right) == 0,
+        .Native(_) => tag(right) == 6,
+        .Function(_) => tag(right) == 7,
+    }
+}
+
+/// The C++ type tags as far as they differ in a comparison.
+fn tag(v: Value) -> i32 {
+    match v {
+        .Undefined => 0,
+        .Null => 1,
+        .Flag(_) => 2,
+        .Text(_) => 3,
+        .Number(_) => 4,
+        .Object(_) => 5,
+        .Native(_) => 6,
+        .Function(_) => 7,
+    }
+}
+
+fn is_nothing(v: Value) -> bool { tag(v) < 2 }
+
+/// The typed add: two numbers, or one and nothing, stay a number; all else is joined as text.
+fn sum<H: Storable>(m: Machine<H>, left: Value, right: Value) -> Value {
+    if left is .Number(x) {
+        if right is .Number(y) { return .Number(x + y) }
+        if is_nothing(right) { return left.clone() }
+    }
+    if is_nothing(left) && tag(right) == 4 { return right.clone() }
+    .Text(join(text_of(m, left), text_of(m, right)))
+}
+
+@overflow(wrap)
+fn bits(action: i32, left: i32, right: i32) -> f64 {
+    let shift = right & 31
+    match action {
+        0x60 => (left & right).to_f64(),
+        0x61 => (left | right).to_f64(),
+        0x62 => (left ^ right).to_f64(),
+        0x63 => (left << shift).to_f64(),
+        0x64 => (left >> shift).to_f64(),
+        _ => (left.to_u32() >> shift.to_u32()).to_f64(),
+    }
+}
+
+/// `fmod`: exact, with the sign of `x`.
+fn remainder(x: f64, y: f64) -> f64 { x % y }
+
+const PROPERTIES: Vec<str> = [
+    "_x", "_y", "_xscale", "_yscale", "_currentframe", "_totalframes", "_alpha", "_visible",
+    "_width", "_height", "_rotation", "_target", "_framesloaded", "_name", "_droptarget", "_url",
+    "_highquality", "_focusrect", "_soundbuftime", "@@ mystery quality member", "_xmouse", "_ymouse",
+]
+
+fn read_property<H: Storable>(mut m: Machine<H>, clip: ObjectId, n: i32) -> Value {
+    if n < 0 || n >= 22 {
+        log_line(mut m, "error: invalid property query, property number $n")
+        return .Undefined
+    }
+    get_member(mut m, clip, PROPERTIES[n.to_u64()]) ?? .Undefined
+}
+
+fn write_property<H: Storable>(mut m: Machine<H>, clip: ObjectId, n: i32, value: Value) {
+    if n < 0 || n >= 22 {
+        log_line(mut m, "error: invalid set_property, property number $n")
+        return
+    }
+    set_member(mut m, clip, PROPERTIES[n.to_u64()], value)
+}
+
+fn start_drag<H: Storable>(mut m: Machine<H>, e: u32) {
+    let object = find_target(mut m, e, top(m, e, 0))
+    let clip = no_object()
+    if !is_no_object(object) {
+        if m.objects[object.at.to_u64()].kind is .Clip { text: _ } { clip = object }
+    }
+    if is_no_object(clip) { log_line(mut m, "error: start_drag of invalid target '${text_top(m, e, 0)}'.") }
+    let center = flag_of(m, top(m, e, 1))
+    let bound: Vec<f64> = []
+    let bounded = flag_of(m, top(m, e, 2))
+    if bounded { for n in [6i32, 5, 4, 3] { bound.push(number_at(m, e, n)) } }
+    if bounded { drop_operands(mut m, e, 4) }
+    drop_operands(mut m, e, 3)
+    let _ = ask_clip(mut m, clip, .StartDrag { center, bound })
+}
+
+/// Calls a function by name or value: name, count, arguments; the last argument is deepest.
+fn call_named<H: Storable>(mut m: Machine<H>, run: Run) {
+    let e = run.e
+    let this = m.envs[e.to_u64()].this
+    let function = top(m, e, 0)
+    if function is .Text(name) {
+        let found = read_name(mut m, e, name, run.withs, mut this)
+        if !callable(found) { log_line(mut m, "error in call_function: '$name' is not a function") }
+        function = found
+    }
+    let nargs = whole(number_at(m, e, 1))
+    if is_no_object(this) { this = target_of(m, e) }
+    let answer = call_method(mut m, function, e, this, nargs, depth_of(m, e) - 1 - 2)
+    drop_counted(mut m, e, nargs, 1)
+    set_top(mut m, e, 0, answer)
+}
+
+/// Drops `nargs` operands and `more`.
+fn drop_counted<H: Storable>(mut m: Machine<H>, e: u32, nargs: i32, more: i32) {
+    resize_stack(mut m, e, depth_of(m, e).to_i64() - nargs.to_i64() - more.to_i64())
+}
+
+/// `new Name(...)`: a built-in, or an object with the function's prototype.
+fn make_named<H: Storable>(mut m: Machine<H>, run: Run) {
+    let e = run.e
+    let class = pop_operand(mut m, e)
+    let name = text_of(m, class)
+    let nargs = whole(number_of(m, pop_operand(mut m, e)))
+    let made = no_object()
+    if find(m.constructors, name) is .Some(.Native(at)) {
+        let answer: Value = .Undefined
+        call_native(mut m, at, e, no_object(), nargs, depth_of(m, e) - 1, mut answer)
+        if answer is .Object(id) { made = id }
+    } else {
+        let found = no_object()
+        let constructor = read_name(mut m, e, name, run.withs, mut found)
+        let function = if constructor is .Function(f) { f } else { no_function() }
+        if is_no_function(function) {
+            log_line(mut m, "can't create unregistered object '$name'")
+        } else {
+            made = new_object(mut m)
+            m.objects[made.at.to_u64()].instance_prototype = prototype_of(m, function)
+            // Not through `call_method`: the environment's super constructor stays.
+            let unused: Value = .Undefined
+            call_script(mut m, function, e, made, nargs, depth_of(m, e) - 1, mut unused)
+        }
+    }
+    drop_operands(mut m, e, nargs)
+    push_operand(mut m, e, .Object(made))
+}
+
+fn read_member<H: Storable>(mut m: Machine<H>, e: u32) {
+    let owner = top(m, e, 1)
+    let name = text_top(m, e, 0)
+    if owner is .Text(t) {
+        // Any other member leaves the text itself.
+        if same_name(name, "length") { set_top(mut m, e, 1, .Number(characters(t).to_f64())) }
+    } else if owner is .Function(f) && is_no_function(f) {
+        // The null function stays as the answer.
+    } else {
+        let object = as_object(m, owner)
+        let v: Value = .Undefined
+        if !is_no_object(object) { v = get_member(mut m, object, name) ?? .Undefined }
+        set_top(mut m, e, 1, v)
+    }
+    drop_operands(mut m, e, 1)
+}
+
+/// Calls a member: name, object, count, arguments. The name "undefined" calls the value itself,
+/// which is how a class calls its parent's constructor.
+fn call_member<H: Storable>(mut m: Machine<H>, e: u32) {
+    let owner = top(m, e, 1)
+    let nargs = whole(number_at(m, e, 2))
+    let name = text_top(m, e, 0)
+    let first = depth_of(m, e) - 1 - 3
+    let answer: Value = .Undefined
+    m.call_super = no_function()
+    let object = if owner is .Object(id) { id } else { no_object() }
+    if owner is .Function(f) {
+        let this = m.envs[e.to_u64()].this
+        if is_no_function(f) {
+            // The parent was no script function: nothing runs.
+        } else if name == "undefined" {
+            let prototype = prototype_of(m, f)
+            if !is_no_object(prototype) && !is_no_object(this) {
+                if get_member(mut m, prototype, "__constructor__") is .Some(v) {
+                    m.call_super = if v is .Function(above) { above } else { no_function() }
+                }
+            }
+            answer = call_method(mut m, owner, e, this, nargs, first)
+        } else if get_member(mut m, as_object(m, owner), name) is .Some(v) {
+            if callable(v) { answer = call_method(mut m, v, e, this, nargs, first) }
+        }
+    } else if !is_no_object(object) {
+        if get_member(mut m, object, name) is .Some(v) {
+            if callable(v) { answer = call_method(mut m, v, e, object, nargs, first) }
+        }
+    } else if tag(owner) == 4 && name == "toString" {
+        answer = .Text(text_of(m, owner))
+    }
+    drop_counted(mut m, e, nargs, 2)
+    set_top(mut m, e, 0, answer)
+}
+
+/// `new object.Name(...)`. Where the member is missing or no function, the arguments stay and
+/// nothing is pushed.
+fn make_member<H: Storable>(mut m: Machine<H>, e: u32) {
+    let name = text_of(m, pop_operand(mut m, e))
+    let owner = pop_operand(mut m, e)
+    let nargs = whole(number_of(m, pop_operand(mut m, e)))
+    let object = if owner is .Object(id) { id } else { no_object() }
+    if is_no_object(object) { return }
+    let .Some(constructor) = get_member(mut m, object, name) else { return }
+    // The C++ crashes on a function the game offers; it has no prototype to give.
+    let .Function(f) = constructor else { return }
+    let made = new_object(mut m)
+    m.objects[made.at.to_u64()].instance_prototype = prototype_of(m, f)
+    let _ = call_method(mut m, constructor, e, made, nargs, depth_of(m, e) - 1)
+    drop_operands(mut m, e, nargs)
+    push_operand(mut m, e, .Object(made))
+}
+
+/// `utf8_length`: characters, not bytes.
+fn characters(t: str) -> i32 {
+    let n = 0
+    for i in 0..t.len() { if t.byte(i) & 0xC0 != 0x80 { n += 1 } }
+    n
+}
+
+/// The block's word list; only the first one counts.
+fn read_words<H: Storable>(mut m: Machine<H>, run: Run) {
+    let p = run.p
+    let at = p.to_u64()
+    if m.programs[at].words_at == run.pc { return }
+    if m.programs[at].words_at != -1 {
+        log_line(mut m, "error: process_decl_dict(${run.pc}, ${run.next}): decl_dict was already processed at ${m.programs[at].words_at}")
+        return
+    }
+    m.programs[at].words_at = run.pc
+    let size = pair_at(m, p, run.pc + 3)
+    let i = run.pc + 5
+    for _ in 0..size {
+        let word = text_at(m, p, i)
+        if i + word.len().to_i32() - 3 >= run.next {
+            log_line(mut m, "error: action buffer dict length exceeded")
+            while m.programs[at].words.len().to_i32() < size { m.programs[at].words.push("<invalid>") }
+            return
+        }
+        m.programs[at].words.push(from_bytes(word))
+        i += word.len().to_i32() + 1
+    }
+}
+
+fn push_data<H: Storable>(mut m: Machine<H>, run: Run) {
+    let e = run.e
+    let p = run.p
+    let i = run.pc + 3
+    while i < run.next {
+        let type_of = byte_at(m, p, i)
+        i += 1
+        match type_of {
+            0 => {
+                let t = text_at(m, p, i)
+                i += t.len().to_i32() + 1
+                push_operand(mut m, e, .Text(from_bytes(t)))
+            },
+            1 => {
+                push_operand(mut m, e, .Number(std.f32.from_bits(four_at(m, p, i)).to_f64()))
+                i += 4
+            },
+            2 => push_operand(mut m, e, .Text("NULL")),
+            3 => push_operand(mut m, e, .Undefined),
+            4 => {
+                push_operand(mut m, e, register(m, e, byte_at(m, p, i)))
+                i += 1
+            },
+            5 => {
+                push_operand(mut m, e, .Flag(byte_at(m, p, i) != 0))
+                i += 1
+            },
+            // The high half comes first.
+            6 => {
+                let bits = four_at(m, p, i).to_u64() << 32 | four_at(m, p, i + 4).to_u64()
+                push_operand(mut m, e, .Number(std.f64.from_bits(bits)))
+                i += 8
+            },
+            7 => {
+                let v = four_at(m, p, i).to_i64()
+                push_operand(mut m, e, .Number((if v >= 0x80000000 { v - 0x100000000 } else { v }).to_f64()))
+                i += 4
+            },
+            8 => {
+                push_word(mut m, e, p, byte_at(m, p, i))
+                i += 1
+            },
+            9 => {
+                push_word(mut m, e, p, pair_at(m, p, i))
+                i += 2
+            },
+            _ => {},
+        }
+    }
+}
+
+fn push_word<H: Storable>(mut m: Machine<H>, e: u32, p: u32, n: i32) {
+    if n < m.programs[p.to_u64()].words.len().to_i32() {
+        push_operand(mut m, e, .Text(m.programs[p.to_u64()].words[n.to_u64()].clone()))
+    } else {
+        log_line(mut m, "error: dict_lookup($n) is out of bounds!")
+        push_operand(mut m, e, .Number(0.0))
+    }
+}
+
+/// Declares a function whose code follows. A named one with registers goes to the clip and stays
+/// on the stack; a named one without goes to the environment only.
+fn declare<H: Storable>(mut m: Machine<H>, mut run: Run, registers: bool) {
+    let e = run.e
+    let p = run.p
+    let f = new_function(mut m, p, registers)
+    let n = f.at.to_u64()
+    let i = run.pc + 3
+    let name = text_at(m, p, i)
+    i += name.len().to_i32() + 1
+    let nargs = pair_at(m, p, i)
+    i += 2
+    if registers {
+        // The count of registers comes first and is not used.
+        m.functions[n].flags = pair_at(m, p, i + 1)
+        i += 3
+    }
+    for _ in 0..nargs {
+        let to = 0
+        if registers {
+            to = byte_at(m, p, i)
+            i += 1
+        }
+        let arg_name = text_at(m, p, i)
+        i += arg_name.len().to_i32() + 1
+        m.functions[n].args.push(Parameter { register: to, name: from_bytes(arg_name) })
+    }
+    let length = pair_at(m, p, i)
+    m.functions[n].start = run.next
+    m.functions[n].length = length
+    run.next += length
+    if name.len() > 0 {
+        if registers {
+            set_member(mut m, target_of(m, e), from_bytes(name), .Function(f))
+        } else {
+            set_variable(mut m, e, from_bytes(name), .Function(f))
+        }
+    }
+    if registers || name.len() == 0 { push_operand(mut m, e, .Function(f)) }
+}
