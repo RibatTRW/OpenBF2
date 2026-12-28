@@ -19,7 +19,7 @@ BFMEME = ENGINE / "External/BFMeme"
 FLAGS = objects.FLAGS
 INCLUDES = objects.INCLUDES
 SOURCES = [
-    "Menu/HudBlinker.cpp", "Menu/HudColors.cpp", "Menu/HudWidescreen.cpp",
+    "Menu/HudBlinker.cpp", "Menu/HudColors.cpp", "Menu/HudWidescreen.cpp", "Menu/HudKitSelection.cpp",
     "Menu/BfOccupiedVehicleData.cpp", "Menu/BfOccupiedVehicleNode.cpp",
     *(f"External/BFMeme/{f}" for f in (
         "Object.cpp", "TypeDescriptor.cpp", "Node.cpp", "Quad.cpp", "Effect.cpp", "Data.cpp",
@@ -33,6 +33,7 @@ DAMAGES = {
                    "let widened = if logical > 800.0 { logical } else { 800.0 }",
                    "let widened = if logical > 800.0 { logical } else { 900.0 }"),
     "occupied": ("pkg/menu/figures/occupied.blood", "if icon > 7 { icon = 7 }", "if icon > 7 { icon = 6 }"),
+    "kit": ("pkg/menu/figures/kit.blood", "k.selected_kit[1] = kit", "k.selected_kit[1] = kit + 1"),
 }
 
 
@@ -164,8 +165,38 @@ def occupied_script(seed, scenarios, steps):
     return "\n".join(lines) + "\n"
 
 
+def kit_script(seed, scenarios, steps):
+    r = random.Random(seed)
+    lines = []
+    for _ in range(scenarios):
+        lines.append("new")
+        lines.append("world {} {} {} {} {} {} {} {} {} {}".format(
+            r.randrange(2), r.randrange(2), r.randrange(2), r.choice([1, 2, 3, 4]),
+            r.choice([-1, 0, 1, 2]), r.choice([0, 0, -1, 2]), r.choice([0, 1, 2, 3]),
+            r.randrange(2), r.choice([0, 1, 2]), r.randrange(2)))
+        for _ in range(steps):
+            op = r.random()
+            if op < 0.08:
+                lines.append("reset")
+            elif op < 0.16:
+                lines.append("suicide")
+            elif op < 0.25:
+                lines.append(f"setspawn {r.choice([-8, -1, 0, 3, 7])}")
+            elif op < 0.40:
+                lines.append(f"selectkit {r.choice([0, 1, 2, 3, 4, 6])}")
+            elif op < 0.52:
+                lines.append(f"show {r.randrange(2)}")
+            elif op < 0.68:
+                lines.append(f"cycle {r.choice([1, 2, 4, 6])}")
+            elif op < 0.80:
+                lines.append(f"setdisp {r.choice([0, 1, 2])}")
+            else:
+                lines.append(f"selectteam {r.choice([-1, 0, 1, 2])}")
+    return "\n".join(lines) + "\n"
+
+
 SCRIPTS = {"blink": blink_script(41, 80, 30), "widescreen": widescreen_script(42, 40, 40),
-           "occupied": occupied_script(43, 60, 30)}
+           "occupied": occupied_script(43, 60, 30), "kit": kit_script(44, 40, 20)}
 
 
 def play(program, args, out):

@@ -1,0 +1,217 @@
+/// HUD kit-selection controls, from Code/BF2/Menu/HudKitSelection.cpp.
+/// The selection state is followed beside the world values its methods read and the calls they
+/// make, so the comparison can play the same script against the C++ class and its stand-ins.
+namespace menu.figures
+
+pub struct Kit {
+    // HudKitSelection fields, in x86 layout order.
+    pending_team: i32
+    team_change_pending: bool
+    field005: bool
+    selected_team: i32
+    selected_kit: [i32; 3]
+    selected_spawn_group: [i32; 3]
+    // World values the methods read.
+    has_player: bool
+    player_alive: bool
+    player_leader: bool
+    player_kit: i32
+    player_team: i32
+    player_squad: i32
+    chosen: i32
+    unlocked_next: bool
+    hud_mode: i32
+    spawn_show: bool
+    // Calls and their arguments, in order.
+    trace: str
+    last_mode: i32
+    last_mode_save: bool
+    help_disabled: i32
+    updated_team: i32
+    death_message: str
+    localized_key: str
+    request_kind: i32
+    request_kit: i32
+    request_unlock: i32
+    request_team: i32
+    event_category: i32
+    event_id: i32
+    event_data_null: bool
+    adapter_writes: i32
+    map_spawn_group: i32
+}
+
+pub fn Kit.new() -> Kit {
+    Kit {
+        pending_team: -1, team_change_pending: false, field005: false, selected_team: 2,
+        selected_kit: [2, 2, 2], selected_spawn_group: [0, 0, 0],
+        has_player: false, player_alive: false, player_leader: false, player_kit: 2,
+        player_team: 1, player_squad: 0, chosen: 0, unlocked_next: false,
+        hud_mode: 0, spawn_show: false, trace: "", last_mode: -1, last_mode_save: false,
+        help_disabled: -1, updated_team: -1, death_message: "", localized_key: "",
+        request_kind: 0, request_kit: 0, request_unlock: 0, request_team: 0,
+        event_category: -1, event_id: -1, event_data_null: false, adapter_writes: 0,
+        map_spawn_group: 0,
+    }
+}
+
+fn append(mut k: Kit, word: str) { k.trace = "${k.trace}${word}" }
+
+/// HudKitSelection::reset. Team, kit and pending id are retained.
+pub fn reset(mut k: Kit) {
+    k.team_change_pending = false
+    k.selected_spawn_group[0] = -1
+    k.selected_spawn_group[1] = -1
+    k.selected_spawn_group[2] = -1
+}
+
+pub fn suicide(mut k: Kit) {
+    append(mut k, "P")
+    if !k.has_player { return }
+    append(mut k, "A")
+    if !k.player_alive { return }
+    append(mut k, "N")
+    k.localized_key = "HUD_TEXT_MENU_COMMITTED_SUICIDE"
+    append(mut k, "D")
+    k.death_message = "suicide"
+    append(mut k, "X")
+    append(mut k, "E")
+    k.event_category = 2
+    k.event_id = 2
+    k.event_data_null = true
+}
+
+/// The adapter's setSelectedKit walks eight icon flags and stops at the first refusal.
+fn adapter_selected_kit(mut k: Kit, kit: i32) {
+    let i: i32 = 0
+    while i <= 7 {
+        append(mut k, "B")
+        k.adapter_writes += 1
+        i += 1
+    }
+}
+
+pub fn select_kit(mut k: Kit, kit: i32) {
+    append(mut k, "P")
+    if !k.has_player { return }
+    append(mut k, "K")
+    if k.player_kit != kit {
+        append(mut k, "C")
+        let chosen = k.chosen
+        append(mut k, "G")
+        k.request_kind = 1
+        k.request_kit = kit
+        k.request_unlock = chosen
+    }
+    if k.hud_mode == 1 {
+        adapter_selected_kit(mut k, kit)
+    }
+    k.selected_kit[0] = kit
+    k.selected_kit[1] = kit
+    k.selected_kit[2] = kit
+}
+
+pub fn show_spawn_menu(mut k: Kit, show: bool) {
+    append(mut k, "P")
+    if !k.has_player { return }
+    if !show {
+        append(mut k, "M")
+        k.last_mode = 1
+        k.last_mode_save = true
+    } else if k.player_leader {
+        append(mut k, "L")
+        append(mut k, "M")
+        k.last_mode = 17
+        k.last_mode_save = true
+    } else {
+        append(mut k, "L")
+        append(mut k, "M")
+        k.last_mode = 18
+        k.last_mode_save = true
+    }
+}
+
+pub fn cycle_unlock(mut k: Kit, kit: i32) {
+    append(mut k, "P")
+    let first = k.has_player
+    select_kit(mut k, kit)
+    if !first { return }
+    append(mut k, "T")
+    append(mut k, "C")
+    let previous = k.chosen
+    let next_unchecked = previous + 1
+    append(mut k, "T")
+    append(mut k, "U")
+    let next = if k.unlocked_next { next_unchecked } else { 0 }
+    append(mut k, "T")
+    append(mut k, "W")
+    k.chosen = next
+    append(mut k, "I")
+    k.updated_team = k.selected_team
+    if next != previous {
+        append(mut k, "G")
+        k.request_kind = 1
+        k.request_kit = kit
+        k.request_unlock = next
+        append(mut k, "V")
+        k.help_disabled = 61
+    }
+}
+
+pub fn set_spawn_group(mut k: Kit, group: i32) {
+    append(mut k, "P")
+    if !k.has_player { return }
+    let team = k.selected_team
+    k.selected_spawn_group[team.to_u64()] = group
+    k.map_spawn_group = group
+}
+
+pub fn set_displayed_team(mut k: Kit, team: i32) {
+    k.selected_team = team
+    let group = k.selected_spawn_group[team.to_u64()]
+    set_spawn_group(mut k, group)
+    append(mut k, "b")
+    if k.spawn_show {
+        append(mut k, "B")
+        append(mut k, "B")
+        k.adapter_writes += 2
+        get_team_name(mut k)
+        append(mut k, "I")
+        k.updated_team = team
+    }
+}
+
+fn get_team_name(mut k: Kit) {
+    // HudInformationAdapter::setTeam writes flag and name strings through the adapter.
+    append(mut k, "T")
+}
+
+pub fn select_team(mut k: Kit, mut team: i32) {
+    if k.team_change_pending { return }
+    append(mut k, "P")
+    if !k.has_player { return }
+    append(mut k, "T")
+    if k.player_team != team && team != -1 {
+        k.team_change_pending = true
+        k.pending_team = team
+        append(mut k, "S")
+        if k.player_squad != 0 { append(mut k, "Q") }
+        append(mut k, "M")
+        k.last_mode = 1
+        k.last_mode_save = true
+        append(mut k, "?")
+        append(mut k, "R")
+        k.request_kind = 2
+        k.request_team = team
+        return
+    }
+    if team == -1 {
+        append(mut k, "T")
+        if k.player_team == -1 { team = 2 }
+        else {
+            append(mut k, "T")
+            team = k.player_team
+        }
+    }
+    set_displayed_team(mut k, team)
+}
