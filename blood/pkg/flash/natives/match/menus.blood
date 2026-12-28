@@ -1,0 +1,1219 @@
+/// Remaining movie-called natives of SwiffNativesRecovered.inl and SwiffPlayer.cpp 7078..10378:
+/// favourites and filters, awards and leaderboards, unlocks, ranks and stats, ServerInfo, single
+/// player mission choice and the control-map input probe.
+///
+/// Record replies used by the `flash.script.ask` calls below:
+/// - GeneralServerEntry: [name, address, queryPort, lastPlayed].
+/// - SwiffServerEntry: [map, gameMode, size].
+/// - SwiffSinglePlayerLevel: [index, name, map, mode].
+/// - ServerBrowserRecord (flattened): [mapName, gameMode, address, queryPort, hostPort, hostName,
+///   sponsorText, sponsorLogoUrl, communityLogoUrl].
+/// - SwiffPlayerStatsRecord (needed fields): [playerId, nick, rank, mvns, mvrs, vmns, vmrs, osaa,
+///   vrk].
+/// - Award: [type, id, level, when, first, name, description].
+/// - SwiffLeaderboardCache: [flag, [31 groups of [numPlayers, updated]]].
+/// - IModInfo::Mod: the 13-field record Mod.get* already documents; Map: [path, name, briefing,
+///   briefingLocId].
+/// - MenuTeam: [teamId, index, name, path, kits]; MenuKit: [index, file, templateName, hudName,
+///   sprintStaminaDissipationFactor, equipment]; MenuEquipment: [tweakFile, templateName,
+///   displayName, description].
+/// - DemoLibraryEntry: [version, serverName, path, name, dateTime, mapName].
+namespace flash.natives.match
+
+fn menu_f32(x: f64) -> f64 {
+    let v = x.to_f32()
+    v.to_f64()
+}
+
+fn menu_whole(d: flash.script.Data) -> i64 {
+    flash.script.data_whole(d)
+}
+
+fn menu_int(d: flash.script.Data) -> i32 {
+    flash.script.data_whole(d).to_i32()
+}
+
+fn menu_text(d: flash.script.Data, at: u64) -> str {
+    flash.script.data_text(flash.script.data_at(d, at))
+}
+
+fn menu_flag(d: flash.script.Data, at: u64) -> bool {
+    flash.script.data_flag(flash.script.data_at(d, at))
+}
+
+fn menu_post<H: Storable>(mut m: flash.script.Machine<H>, kind: i64, code: i64, text: str) {
+    let message: flash.script.Data = .List([.Whole(kind), .Whole(code), .Text(text.clone())])
+    ask_void(mut m, "ISwiffHost.postMessage", [message])
+}
+
+fn menu_localized_object<H: Storable>(mut m: flash.script.Machine<H>, key: str) -> flash.script.Value {
+    let ans = flash.script.ask(mut m, "ISwiffHost.getLocalizedString", [.Text(key.clone())])
+    let text = menu_text(ans, 1)
+    .Object(flash.script.new_words(mut m, text))
+}
+
+/// `as_profile_getSprint(team, kit)`: 1 - the kit's sprint factor.
+pub fn as_profile_getSprint<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let team = flash.script.arg_whole(m, call, 0)
+    let kit = flash.script.arg_whole(m, call, 1)
+    let team_record = flash.script.ask(mut m, "IMenuTeamManager.getTeam", [.Whole(team.to_i64())])
+    let kits = flash.script.data_at(team_record, 4)
+    let kit_record = flash.script.data_at(kits, kit.to_u32().to_u64())
+    let factor = menu_f32(flash.script.data_number(flash.script.data_at(kit_record, 4)))
+    result = .Number(1.0 - factor)
+}
+
+fn server_entry_matches(entry: flash.script.Data, key: str) -> bool {
+    let address = menu_text(entry, 1)
+    let port = menu_whole(flash.script.data_at(entry, 2))
+    let row = "$address $port"
+    row.lower() == key.lower()
+}
+
+/// `as_multiplay_addFavourite(name, address, port)`.
+pub fn as_multiplay_addFavourite<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let name = flash.script.arg_text(m, call, 0)
+    let address = flash.script.arg_text(m, call, 1)
+    let port = flash.script.arg_whole(m, call, 2)
+    let key = "$address $port"
+    if !ask_flag(mut m, "ISwiffHost.isDottedQuad", [.Text(address.clone())]) {
+        menu_post(mut m, 1, 0, "Not a valid ip")
+        result = .Flag(false)
+        busy_close(mut m, open)
+        return
+    }
+    let i = 0i64
+    while i < menu_whole(flash.script.ask(mut m, "IGeneralSettings.getNumFavouriteServers", [])) {
+        let entry = flash.script.ask(mut m, "IGeneralSettings.getFavouriteServer", [.Whole(i)])
+        if server_entry_matches(entry, key) {
+            menu_post(mut m, 1, 0, "Server already in favorites")
+            result = .Flag(false)
+            busy_close(mut m, open)
+            return
+        }
+        i = i + 1
+    }
+    ask_void(mut m, "IGeneralSettings.addFavouriteServer", [.Text(address), .Whole(port.to_i64()), .Text(name)])
+    result = .Flag(true)
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_removeFavourite(key)`.
+pub fn as_multiplay_removeFavourite<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    let open = busy_open(mut m)
+    let key = flash.script.arg_text(m, call, 0)
+    let i = 0i64
+    while i < menu_whole(flash.script.ask(mut m, "IGeneralSettings.getNumFavouriteServers", [])) {
+        let entry = flash.script.ask(mut m, "IGeneralSettings.getFavouriteServer", [.Whole(i)])
+        if server_entry_matches(entry, key) {
+            ask_void(mut m, "IGeneralSettings.removeFavouriteServerEntry", [.Whole(i)])
+            result = .Flag(true)
+            busy_close(mut m, open)
+            return
+        }
+        i = i + 1
+    }
+    result = .Flag(false)
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_addHistoryToFavourites(key)`.
+pub fn as_multiplay_addHistoryToFavourites<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let key = flash.script.arg_text(m, call, 0)
+    let row: flash.script.Data = .Nothing
+    let have_row = false
+    let i = 0i64
+    while i < menu_whole(flash.script.ask(mut m, "IGeneralSettings.getServerHistoryCount", [])) {
+        let entry = flash.script.ask(mut m, "IGeneralSettings.getServerHistory", [.Whole(i)])
+        if server_entry_matches(entry, key) {
+            row = entry
+            have_row = true
+            break
+        }
+        i = i + 1
+    }
+    if !have_row {
+        result = .Flag(false)
+        busy_close(mut m, open)
+        return
+    }
+    let j = 0i64
+    while j < menu_whole(flash.script.ask(mut m, "IGeneralSettings.getNumFavouriteServers", [])) {
+        let entry = flash.script.ask(mut m, "IGeneralSettings.getFavouriteServer", [.Whole(j)])
+        if server_entry_matches(entry, key) {
+            menu_post(mut m, 1, 0, "Server allready in favourites")
+            result = .Flag(false)
+            busy_close(mut m, open)
+            return
+        }
+        j = j + 1
+    }
+    ask_void(mut m, "IGeneralSettings.addFavouriteServer", [.Text(menu_text(row, 1)), .Whole(menu_whole(flash.script.data_at(row, 2))), .Text(menu_text(row, 0))])
+    result = .Flag(true)
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_addFavouriteServer(id)`: parse "address queryPort hostPort", reject an existing
+/// favourite, then add the current browser record's address, query port and host name.
+pub fn as_multiplay_addFavouriteServer<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let id = flash.script.arg_text(m, call, 0)
+    let (address, query_port, _host_port) = join_address(mut m, id)
+    if ask_flag(mut m, "IGeneralSettings.findFavouriteServer", [.Text(address.clone()), .Whole(query_port)]) {
+        result = .Flag(false)
+        busy_close(mut m, open)
+        return
+    }
+    let kind = host_text(mut m, "getServerListKind")
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getServerList", [.Text(kind)]))
+    let answer = flash.script.ask(mut m, "IServerBrowser.getRecord", [.Text(address), .Whole(query_port), .Flag(false), .Flag(false)])
+    if !menu_flag(answer, 0) {
+        result = .Flag(false)
+    } else {
+        let record = flash.script.data_at(answer, 1)
+        ask_void(mut m, "IGeneralSettings.addFavouriteServer", [.Text(menu_text(record, 2)), .Whole(menu_whole(flash.script.data_at(record, 3))), .Text(menu_text(record, 5))])
+        result = .Flag(true)
+    }
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_getSelectedServerFilterGameMode`.
+pub fn as_multiplay_getSelectedServerFilterGameMode<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getModInfo", []))
+    let mod = flash.script.ask(mut m, "IModInfo.getCurrentMod", [])
+    let modes = flash.script.data_at(mod, 10)
+    if flash.script.data_len(modes) == 0 {
+        result = .Text("")
+        return
+    }
+    let first = menu_text(modes, 0)
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getModInfo", []))
+    let name = ask_text(mut m, "IModInfo.getNameFromGameMode", [.Text(first)])
+    result = .Text(name)
+}
+
+/// `as_multiplay_getSelectedFilterGameModeId`.
+pub fn as_multiplay_getSelectedFilterGameModeId<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getModInfo", []))
+    let mod = flash.script.ask(mut m, "IModInfo.getCurrentMod", [])
+    let modes = flash.script.data_at(mod, 10)
+    if flash.script.data_len(modes) == 0 {
+        result = .Text("")
+        return
+    }
+    result = .Text(menu_text(modes, 0))
+}
+
+/// `as_multiplay_getMapPathFromName(name)`: an unmatched name answers itself; a matched map leaves
+/// the result untouched (the shipped body builds the path and discards it).
+pub fn as_multiplay_getMapPathFromName<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let name = flash.script.arg_text(m, call, 0)
+    let m_index = 0u64
+    while true {
+        let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getModInfo", []))
+        let list = flash.script.ask(mut m, "IModInfo.getModList", [])
+        if m_index >= flash.script.data_len(list) { break }
+        let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getModInfo", []))
+        let list2 = flash.script.ask(mut m, "IModInfo.getModList", [])
+        let mod = flash.script.data_at(list2, m_index)
+        let maps = flash.script.data_at(mod, 9)
+        let i = 0u64
+        while i < flash.script.data_len(maps) {
+            let map = flash.script.data_at(maps, i)
+            if menu_text(map, 1) == name { return }
+            i = i + 1
+        }
+        m_index = m_index + 1
+    }
+    result = .Text(name)
+}
+
+/// `as_multiplay_playDemo(index)`.
+pub fn as_multiplay_playDemo<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let index = flash.script.arg_whole(m, call, 0)
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getDemoLibrary", []))
+    let entry = flash.script.ask(mut m, "IDemoLibrary.getEntry", [.Whole(index.to_i64())])
+    if flash.script.data_len(entry) > 0 {
+        let path = menu_text(entry, 2)
+        let args: flash.script.Data = .List([.Text(path)])
+        let event: flash.script.Data = .List([.Whole(12), args])
+        ask_void(mut m, "ISwiffHost.pushEvent", [event])
+    }
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_getMapName(index)`.
+pub fn as_multiplay_getMapName<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let index = flash.script.arg_whole(m, call, 0)
+    let ans = flash.script.ask(mut m, "ISwiffHost.getServerEntries", [])
+    if !menu_flag(ans, 0) {
+        result = .Number(0.0)
+        return
+    }
+    let rows = flash.script.data_at(ans, 1)
+    let row = flash.script.data_at(rows, index.to_u32().to_u64())
+    if flash.script.data_len(row) == 0 {
+        result = .Text("")
+    } else {
+        result = .Text(menu_text(row, 0))
+    }
+}
+
+/// `as_multiplay_getMapNameFromId(id)`.
+pub fn as_multiplay_getMapNameFromId<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let id = flash.script.arg_text(m, call, 0)
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getModInfo", []))
+    let mod = flash.script.ask(mut m, "IModInfo.getCurrentMod", [])
+    let maps = flash.script.data_at(mod, 9)
+    let i = 0u64
+    while i < flash.script.data_len(maps) {
+        let map = flash.script.data_at(maps, i)
+        if menu_text(map, 0) == id {
+            result = .Text(menu_text(map, 1))
+            return
+        }
+        i = i + 1
+    }
+    result = .Text("")
+}
+
+/// `as_multiplay_getMapDescriptionFromId(id)`.
+pub fn as_multiplay_getMapDescriptionFromId<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let id = flash.script.arg_text(m, call, 0)
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getModInfo", []))
+    let mod = flash.script.ask(mut m, "IModInfo.getCurrentMod", [])
+    let maps = flash.script.data_at(mod, 9)
+    let i = 0u64
+    while i < flash.script.data_len(maps) {
+        let map = flash.script.data_at(maps, i)
+        if menu_text(map, 0) == id {
+            let key = menu_text(map, 3)
+            if key == "" { key = menu_text(map, 2) }
+            let ans = flash.script.ask(mut m, "ISwiffHost.getLocalizedString", [.Text(key.clone())])
+            result = .Object(flash.script.new_words(mut m, menu_text(ans, 1)))
+            return
+        }
+        i = i + 1
+    }
+    result = .Text("")
+}
+
+/// `as_multiplay_getSponsorLogoUrl`: query the selected server's sponsor logo through the cache.
+pub fn as_multiplay_getSponsorLogoUrl<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let selected = flash.script.ask(mut m, "ISwiffHost.getSelectedServer", [])
+    let address = menu_text(selected, 0)
+    let port = menu_whole(flash.script.data_at(selected, 1)).to_i32()
+    let kind = host_text(mut m, "getServerListKind")
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getServerList", [.Text(kind)]))
+    let open = busy_open(mut m)
+    if port == 0 {
+        busy_close(mut m, open)
+        result = .Text("")
+        return
+    }
+    let mut_logo = ""
+    if m.match_menu.sponsor_address == address && m.match_menu.sponsor_port == port {
+        mut_logo = m.match_menu.sponsor_logo.clone()
+    } else {
+        let found = flash.script.ask(mut m, "IServerBrowser.getRecord", [.Text(address.clone()), .Whole(port.to_i64()), .Flag(true), .Flag(true)])
+        let mut_have = false
+        if menu_flag(found, 0) {
+            let record = flash.script.data_at(found, 1)
+            mut_logo = menu_text(record, 7)
+            m.match_menu.sponsor_address = address.clone()
+            m.match_menu.sponsor_port = port
+            m.match_menu.sponsor_logo = mut_logo.clone()
+            mut_have = true
+        }
+        if !mut_have {
+            ask_void(mut m, "IServerBrowser.queryAddress", [.Text(address.clone()), .Whole(port.to_i64()), .Flag(false)])
+            let again = flash.script.ask(mut m, "IServerBrowser.getRecord", [.Text(address.clone()), .Whole(port.to_i64()), .Flag(true), .Flag(true)])
+            if menu_flag(again, 0) {
+                let record = flash.script.data_at(again, 1)
+                mut_logo = menu_text(record, 7)
+                m.match_menu.sponsor_address = address.clone()
+                m.match_menu.sponsor_port = port
+                m.match_menu.sponsor_logo = mut_logo.clone()
+            }
+        }
+    }
+    busy_close(mut m, open)
+    result = .Text(mut_logo)
+}
+
+fn menu_pb_supported() -> bool {
+    std.os.target() == .Windows
+}
+
+fn menu_pb_applies(mask: i32) -> bool {
+    menu_pb_supported() || mask != 128
+}
+
+/// `as_multiplay_getToggleFilter(mask)`.
+pub fn as_multiplay_getToggleFilter<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let mask = flash.script.arg_whole(m, call, 0)
+    result = .Flag(ask_flag(mut m, "IGeneralSettings.getToggleFilter", [.Whole(mask.to_i64())]))
+    if !menu_pb_applies(mask) {
+        result = .Flag(false)
+        let _ = flash.script.disable_control(mut m, flash.script.target(m), "punkbuster")
+    }
+}
+
+/// `as_multiplay_setToggleFilter(mask, on, clause)`.
+pub fn as_multiplay_setToggleFilter<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let mask = flash.script.arg_whole(m, call, 0)
+    let on = flash.script.arg_flag(m, call, 1)
+    let clause = flash.script.arg_text(m, call, 2)
+    let blank = clause == "" || clause == "%%"
+    ask_void(mut m, "IGeneralSettings.setToggleFilter", [.Whole(mask.to_i64()), .Flag(if blank { false } else { on })])
+    if blank {
+        let at = menu_find_mask(mut m, mask)
+        if at >= 0 {
+            let cut = at.to_u32().to_u64()
+            let masks: Vec<i32> = []
+            let clauses: Vec<str> = []
+            let k = 0u64
+            while k < m.match_menu.filter_masks.len() {
+                if k != cut {
+                    masks.push(m.match_menu.filter_masks[k])
+                    clauses.push(m.match_menu.filter_clauses[k].clone())
+                }
+                k = k + 1
+            }
+            m.match_menu.filter_masks = masks
+            m.match_menu.filter_clauses = clauses
+        }
+    } else {
+        menu_set_mask(mut m, mask, clause)
+    }
+}
+
+fn menu_find_mask<H: Storable>(mut m: flash.script.Machine<H>, mask: i32) -> i32 {
+    let i = 0u64
+    while i < m.match_menu.filter_masks.len() {
+        if m.match_menu.filter_masks[i] == mask { return i.to_i32() }
+        i = i + 1
+    }
+    -1
+}
+
+fn menu_set_mask<H: Storable>(mut m: flash.script.Machine<H>, mask: i32, clause: str) {
+    let at = menu_find_mask(mut m, mask)
+    if at >= 0 {
+        m.match_menu.filter_clauses[at.to_u32().to_u64()] = clause.clone()
+        return
+    }
+    let pos = 0u64
+    while pos < m.match_menu.filter_masks.len() && m.match_menu.filter_masks[pos] < mask { pos = pos + 1 }
+    let masks: Vec<i32> = []
+    let clauses: Vec<str> = []
+    let k = 0u64
+    while k < m.match_menu.filter_masks.len() {
+        if k == pos {
+            masks.push(mask)
+            clauses.push(clause.clone())
+        }
+        masks.push(m.match_menu.filter_masks[k])
+        clauses.push(m.match_menu.filter_clauses[k].clone())
+        k = k + 1
+    }
+    if pos == k {
+        masks.push(mask)
+        clauses.push(clause.clone())
+    }
+    m.match_menu.filter_masks = masks
+    m.match_menu.filter_clauses = clauses
+}
+
+fn menu_map_size_filter(mask: i32) -> bool {
+    mask == 2048 || mask == 4096 || mask == 8192
+}
+
+/// `as_multiplay_updateFilter`: builds the clause string and hands it to the current list.
+pub fn as_multiplay_updateFilter<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let filter = ""
+    let armed = 0i64
+    let i = 0u64
+    while i < m.match_menu.filter_masks.len() {
+        let mask = m.match_menu.filter_masks[i]
+        if menu_pb_applies(mask) && ask_flag(mut m, "IGeneralSettings.getToggleFilter", [.Whole(mask.to_i64())]) {
+            if m.match_menu.filter_clauses[i] != "" && menu_map_size_filter(mask) {
+                armed = armed + 1
+            }
+        }
+        i = i + 1
+    }
+    let map_group = false
+    let emitted = 0i64
+    let j = 0u64
+    while j < m.match_menu.filter_masks.len() {
+        let mask = m.match_menu.filter_masks[j]
+        let applies = menu_pb_applies(mask)
+        let on = false
+        if applies { on = ask_flag(mut m, "IGeneralSettings.getToggleFilter", [.Whole(mask.to_i64())]) }
+        let clause = m.match_menu.filter_clauses[j].clone()
+        if !on || clause == "" {
+            j = j + 1
+            continue
+        }
+        if filter == "" {
+            if menu_map_size_filter(mask) {
+                map_group = true
+                if armed > 1 { filter = "$filter(" }
+                filter = "$filter$clause"
+                emitted = emitted + 1
+            } else {
+                filter = clause
+            }
+        } else if menu_map_size_filter(mask) {
+            if map_group {
+                filter = "$filter or "
+            } else if armed > 1 {
+                filter = "$filter and ("
+            } else {
+                filter = "$filter and "
+            }
+            filter = "$filter$clause"
+            emitted = emitted + 1
+            if emitted == armed && armed > 1 { filter = "$filter)" }
+            map_group = true
+        } else {
+            filter = "$filter and $clause"
+        }
+        j = j + 1
+    }
+    if m.match_menu.text_filter != "" {
+        if filter == "" {
+            let text = m.match_menu.text_filter.clone()
+            if text.len() > 4 && text.starts_with("and") {
+                text = text[4..text.len()].clone()
+            }
+            if text.len() > 5 && text.starts_with(" and") {
+                text = text[5..text.len()].clone()
+            }
+            m.match_menu.text_filter = text.clone()
+            filter = text.clone()
+        } else {
+            let text = m.match_menu.text_filter.clone()
+            filter = "$filter$text"
+        }
+    }
+    let kind = host_text(mut m, "getServerListKind")
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getServerList", [.Text(kind)]))
+    ask_void(mut m, "IServerBrowser.setFilter", [.Text(filter)])
+    busy_close(mut m, open)
+}
+
+fn menu_cached_awards<H: Storable>(mut m: flash.script.Machine<H>) -> flash.script.Data {
+    let pid = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getSelectedPlayerId", []))
+    let ans = flash.script.ask(mut m, "ISwiffHost.getCachedAwards", [.Whole(pid)])
+    flash.script.data_at(ans, 1)
+}
+
+fn menu_sort_awards<H: Storable>(mut m: flash.script.Machine<H>, awards: flash.script.Data, newest_first: bool) -> flash.script.Data {
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getPlayerAwards", []))
+    flash.script.ask(mut m, "IPlayerAwards.sortListDate", [awards.clone(), .Flag(newest_first)])
+}
+
+fn menu_award_id(award: flash.script.Data) -> i32 {
+    menu_int(flash.script.data_at(award, 1))
+}
+
+fn menu_award_level(award: flash.script.Data) -> i32 {
+    menu_int(flash.script.data_at(award, 2))
+}
+
+fn menu_award_type(award: flash.script.Data) -> i32 {
+    menu_int(flash.script.data_at(award, 0))
+}
+
+fn menu_parse_award_key(key: str) -> (i32, i32) {
+    if key == "" { return (0, 0) }
+    let cut = key.len()
+    let i = 0u64
+    while i < key.len() {
+        if key.byte(i) == '_' { cut = i; break }
+        i = i + 1
+    }
+    let first = key[0..cut]
+    let id = std.num.parse_i64(first) ?? 0
+    let level = 0i64
+    if cut < key.len() {
+        let second = key[cut + 1..key.len()]
+        level = std.num.parse_i64(second) ?? 0
+    }
+    (id.to_i32(), level.to_i32())
+}
+
+fn menu_find_award<H: Storable>(mut m: flash.script.Machine<H>, id: i32, level: i32) -> (bool, flash.script.Data) {
+    let cached = menu_cached_awards(mut m)
+    if id == 0 {
+        let sorted = menu_sort_awards(mut m, cached, false)
+        if flash.script.data_len(sorted) == 0 { return (false, .Nothing) }
+        return (true, flash.script.data_at(sorted, 0))
+    }
+    let i = 0u64
+    while i < flash.script.data_len(cached) {
+        let award = flash.script.data_at(cached, i)
+        if menu_award_id(award) == id {
+            if menu_award_type(award) == 0 || menu_award_type(award) == 2 || menu_award_level(award) == level {
+                return (true, award)
+            }
+        }
+        i = i + 1
+    }
+    (false, .Nothing)
+}
+
+/// `as_profile_hasAward()`.
+pub fn as_profile_hasAward<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let cached = menu_cached_awards(mut m)
+    result = .Flag(flash.script.data_len(cached) != 0)
+}
+
+/// `as_profile_selectAward(key)`.
+pub fn as_profile_selectAward<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    m.match_menu.selected_award = key.clone()
+    let cached = menu_cached_awards(mut m)
+    let (id, level) = menu_parse_award_key(key)
+    let found = false
+    let i = 0u64
+    while i < flash.script.data_len(cached) && !found {
+        let award = flash.script.data_at(cached, i)
+        found = menu_award_id(award) == id && menu_award_level(award) == level
+        i = i + 1
+    }
+    result = .Flag(found)
+}
+
+/// `as_profile_selectLatestAward()`.
+pub fn as_profile_selectLatestAward<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    m.match_menu.selected_award = ""
+    let cached = menu_cached_awards(mut m)
+    let latest = menu_sort_awards(mut m, cached, true)
+    let i = 0u64
+    while i < flash.script.data_len(latest) {
+        let award = flash.script.data_at(latest, i)
+        let kind = menu_award_type(award)
+        if kind == 0 || kind == 2 {
+            let id = menu_award_id(award)
+            m.match_menu.selected_award = "$id"
+            result = .Flag(true)
+            return
+        }
+        if kind == 1 {
+            let id = menu_award_id(award)
+            let level = menu_award_level(award)
+            let id_text = "$id"
+            let sep = "_"
+            let level_text = "$level"
+            m.match_menu.selected_award = "$id_text$sep$level_text"
+            result = .Flag(true)
+            return
+        }
+        i = i + 1
+    }
+    m.match_menu.selected_award = ""
+    result = .Flag(false)
+}
+
+/// `as_profile_hasThisAward(key)`.
+pub fn as_profile_hasThisAward<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let key = flash.script.arg_text(m, call, 0)
+    let (id, level) = menu_parse_award_key(key)
+    let (found, _award) = menu_find_award(mut m, id, level)
+    result = .Flag(found)
+}
+
+fn menu_award_text<H: Storable>(mut m: flash.script.Machine<H>, description: bool) -> flash.script.Value {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    let (id, level) = menu_parse_award_key(m.match_menu.selected_award.clone())
+    let (found, award) = menu_find_award(mut m, id, level)
+    if found {
+        let key = if description { menu_text(award, 6) } else { menu_text(award, 5) }
+        menu_localized_object(mut m, key)
+    } else {
+        .Object(flash.script.new_words(mut m, ""))
+    }
+}
+
+/// `as_profile_getAwardName()`.
+pub fn as_profile_getAwardName<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = menu_award_text(mut m, false)
+}
+
+/// `as_profile_getAwardDescription()`.
+pub fn as_profile_getAwardDescription<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = menu_award_text(mut m, true)
+}
+
+/// `as_profile_getAwardLevel()`.
+pub fn as_profile_getAwardLevel<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let (id, level) = menu_parse_award_key(m.match_menu.selected_award.clone())
+    let (found, award) = menu_find_award(mut m, id, level)
+    if found {
+        result = .Number(menu_award_level(award).to_f64())
+    } else {
+        result = .Number(0.0)
+    }
+}
+
+fn menu_award_date<H: Storable>(mut m: flash.script.Machine<H>, first: bool) -> flash.script.Value {
+    let (id, level) = menu_parse_award_key(m.match_menu.selected_award.clone())
+    let (found, award) = menu_find_award(mut m, id, level)
+    if found {
+        let when = if first { menu_whole(flash.script.data_at(award, 4)) } else { menu_whole(flash.script.data_at(award, 3)) }
+        .Text(ask_text(mut m, "ISwiffHost.formatDate", [.Whole(when)]))
+    } else {
+        .Text("")
+    }
+}
+
+/// `as_profile_getAwardLatestDate()`.
+pub fn as_profile_getAwardLatestDate<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = menu_award_date(mut m, false)
+}
+
+/// `as_profile_getAwardFirstDate()`.
+pub fn as_profile_getAwardFirstDate<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = menu_award_date(mut m, true)
+}
+
+fn menu_leaderboard_key(category: i32, board: i32, description: bool) -> str {
+    let key = ""
+    if category == 0 {
+        let keys = ["BFHQ_lb_overall", "BFHQ_lb_risingstar", "BFHQ_lb_commander", "BFHQ_lb_teamwork", "BFHQ_lb_combatc"]
+        if board >= 0 && board < 5 { key = keys[board.to_u32().to_u64()].clone() }
+    } else if category == 1 {
+        let keys = ["BFHQ_antitank", "BFHQ_assault", "BFHQ_engineer", "BFHQ_medic", "BFHQ_specops", "BFHQ_support", "BFHQ_sniper"]
+        if board >= 0 && board < 7 { key = keys[board.to_u32().to_u64()].clone() }
+    } else if category == 2 {
+        let keys = ["BFHQ_armor", "BFHQ_aviator", "BFHQ_airdefence", "BFHQ_helicopter", "BFHQ_transport", "BFHQ_artillery", "BFHQ_grounddefense"]
+        if board >= 0 && board < 7 { key = keys[board.to_u32().to_u64()].clone() }
+    } else if category == 3 {
+        let keys = ["BFHQ_assaultrifles", "BFHQ_grenadelauncher", "BFHQ_carbines", "BFHQ_lightmachineguns", "BFHQ_sniperrifles", "BFHQ_pistols", "BFHQ_ataa", "BFHQ_submachineguns", "BFHQ_shotguns", "BFHQ_knife", "BFHQ_defibrillator", "BFHQ_explosives", "BFHQ_handgrenade"]
+        if board >= 0 && board < 13 { key = keys[board.to_u32().to_u64()].clone() }
+    }
+    if key != "" && description {
+        let suffix = "_desc"
+        key = "$key$suffix"
+    }
+    key
+}
+
+fn menu_leaderboard_text<H: Storable>(mut m: flash.script.Machine<H>, description: bool) -> flash.script.Value {
+    let open = busy_open(mut m)
+    let category = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getLeaderboardCategory", [])).to_i32()
+    let board = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getLeaderboardId", [])).to_i32()
+    let key = menu_leaderboard_key(category, board, description)
+    let ans = flash.script.ask(mut m, "ISwiffHost.getLocalizedString", [.Text(key.clone())])
+    let text = menu_text(ans, 1)
+    busy_close(mut m, open)
+    .Object(flash.script.new_words(mut m, text))
+}
+
+/// `as_multiplay_getLeaderboardName()`.
+pub fn as_multiplay_getLeaderboardName<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = menu_leaderboard_text(mut m, false)
+}
+
+/// `as_multiplay_getLeaderboardDescription()`.
+pub fn as_multiplay_getLeaderboardDescription<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = menu_leaderboard_text(mut m, true)
+}
+
+/// `as_multiplay_getLeaderboardCategoryId()`.
+pub fn as_multiplay_getLeaderboardCategoryId<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let v = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getLeaderboardCategory", []))
+    result = .Number(v.to_i32().to_f64())
+}
+
+/// `as_multiplay_getLeaderboardId()`.
+pub fn as_multiplay_getLeaderboardId<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let v = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getLeaderboardId", []))
+    result = .Number(v.to_i32().to_f64())
+}
+
+/// `as_multiplay_setLeaderboardId(id)`.
+pub fn as_multiplay_setLeaderboardId<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let id = flash.script.arg_whole(m, call, 0)
+    ask_void(mut m, "ISwiffHost.setLeaderboardId", [.Whole(id.to_i64())])
+}
+
+/// `as_multiplay_goFirstLeaderboard()`.
+pub fn as_multiplay_goFirstLeaderboard<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    ask_void(mut m, "ISwiffHost.setLeaderboardPosition", [.Whole(1)])
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_goLastLeaderboard()`.
+pub fn as_multiplay_goLastLeaderboard<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_goNextLeaderboard()`.
+pub fn as_multiplay_goNextLeaderboard<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let pos = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getLeaderboardPosition", [])).to_i32()
+    ask_void(mut m, "ISwiffHost.setLeaderboardPosition", [.Whole((pos + 20).to_i64())])
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_goPreviousLeaderboard()`.
+pub fn as_multiplay_goPreviousLeaderboard<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let first = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getLeaderboardPosition", [])).to_i32()
+    if first - 20 >= 1 {
+        let pos = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getLeaderboardPosition", [])).to_i32()
+        ask_void(mut m, "ISwiffHost.setLeaderboardPosition", [.Whole((pos - 20).to_i64())])
+    } else {
+        ask_void(mut m, "ISwiffHost.setLeaderboardPosition", [.Whole(1)])
+    }
+    busy_close(mut m, open)
+}
+
+/// `as_multiplay_goLeaderboardPlayer(id)`.
+pub fn as_multiplay_goLeaderboardPlayer<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let open = busy_open(mut m)
+    let id = flash.script.arg_whole(m, call, 0)
+    ask_void(mut m, "ISwiffHost.goLeaderboardPlayer", [.Whole(id.to_i64())])
+    busy_close(mut m, open)
+}
+
+fn menu_leaderboard_group_of(request: i32) -> i32 {
+    if request == 3 { return 4 }
+    if request == 4 { return 3 }
+    if request >= 12 && request <= 18 { return request + 12 }
+    if request >= 19 && request <= 30 { return request - 7 }
+    request
+}
+
+fn menu_leaderboard_request(index: i32) -> i32 {
+    5 + index
+}
+
+fn menu_selected_leaderboard_group<H: Storable>(mut m: flash.script.Machine<H>) -> (bool, i32, flash.script.Data) {
+    let category = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getLeaderboardCategory", [])).to_i32()
+    let board = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getLeaderboardId", [])).to_i32()
+    let position = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getLeaderboardPosition", [])).to_i32()
+    let group = 0i32
+    let request = -1i32
+    if category == 0 {
+        if board < 0 || board > 4 { return (false, 0, .Nothing) }
+        request = board
+        group = menu_leaderboard_group_of(board)
+    } else if category == 1 {
+        group = 5 + board
+        request = if board >= 0 && board < 26 { menu_leaderboard_request(board) } else { -1 }
+    } else if category == 2 {
+        group = 24 + board
+        request = if board >= 0 && board < 19 { menu_leaderboard_request(7 + board) } else { -1 }
+    } else if category == 3 {
+        group = 12 + board
+        request = if board >= 0 && board < 12 { menu_leaderboard_request(14 + board) } else { -1 }
+    } else {
+        return (false, 0, .Nothing)
+    }
+    let ans = flash.script.ask(mut m, "ISwiffHost.getLeaderboard", [.Whole(request.to_i64()), .Whole(position.to_i64())])
+    let cache = flash.script.data_at(ans, 1)
+    (group >= 0 && group <= 30, group, cache)
+}
+
+fn menu_leaderboard_group_value(cache: flash.script.Data, group: i32, at: u64) -> flash.script.Data {
+    let groups = cache
+    let g = flash.script.data_at(groups, group.to_u32().to_u64())
+    flash.script.data_at(g, at)
+}
+
+/// `as_playerstats_getNumPlayersInLeaderboard()`.
+pub fn as_playerstats_getNumPlayersInLeaderboard<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let (ok, group, cache) = menu_selected_leaderboard_group(mut m)
+    if ok {
+        let n = menu_whole(menu_leaderboard_group_value(cache, group, 0))
+        result = .Number(n.to_f64())
+    } else {
+        result = .Number(0.0)
+    }
+}
+
+/// `as_playerstats_getLeaderboardDate()`.
+pub fn as_playerstats_getLeaderboardDate<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let (ok, group, cache) = menu_selected_leaderboard_group(mut m)
+    if ok {
+        let updated = menu_leaderboard_group_value(cache, group, 1)
+        result = .Text(flash.script.data_text(updated))
+    } else {
+        result = .Text("")
+    }
+}
+
+/// `as_multiplay_getSelectedFilterGameMode()`.
+pub fn as_multiplay_getSelectedFilterGameMode<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getModInfo", []))
+    let mod = flash.script.ask(mut m, "IModInfo.getCurrentMod", [])
+    let modes = flash.script.data_at(mod, 10)
+    if flash.script.data_len(modes) == 0 {
+        result = .Text("")
+        return
+    }
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getModInfo", []))
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getModInfo", []))
+    let again = flash.script.ask(mut m, "IModInfo.getCurrentMod", [])
+    let modes2 = flash.script.data_at(again, 10)
+    let name = ask_text(mut m, "IModInfo.getNameFromGameMode", [.Text(menu_text(modes2, 0))])
+    result = .Text(name)
+}
+
+/// `as_multiplay_getSelectedLeaderboardCategoryId()`.
+pub fn as_multiplay_getSelectedLeaderboardCategoryId<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    let ans = flash.script.ask(mut m, "ISwiffHost.getLocalizedString", [.Text("BFHQ_leaderboardscores")])
+    result = .Object(flash.script.new_words(mut m, menu_text(ans, 1)))
+}
+
+fn menu_fetch_stats_rank<H: Storable>(mut m: flash.script.Machine<H>) -> i64 {
+    let id = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getSelectedPlayerId", []))
+    let ans = flash.script.ask(mut m, "ISwiffHost.getPlayerStatsRecord", [.Whole(id)])
+    let record = flash.script.data_at(ans, 1)
+    menu_whole(flash.script.data_at(record, 2))
+}
+
+/// `as_profile_getCurrentRankString()`.
+pub fn as_profile_getCurrentRankString<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let host = flash.script.data_whole(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    if host == 0 {
+        result = .Object(flash.script.new_words(mut m, ""))
+        return
+    }
+    let rank = menu_fetch_stats_rank(mut m)
+    let key = ask_text(mut m, "ISwiffHost.getRankName", [.Whole(rank)])
+    result = menu_localized_object(mut m, key)
+}
+
+/// `as_profile_getNextRankString()`.
+pub fn as_profile_getNextRankString<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let host = flash.script.data_whole(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    if host == 0 {
+        result = .Object(flash.script.new_words(mut m, ""))
+        return
+    }
+    let rank = menu_fetch_stats_rank(mut m)
+    let next = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getRankC", [.Whole(rank)]))
+    let key = ask_text(mut m, "ISwiffHost.getRankName", [.Whole(next)])
+    result = menu_localized_object(mut m, key)
+}
+
+/// `as_playerstats_getCurrentUnlockDescription()`: a localized equipment description, or an empty
+/// dice String when no equipment matches the selected unlock name.
+pub fn as_playerstats_getCurrentUnlockDescription<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let name = m.match_menu.selected_unlock.clone()
+    let teams = flash.script.data_whole(flash.script.ask(mut m, "IMenuTeamManager.getTeamCount", []))
+    let description = ""
+    let found = false
+    let t = 0i64
+    while t < teams && !found {
+        let team = flash.script.ask(mut m, "IMenuTeamManager.getTeam", [.Whole(t)])
+        let kits = flash.script.data_at(team, 4)
+        let k = 0u64
+        while k < flash.script.data_len(kits) && !found {
+            let kit = flash.script.data_at(kits, k)
+            let equipment = flash.script.data_at(kit, 5)
+            let e = 0u64
+            while e < flash.script.data_len(equipment) && !found {
+                let record = flash.script.data_at(equipment, e)
+                if menu_text(record, 1).lower() == name.lower() {
+                    description = menu_text(record, 3)
+                    found = true
+                }
+                e = e + 1
+            }
+            k = k + 1
+        }
+        t = t + 1
+    }
+    if !found {
+        result = .Object(flash.script.new_words(mut m, ""))
+        return
+    }
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    result = menu_localized_object(mut m, description)
+}
+
+/// `as_logic_getTeamsConId(id)`.
+pub fn as_logic_getTeamsConId<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getMenuTeamManager", []))
+    let id = flash.script.arg_whole(m, call, 0)
+    let team = flash.script.ask(mut m, "IMenuTeamManager.findTeamById", [.Whole(id.to_i64())])
+    let team_id = menu_whole(flash.script.data_at(team, 0)).to_i32()
+    result = .Number(team_id.to_f64())
+}
+
+/// `as_logic_cacheCredits()`.
+pub fn as_logic_cacheCredits<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffPlayer.getRender", []))
+    ask_void(mut m, "ISwiffRender.preloadCredits", [])
+}
+
+/// `as_logic_getRandomCreditsTexture()`.
+pub fn as_logic_getRandomCreditsTexture<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.data_len(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffPlayer.getRender", []))
+    result = .Text(ask_text(mut m, "ISwiffRender.getRandomCreditsName", []))
+}
+
+fn menu_stats_record<H: Storable>(mut m: flash.script.Machine<H>) -> (bool, flash.script.Data) {
+    let host = flash.script.data_whole(flash.script.ask(mut m, "ISwiffPlayer.getSwiffHost", []))
+    if host == 0 { return (false, .Nothing) }
+    let id = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getSelectedPlayerId", []))
+    let ans = flash.script.ask(mut m, "ISwiffHost.getPlayerStatsRecord", [.Whole(id)])
+    (menu_flag(ans, 0), flash.script.data_at(ans, 1))
+}
+
+/// `as_playerstats_getRoadKills()`.
+pub fn as_playerstats_getRoadKills<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let id = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getSelectedPlayerId", []))
+    let ans = flash.script.ask(mut m, "ISwiffHost.getPlayerStatsRecord", [.Whole(id)])
+    if !menu_flag(ans, 0) {
+        result = .Number(0.0)
+    } else {
+        let record = flash.script.data_at(ans, 1)
+        result = .Number(menu_whole(flash.script.data_at(record, 8)).to_f64())
+    }
+}
+
+/// `as_playerstats_getKitAccuracy()`.
+pub fn as_playerstats_getKitAccuracy<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let (ok, record) = menu_stats_record(mut m)
+    if ok {
+        result = .Number(menu_whole(flash.script.data_at(record, 7)).to_f64())
+    } else {
+        result = .Number(0.0)
+    }
+}
+
+fn menu_stats_name<H: Storable>(mut m: flash.script.Machine<H>, at: u64) -> flash.script.Value {
+    let (ok, record) = menu_stats_record(mut m)
+    let out = "-"
+    if ok {
+        let name = menu_text(record, at)
+        if name != "" && name != " " { out = name }
+    }
+    .Text(out)
+}
+
+/// `as_playerstats_getOpponentName()`.
+pub fn as_playerstats_getOpponentName<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = menu_stats_name(mut m, 5)
+}
+
+/// `as_playerstats_getVictimName()`.
+pub fn as_playerstats_getVictimName<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = menu_stats_name(mut m, 3)
+}
+
+fn menu_stats_rank_id<H: Storable>(mut m: flash.script.Machine<H>, name_at: u64, id_at: u64) -> flash.script.Value {
+    let (ok, record) = menu_stats_record(mut m)
+    let value = -1.0
+    if ok {
+        if menu_text(record, name_at) != " " {
+            value = menu_whole(flash.script.data_at(record, id_at)).to_f64()
+        }
+    }
+    .Number(value)
+}
+
+/// `as_playerstats_getOpponentRankId()`.
+pub fn as_playerstats_getOpponentRankId<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = menu_stats_rank_id(mut m, 5, 6)
+}
+
+/// `as_playerstats_getVictimRankId()`.
+pub fn as_playerstats_getVictimRankId<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = menu_stats_rank_id(mut m, 3, 4)
+}
+
+fn menu_ingame_record<H: Storable>(mut m: flash.script.Machine<H>) -> flash.script.Data {
+    let address = host_text(mut m, "getJoinAddress")
+    let port = host_whole(mut m, "getIntE58").to_i32()
+    let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getServerList", [.Text("serverInfo")]))
+    if ask_flag(mut m, "ISwiffHost.isGameLogicServer", []) {
+        let ans = flash.script.ask(mut m, "IServerBrowser.fillLocalRecord", [])
+        if !menu_flag(ans, 0) { return .List([.Text(""), .Text("")]) }
+        return flash.script.data_at(ans, 1)
+    }
+    if address == "0.0.0.0" || port == 0 || address == "" {
+        return .List([.Text(""), .Text("")])
+    }
+    if m.match_menu.ingame_address_b != address {
+        ask_void(mut m, "IServerBrowser.reset", [])
+        ask_void(mut m, "IServerBrowser.queryAddress", [.Text(address.clone()), .Whole(port.to_i64()), .Flag(false)])
+        let ans = flash.script.ask(mut m, "IServerBrowser.getRecord", [.Text(address.clone()), .Whole(port.to_i64()), .Flag(true), .Flag(true)])
+        if !menu_flag(ans, 0) {
+            return .List([.Text(""), .Text("")])
+        }
+        let record = flash.script.data_at(ans, 1)
+        m.match_menu.ingame_address_b = address
+        m.match_menu.ingame_map_name = menu_text(record, 0)
+        m.match_menu.ingame_game_mode = menu_text(record, 1)
+        return record
+    }
+    .List([.Text(m.match_menu.ingame_map_name.clone()), .Text(m.match_menu.ingame_game_mode.clone())])
+}
+
+/// `as_serverinfo_getMapName()`.
+pub fn as_serverinfo_getMapName<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let record = menu_ingame_record(mut m)
+    result = .Text(menu_text(record, 0))
+}
+
+fn menu_ingame_game_mode<H: Storable>(mut m: flash.script.Machine<H>) -> flash.script.Value {
+    let record = menu_ingame_record(mut m)
+    .Text(menu_text(record, 1))
+}
+
+/// `as_serverinfo_getGameModeTitle()`.
+pub fn as_serverinfo_getGameModeTitle<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = menu_ingame_game_mode(mut m)
+}
+
+/// `as_serverinfo_getGameModeDescription()`.
+pub fn as_serverinfo_getGameModeDescription<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = menu_ingame_game_mode(mut m)
+}
+
+/// `as_serverinfo_getBackgroundTitle()`.
+pub fn as_serverinfo_getBackgroundTitle<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = menu_ingame_game_mode(mut m)
+}
+
+/// `as_serverinfo_getBackgroundDescription()`.
+pub fn as_serverinfo_getBackgroundDescription<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    result = menu_ingame_game_mode(mut m)
+}
+
+/// `as_singleplay_chooseMission(id)`.
+pub fn as_singleplay_chooseMission<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let id = flash.script.arg_whole(m, call, 0)
+    let ans = flash.script.ask(mut m, "ISwiffHost.getSinglePlayerLevels", [])
+    if !menu_flag(ans, 0) { return }
+    let rows = flash.script.data_at(ans, 1)
+    let i = 0u64
+    while i < flash.script.data_len(rows) {
+        let row = flash.script.data_at(rows, i)
+        if menu_int(flash.script.data_at(row, 0)) == id {
+            ask_void(mut m, "ISwiffHost.requestHostServer", [row])
+            return
+        }
+        i = i + 1
+    }
+}
+
+fn menu_restore_control_map<H: Storable>(mut m: flash.script.Machine<H>) {
+    if m.match_menu.saved_control_map != "" {
+        ask_void(mut m, "IControlSettings.selectControlMap", [.Text(m.match_menu.saved_control_map.clone())])
+    }
+    m.match_menu.saved_control_map = ""
+}
+
+/// `as_controlsettings_mapInput(input, alternate, second, dropped)`.
+pub fn as_controlsettings_mapInput<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    ask_void(mut m, "IControlSettings.activateMouse", [])
+    m.match_menu.saved_control_map = ask_text(mut m, "IControlSettings.getActiveControlMapName", [])
+    ask_void(mut m, "IControlSettings.selectControlMap", [.Text(m.match_menu.edited_control_map.clone())])
+    let input = flash.script.arg_whole(m, call, 0)
+    if input != -1 {
+        let alternate = flash.script.arg_flag(m, call, 1)
+        let second = flash.script.arg_flag(m, call, 2)
+        let game_input = m.match_menu.edited_control_map == "_defaultGameControlMap"
+        let answer = flash.script.data_whole(flash.script.ask(mut m, "IControlSettings.mapNextInput", [.Whole(input.to_i64()), .Flag(alternate), .Whole(0), .Flag(second), .Flag(game_input)])).to_i32()
+        if answer == 1 {
+            menu_restore_control_map(mut m)
+            ask_void(mut m, "IControlSettings.deactivateMouse", [])
+            let mapped = ask_text(mut m, "IControlSettings.getMappedInputName", [])
+            menu_post(mut m, 3, 0, "dup$mapped")
+            result = .Flag(false)
+            return
+        }
+        if answer == 2 {
+            menu_restore_control_map(mut m)
+            ask_void(mut m, "IControlSettings.deactivateMouse", [])
+            result = .Flag(false)
+            return
+        }
+    }
+    menu_restore_control_map(mut m)
+    ask_void(mut m, "IControlSettings.deactivateMouse", [])
+    result = .Flag(true)
+}
+
+/// Offers the rows of this file in their C++ registration order per class.
+pub fn offer_menus<H: Storable>(mut m: flash.script.Machine<H>) {
+    flash.script.offer(mut m, "bf2.Profile", "getSprint", as_profile_getSprint)
+    flash.script.offer(mut m, "bf2.Multiplay", "addFavourite", as_multiplay_addFavourite)
+    flash.script.offer(mut m, "bf2.Multiplay", "removeFavourite", as_multiplay_removeFavourite)
+    flash.script.offer(mut m, "bf2.Multiplay", "addHistoryToFavourites", as_multiplay_addHistoryToFavourites)
+    flash.script.offer(mut m, "bf2.Multiplay", "addFavouriteServer", as_multiplay_addFavouriteServer)
+    flash.script.offer(mut m, "bf2.Multiplay", "getSelectedServerFilterGameMode", as_multiplay_getSelectedServerFilterGameMode)
+    flash.script.offer(mut m, "bf2.Multiplay", "getSelectedFilterGameModeId", as_multiplay_getSelectedFilterGameModeId)
+    flash.script.offer(mut m, "bf2.Multiplay", "getMapPathFromName", as_multiplay_getMapPathFromName)
+    flash.script.offer(mut m, "bf2.Multiplay", "playDemo", as_multiplay_playDemo)
+    flash.script.offer(mut m, "bf2.Multiplay", "getMapName", as_multiplay_getMapName)
+    flash.script.offer(mut m, "bf2.Multiplay", "getMapNameFromId", as_multiplay_getMapNameFromId)
+    flash.script.offer(mut m, "bf2.Multiplay", "getMapDescriptionFromId", as_multiplay_getMapDescriptionFromId)
+    flash.script.offer(mut m, "bf2.Multiplay", "getSponsorLogoUrl", as_multiplay_getSponsorLogoUrl)
+    flash.script.offer(mut m, "bf2.Multiplay", "getToggleFilter", as_multiplay_getToggleFilter)
+    flash.script.offer(mut m, "bf2.Multiplay", "setToggleFilter", as_multiplay_setToggleFilter)
+    flash.script.offer(mut m, "bf2.Multiplay", "updateFilter", as_multiplay_updateFilter)
+    flash.script.offer(mut m, "bf2.Multiplay", "getLeaderboardCategoryId", as_multiplay_getLeaderboardCategoryId)
+    flash.script.offer(mut m, "bf2.Multiplay", "getLeaderboardId", as_multiplay_getLeaderboardId)
+    flash.script.offer(mut m, "bf2.Multiplay", "setLeaderboardId", as_multiplay_setLeaderboardId)
+    flash.script.offer(mut m, "bf2.Multiplay", "getLeaderboardName", as_multiplay_getLeaderboardName)
+    flash.script.offer(mut m, "bf2.Multiplay", "getLeaderboardDescription", as_multiplay_getLeaderboardDescription)
+    flash.script.offer(mut m, "bf2.Multiplay", "goFirstLeaderboard", as_multiplay_goFirstLeaderboard)
+    flash.script.offer(mut m, "bf2.Multiplay", "goLastLeaderboard", as_multiplay_goLastLeaderboard)
+    flash.script.offer(mut m, "bf2.Multiplay", "goNextLeaderboard", as_multiplay_goNextLeaderboard)
+    flash.script.offer(mut m, "bf2.Multiplay", "goPreviousLeaderboard", as_multiplay_goPreviousLeaderboard)
+    flash.script.offer(mut m, "bf2.Multiplay", "goLeaderboardPlayer", as_multiplay_goLeaderboardPlayer)
+    flash.script.offer(mut m, "bf2.Multiplay", "getSelectedFilterGameMode", as_multiplay_getSelectedFilterGameMode)
+    flash.script.offer(mut m, "bf2.Multiplay", "getSelectedLeaderboardCategoryId", as_multiplay_getSelectedLeaderboardCategoryId)
+    flash.script.offer(mut m, "bf2.Logic", "cacheCredits", as_logic_cacheCredits)
+    flash.script.offer(mut m, "bf2.Logic", "getRandomCreditsTexture", as_logic_getRandomCreditsTexture)
+    flash.script.offer(mut m, "bf2.Logic", "getTeamsConId", as_logic_getTeamsConId)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getRoadKills", as_playerstats_getRoadKills)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getCurrentUnlockDescription", as_playerstats_getCurrentUnlockDescription)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getNumPlayersInLeaderboard", as_playerstats_getNumPlayersInLeaderboard)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getLeaderboardDate", as_playerstats_getLeaderboardDate)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getKitAccuracy", as_playerstats_getKitAccuracy)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getOpponentName", as_playerstats_getOpponentName)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getVictimName", as_playerstats_getVictimName)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getOpponentRankId", as_playerstats_getOpponentRankId)
+    flash.script.offer(mut m, "bf2.PlayerStats", "getVictimRankId", as_playerstats_getVictimRankId)
+    flash.script.offer(mut m, "bf2.ServerInfo", "getMapName", as_serverinfo_getMapName)
+    flash.script.offer(mut m, "bf2.ServerInfo", "getGameModeTitle", as_serverinfo_getGameModeTitle)
+    flash.script.offer(mut m, "bf2.ServerInfo", "getGameModeDescription", as_serverinfo_getGameModeDescription)
+    flash.script.offer(mut m, "bf2.ServerInfo", "getBackgroundTitle", as_serverinfo_getBackgroundTitle)
+    flash.script.offer(mut m, "bf2.ServerInfo", "getBackgroundDescription", as_serverinfo_getBackgroundDescription)
+    flash.script.offer(mut m, "bf2.Singleplay", "chooseMission", as_singleplay_chooseMission)
+    flash.script.offer(mut m, "bf2.ControlSettings", "mapInput", as_controlsettings_mapInput)
+    flash.script.offer(mut m, "bf2.Profile", "getCurrentRankString", as_profile_getCurrentRankString)
+    flash.script.offer(mut m, "bf2.Profile", "getNextRankString", as_profile_getNextRankString)
+    flash.script.offer(mut m, "bf2.Profile", "hasAward", as_profile_hasAward)
+    flash.script.offer(mut m, "bf2.Profile", "selectAward", as_profile_selectAward)
+    flash.script.offer(mut m, "bf2.Profile", "selectLatestAward", as_profile_selectLatestAward)
+    flash.script.offer(mut m, "bf2.Profile", "hasThisAward", as_profile_hasThisAward)
+    flash.script.offer(mut m, "bf2.Profile", "getAwardName", as_profile_getAwardName)
+    flash.script.offer(mut m, "bf2.Profile", "getAwardDescription", as_profile_getAwardDescription)
+    flash.script.offer(mut m, "bf2.Profile", "getAwardLevel", as_profile_getAwardLevel)
+    flash.script.offer(mut m, "bf2.Profile", "getAwardLatestDate", as_profile_getAwardLatestDate)
+    flash.script.offer(mut m, "bf2.Profile", "getAwardFirstDate", as_profile_getAwardFirstDate)
+}
