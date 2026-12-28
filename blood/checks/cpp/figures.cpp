@@ -1,8 +1,9 @@
 // Plays a script of calls on the HUD's blink controllers, colour tables, widescreen layout,
-// occupied-vehicle data and node, and prints every field after each call. checks/programs/check_figures
-// plays the same script in Blood and must print the same.
+// occupied-vehicle data and node, kit selection and ammunition display state, and prints every
+// field after each call. checks/programs/check_figures plays the same script in Blood and must
+// print the same.
 //
-// Usage: figures <blink|colors|widescreen|occupied> <script>
+// Usage: figures <blink|colors|widescreen|occupied|kit|ammo> <script>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -170,6 +171,7 @@ void blink(const char* path) {
     struct Entry { char kind; HudBlinker* base; HudBlinker* derived; };
     std::vector<Entry*> all;
     std::vector<int> ints;
+    HudBlinkManager* manager = new HudBlinkManager;
     auto print = [&]() {
         for (auto* e : all) {
             if (e->kind == 'f') {
@@ -187,7 +189,8 @@ void blink(const char* path) {
         std::istringstream in(line);
         std::string op; in >> op;
         if (op == "new") {
-            for (auto* e : all) delete e->derived;
+            delete manager;
+            manager = new HudBlinkManager;
             all.clear();
             std::printf("new\n");
             continue;
@@ -200,6 +203,7 @@ void blink(const char* path) {
                 float* out = has_out ? new float(at_bits(outb)) : nullptr;
                 auto* b = new HudFloatBlinker(g, out, gate_val != 0, at_bits(period), smooth != 0);
                 all.push_back(new Entry{'f', b, b});
+                manager->add(all.back()->base);
             } else {
                 int has_src, has_out, adaptive; unsigned sb, maxb, minb, perb, otherb;
                 in >> has_src >> has_out >> maxb >> minb >> perb >> otherb >> adaptive;
@@ -209,6 +213,7 @@ void blink(const char* path) {
                 if (op == "n") b = new HudBlinker(src, out, at_bits(maxb), at_bits(minb), at_bits(perb), at_bits(otherb), adaptive != 0);
                 else b = new HudHighBlinker(src, out, at_bits(maxb), at_bits(minb), at_bits(perb), at_bits(otherb), adaptive != 0);
                 all.push_back(new Entry{op == "n" ? 'n' : 'h', b, b});
+                manager->add(all.back()->base);
             }
             print();
             continue;
@@ -236,15 +241,12 @@ void blink(const char* path) {
         }
         if (op == "up") {
             unsigned dt; in >> dt;
-            for (auto* e : all) {
-                if (e->kind == 'f') static_cast<HudFloatBlinker*>(e->derived)->update(at_bits(dt));
-                else if (e->kind == 'h') static_cast<HudHighBlinker*>(e->derived)->update(at_bits(dt));
-                else e->base->update(at_bits(dt));
-            }
+            manager->update(at_bits(dt));
             print(); continue;
         }
         if (op == "flush") { std::printf("flush\n"); continue; }
     }
+    delete manager;
 }
 
 void colors() {
