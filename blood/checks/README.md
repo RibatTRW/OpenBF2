@@ -1,4 +1,50 @@
-# Parity checks
+# Checks
+
+## Completeness check
+
+`complete.py` is the check of plan-client.md section 5: one table saying whether the client built in Blood
+is complete against the C++ client. It changes no game code.
+
+    python3 blood/checks/complete.py [--recordings DIR] [--pictures DIR] [--client-list FILE] [--work DIR]
+
+| Row | What it compares |
+| --- | --- |
+| Files | every file of `client_sizes.py` in a client system is followed in Blood or on the exception list |
+| Replay | both recorded sessions into Blood: objects, own soldier and vehicle, weapons, players and squads, round, camera, effects, sounds and display on every tick |
+| Sent | the bytes both clients send for the same actions |
+| Values drawn | the list of drawn things at 40 chosen frames |
+| Pictures | 20 places and 20 moments of play: no more than two C++ pictures of the same view differ |
+| Hands | one script presses every key binding and opens every menu, display and map page in both clients |
+| Live | 30 minutes on Gaza and Gulf_of_Oman on the unchanged C++ server without the bridge |
+| Broken copy | one Blood line broken per row makes that row say different |
+
+A row says `same`, `different`, `not built` or `not checked`. A row without its recording, reference pictures
+or Blood code never says `same`: a missing recording or picture says `not checked`, and a missing Blood side
+says `not built`. The command prints `complete` and exits 0 only when every row says `same`.
+
+`complete-files.tsv` is the client file list copied from `client_sizes.py` (1,763 files, 362,373 lines
+without blanks and comments); `--client-list` checks it against a `client-files.txt` exported by
+`client_sizes.py`. `complete-coverage.tsv` names the Blood file and anchor line that currently follows each
+covered client file, or the exception-list category; `complete_files.py` reads both. An unnamed file counts
+as a difference, and so does a followed claim whose Blood file is missing or whose anchor line no longer
+occurs exactly once. The exception list is the one plan-client.md section 5 names: voice chat; internet
+server list and accounts; PunkBuster; rumble; the editor, light map making and debug tools; hosting inside
+the client's own process; Direct3D and Metal.
+
+`complete_record.py` reads and writes the recording format of `Code/ClientRecord` (BF2CLIEN version 1,
+tick and group CRC-32) and compares two recordings by tick and field. `--recordings DIR` expects the two C++
+sessions (names containing `gaza`/`on-foot` and `oman`/`gulf`/`vehicle`, or two `*.record` files) and each
+Blood replay recording beside them as `blood-<name>.record`. `--pictures DIR` reads `views.tsv` (20 `place`
+and 20 `moment` rows) with `cpp-<name>-1.png`, `cpp-<name>-2.png` and `blood-<name>.png` per view. Without
+these inputs the rows report `not checked` or `not built`; `Hands` and `Live` wait for the Blood menus and the
+game's own network code. The Broken copy row runs each built row's damaged line in a scratch copy under
+`--work`; rows whose Blood side or recording is not built yet say so.
+
+The command's own tests are:
+
+    python3 -m unittest blood/checks/test_complete.py -v
+
+## Parity checks
 
 One command compares the Blood code with the C++ it follows and prints one table: part, check, cases,
 differences, the damaged copy, time per case on each side and the result.
