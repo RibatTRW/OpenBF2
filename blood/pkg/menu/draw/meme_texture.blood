@@ -85,32 +85,36 @@ pub fn MemeTexture.set_texture(mut t: MemeTexture, mut tab: TextureTable, name: 
     if name.len() == 0 { return }
     t.name = name.clone()
     let full = prefix.clone()
-    full.push_str(name)
-    let key = path_strip_extension(full.clone())
-    key.push_str(".dds")
-    let rec = TextureTable.find_atlas(tab, key)
-    if rec.engine_id != 0 {
+    full.push(name)
+    let key = path_strip_extension(full)
+    key.push(".dds")
+    let ai = TextureTable.find_atlas_index(tab, key)
+    if ai >= 0 {
+        let idx = ai.to_u64()
         t.has_engine = true
-        t.engine_id = rec.engine_id
-        t.u_offset = rec.u_offset
-        t.v_offset = rec.v_offset
-        t.uv_width = rec.width
-        t.uv_height = rec.height
-        t.page_width = rec.page_w
-        t.page_height = rec.page_h
+        t.engine_id = tab.atlas[idx].engine_id
+        t.u_offset = tab.atlas[idx].u_offset
+        t.v_offset = tab.atlas[idx].v_offset
+        t.uv_width = tab.atlas[idx].width
+        t.uv_height = tab.atlas[idx].height
+        t.page_width = tab.atlas[idx].page_w
+        t.page_height = tab.atlas[idx].page_h
         t.uv_height_copy = t.uv_height
         t.pixel_width = (t.page_width.to_f64() * t.uv_width.to_f64()).to_i32()
         t.uv_width_copy = t.uv_width
         t.pixel_height = (t.page_height.to_f64() * t.uv_height.to_f64()).to_i32()
         return
     }
-    let loaded = TextureTable.get_or_default(mut tab, full, 16, 16)
+    let loaded_id = TextureTable.get_or_default(mut tab, full, 16, 16)
+    let li = TextureTable.find_loaded_index(tab, full)
+    let lw = if li >= 0 { tab.loaded[li.to_u64()].width } else { 16 }
+    let lh = if li >= 0 { tab.loaded[li.to_u64()].height } else { 16 }
     t.has_engine = true
-    t.engine_id = loaded.engine_id
-    t.pixel_width = loaded.width
-    t.page_width = loaded.width
-    t.pixel_height = loaded.height
-    t.page_height = loaded.height
+    t.engine_id = loaded_id
+    t.pixel_width = lw
+    t.page_width = lw
+    t.pixel_height = lh
+    t.page_height = lh
     t.v_offset = 0.0
     t.u_offset = 0.0
     t.uv_height = 1.0
@@ -148,7 +152,8 @@ pub fn MemeTexture.release_texture(mut t: MemeTexture) {
 pub fn MemeTexture.draw_uv(
     t: MemeTexture,
     mut qd: QuadDrawer,
-    req: QuadRequest,
+    tex2: TexRef,
+    mut req: QuadRequest,
     u0: f32,
     v0: f32,
     u1: f32,
@@ -158,7 +163,7 @@ pub fn MemeTexture.draw_uv(
     let mapped_u1 = (u1 * t.uv_width) + t.u_offset
     let mapped_v0 = (v0 * t.uv_height) + t.v_offset
     let mapped_u0 = (u0 * t.uv_width) + t.u_offset
-    quad_drawer_submit(mut qd, t.tex_ref(), tex_ref_none(), req, mapped_u0, mapped_v0, mapped_u1, mapped_v1)
+    quad_drawer_submit(mut qd, t.tex_ref(), tex2, mut req, mapped_u0, mapped_v0, mapped_u1, mapped_v1)
     true
 }
 
@@ -167,28 +172,29 @@ pub fn MemeTexture.draw_uv(
 pub fn MemeTexture.draw_other(
     t: MemeTexture,
     mut qd: QuadDrawer,
+    tex2: TexRef,
     has_other: bool,
     other: TexRef,
     other_uv_width_copy: f32,
     other_uv_height_copy: f32,
-    req: QuadRequest,
+    mut req: QuadRequest,
 ) -> bool {
     if has_other {
         quad_drawer_submit(
-            mut qd, other, tex_ref_none(), req,
+            mut qd, other, tex2, mut req,
             t.u_offset, t.v_offset,
             other_uv_width_copy + t.u_offset,
             other_uv_height_copy + t.v_offset,
         )
     } else {
-        quad_drawer_submit(mut qd, tex_ref_none(), tex_ref_none(), req, 0.0, 0.0, 0.0, 0.0)
+        quad_drawer_submit(mut qd, tex_ref_none(), tex2, mut req, 0.0, 0.0, 0.0, 0.0)
     }
     true
 }
 
 /// Plots normalized point pairs with even-odd toggles into the page-sized canvas. The horizontal step
 /// is computed before the empty-span check, preserving division behaviour.
-pub fn MemeTexture.plot_outline(mut t: MemeTexture, points: Vec<f32>) {
+pub fn MemeTexture.plot_outline(mut t: MemeTexture, points: Vec<f32>, color: u8) {
     let n = points.len()
     if n < 4 || t.canvas.len() == 0 { return }
     let count = t.page_width * t.page_height
@@ -222,7 +228,7 @@ pub fn MemeTexture.plot_outline(mut t: MemeTexture, points: Vec<f32>) {
                 rows -= 1
                 if at >= 0 && at < count {
                     let old = t.canvas[at.to_u64()]
-                    t.canvas[at.to_u64()] = if old != 0 { 0 } else { 1 }
+                    t.canvas[at.to_u64()] = if old != 0 { 0 } else { color }
                 }
                 if rows == 0 { break }
             }
@@ -306,7 +312,6 @@ pub fn MemeTexture.apply_canvas(mut t: MemeTexture, mode: i32) {
     let low = mode & 7
     let op = mode.to_u32() & 0xF00u32
     if op < 0x100u32 || op > 0x700u32 { return }
-    if low != 2 && low != 3 && op != 0x500u32 && op != 0x600u32 { return }
     let k = n.to_i64() - 2
     while k >= 0 {
         let uk = k.to_u64()
@@ -322,7 +327,7 @@ pub fn MemeTexture.apply_canvas(mut t: MemeTexture, mode: i32) {
             let acc1 = (acc0 & 0xFFFFFFu32) ^ (src_byte * ((px >> 8) & 0x00FF0000u32))
             acc1
         } else if op == 0x300u32 {
-            px & !(src_byte << 24)
+            px & (0xFFFFFFFFu32 ^ (src_byte << 24))
         } else if op == 0x400u32 {
             px | (src_byte << 24)
         } else if op == 0x500u32 {
@@ -341,12 +346,20 @@ pub fn MemeTexture.apply_canvas(mut t: MemeTexture, mode: i32) {
 }
 
 /// Device loss releases the default-pool resource while keeping the wrapper; reset recreates it.
-pub fn MemeTexture.on_device_lost(mut t: MemeTexture) {
-    if !t.has_engine { return }
-    t.byte65 = 0
+pub fn MemeTexture.on_device_lost(t: MemeTexture) {
 }
 
-pub fn MemeTexture.on_device_reset(mut t: MemeTexture) {
+/// The stub textures are default-pool (pool 0), so reset creates a fresh empty texture of the
+/// cached page size and gives it the next engine id.
+pub fn MemeTexture.on_device_reset(mut t: MemeTexture, mut tab: TextureTable) {
     if !t.has_engine { return }
-    t.byte65 = 1
+    let id = tab.next_id
+    tab.next_id += 1
+    t.engine_id = id
+    t.pixels = []
+    let n = t.page_width.to_u64() * t.page_height.to_u64() * 4u64
+    if n > 0 && n < 10000000u64 {
+        let i = 0u64
+        while i < n { t.pixels.push(0); i += 1 }
+    }
 }
