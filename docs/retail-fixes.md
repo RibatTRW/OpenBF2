@@ -659,6 +659,24 @@ Each entry is a heading that names the fix, followed by these fields:
 
 ## Client and server
 
+### Unloading a large mod no longer hangs
+
+- **Retail:** `ObjectTemplateManager::deleteTemplate` takes a template off the global list with
+  `list::remove`, which visits every entry of the list. `deleteAll(true)` calls it for each
+  runtime template when a level unloads, so the time grows with the square of the template
+  count. Project Reality's Gaza map lists about 92,000 templates: quitting a local match there
+  kept the Linux client busy for more than 35 seconds with its window still open.
+  The retail instructions were not read again for this fix and the hang was not
+  reproduced in retail; the evidence is the recovered body.
+- **OpenBF2:** The search stops at the template's own entry. A template is added to the list once,
+  when it is created, so the remaining list and its order are the same. `deleteAll` walks
+  from the front, where that entry is found almost at once. The same quit now ends in 5 to
+  10 seconds.
+- **Applies to:** Client and server; all platforms.
+- **Retail clients:** Changes no layout, packet, order of destruction or file format. A server
+  only finishes unloading sooner.
+- **Source:** `Code/BF2/Scene/Object/ObjectTypes/Base/ObjectTemplateManager.cpp`
+
 ### Unset rope awake time is zero
 
 - **Retail:** `GrapplingHookRopeTemplate` leaves `awakeTime` unwritten at ELF `+0x1D0`
