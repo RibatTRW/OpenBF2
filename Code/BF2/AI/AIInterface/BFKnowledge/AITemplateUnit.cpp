@@ -1,6 +1,7 @@
 
 #include "AITemplateUnit.h"
 
+#include <string>
 #include <vector>
 
 #include "AIObjectUnit.h"
@@ -12,7 +13,7 @@
 #include "../../AIDLL/AI/Main/AISettingsInterfaces.h"   // IAISettings
 #include "../../AIDLL/AI/Main/CommonSingletonServer.h"
 
-#include "../../../Core/Debug.h"
+#include "../../../Core/ContentError.h"
 #include "../../../Core/Ids.h"
 #include "../../../Game/Objects/IObject.h"
 #include "../../../Scene/Object/ObjectTypes/Game/IPlayerControlObject.h"
@@ -30,8 +31,9 @@ IAISettings* settings()
     return static_cast<IAISettings*>(CommonSingletonServer::m_iaiSettings);
 }
 
-// Maps control-object ids 0..7 to position-select inputs 1..8. Other ids emit the
-// original fatal diagnostic, with PINone following if diagnostics are disabled.
+// Maps control-object ids 0..7 to position-select inputs 1..8; no input selects a later seat.
+// [CHOSEN, not recovered] Retail fix "Vehicles with more than eight seats end the server"
+// (docs/retail-fixes.md): retail's diagnostic for the other ids is fatal; its PINone is kept.
 io::PlayerInputMap pcoIdToPositionSelect(int pcoId)
 {
     switch (pcoId)
@@ -45,8 +47,8 @@ io::PlayerInputMap pcoIdToPositionSelect(int pcoId)
     case 6: return io::PIPositionSelect7;
     case 7: return io::PIPositionSelect8;
     default:
-        Debug(DebugTypeError, "AI/AIInterface/BFKnowledge/AITemplateUnit.cpp", 66, "")
-            << "No valid PcoId found at position:" << pcoId;
+        reportContentError("AI/AIInterface/BFKnowledge/AITemplateUnit.cpp", 66,
+                           "No valid PcoId found at position:" + std::to_string(pcoId));
         return io::PINone;
     }
 }
