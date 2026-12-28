@@ -1,0 +1,252 @@
+/// Areas with their own background sound and effects. After Game/Objects/Game/AmbientEffectArea.cpp and
+/// AmbientEffectAreaManager, client build (isServer false).
+namespace game.rules.commander
+
+/// The place of an area in `State.areas`, by its own id.
+pub fn area_index(s: State, id: u64) -> Option<u64> {
+    for i in 0..s.areas.len() { if s.areas[i].id.to_u64() == id { return .Some(i) } }
+    .None
+}
+
+/// `Random::getRaw` once and its seed kept.
+pub fn raw_draw(mut seed: u32) -> u32 {
+    seed = raw_random(mut seed)
+    seed
+}
+
+/// The area's `ambientRandom`: the draw is `((raw >> 7) | 1) + 1`, and the seed is kept in the area.
+pub fn ambient_next(mut seed: i32) -> u32 { ambient_draw(mut seed) }
+
+/// `ambientUnitRandom`: the process-wide `Rand`, one draw.
+pub fn unit_random(mut s: State) -> f64 {
+    s.rand_seed = raw_random(mut s.rand_seed)
+    let v = ((s.rand_seed.to_i32() >> 7) | 1) + 1
+    v.to_f64() * 0.000000059604644775390625
+}
+
+/// `Random::getNormal`: Marsaglia's polar method with the one shared second sample.
+pub fn normal_draw(mut s: State) -> f32 {
+    if s.normal_valid {
+        s.normal_valid = false
+        return s.normal_second
+    }
+    let first = 0.0f32
+    let second = 0.0f32
+    let radius = 0.0f32
+    while !(radius <= 1.0) {
+        s.rand_seed = raw_random(mut s.rand_seed)
+        let first_raw = ((s.rand_seed.to_i32() >> 7) | 1) + 1
+        let first_unit = first_raw.to_f32() * 0.000000059604645
+        first = first_unit + first_unit - 1.0
+        s.rand_seed = raw_random(mut s.rand_seed)
+        let second_raw = ((s.rand_seed.to_i32() >> 7) | 1) + 1
+        let second_unit = second_raw.to_f32() * 0.000000059604645
+        second = second_unit + second_unit - 1.0
+        radius = first * first + second * second
+    }
+    let scale = std.f32.sqrt(-2.0 * std.f32.ln(radius) / radius)
+    s.normal_valid = true
+    s.normal_second = second * scale
+    first * scale
+}
+
+/// `ambientLifetimeSample` for the client: relative sign first, then the distribution. The draw always
+/// advances the shared random state, even where the result is dropped.
+pub fn sample_lifetime(mut s: State, d: Lifetime) -> f32 {
+    let sign = if d.relative && unit_random(mut s) <= 0.5 { -1.0 } else { 1.0 }
+    let value: f64 = match d.distribution {
+        1 => d.value.to_f64() + (d.variation.to_f64() - d.value.to_f64()) * unit_random(mut s),
+        2 => -d.value.to_f64() * std.f64.ln(unit_random(mut s)),
+        3 => (d.value + normal_draw(mut s) * d.variation).to_f64(),
+        _ => d.value.to_f64(),
+    }
+    (value * sign).to_f32()
+}
+
+// The area manager.
+
+/// Makes an area as its constructor does, then registers it as `init` does. `linked` is the template number
+/// that `linked_effect_container` names, or none when the lookup fails. The id is taken before the lookup.
+pub fn create_area(mut s: State, template_id: u64, linked: Option<u64>, position: game.Vec3) -> u64 {
+    let id = s.next_area
+    s.next_area += 1
+    let template = if template_id < s.ambient_templates.len() {
+        copy_ambient_template(s.ambient_templates[template_id])
+    } else {
+        AmbientTemplate {}
+    }
+    let area = AmbientArea {
+        id, template, position, template_id, linked: NONE_TEMPLATE, children: [], last_random: SEED.to_i32(),
+        effects: [], alive_effects: [], last_index: 0
+    }
+    s.areas.push(area)
+    let at = s.areas.len() - 1
+    if s.areas[at].template.linked_effect_container.is_empty() { return id.to_u64() }
+    let .Some(tid) = linked else { return id.to_u64() }
+    if tid >= s.effect_templates.len() { return id.to_u64() }
+    let kind = s.effect_templates[tid].kind
+    if kind == 3 {
+        let dist = s.effect_templates[tid].lifetime
+        let sampled = sample_lifetime(mut s, dist)
+        s.sampled.push(sampled)
+        s.areas[at].linked = tid
+        return id.to_u64()
+    }
+    if kind != 2 { return id.to_u64() }
+    s.areas[at].linked = tid
+    let children = copy_u64s(s.effect_templates[tid].children)
+    s.areas[at].children = children.clone()
+    for child in children {
+        if child < s.effect_templates.len() && s.effect_templates[child].kind == 3 {
+            let dist = s.effect_templates[child].lifetime
+            let sampled = sample_lifetime(mut s, dist)
+            s.sampled.push(sampled)
+        }
+    }
+    id.to_u64()
+}
+
+/// `AmbientEffectArea::~AmbientEffectArea`: live effects end, the area leaves the manager, it is not reset.
+pub fn remove_area(mut s: State, id: u64) {
+    let .Some(ai) = area_index(s, id) else { return }
+    let kept: Vec<AmbientArea> = []
+    for i in 0..s.areas.len() {
+        if i != ai { kept.push(take_area(mut s, i)) }
+    }
+    s.areas = kept
+}
+
+priv fn copy_ambient_template(t: AmbientTemplate) -> AmbientTemplate {
+    AmbientTemplate {
+        name: t.name.clone(), radius: t.radius, trigger_id: t.trigger_id,
+        play_at_event_position: t.play_at_event_position, num_networked_effects: t.num_networked_effects,
+        linked_effect_container: t.linked_effect_container.clone(),
+        project_on_heightmap: t.project_on_heightmap, attach_to_event_object: t.attach_to_event_object
+    }
+}
+
+priv fn take_area(mut s: State, at: u64) -> AmbientArea {
+    AmbientArea {
+        id: s.areas[at].id, template: copy_ambient_template(s.areas[at].template), position: s.areas[at].position,
+        template_id: s.areas[at].template_id, linked: s.areas[at].linked,
+        children: copy_u64s(s.areas[at].children), last_random: s.areas[at].last_random,
+        effects: copy_u64s(s.areas[at].effects), alive_effects: [b for b in s.areas[at].alive_effects],
+        last_index: s.areas[at].last_index
+    }
+}
+
+/// `AmbientEffectAreaManager::removeAll`: the areas and their ids go; the next id starts again at 0.
+pub fn remove_all_areas(mut s: State) { s.areas.clear(); s.next_area = 0 }
+
+// Triggering.
+
+/// An ambient area's `trigger(player, position)` on the client: selects the effect, places it and plays it.
+pub fn ambient_trigger(mut s: State, area_id: u64, source: Source, position: game.Vec3) {
+    let .Some(ai) = area_index(s, area_id) else { return }
+    if s.areas[ai].template.num_networked_effects > 0 { return }
+    let linked_ok = s.areas[ai].linked < s.effect_templates.len()
+    let linked_kind = if linked_ok { s.effect_templates[s.areas[ai].linked].kind } else { 0 }
+    let index: i32 = 0
+    if linked_ok && linked_kind == 3 {
+        index = 0
+    } else if linked_kind == 2 {
+        let count = s.areas[ai].children.len()
+        let tick = (s.clock.tick & 0x3FF) + 92993
+        s.areas[ai].last_random = (tick & 0x7FFFFFFF).to_i32()
+        if count == 1 { return }
+        let upper = count.to_f32()
+        let seed = s.areas[ai].last_random
+        let draw = ambient_draw(mut seed)
+        s.areas[ai].last_random = seed
+        let chosen = 1.0 + (upper.to_f64() - 1.0) * draw.to_f64() * 0.000000059604644775390625
+        index = chosen.to_f32().to_i32()
+    } else {
+        return
+    }
+    let area_position = s.areas[ai].position
+    let template = copy_ambient_template(s.areas[ai].template)
+    let event_object: Option<u64> = .None
+    let relative = game.NOWHERE
+    let player_number = match source { .Player(n) => n, _ => -1 }
+    if player_number >= 0 && template.play_at_event_position {
+        let vehicle = vehicle_of(s, player_number)
+        if vehicle is .Some(v) {
+            relative = game.Vec3 { x: v.position.x - area_position.x, y: v.position.y - area_position.y, z: v.position.z - area_position.z }
+        }
+        if template.attach_to_event_object {
+            if vehicle is .Some(v) { event_object = .Some(v.object) }
+            relative = game.NOWHERE
+        }
+    } else if template.play_at_event_position {
+        relative = game.Vec3 { x: position.x - area_position.x, y: position.y - area_position.y, z: position.z - area_position.z }
+    } else {
+        let seed = s.areas[ai].last_random
+        let xraw = ambient_draw(mut seed)
+        let x_double = xraw.to_f64() * 0.00000011920928955078125 - 1.0
+        let x = x_double.to_f32()
+        let clamped = if x < -1.0 { -1.0 } else if x > 1.0 { 1.0 } else { x }
+        let chord = std.f64.sin(std.f64.acos(clamped.to_f64())).to_f32()
+        let zraw = ambient_draw(mut seed)
+        s.areas[ai].last_random = seed
+        let z = zraw.to_f64() * (chord.to_f64() - (-chord).to_f64()) * 0.000000059604644775390625 - chord.to_f64()
+        relative.x = x * template.radius
+        relative.z = (z * template.radius.to_f64()).to_f32()
+    }
+    if template.project_on_heightmap {
+        let g = s.ground
+        let height = g(area_position.x + relative.x, area_position.z + relative.z)
+        relative.y = height - area_position.y
+    }
+    play_effect(mut s, area_id, index, relative, event_object)
+}
+
+priv fn vehicle_of(s: State, player: i32) -> Option<VehicleRef> {
+    for v in s.vehicles { if v.player == player { return .Some(v) } }
+    .None
+}
+
+/// `AmbientEffectArea::playEffect`: creates the selected effect, prunes the dead links, refuses past ten,
+/// samples its lifetime and starts it unless the draw is -1 or 30.
+pub fn play_effect(mut s: State, area_id: u64, index: i32, relative: game.Vec3, event_object: Option<u64>) {
+    let .Some(ai) = area_index(s, area_id) else { return }
+    let linked = s.areas[ai].linked
+    let linked_ok = linked < s.effect_templates.len()
+    let kind = if linked_ok { s.effect_templates[linked].kind } else { 0 }
+    let selected: u64 = 0
+    let has_selected = false
+    if linked_ok && kind == 3 {
+        selected = linked
+        has_selected = true
+    } else if kind == 2 {
+        let children = copy_u64s(s.areas[ai].children)
+        if children.is_empty() { return }
+        let at = if index < 0 { 0 } else if index.to_u64() >= children.len() { children.len() - 1 } else { index.to_u64() }
+        selected = children[at]
+        has_selected = selected < s.effect_templates.len()
+    } else {
+        return
+    }
+    if !has_selected { return }
+    s.events.push(.PlayEffect { area: area_id, index, position: relative, on: event_object })
+    s.areas[ai].last_index = index
+    // Prune links whose effect is gone. No effect is ever killed by another, so only dead ones go.
+    let kept_e: Vec<u64> = []
+    let kept_a: Vec<bool> = []
+    for i in 0..s.areas[ai].effects.len() {
+        if s.areas[ai].alive_effects[i] {
+            kept_e.push(s.areas[ai].effects[i])
+            kept_a.push(true)
+        }
+    }
+    s.areas[ai].effects = kept_e
+    s.areas[ai].alive_effects = kept_a
+    if s.areas[ai].effects.len() > 10 { return }
+    let effect_id = s.areas[ai].effects.len() + 1
+    s.areas[ai].effects.push(effect_id)
+    s.areas[ai].alive_effects.push(true)
+    let last = s.areas[ai].effects.len() - 1
+    let dist = s.effect_templates[selected].lifetime
+    let lifetime = sample_lifetime(mut s, dist)
+    s.sampled.push(lifetime)
+    if lifetime == -1.0 || lifetime == 30.0 { s.areas[ai].alive_effects[last] = false }
+}

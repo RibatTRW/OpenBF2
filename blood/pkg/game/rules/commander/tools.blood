@@ -1,0 +1,206 @@
+/// The commander's tools as the client keeps them: the two teams' timers, readiness, the vehicles that may be
+/// dropped, and the marks that the display shows. After Game/Objects/Game/CommanderToolsManager.cpp,
+/// ArtilleryHandler::reportFire and SupplyDropManager::reportSupplyDrop, client build only.
+namespace game.rules.commander
+
+/// The tool state of team 1 or 2; a team outside that has none, as the C++ guard says.
+pub fn tool_of(s: State, team: i32) -> Option<ToolState> {
+    if team < 1 || team > 2 { return .None }
+    .Some(s.tools.teams[(team - 1).to_u64()])
+}
+
+/// One `update(deltaTime)` step of both teams: UAV active, scan active, UAV reload, scan reload, in that order.
+/// The timers are not clamped; readiness tests `<= 0` so a small negative value still counts as ready.
+pub fn update_tools(mut s: State, dt: f32, toys: Vec<RemoteToy>) {
+    for t in 0..2 {
+        if s.tools.teams[t].uav_active_time > 0.0 { s.tools.teams[t].uav_active_time -= dt }
+        if s.tools.teams[t].scan_active_time > 0.0 { s.tools.teams[t].scan_active_time -= dt }
+        if s.tools.teams[t].uav_reload_time > 0.0 { s.tools.teams[t].uav_reload_time -= dt }
+        if s.tools.teams[t].scan_reload_time > 0.0 { s.tools.teams[t].scan_reload_time -= dt }
+    }
+    update_toys(mut s, toys)
+}
+
+pub fn uav_is_ready(s: State, team: i32) -> bool {
+    let .Some(t) = tool_of(s, team) else { return false }
+    t.uav_count != 0 && t.uav_armor > 0.0 && t.uav_reload_time <= 0.0
+}
+pub fn scan_is_ready(s: State, team: i32) -> bool {
+    let .Some(t) = tool_of(s, team) else { return false }
+    t.satellite_count != 0 && t.satellite_armor > 0.0 && t.scan_reload_time <= 0.0
+}
+/// The UAV's place while it flies, from team 1 or 2.
+pub fn uav_active(s: State, team: i32) -> Option<game.Vec3> {
+    let .Some(t) = tool_of(s, team) else { return .None }
+    if !(t.uav_active_time > 0.0) { return .None }
+    .Some(t.uav_position)
+}
+pub fn scan_active(s: State, team: i32) -> bool {
+    let .Some(t) = tool_of(s, team) else { return false }
+    t.scan_active_time > 0.0
+}
+
+/// `launchUAV`: refuses unless ready; stamps the active time and reload = reload + active. The active time is
+/// read twice in the C++ (a virtual call whose second result is used), which only matters if it has effects.
+pub fn launch_uav(mut s: State, team: i32, position: game.Vec3, active_time: f32, reload_time: f32) -> bool {
+    if !uav_is_ready(s, team) { return false }
+    let t = (team - 1).to_u64()
+    s.tools.teams[t].uav_active_time = active_time
+    s.tools.teams[t].uav_reload_time = reload_time + active_time
+    s.tools.teams[t].uav_position = position
+    true
+}
+
+/// `startScan`: refuses unless ready; stamps the active time and reload = reload + active.
+pub fn start_scan(mut s: State, team: i32, active_time: f32, reload_time: f32) -> bool {
+    if !scan_is_ready(s, team) { return false }
+    let t = (team - 1).to_u64()
+    s.tools.teams[t].scan_active_time = active_time
+    s.tools.teams[t].scan_reload_time = reload_time + active_time
+    true
+}
+
+/// `updateCommanderToys`: sums each team's living remote-controlled objects by type, then divides by the total
+/// health. A type with no maximum health becomes 1. An object with no armor counts as 0 of 0. Types other than
+/// 1, 2 and 3 and teams outside 1 and 2 are skipped.
+pub fn update_toys(mut s: State, toys: Vec<RemoteToy>) {
+    for t in 0..2 {
+        s.tools.teams[t].artillery_armor = 0.0
+        s.tools.teams[t].uav_armor = 0.0
+        s.tools.teams[t].satellite_armor = 0.0
+        s.tools.teams[t].artillery_count = 0
+        s.tools.teams[t].uav_count = 0
+        s.tools.teams[t].satellite_count = 0
+    }
+    let max_artillery: [f32; 2] = [0.0, 0.0]
+    let max_satellite: [f32; 2] = [0.0, 0.0]
+    let max_uav: [f32; 2] = [0.0, 0.0]
+    for toy in toys {
+        if toy.team < 1 || toy.team > 2 { continue }
+        if toy.kind != 1 && toy.kind != 2 && toy.kind != 3 { continue }
+        let t = (toy.team - 1).to_u64()
+        let current = toy.hit_points
+        if !(current > 0.0) { current = 0.0 }
+        if toy.kind == 1 {
+            s.tools.teams[t].artillery_armor += current
+            s.tools.teams[t].artillery_count += 1
+            max_artillery[t] += toy.max_hit_points
+        } else if toy.kind == 2 {
+            s.tools.teams[t].satellite_armor += current
+            s.tools.teams[t].satellite_count += 1
+            max_satellite[t] += toy.max_hit_points
+        } else {
+            s.tools.teams[t].uav_armor += current
+            s.tools.teams[t].uav_count += 1
+            max_uav[t] += toy.max_hit_points
+        }
+    }
+    for t in 0..2 {
+        if !(max_artillery[t] > 0.0) { s.tools.teams[t].artillery_armor = 1.0 }
+        else { s.tools.teams[t].artillery_armor /= max_artillery[t] }
+        if !(max_satellite[t] > 0.0) { s.tools.teams[t].satellite_armor = 1.0 }
+        else { s.tools.teams[t].satellite_armor /= max_satellite[t] }
+        if !(max_uav[t] > 0.0) { s.tools.teams[t].uav_armor = 1.0 }
+        else { s.tools.teams[t].uav_armor /= max_uav[t] }
+    }
+}
+
+/// The fraction of drop vehicles still available: `(maximum - count) / maximum`, with no divide-by-zero guard.
+@overflow(wrap)
+pub fn percent_of_drop_vehicles(s: State, team: i32) -> f32 {
+    let t = (team - 1).to_u64()
+    let maximum = s.tools.max_drop_vehicles[t].to_f32()
+    (maximum - s.tools.teams[t].drop_vehicle_count.to_f32()) / maximum
+}
+
+/// The next drop vehicle call is allowed after 59.900002 seconds.
+pub const DROP_DELAY: f64 = 59.900002
+
+/// `handleDropVehicleEvent`'s gate and bookkeeping: a call too soon is dropped. `landing` and `object` are what
+/// the world's dropVehicle produced; -1 means no vehicle. The mark goes to this computer when its player is on
+/// the team, and a remote event goes to every other player on the team, which the network carries.
+pub fn handle_drop_vehicle(mut s: State, now: f64, team: i32, landing: game.Vec3, object: i32) -> bool {
+    if team < 0 || team > 2 { return false }
+    if now - s.tools.last_drop_times[team.to_u64()] < DROP_DELAY { return false }
+    s.tools.last_drop_times[team.to_u64()] = now
+    if object == -1 { return false }
+    let t = (team - 1).to_u64()
+    s.tools.teams[t].drop_vehicle_count += 1
+    let remaining = percent_of_drop_vehicles(s, team)
+    if local_on_team(s, team) {
+        s.marks.push(.VehicleDrop { position: landing, object, remaining })
+    }
+    true
+}
+
+/// `addDropVehicleToTeam`: one more vehicle is free again, and the new fraction is shown.
+pub fn add_drop_vehicle(mut s: State, team: i32) {
+    if team < 1 || team > 2 { return }
+    let t = (team - 1).to_u64()
+    s.tools.teams[t].drop_vehicle_count -= 1
+    let remaining = percent_of_drop_vehicles(s, team)
+    if local_on_team(s, team) {
+        s.marks.push(.VehiclesLeft { remaining })
+    }
+}
+
+/// `handleUAVEvent`'s client part: launches the UAV when ready (the world's active and reload times are passed),
+/// then shows its place to this computer when its player is on the team.
+pub fn handle_uav_event(mut s: State, team: i32, position: game.Vec3, active_time: f32, reload_time: f32) {
+    if !launch_uav(mut s, team, position, active_time, reload_time) { return }
+    if local_on_team(s, team) { s.marks.push(.Uav { team, position }) }
+}
+
+/// `handleSatelliteEvent`'s client part. `player` is -1 for the local human player's own request, which also
+/// shows the scan here; any other player's request only goes out to that player. A non-commander is refused.
+pub fn handle_satellite_event(mut s: State, player: i32, local: bool, commander: bool, team: i32, active_time: f32, reload_time: f32) -> bool {
+    if !commander { return false }
+    if team <= 0 { return false }
+    if !start_scan(mut s, team, active_time, reload_time) { return false }
+    if local { s.marks.push(.Scan { team }) }
+    true
+}
+
+/// A commander's artillery shot report (HUD 42): the place and whether it was accepted.
+pub fn report_artillery(mut s: State, team: i32, position: game.Vec3, accepted: bool) {
+    if local_on_team(s, team) { s.marks.push(.Artillery { position, accepted }) }
+}
+
+/// A supply drop's report (HUD 83): where the crate lands.
+pub fn report_supply_drop(mut s: State, team: i32, position: game.Vec3) {
+    if local_on_team(s, team) { s.marks.push(.Supply { position }) }
+}
+
+priv fn local_on_team(s: State, team: i32) -> bool {
+    s.tools.local_team == team && team != 0
+}
+
+// The drop vehicle's random deviation, from CommanderToolState.
+
+/// `CalculateRandomDropVehicleDeviation` on the client's own C runtime: `(distance, distance)` turned by a
+/// random angle in 6.28 radians. The radii (3, 4) make the divisor -1, so the distance is the minimum, 4.
+pub fn drop_deviation(mut s: State, maximum: i32, minimum: i32) -> game.Vec3 {
+    s.tools.rand_state = crt_rand_state(mut s.tools.rand_state)
+    let first = crt_value(s.tools.rand_state)
+    let span = maximum - minimum
+    let distance = minimum
+    if span != 0 {
+        let positive = if span < 0 { -span } else { span }
+        distance = minimum + (first % positive)
+    }
+    s.tools.rand_state = crt_rand_state(mut s.tools.rand_state)
+    let degrees = crt_value(s.tools.rand_state) % 360
+    let angle = degrees.to_f64() / 360.0 * 6.28
+    let cosine = std.f64.cos(angle)
+    let sine = std.f64.sin(angle)
+    let d = distance.to_f64()
+    game.Vec3 {
+        x: (d * cosine - d * sine).to_f32(),
+        y: 0.0,
+        z: (d * sine + d * cosine).to_f32(),
+    }
+}
+
+@overflow(wrap)
+priv fn crt_rand_state(mut state: u32) -> u32 { state * 214013 + 2531011 }
+priv fn crt_value(state: u32) -> i32 { ((state >> 16) & 0x7FFF).to_i32() }
