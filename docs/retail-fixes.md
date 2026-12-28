@@ -1525,16 +1525,17 @@ Each entry is a heading that names the fix, followed by these fields:
   round changes" ([B2BF/OpenBF2 #37](https://github.com/B2BF/OpenBF2/issues/37)): a client sends
   its own team as it knows it, which is stale while a team change, such as an autobalance move, has
   not reached it yet. Not reproduced on retail.
-- **OpenBF2:** Both handlers ignore the request when the player it would add exists and is on a
-  different team than the packet names. Requests for the player's own team are handled as in
-  retail.
+- **OpenBF2:** All three handlers (join, rename and squad leader assignment) ignore the request
+  when the player it would change exists and is on a different team than the packet names.
+  Requests for the player's own team are handled as in retail.
 - **Applies to:** Client and server, wherever a game is hosted; all platforms.
 - **Retail clients:** Nothing on the wire changes. An unmodified client names its own team
   (`HudSquad::joinSquad`, `BF2HudManager::createSquad`), so its requests are handled as before.
   Only a request made with a stale or foreign team is dropped; the client then stays outside the
   squad, as after any refused join, and can ask again.
 - **Source:** `Code/BF2/Game/GameEvents/JoinSquadEvent.cpp`,
-  `Code/BF2/Game/GameEvents/ChangeSquadNameEvent.cpp`
+  `Code/BF2/Game/GameEvents/ChangeSquadNameEvent.cpp`,
+  `Code/BF2/Game/GameEvents/SetSquadLeaderEvent.cpp`
 
 ### Only the squad leader is told that a member left
 
