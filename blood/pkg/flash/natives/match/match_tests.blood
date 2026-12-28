@@ -1,0 +1,842 @@
+/// Tests of the functions offered for the server settings, against fixed host answers.
+/// Each case names the C++ call and answer it must produce (SwiffPlayer.cpp AS_ServerSettings).
+namespace flash.natives.match
+
+struct ServerRecorder { asked: Vec<str> }
+
+fn server_answer(mut m: flash.script.Machine<ServerRecorder>, what: str, args: Vec<flash.script.Data>, mut answer: flash.script.Data) {
+    let line = what.clone()
+    for a in args { let piece = fmt_data(a); line = "$line $piece" }
+    m.host.asked.push(line)
+    answer = server_reply(what)
+}
+
+fn server_reply(what: str) -> flash.script.Data {
+    if what == "IGameServerSettings.getAdminScript" { return .Text("S") }
+    if what == "IGameServerSettings.getAllowNATNegotiation" { return .Flag(true) }
+    if what == "IGameServerSettings.getAutoBalanceTeam" { return .Flag(true) }
+    if what == "IGameServerSettings.getAutoRecord" { return .Flag(true) }
+    if what == "IGameServerSettings.getAutoRecordRounds" { return .Whole(17) }
+    if what == "IGameServerSettings.getBandwidthChoke" { return .Whole(17) }
+    if what == "IGameServerSettings.getCoopBotCount" { return .Whole(17) }
+    if what == "IGameServerSettings.getCoopBotDifficulty" { return .Number(2.5) }
+    if what == "IGameServerSettings.getCoopBotRatio" { return .Number(2.5) }
+    if what == "IGameServerSettings.getDemoDownloadURL" { return .Text("S") }
+    if what == "IGameServerSettings.getDemoHook" { return .Text("S") }
+    if what == "IGameServerSettings.getDemoIndexURL" { return .Text("S") }
+    if what == "IGameServerSettings.getEndDelay" { return .Whole(17) }
+    if what == "IGameServerSettings.getGameMode" { return .Text("S") }
+    if what == "IGameServerSettings.getGameSpyPort" { return .Whole(17) }
+    if what == "IGameServerSettings.getInterfaceIP" { return .Text("S") }
+    if what == "IGameServerSettings.getInternet" { return .Flag(true) }
+    if what == "IGameServerSettings.getManDownTime" { return .Number(2.5) }
+    if what == "IGameServerSettings.getMaxPlayers" { return .Whole(17) }
+    if what == "IGameServerSettings.getMinPlayersForVoting" { return .Whole(17) }
+    if what == "IGameServerSettings.getNoVehicles" { return .Flag(true) }
+    if what == "IGameServerSettings.getPassword" { return .Text("S") }
+    if what == "IGameServerSettings.getPunishTeamKills" { return .Flag(true) }
+    if what == "IGameServerSettings.getRoundsPerMap" { return .Whole(17) }
+    if what == "IGameServerSettings.getScoreLimit" { return .Whole(17) }
+    if what == "IGameServerSettings.getServerName" { return .Text("S") }
+    if what == "IGameServerSettings.getSoldierFF" { return .Whole(17) }
+    if what == "IGameServerSettings.getSoldierSplashFF" { return .Whole(17) }
+    if what == "IGameServerSettings.getSpawnTime" { return .Number(2.5) }
+    if what == "IGameServerSettings.getSponsorLogoURL" { return .Text("S") }
+    if what == "IGameServerSettings.getSponsorText" { return .Text("S") }
+    if what == "IGameServerSettings.getStartDelay" { return .Whole(17) }
+    if what == "IGameServerSettings.getSvPunkBuster" { return .Flag(true) }
+    if what == "IGameServerSettings.getTeamRatio" { return .Number(2.5) }
+    if what == "IGameServerSettings.getTicketRatio" { return .Whole(17) }
+    if what == "IGameServerSettings.getTimeBeforeRestartMap" { return .Number(2.5) }
+    if what == "IGameServerSettings.getTimeLimit" { return .Whole(17) }
+    if what == "IGameServerSettings.getVehicleFF" { return .Whole(17) }
+    if what == "IGameServerSettings.getVehicleSplashFF" { return .Whole(17) }
+    if what == "IGameServerSettings.getVoipBFClientPort" { return .Whole(17) }
+    if what == "IGameServerSettings.getVoipEnabled" { return .Flag(true) }
+    if what == "IGameServerSettings.getVoipQuality" { return .Whole(17) }
+    if what == "IGameServerSettings.getVoipServerPort" { return .Whole(17) }
+    if what == "IGameServerSettings.getVoipServerRemote" { return .Flag(true) }
+    if what == "IGameServerSettings.getVoipServerRemoteIP" { return .Text("S") }
+    if what == "IGameServerSettings.getVoteTime" { return .Whole(17) }
+    .Nothing
+}
+
+fn fmt_data(d: flash.script.Data) -> str {
+    match d {
+        .Nothing => "nothing",
+        .Flag(b) => if b { "flag:true" } else { "flag:false" },
+        .Whole(n) => "whole:$n",
+        .Number(n) => "number:$n",
+        .Text(t) => "text:$t",
+        .List(_) => "list",
+    }
+}
+
+fn join_lines(lines: Vec<str>, sep: str) -> str {
+    let out = ""
+    let first = true
+    for line in lines {
+        if !first { out = "$out$sep" }
+        out = "$out$line"
+        first = false
+    }
+    out
+}
+
+fn server_value<H: Storable>(mut m: flash.script.Machine<H>, name: str) -> flash.script.Value {
+    let at = flash.script.global_object(m)
+    for step in ["dice", "bf2", "ServerSettings"] {
+        if flash.script.get_member(mut m, at, step) is .Some(.Object(id)) { at = id }
+    }
+    if flash.script.get_member(mut m, at, name) is .Some(v) { return v }
+    .Undefined
+}
+
+test "server settings natives produce the C++ calls and answers" {
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "apply")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.apply"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "reset")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.reset"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getServerName")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getServerName"
+        assert flash.script.text_of(m, r) == "S"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setServerName")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Text("hi")])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setServerName text:hi"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getPassword")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getPassword"
+        assert flash.script.text_of(m, r) == "S"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setPassword")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Text("hi")])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setPassword text:hi"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getInternet")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getInternet"
+        assert flash.script.text_of(m, r) == "true"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setInternet")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Flag(true)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setInternet flag:true"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getBandwidthChoke")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getBandwidthChoke"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setBandwidthChoke")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setBandwidthChoke whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getMaxPlayers")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getMaxPlayers"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setMaxPlayers")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert join_lines(m.host.asked, "|") == join_lines(["ISwiffPlayer.getSwiffHost", "IGameServerSettings.setMaxPlayers whole:3", "IGameServerSettings.apply"], "|")
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getGameMode")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getGameMode"
+        assert flash.script.text_of(m, r) == "S"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setGameMode")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Text("hi")])
+        assert join_lines(m.host.asked, "|") == join_lines(["IGameServerSettings.setGameMode text:hi", "IGameServerSettings.apply"], "|")
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getStartDelay")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getStartDelay"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setStartDelay")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setStartDelay whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getEndDelay")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getEndDelay"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setEndDelay")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setEndDelay whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getSpawnTime")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getSpawnTime"
+        assert flash.script.text_of(m, r) == "2.5"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setSpawnTime")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(2.5)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setSpawnTime number:2.5"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getManDownTime")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getManDownTime"
+        assert flash.script.text_of(m, r) == "2.5"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setManDownTime")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(2.5)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setManDownTime number:2.5"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getTicketRatio")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getTicketRatio"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setTicketRatio")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setTicketRatio whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getCoopBotRatio")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getCoopBotRatio"
+        assert flash.script.text_of(m, r) == "2.5"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setCoopBotRatio")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(2.5)])
+        assert join_lines(m.host.asked, "|") == join_lines(["IGameServerSettings.setCoopBotRatio number:2.5", "IGeneralSettings.setCoopBotRatio number:2.5"], "|")
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getCoopBotCount")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getCoopBotCount"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setCoopBotCount")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert join_lines(m.host.asked, "|") == join_lines(["IGeneralSettings.setMaxBots whole:3", "IGeneralSettings.setCoopBotCount whole:3", "IGameServerSettings.setCoopBotCount whole:3"], "|")
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getCoopBotDiff")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getCoopBotDifficulty"
+        assert flash.script.text_of(m, r) == "2.5"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setCoopBotDiff")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(100.0)])
+        assert join_lines(m.host.asked, "|") == join_lines(["IGeneralSettings.setBotSkill number:1.0", "IGameServerSettings.setCoopBotDifficulty number:100.0"], "|")
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getRoundsPerMap")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getRoundsPerMap"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setRoundsPerMap")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setRoundsPerMap whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getTimeLimit")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getTimeLimit"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setTimeLimit")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setTimeLimit whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getScoreLimit")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getScoreLimit"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setScoreLimit")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setScoreLimit whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getSoldierFF")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getSoldierFF"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setSoldierFF")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setSoldierFF whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getVehicleFF")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getVehicleFF"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setVehicleFF")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setVehicleFF whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getSoldierSplashFF")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getSoldierSplashFF"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setSoldierSplashFF")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setSoldierSplashFF whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getVehicleSplashFF")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getVehicleSplashFF"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setVehicleSplashFF")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setVehicleSplashFF whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getPunishTeamKills")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getPunishTeamKills"
+        assert flash.script.text_of(m, r) == "true"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getVoteTime")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getVoteTime"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getMinPlayersForVoting")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getMinPlayersForVoting"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setMinPlayersForVoting")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setMinPlayersForVoting whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getVoipEnabled")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getVoipEnabled"
+        assert flash.script.text_of(m, r) == "true"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setVoipEnabled")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Flag(true)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setVoipEnabled flag:true"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getVoipQuality")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getVoipQuality"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setVoipQuality")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setVoipQuality whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getVoipServerRemote")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getVoipServerRemote"
+        assert flash.script.text_of(m, r) == "true"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setVoipServerRemote")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Flag(true)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setVoipServerRemote flag:true"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getVoipServerRemoteIP")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getVoipServerRemoteIP"
+        assert flash.script.text_of(m, r) == "S"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setVoipServerRemoteIP")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Text("hi")])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setVoipServerRemoteIP text:hi"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getVoipServerPort")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getVoipServerPort"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setVoipServerPort")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setVoipServerPort whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getVoipBFClientPort")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getVoipBFClientPort"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setVoipBFClientPort")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setVoipBFClientPort whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getGameSpyPort")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getGameSpyPort"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setGameSpyPort")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setGameSpyPort whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getAllowNATNegotation")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getAllowNATNegotiation"
+        assert flash.script.text_of(m, r) == "true"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setAllowNATNegotation")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Flag(true)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setAllowNATNegotiation flag:true"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getInterfaceIP")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getInterfaceIP"
+        assert flash.script.text_of(m, r) == "S"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setInterfaceIP")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Text("hi")])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setInterfaceIP text:hi"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getAutoRecord")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getAutoRecord"
+        assert flash.script.text_of(m, r) == "true"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setAutoRecord")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Flag(true)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setAutoRecord flag:true"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getDemoIndexURL")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getDemoIndexURL"
+        assert flash.script.text_of(m, r) == "S"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setDemoIndexURL")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Text("hi")])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setDemoIndexURL text:hi"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getDemoDownloadURL")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getDemoDownloadURL"
+        assert flash.script.text_of(m, r) == "S"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setDemoDownloadURL")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Text("hi")])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setDemoDownloadURL text:hi"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getDemoHook")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getDemoHook"
+        assert flash.script.text_of(m, r) == "S"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setDemoHook")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Text("hi")])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setDemoHook text:hi"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getAdminScript")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getAdminScript"
+        assert flash.script.text_of(m, r) == "S"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setAdminScript")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Text("hi")])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setAdminScript text:hi"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getTimeBeforeRestartMap")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getTimeBeforeRestartMap"
+        assert flash.script.text_of(m, r) == "2.5"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setTimeBeforeRestartMap")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(2.5)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setTimeBeforeRestartMap number:2.5"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getSponsorText")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getSponsorText"
+        assert flash.script.text_of(m, r) == "S"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setSponsorText")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Text("hi")])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setSponsorText text:hi"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getSponsorLogoURL")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getSponsorLogoURL"
+        assert flash.script.text_of(m, r) == "S"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setSponsorLogoURL")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Text("hi")])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setSponsorLogoURL text:hi"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getSvPunkBuster")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getSvPunkBuster"
+        assert flash.script.text_of(m, r) == "true"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setSvPunkBuster")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Flag(true)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setSvPunkBuster flag:true"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getAutoBalanceTeam")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getAutoBalanceTeam"
+        assert flash.script.text_of(m, r) == "true"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setAutoBalanceTeam")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Flag(true)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setAutoBalanceTeam flag:true"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getAutoRecordRounds")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getAutoRecordRounds"
+        assert flash.script.text_of(m, r) == "17.0"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setAutoRecordRounds")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(3.9)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setAutoRecordRounds whole:3"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getTeamRatio")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getTeamRatio"
+        assert flash.script.text_of(m, r) == "2.5"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setTeamRatio")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Number(2.5)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setTeamRatio number:2.5"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getFriendlyFire")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getPunishTeamKills"
+        assert flash.script.text_of(m, r) == "true"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setFriendlyFire")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Flag(true)])
+        assert join_lines(m.host.asked, "|") == join_lines(["IGameServerSettings.setSoldierFF whole:100", "IGameServerSettings.setVehicleFF whole:100", "IGameServerSettings.setSoldierSplashFF whole:100", "IGameServerSettings.setVehicleSplashFF whole:100", "IGameServerSettings.setPunishTeamKills flag:true"], "|")
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "getNoVehicles")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.getNoVehicles"
+        assert flash.script.text_of(m, r) == "true"
+    }
+    {
+        let m: flash.script.Machine<ServerRecorder> = flash.script.new_machine(ServerRecorder { asked: [] }, server_answer)
+        let f = server_value(mut m, "setNoVehicles")
+        let r = flash.script.call_function(mut m, f, flash.script.no_object(), [.Flag(true)])
+        assert m.host.asked.len() == 1
+        assert m.host.asked[0] == "IGameServerSettings.setNoVehicles flag:true"
+        assert flash.script.text_of(m, r) == "undefined"
+    }
+}
