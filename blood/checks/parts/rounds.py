@@ -49,7 +49,7 @@ def cp_template(r):
     vals += [str(r.choice([0, 0, 3, 10])), str(r.choice([0, 0, 4, 12])), str(r.choice([-5, 0, 5]))]
     vals += [str(int(r.random() < 0.7)), str(r.choice([-1, 0, 1, 3])), str(r.choice([-2, 0, 4])), str(r.choice([-2, 0, 4]))]
     vals += [str(r.choice([-2, 0, 4])), str(r.choice([-2, 0, 4])), str(int(r.random() < 0.8))]
-    vals += [r.choice(["flag_a", "flag_b", "flag_"]), r.choice(["flag_a", "flag_b", ""]), r.choice(["flag_c", ""])]
+    vals += [r.choice(["flag_a", "flag_b", "flag_"]), r.choice(["flag_a", "flag_b", "none"]), r.choice(["flag_c", "none"])]
     vals += [f32(r), f32(r), str(r.choice([-1, 0, 5])), f32(r), f32(r), f32(r)]
     vals += [str(int(r.random() < 0.3)), str(int(r.random() < 0.3)), f32(r), f32(r)]
     return "cpt " + " ".join(vals)
