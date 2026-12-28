@@ -49,6 +49,10 @@ struct Player {
     looked: f32
     stuck: f64
     detour: f64
+    /// How often something stopped the player in this life.
+    stops: u32
+    /// Who held each flag at the last tick.
+    owners: Vec<u8>
     lives: u64
     deaths: u64
     was_alive: bool
@@ -69,7 +73,7 @@ fn Player.new() -> Player {
     let zero = bridge.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     Player {
         step: .Side, since: 0.0, done: [false; 14], next: no_wish(), turn_yaw: 0.0, turn_pitch: 0.0, home: 0, from: zero,
-        last: zero, looked: 0.0, stuck: 0.0, detour: 0.0, lives: 0, deaths: 0, was_alive: false, health: 0.0, lowest: 100.0,
+        last: zero, looked: 0.0, stuck: 0.0, detour: 0.0, stops: 0, owners: [], lives: 0, deaths: 0, was_alive: false, health: 0.0, lowest: 100.0,
         magazine: 0, shots: 0, reloads: 0, kills: 0, key_at: 0.0, seen_reloading: false, picture: "", waited: 0.0, wait_from: 0.0,
     }
 }
@@ -113,6 +117,7 @@ fn Player.think(mut p: Player, s: bridge.State, t: bridge.Tables, h: hud.Hud, no
         if p.wait_from > 0.0 { p.waited = std.num.max(p.waited, now - p.wait_from) }
         p.wait_from = 0.0
         p.stuck = now
+        p.stops = 0
         if own is .Some(me) { p.last = me.position }
         let next: Step = if p.lives == 1 || !p.done[7] { .Look } else { .Fight }
         p.enter(next, now)
@@ -132,6 +137,7 @@ fn Player.think(mut p: Player, s: bridge.State, t: bridge.Tables, h: hud.Hud, no
         return
     }
     let .Some(me) = own else { return }
+    p.watch_flags(s, t, me, now)
     if s.own.health < p.health { p.finish(11, now); p.lowest = std.num.min(p.lowest, s.own.health) }
     p.health = s.own.health
     if s.own.magazine < p.magazine { p.shots += (p.magazine - s.own.magazine).to_u64() }
@@ -141,7 +147,20 @@ fn Player.think(mut p: Player, s: bridge.State, t: bridge.Tables, h: hud.Hud, no
     } else { p.seen_reloading = false }
     let before = p.magazine
     p.magazine = s.own.magazine
-    p.act(s, me, before, now)
+    p.act(s, t, me, before, now)
+}
+
+/// Says when a flag comes to the player's side, and how far from it the player stands.
+priv fn Player.watch_flags(mut p: Player, s: bridge.State, t: bridge.Tables, me: bridge.Entity, now: f64) needs { std.sys.Stdio } {
+    let count = std.num.min(s.owners.len(), t.flags.len())
+    for i in 0..count {
+        if i < p.owners.len() && p.owners[i] != me.team && s.owners[i] == me.team {
+            let away = flat_distance(me.position, t.flags[i].position)
+            say("${tenths(now)} s our side took ${bridge.name_of(t, t.flags[i].name)}, ${tenths(away.to_f64())} m from the player")
+            if away < FLAG_RADIUS { p.show("took-flag-${now.to_u64()}") }
+        }
+    }
+    p.owners = s.owners.clone()
 }
 
 /// The spawn screen, worked with the keys a person would press.
@@ -173,6 +192,10 @@ priv fn Player.choose(mut p: Player, s: bridge.State, t: bridge.Tables, h: hud.H
             if h.column == 0 { p.press(.Right, now); return }
             if h.column == 1 && h.kit_row != wanted { p.press(if h.kit_row < wanted { .Down } else { .Up }, now); p.key_at = now + 0.1; return }
             if h.column == 1 { p.finish(1, now); p.press(.Right, now); return }
+            // And another spawn point, so that every flag the side holds is started from.
+            let places: Vec<u8> = []
+            for point in t.spawn_points { if point.team == h.team && !places.contains(point.flag) { places.push(point.flag) } }
+            if h.column == 2 && !h.asked && !places.is_empty() && h.place_row < p.lives % places.len() { p.press(.Down, now); return }
             if !h.asked { p.press(.Confirm, now); return }
             p.enter(.Wait, now)
         },
@@ -184,7 +207,7 @@ priv fn Player.choose(mut p: Player, s: bridge.State, t: bridge.Tables, h: hud.H
     }
 }
 
-priv fn Player.act(mut p: Player, s: bridge.State, me: bridge.Entity, before: u16, now: f64) needs { std.sys.Stdio } {
+priv fn Player.act(mut p: Player, s: bridge.State, t: bridge.Tables, me: bridge.Entity, before: u16, now: f64) needs { std.sys.Stdio } {
     let held = now - p.since
     match p.step {
         .Look => {
@@ -244,7 +267,7 @@ priv fn Player.act(mut p: Player, s: bridge.State, me: bridge.Entity, before: u1
             if me.flags & bridge.IN_AIR != 0 { p.finish(10, now); p.show("jumping"); p.enter(.Fight, now) }
             else if held > 7.0 { say("did not jump; flags ${me.flags}, height ${tenths(me.position.y.to_f64())}"); p.enter(.Fight, now) }
         },
-        .Fight => { p.fight(s, me, now) },
+        .Fight => { p.fight(s, t, me, now) },
         _ => { p.enter(.Fight, now) },
     }
 }
@@ -253,14 +276,32 @@ priv fn Player.act(mut p: Player, s: bridge.State, me: bridge.Entity, before: u1
 priv fn Player.avoid(mut p: Player, at: bridge.Vec3, now: f64) {
     if flat_distance(p.last, at) > 0.5 { p.last = at; p.stuck = now }
     if now - p.stuck > 1.5 {
-        p.turn_yaw = 75.0
+        // Longer each time, and now and then to the other side, so that a long wall does not hold the player for good.
+        p.turn_yaw = if p.stops % 6 < 4 { 75.0 } else { -75.0 }
         p.stuck = now
-        p.detour = now + 1.5
+        p.detour = now + 1.5 + (p.stops % 6).to_f64()
+        p.stops += 1
     }
 }
 
-/// Runs at the nearest living enemy and shoots when he is near and ahead. Nothing here sees walls.
-priv fn Player.fight(mut p: Player, s: bridge.State, me: bridge.Entity, now: f64) {
+/// The radius of every flag of Gaza's co-op round for 16, in metres.
+const FLAG_RADIUS: f32 = 50.0
+
+/// The nearest flag that the player's side does not hold.
+priv fn wanted_flag(s: bridge.State, t: bridge.Tables, me: bridge.Entity) -> Option<bridge.Vec3> {
+    let out: Option<bridge.Vec3> = .None
+    let best: f32 = 0.0
+    for i in 0..std.num.min(s.owners.len(), t.flags.len()) {
+        if s.owners[i] == me.team { continue }
+        let d = flat_distance(me.position, t.flags[i].position)
+        if out.is_none() || d < best { out = .Some(t.flags[i].position); best = d }
+    }
+    out
+}
+
+/// Runs to the nearest flag to take and stays there, and shoots at an enemy who is near and ahead. Nothing here
+/// sees walls.
+priv fn Player.fight(mut p: Player, s: bridge.State, t: bridge.Tables, me: bridge.Entity, now: f64) {
     p.next.buttons = 0
     p.next.forward = 1.0
     p.next.weapon_slot = 3
@@ -273,17 +314,27 @@ priv fn Player.fight(mut p: Player, s: bridge.State, me: bridge.Entity, now: f64
         let d = flat_distance(me.position, e.position)
         if near.is_none() || d < best { near = .Some(e); best = d }
     }
-    // A life in which nobody shoots back ends by itself, so that dying and spawning are played too.
-    if now - p.since > 150.0 && (now - p.since) % 1.0 < 0.2 { p.next.buttons = bridge.GIVE_UP; return }
-    let .Some(enemy) = near else { return }
+    let flag = wanted_flag(s, t, me)
+    let there = if flag is .Some(at) { flat_distance(me.position, at) } else { std.f32.MAX }
+    // A life in which nobody shoots back ends by itself, so that dying and spawning are played too. A flag may
+    // take a minute to fall, so a player who stands at one gets longer.
+    let long = if there < FLAG_RADIUS { 300.0 } else { 150.0 }
+    if now - p.since > long && (now - p.since) % 1.0 < 0.2 { p.next.buttons = bridge.GIVE_UP; return }
     if now < p.detour { return }
-    let down = me.position.y + 0.7 - enemy.position.y
-    let yaw = std.f32.atan2(enemy.position.x - me.position.x, enemy.position.z - me.position.z) * 57.29578
+    let fighting = near.is_some() && (best < 60.0 || flag.is_none())
+    if there < FLAG_RADIUS * 0.4 { p.next.forward = 0.0; p.stuck = now }
+    let goal = if fighting && near is .Some(enemy) { enemy.position } else if flag is .Some(at) { bridge.Vec3 { x: at.x, y: me.position.y, z: at.z } } else { return }
+    let down = me.position.y + 0.7 - goal.y
+    let yaw = std.f32.atan2(goal.x - me.position.x, goal.z - me.position.z) * 57.29578
     let aside = wrapped(yaw - me.rotation.x)
-    let below = std.f32.atan2(down, best) * 57.29578 - me.rotation.y
+    let below = if fighting { std.f32.atan2(down, best) * 57.29578 - me.rotation.y } else { 0.0 - me.rotation.y }
     // The answer to a turn comes a tick or two later, so each tick asks for a part of what is left.
     p.turn_yaw = std.num.clamp(aside * 0.25, -8.0, 8.0)
     p.turn_pitch = std.num.clamp(below * 0.25, -8.0, 8.0)
+    if !fighting {
+        if there > FLAG_RADIUS { p.next.buttons = p.next.buttons | bridge.SPRINT }
+        return
+    }
     if best > 100.0 { p.next.buttons = p.next.buttons | bridge.SPRINT }
     if best < 30.0 && std.f32.abs(aside) < 15.0 && now % 1.0 < 0.04 { p.show("enemy-${now.to_u64()}") }
     if best < 80.0 && std.f32.abs(aside) < 2.0 && std.f32.abs(below) < 2.0 {
