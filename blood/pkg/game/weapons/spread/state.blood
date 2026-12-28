@@ -1,2 +1,190 @@
-/// How far shots stray, after the deviation components.
+/// The properties that the deviation templates set, after the deviation classes of ModuleWorldObjTemplGam.
 namespace game.weapons.spread
+
+/// Which deviation component a template carries. Only the matching properties attach.
+@derive(Copy, Eq) pub enum Kind { Deviation, Simple, Soldier, Target }
+
+pub struct Row {
+    kind: Kind
+    deviation: DeviationTemplate
+    simple: SimpleDeviationTemplate
+    soldier: SoldierDeviationTemplate
+    target: TargetDeviationTemplate
+}
+
+pub struct State {
+    rows: game.objects.templates.reader.Table<Row>
+    /// The console's reading buffer: a word that does not read keeps the last value that did.
+    last_float: f32 = 0.0
+    last_int: i32 = 0
+    last_bool: bool = false
+}
+
+pub fn State.new() -> State {
+    State { rows: game.objects.templates.reader.Table.new(), last_float: 0.0, last_int: 0, last_bool: false }
+}
+
+/// Adds a deviation component of `kind` to a template, as the reader does when a script names it.
+pub fn add(mut s: State, template: u64, kind: Kind) {
+    let row = Row {
+        kind
+        deviation: DeviationTemplate {}
+        simple: SimpleDeviationTemplate { base: DeviationTemplate {} }
+        soldier: SoldierDeviationTemplate { base: DeviationTemplate {} }
+        target: TargetDeviationTemplate { base: DeviationTemplate {} }
+    }
+    let i = s.rows.row(template, move row)
+    s.rows.rows[i].kind = kind
+}
+
+pub fn get(s: State, template: u64) -> Option<Row> {
+    let .Some(i) = s.rows.find(template) else { return .None }
+    .Some(s.rows.rows[i].clone())
+}
+
+priv fn read_float(mut s: State, words: Vec<str>, i: u64) -> f32 {
+    if game.objects.templates.reader.number(words, i) is .Some(v) { s.last_float = v }
+    s.last_float
+}
+
+priv fn read_whole(mut s: State, words: Vec<str>, i: u64) -> i32 {
+    if game.objects.templates.reader.whole(words, i) is .Some(v) { s.last_int = v }
+    s.last_int
+}
+
+priv fn read_bool(mut s: State, words: Vec<str>, i: u64) -> bool {
+    if game.objects.templates.reader.yes_or_no(words, i) is .Some(v) { s.last_bool = v }
+    s.last_bool
+}
+
+/// Sets one script property on a template's deviation component. Answers false when the template has no
+/// deviation component of a kind that knows the property, and changes nothing then.
+pub fn set(mut s: State, template: u64, property: str, words: Vec<str>) -> bool {
+    let .Some(index) = s.rows.find(template) else { return false }
+    let kind = s.rows.rows[index].kind
+
+    // Common to every deviation component.
+    if property == "deviation.mindev" {
+        let v = read_float(mut s, words, 0)
+        s.rows.rows[index].deviation.min_dev = v
+        s.rows.rows[index].simple.base.min_dev = v
+        s.rows.rows[index].soldier.base.min_dev = v
+        s.rows.rows[index].target.base.min_dev = v
+        return true
+    }
+    if property == "deviation.subprojectiledev" {
+        let v = read_float(mut s, words, 0)
+        s.rows.rows[index].deviation.sub_projectile_dev = v
+        s.rows.rows[index].simple.base.sub_projectile_dev = v
+        s.rows.rows[index].soldier.base.sub_projectile_dev = v
+        s.rows.rows[index].target.base.sub_projectile_dev = v
+        return true
+    }
+    if property == "deviation.setfiredev" {
+        let max = read_float(mut s, words, 0)
+        let add = read_float(mut s, words, 1)
+        let sub = read_float(mut s, words, 2)
+        s.rows.rows[index].deviation.fire_dev_max = max
+        s.rows.rows[index].deviation.fire_dev_add = add
+        s.rows.rows[index].deviation.fire_dev_sub = sub
+        s.rows.rows[index].simple.base.fire_dev_max = max
+        s.rows.rows[index].simple.base.fire_dev_add = add
+        s.rows.rows[index].simple.base.fire_dev_sub = sub
+        s.rows.rows[index].soldier.base.fire_dev_max = max
+        s.rows.rows[index].soldier.base.fire_dev_add = add
+        s.rows.rows[index].soldier.base.fire_dev_sub = sub
+        s.rows.rows[index].target.base.fire_dev_max = max
+        s.rows.rows[index].target.base.fire_dev_add = add
+        s.rows.rows[index].target.base.fire_dev_sub = sub
+        return true
+    }
+
+    // The three fire values by their own names are on the simple and soldier templates.
+    if kind == .Simple || kind == .Soldier {
+        if property == "deviation.firedevmax" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].simple.base.fire_dev_max = v
+            s.rows.rows[index].soldier.base.fire_dev_max = v
+            return true
+        }
+        if property == "deviation.firedevadd" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].simple.base.fire_dev_add = v
+            s.rows.rows[index].soldier.base.fire_dev_add = v
+            return true
+        }
+        if property == "deviation.firedevsub" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].simple.base.fire_dev_sub = v
+            s.rows.rows[index].soldier.base.fire_dev_sub = v
+            return true
+        }
+    }
+
+    if kind == .Soldier {
+        if property == "deviation.setturndev" {
+            let max = read_float(mut s, words, 0)
+            let pitch = read_float(mut s, words, 1)
+            let yaw = read_float(mut s, words, 2)
+            let sub = read_float(mut s, words, 3)
+            s.rows.rows[index].soldier.turn_dev_max = max
+            s.rows.rows[index].soldier.turn_dev_add_pitch = pitch
+            s.rows.rows[index].soldier.turn_dev_add_yaw = yaw
+            s.rows.rows[index].soldier.turn_dev_sub = sub
+            return true
+        }
+        if property == "deviation.setspeeddev" {
+            let max = read_float(mut s, words, 0)
+            let forward = read_float(mut s, words, 1)
+            let strafe = read_float(mut s, words, 2)
+            let sub = read_float(mut s, words, 3)
+            s.rows.rows[index].soldier.speed_dev_max = max
+            s.rows.rows[index].soldier.speed_dev_add_forward = forward
+            s.rows.rows[index].soldier.speed_dev_add_strafe = strafe
+            s.rows.rows[index].soldier.speed_dev_sub = sub
+            return true
+        }
+        if property == "deviation.setmiscdev" {
+            let max = read_float(mut s, words, 0)
+            let jump = read_float(mut s, words, 1)
+            let sub = read_float(mut s, words, 2)
+            s.rows.rows[index].soldier.misc_dev_max = max
+            s.rows.rows[index].soldier.misc_dev_add_jump = jump
+            s.rows.rows[index].soldier.misc_dev_sub = sub
+            return true
+        }
+        let v = read_float(mut s, words, 0)
+        if property == "deviation.turndevaddpitch" { s.rows.rows[index].soldier.turn_dev_add_pitch = v; return true }
+        if property == "deviation.turndevaddyaw" { s.rows.rows[index].soldier.turn_dev_add_yaw = v; return true }
+        if property == "deviation.turndevsub" { s.rows.rows[index].soldier.turn_dev_sub = v; return true }
+        if property == "deviation.turndevmax" { s.rows.rows[index].soldier.turn_dev_max = v; return true }
+        if property == "deviation.speeddevaddforward" { s.rows.rows[index].soldier.speed_dev_add_forward = v; return true }
+        if property == "deviation.speeddevaddstrafe" { s.rows.rows[index].soldier.speed_dev_add_strafe = v; return true }
+        if property == "deviation.speeddevsub" { s.rows.rows[index].soldier.speed_dev_sub = v; return true }
+        if property == "deviation.speeddevmax" { s.rows.rows[index].soldier.speed_dev_max = v; return true }
+        if property == "deviation.miscdevaddjump" { s.rows.rows[index].soldier.misc_dev_add_jump = v; return true }
+        if property == "deviation.miscdevsub" { s.rows.rows[index].soldier.misc_dev_sub = v; return true }
+        if property == "deviation.miscdevmax" { s.rows.rows[index].soldier.misc_dev_max = v; return true }
+        if property == "deviation.devmodstand" { s.rows.rows[index].soldier.dev_mod_stand = v; return true }
+        if property == "deviation.devmodcrouch" { s.rows.rows[index].soldier.dev_mod_crouch = v; return true }
+        if property == "deviation.devmodlie" { s.rows.rows[index].soldier.dev_mod_lie = v; return true }
+        if property == "deviation.devmodzoom" { s.rows.rows[index].soldier.dev_mod_zoom = v; return true }
+    }
+
+    if kind == .Target && property == "deviation.radius" {
+        let v = read_float(mut s, words, 0)
+        s.rows.rows[index].target.radius = v
+        return true
+    }
+    false
+}
+
+/// Copies the common fields into the kind's template, for the runtime functions.
+pub fn template_of(move row: Row) -> Option<DeviationTemplate> {
+    match row.kind {
+        .Deviation => .Some(row.deviation)
+        .Simple => .Some(row.simple.base)
+        .Soldier => .Some(row.soldier.base)
+        .Target => .Some(row.target.base)
+    }
+}

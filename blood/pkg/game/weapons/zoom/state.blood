@@ -1,2 +1,174 @@
-/// Sights, after the zoom components.
+/// The properties that the zoom templates set, after the zoom classes of ModuleWorldObjTemplGam.
 namespace game.weapons.zoom
+
+@derive(Copy, Eq) pub enum Kind { Default, Toggle }
+
+pub struct Row {
+    kind: Kind
+    base: ZoomTemplate
+    default: DefaultZoomTemplate
+    toggle: ToggleCameraTemplate
+}
+
+pub struct State {
+    rows: game.objects.templates.reader.Table<Row>
+    last_float: f32 = 0.0
+    last_int: i32 = 0
+    last_bool: bool = false
+}
+
+pub fn State.new() -> State {
+    State { rows: game.objects.templates.reader.Table.new(), last_float: 0.0, last_int: 0, last_bool: false }
+}
+
+pub fn add(mut s: State, template: u64, kind: Kind) {
+    let row = Row { kind, base: ZoomTemplate {}, default: DefaultZoomTemplate { base: ZoomTemplate {} }, toggle: ToggleCameraTemplate { base: ZoomTemplate {} } }
+    let i = s.rows.row(template, move row)
+    s.rows.rows[i].kind = kind
+}
+
+pub fn get(s: State, template: u64) -> Option<Row> {
+    let .Some(i) = s.rows.find(template) else { return .None }
+    .Some(s.rows.rows[i].clone())
+}
+
+priv fn read_float(mut s: State, words: Vec<str>, i: u64) -> f32 {
+    if game.objects.templates.reader.number(words, i) is .Some(v) { s.last_float = v }
+    s.last_float
+}
+
+priv fn read_whole(mut s: State, words: Vec<str>, i: u64) -> i32 {
+    if game.objects.templates.reader.whole(words, i) is .Some(v) { s.last_int = v }
+    s.last_int
+}
+
+priv fn read_bool(mut s: State, words: Vec<str>, i: u64) -> bool {
+    if game.objects.templates.reader.yes_or_no(words, i) is .Some(v) { s.last_bool = v }
+    s.last_bool
+}
+
+/// PlayerInputMap names in the order of Input.h, for the zoomInput property.
+const INPUT_NAMES: [str; 65] = [
+    "PIYaw", "PIPitch", "PIRoll", "PIThrottle", "PIMouseLookX", "PIMouseLookY", "PICameraX", "PICameraY",
+    "PIFire", "PIAction", "PIUse", "PIMouseLook", "PIAltSprint", "PISprint", "PIWeaponSelect1", "PIWeaponSelect2",
+    "PIWeaponSelect3", "PIWeaponSelect4", "PIWeaponSelect5", "PIWeaponSelect6", "PIWeaponSelect7", "PIWeaponSelect8", "PIWeaponSelect9", "PIPositionSelect1",
+    "PIPositionSelect2", "PIPositionSelect3", "PIPositionSelect4", "PIPositionSelect5", "PIPositionSelect6", "PIPositionSelect7", "PIPositionSelect8", "PIAltFire",
+    "PIReload", "PISelectFunc", "PIDrop", "PIToggleCameraMode", "PIToggleCamera", "PILie", "PICrouch", "PICameraMode1",
+    "PICameraMode2", "PICameraMode3", "PICameraMode4", "PISelectPrimWeapon", "PISelectSecWeapon", "PIToggleWeapon", "PIToggleFireRate", "PIFlareFire",
+    "PIRadio1", "PIRadio2", "PIRadio3", "PIRadio4", "PIRadio5", "PIRadio6", "PIRadio7", "PIRadio8",
+    "PIScreenShot", "PIToolTip", "PISayAll", "PISayTeam", "PINextItem", "PIPrevItem", "PICommunication", "PIShowScoreBoard",
+    "PINone"
+]
+
+/// PlayerInputMap reading, after parseInputName in InputMapStream.cpp: a token of at most two characters is
+/// read as a number first; an unknown spelling is PINone.
+priv fn parse_input(token: str) -> i32 {
+    let name = token.trim()
+    if name.len() <= 2 && name.len() > 0 {
+        let first = name.byte(0)
+        if first >= 48 && first <= 57 || first == 43 || first == 45 {
+            let text = name.clone()
+            let n = (std.num.parse_i64(text) catch { _ => -1 }).to_i32()
+            if n >= 0 && n <= 64 { return n }
+        }
+    }
+    for i in 0..INPUT_NAMES.len() {
+        if INPUT_NAMES[i] == name { return i.to_i32() }
+    }
+    64
+}
+
+/// Sets one script property on a template's zoom component. Answers false when the template has no zoom
+/// component of a kind that knows the property, and changes nothing then.
+pub fn set(mut s: State, template: u64, property: str, words: Vec<str>) -> bool {
+    let .Some(index) = s.rows.find(template) else { return false }
+    let kind = s.rows.rows[index].kind
+
+    if property == "zoom.zoominput" {
+        let token = words.get_cloned(0) ?? ""
+        let v = parse_input(token)
+        s.rows.rows[index].base.camera_input = v
+        s.rows.rows[index].default.base.camera_input = v
+        s.rows.rows[index].toggle.base.camera_input = v
+        return true
+    }
+    if property == "zoom.onlyzoomwhenprone" {
+        let v = read_bool(mut s, words, 0)
+        s.rows.rows[index].base.only_zoom_when_prone = v
+        s.rows.rows[index].default.base.only_zoom_when_prone = v
+        s.rows.rows[index].toggle.base.only_zoom_when_prone = v
+        return true
+    }
+
+    if kind == .Default {
+        if property == "zoom.addzoomfactor" {
+            let v = read_float(mut s, words, 0)
+            add_zoom_factor(mut s.rows.rows[index].default, v)
+            return true
+        }
+        if property == "zoom.zoomdelay" {
+            let v = read_float(mut s, words, 0)
+            set_zoom_delay(mut s.rows.rows[index].default, v)
+            return true
+        }
+        if property == "zoom.changefovdelay" {
+            let v = read_float(mut s, words, 0)
+            set_change_fov_delay(mut s.rows.rows[index].default, v)
+            return true
+        }
+        if property == "zoom.zoomlod" {
+            let v = read_whole(mut s, words, 0)
+            s.rows.rows[index].default.zoom_lod = v
+            return true
+        }
+        if property == "zoom.zoomoutafterfire" {
+            let v = read_bool(mut s, words, 0)
+            s.rows.rows[index].default.zoom_out_after_fire = v
+            return true
+        }
+        if property == "zoom.mousespeedmod" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].default.mouse_speed_mod = v
+            return true
+        }
+        if property == "zoom.disablemuzzlewhenzoomed" {
+            let v = read_bool(mut s, words, 0)
+            s.rows.rows[index].default.disable_muzzle_when_zoomed = v
+            return true
+        }
+    }
+
+    if kind == .Toggle {
+        if property == "zoom.changecameraid" {
+            let v = read_whole(mut s, words, 0)
+            s.rows.rows[index].toggle.change_camera_id = v
+            return true
+        }
+        if property == "zoom.changecameraviewmode" {
+            let v = read_whole(mut s, words, 0)
+            s.rows.rows[index].toggle.change_camera_view_mode = v
+            return true
+        }
+        if property == "zoom.startcameraid" {
+            let v = read_whole(mut s, words, 0)
+            s.rows.rows[index].toggle.start_camera_id = v
+            return true
+        }
+        if property == "zoom.startcameraviewmode" {
+            let v = read_whole(mut s, words, 0)
+            s.rows.rows[index].toggle.start_camera_view_mode = v
+            return true
+        }
+        if property == "zoom.useprojectilecamera" {
+            let v = read_bool(mut s, words, 0)
+            s.rows.rows[index].toggle.use_projectile_camera = v
+            return true
+        }
+        if property == "zoom.allowuntoggledfire" {
+            let v = read_bool(mut s, words, 0)
+            s.rows.rows[index].toggle.allow_untoggled_fire = v
+            return true
+        }
+    }
+    false
+}

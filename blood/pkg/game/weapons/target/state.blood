@@ -1,2 +1,271 @@
-/// Lock-on, after the target components.
+/// The properties that the target templates set, after the target classes of ModuleWorldObjTemplGam.
 namespace game.weapons.target
+
+@derive(Copy, Eq) pub enum Kind { Target, Simple, Multi, Lp }
+
+pub struct Row {
+    kind: Kind
+    base: TargetTemplate
+    simple: SimpleTargetTemplate
+    multi: MultiTemplate
+    lp: LpTemplate
+}
+
+pub struct State {
+    rows: game.objects.templates.reader.Table<Row>
+    last_float: f32 = 0.0
+    last_int: i32 = 0
+    last_bool: bool = false
+}
+
+pub fn State.new() -> State {
+    State { rows: game.objects.templates.reader.Table.new(), last_float: 0.0, last_int: 0, last_bool: false }
+}
+
+pub fn add(mut s: State, template: u64, kind: Kind) {
+    let row = Row {
+        kind,
+        base: TargetTemplate {},
+        simple: SimpleTargetTemplate { base: TargetTemplate {} },
+        multi: MultiTemplate { base: TargetTemplate {} },
+        lp: LpTemplate { base: TargetTemplate {} },
+    }
+    let i = s.rows.row(template, move row)
+    s.rows.rows[i].kind = kind
+}
+
+pub fn get(s: State, template: u64) -> Option<Row> {
+    let .Some(i) = s.rows.find(template) else { return .None }
+    .Some(s.rows.rows[i].clone())
+}
+
+priv fn read_float(mut s: State, words: Vec<str>, i: u64) -> f32 {
+    if game.objects.templates.reader.number(words, i) is .Some(v) { s.last_float = v }
+    s.last_float
+}
+
+priv fn read_whole(mut s: State, words: Vec<str>, i: u64) -> i32 {
+    if game.objects.templates.reader.whole(words, i) is .Some(v) { s.last_int = v }
+    s.last_int
+}
+
+priv fn read_bool(mut s: State, words: Vec<str>, i: u64) -> bool {
+    if game.objects.templates.reader.yes_or_no(words, i) is .Some(v) { s.last_bool = v }
+    s.last_bool
+}
+
+priv fn same_ignoring_case(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        let lx = if x >= 65 && x <= 90 { x + 32 } else { x }
+        let ly = if y >= 65 && y <= 90 { y + 32 } else { y }
+        if lx != ly { return false }
+    }
+    true
+}
+
+/// TargetSystem reading after operator>> in TargetComp.cpp: a one-character token is read as a number and
+/// written back through the enum's names; an unknown spelling leaves the value as it was.
+priv fn parse_target_system(token: str, previous: TargetSystem) -> TargetSystem {
+    let name = token.trim()
+    let normalized = name
+    if name.len() == 1 {
+        let first = name.byte(0)
+        if first >= 48 && first <= 53 {
+            let n = (first - 48).to_i32()
+            if n == 0 { normalized = "TSNone" }
+            else if n == 1 { normalized = "TSHeatSeeking" }
+            else if n == 2 { normalized = "TSLaserGuided" }
+            else if n == 3 { normalized = "TSWireGuided" }
+            else if n == 4 { normalized = "TSTVGuided" }
+            else { normalized = "TSParabellic" }
+        } else {
+            normalized = ""
+        }
+    }
+    if same_ignoring_case(normalized, "TSNone") { return .None }
+    if same_ignoring_case(normalized, "TSWireGuided") { return .WireGuided }
+    if same_ignoring_case(normalized, "TSTVGuided") { return .TVGuided }
+    if same_ignoring_case(normalized, "TSHeatSeeking") { return .HeatSeeking }
+    if same_ignoring_case(normalized, "TSLaserGuided") { return .LaserGuided }
+    if same_ignoring_case(normalized, "TSParabellic") { return .Parabellic }
+    previous
+}
+
+/// PlayerInputMap names in the order of Input.h.
+const INPUT_NAMES: [str; 65] = [
+    "PIYaw", "PIPitch", "PIRoll", "PIThrottle", "PIMouseLookX", "PIMouseLookY", "PICameraX", "PICameraY",
+    "PIFire", "PIAction", "PIUse", "PIMouseLook", "PIAltSprint", "PISprint", "PIWeaponSelect1", "PIWeaponSelect2",
+    "PIWeaponSelect3", "PIWeaponSelect4", "PIWeaponSelect5", "PIWeaponSelect6", "PIWeaponSelect7", "PIWeaponSelect8", "PIWeaponSelect9", "PIPositionSelect1",
+    "PIPositionSelect2", "PIPositionSelect3", "PIPositionSelect4", "PIPositionSelect5", "PIPositionSelect6", "PIPositionSelect7", "PIPositionSelect8", "PIAltFire",
+    "PIReload", "PISelectFunc", "PIDrop", "PIToggleCameraMode", "PIToggleCamera", "PILie", "PICrouch", "PICameraMode1",
+    "PICameraMode2", "PICameraMode3", "PICameraMode4", "PISelectPrimWeapon", "PISelectSecWeapon", "PIToggleWeapon", "PIToggleFireRate", "PIFlareFire",
+    "PIRadio1", "PIRadio2", "PIRadio3", "PIRadio4", "PIRadio5", "PIRadio6", "PIRadio7", "PIRadio8",
+    "PIScreenShot", "PIToolTip", "PISayAll", "PISayTeam", "PINextItem", "PIPrevItem", "PICommunication", "PIShowScoreBoard",
+    "PINone"
+]
+
+priv fn parse_input(token: str) -> i32 {
+    let name = token.trim()
+    if name.len() <= 2 && name.len() > 0 {
+        let first = name.byte(0)
+        if first >= 48 && first <= 57 || first == 43 || first == 45 {
+            let n = (std.num.parse_i64(name.clone()) catch { _ => -1 }).to_i32()
+            if n >= 0 && n <= 64 { return n }
+        }
+    }
+    for i in 0..INPUT_NAMES.len() {
+        if INPUT_NAMES[i] == name { return i.to_i32() }
+    }
+    64
+}
+
+/// Sets one script property on a template's target component. Answers false when the template has no target
+/// component of a kind that knows the property, and changes nothing then.
+pub fn set(mut s: State, template: u64, property: str, words: Vec<str>) -> bool {
+    let .Some(index) = s.rows.find(template) else { return false }
+    let kind = s.rows.rows[index].kind
+
+    if property == "target.targetinput" {
+        let token = words.get_cloned(0) ?? ""
+        let v = parse_input(token)
+        s.rows.rows[index].base.target_input = v
+        s.rows.rows[index].simple.base.target_input = v
+        s.rows.rows[index].multi.base.target_input = v
+        s.rows.rows[index].lp.base.target_input = v
+        return true
+    }
+    if property == "target.targetsystem" {
+        let token = words.get_cloned(0) ?? ""
+        let v = parse_target_system(token, s.rows.rows[index].base.target_system)
+        s.rows.rows[index].base.target_system = v
+        s.rows.rows[index].simple.base.target_system = v
+        s.rows.rows[index].multi.base.target_system = v
+        s.rows.rows[index].lp.base.target_system = v
+        return true
+    }
+    if property == "target.maxdistance" {
+        let v = read_float(mut s, words, 0)
+        s.rows.rows[index].base.max_distance = v
+        s.rows.rows[index].simple.base.max_distance = v
+        s.rows.rows[index].multi.base.max_distance = v
+        s.rows.rows[index].lp.base.max_distance = v
+        return true
+    }
+    if property == "target.settargetatmaxdistance" {
+        let v = read_bool(mut s, words, 0)
+        s.rows.rows[index].base.set_target_at_max_distance = v
+        s.rows.rows[index].simple.base.set_target_at_max_distance = v
+        s.rows.rows[index].multi.base.set_target_at_max_distance = v
+        s.rows.rows[index].lp.base.set_target_at_max_distance = v
+        return true
+    }
+    if property == "target.onlockchangetoweapon" {
+        let enabled = read_bool(mut s, words, 0)
+        let name = words.get_cloned(1) ?? ""
+        set_on_lock_change_to_weapon(mut s.rows.rows[index].base, enabled, name)
+        set_on_lock_change_to_weapon(mut s.rows.rows[index].simple.base, enabled, words.get_cloned(1) ?? "")
+        set_on_lock_change_to_weapon(mut s.rows.rows[index].multi.base, enabled, words.get_cloned(1) ?? "")
+        set_on_lock_change_to_weapon(mut s.rows.rows[index].lp.base, enabled, words.get_cloned(1) ?? "")
+        return true
+    }
+    if property == "target.connectioneffect" {
+        let name = words.get_cloned(0) ?? ""
+        s.rows.rows[index].base.connection_effect = name
+        s.rows.rows[index].simple.base.connection_effect = words.get_cloned(0) ?? ""
+        s.rows.rows[index].multi.base.connection_effect = words.get_cloned(0) ?? ""
+        s.rows.rows[index].lp.base.connection_effect = words.get_cloned(0) ?? ""
+        return true
+    }
+    if property == "target.connectioneffectonlywhenzoomed" {
+        let v = read_bool(mut s, words, 0)
+        s.rows.rows[index].base.connection_effect_only_when_zoomed = v
+        s.rows.rows[index].simple.base.connection_effect_only_when_zoomed = v
+        s.rows.rows[index].multi.base.connection_effect_only_when_zoomed = v
+        s.rows.rows[index].lp.base.connection_effect_only_when_zoomed = v
+        return true
+    }
+    if property == "target.usecameradirectiontotarget" {
+        let v = read_bool(mut s, words, 0)
+        s.rows.rows[index].base.use_camera_direction_to_target = v
+        s.rows.rows[index].simple.base.use_camera_direction_to_target = v
+        s.rows.rows[index].multi.base.use_camera_direction_to_target = v
+        s.rows.rows[index].lp.base.use_camera_direction_to_target = v
+        return true
+    }
+    if property == "target.sendvehiclelockwarning" {
+        let v = read_bool(mut s, words, 0)
+        s.rows.rows[index].base.send_vehicle_lock_warning = v
+        s.rows.rows[index].simple.base.send_vehicle_lock_warning = v
+        s.rows.rows[index].multi.base.send_vehicle_lock_warning = v
+        s.rows.rows[index].lp.base.send_vehicle_lock_warning = v
+        return true
+    }
+
+    if kind == .Simple {
+        if property == "target.usedynamicvelocity" {
+            let v = read_bool(mut s, words, 0)
+            s.rows.rows[index].simple.use_dynamic_velocity = v
+            return true
+        }
+        if property == "target.minvelocity" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].simple.min_velocity = v
+            return true
+        }
+        if property == "target.maxvelocity" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].simple.max_velocity = v
+            return true
+        }
+        if property == "target.velocitymodifier" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].simple.velocity_modifier = v
+            return true
+        }
+    }
+
+    if kind == .Multi {
+        if property == "target.lockangle" {
+            let v = read_float(mut s, words, 0)
+            s.rows.rows[index].multi.lock_angle = v
+            return true
+        }
+        if property == "target.lockdelay" {
+            let v = read_float(mut s, words, 0)
+            multi_set_lock_delay(mut s.rows.rows[index].multi, v)
+            return true
+        }
+        if property == "target.loselockdelay" {
+            let v = read_float(mut s, words, 0)
+            multi_set_lose_lock_delay(mut s.rows.rows[index].multi, v)
+            return true
+        }
+    }
+
+    if kind == .Lp {
+        if property == "target.targetobjecttemplate" {
+            let name = words.get_cloned(0) ?? ""
+            s.rows.rows[index].lp.target_object_template_name = name
+            return true
+        }
+        if property == "target.updateinterval" {
+            let v = read_float(mut s, words, 0)
+            lp_set_update_interval(mut s.rows.rows[index].lp, v)
+            return true
+        }
+        if property == "target.disablefirewhenactivemissile" {
+            let v = read_bool(mut s, words, 0)
+            s.rows.rows[index].lp.disable_fire_when_active_missile = v
+            return true
+        }
+        if property == "target.disableguidanceonreload" {
+            let v = read_bool(mut s, words, 0)
+            s.rows.rows[index].lp.disable_guidance_on_reload = v
+            return true
+        }
+    }
+    false
+}

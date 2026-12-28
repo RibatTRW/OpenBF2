@@ -1,0 +1,334 @@
+/// What a shot does to the aim, after RecoilComponents/WeaponBasedRecoilComp.cpp and SoldierBasedRecoilComp.cpp.
+/// The recoil components keep their own fields; the gun, the tick and the random draws are arguments.
+namespace game.weapons.recoil
+
+
+/// One distribution of Random.h: a kind and two values, optionally signed by one draw.
+@derive(Copy, Eq) pub enum DistKind { None, Uniform, Exponential, Normal }
+
+@derive(Copy, Eq) pub struct Distribution {
+    kind: DistKind
+    value: f32
+    variation: f32
+    relative: bool
+}
+
+pub fn Distribution.none() -> Distribution { Distribution { kind: .None, value: 1.0, variation: 0.0, relative: false } }
+
+pub struct WeaponBasedTemplate {
+    recoil_force: f32 = 0.0
+    recoil_speed: f32 = 0.0
+    recoil_speed_gb: f32 = 0.0
+    recoil_size: f32 = 0.0
+    recoil_speed_period: f32 = 0.0
+    recoil_speed_gb_period: f32 = 0.0
+    camera_recoil_speed: f32 = 0.0
+    camera_recoil_size: f32 = 0.0
+}
+
+pub fn weapon_set_speed(mut t: WeaponBasedTemplate, value: f32) {
+    t.recoil_speed = value
+    t.recoil_speed_period = if value != 0.0 { 3.1400001 / value } else { 0.0 }
+}
+
+pub fn weapon_set_speed_gb(mut t: WeaponBasedTemplate, value: f32) {
+    t.recoil_speed_gb = value
+    t.recoil_speed_gb_period = if value != 0.0 { 1.5700001 / value } else { 0.0 }
+}
+
+pub fn WeaponBasedTemplate.new() -> WeaponBasedTemplate { WeaponBasedTemplate {} }
+
+pub struct SoldierBasedTemplate {
+    recoil_force_up: Distribution = Distribution { kind: .None, value: 1.0, variation: 0.0, relative: false }
+    recoil_force_left_right: Distribution = Distribution { kind: .None, value: 0.0, variation: 0.0, relative: false }
+    has_recoil_force: bool = false
+    go_back_on_recoil: bool = true
+    zoom_modifier: f32 = 1.0
+    recoil_graph_frame_count: i32 = 8
+    recoil_graph_exponent: f32 = 2.0
+    recoil_graph_total_movement: f32 = 2.0
+    recoil_graph: Vec<f32> = []
+    recoil_graph_go_back: Vec<f32> = []
+}
+
+/// Runs the 470-byte template graph builder, after SoldierBasedRecoilCompTemplate::calcRecoilVectors.
+pub fn calc_recoil_vectors(mut t: SoldierBasedTemplate) {
+    let count = t.recoil_graph_frame_count
+    if count <= 0 { return }
+    t.recoil_graph = []
+    for i in 0..count.to_u64() { t.recoil_graph.push(0.0) }
+    let total: f32 = 0.0
+    for i in 0..count {
+        total += std.f32.pow(i.to_f32() + 1.0, t.recoil_graph_exponent)
+    }
+    let divisor = total / t.recoil_graph_total_movement
+    for i in 0..count {
+        t.recoil_graph[i.to_u64()] = -std.f32.pow(i.to_f32() + 1.0, t.recoil_graph_exponent) / divisor
+    }
+    if t.go_back_on_recoil {
+        let half_last = -0.5 * t.recoil_graph[(count - 1).to_u64()]
+        let extra_frames = (count.to_f32() * 0.25).to_i32()
+        let graph_size = count + extra_frames
+        if graph_size <= 0 || extra_frames <= 0 { return }
+        t.recoil_graph_go_back = []
+        for _ in 0..graph_size.to_u64() { t.recoil_graph_go_back.push(0.0) }
+        let positive_total: f32 = 0.0
+        let non_positive_total: f32 = 0.0
+        for i in 0..graph_size {
+            let value = if i >= extra_frames {
+                1.5 * t.recoil_graph[(i - extra_frames).to_u64()] + half_last
+            } else {
+                half_last - 1.5 * t.recoil_graph[(extra_frames - i).to_u64()]
+            }
+            t.recoil_graph_go_back[i.to_u64()] = value
+            if value <= 0.0 { non_positive_total += value } else { positive_total += value }
+        }
+        let positive_scale = positive_total / -non_positive_total
+        for i in 0..graph_size {
+            if t.recoil_graph_go_back[i.to_u64()] > 0.0 { t.recoil_graph_go_back[i.to_u64()] /= positive_scale }
+        }
+    }
+}
+
+/// One draw of a distribution, as sampleDistribution in SoldierBasedRecoilComp.cpp does it on the client:
+/// the sign draw comes before the value draw.
+pub fn sample_distribution(d: Distribution, mut r: game.weapons.spread.Random, mut cache: game.weapons.spread.NormalCache) -> f32 {
+    let sign = if d.relative && game.weapons.spread.random_unit(mut r) <= 0.5 { -1.0 } else { 1.0 }
+    let result: f32 = 0.0
+    match d.kind {
+        .None => { result = d.value }
+        .Uniform => { result = d.value + (d.variation - d.value) * game.weapons.spread.random_unit(mut r) }
+        .Exponential => { result = -d.value * std.f32.ln(game.weapons.spread.random_unit(mut r)) }
+        .Normal => { result = (d.value.to_f64() + game.weapons.spread.get_normal(mut r, mut cache).to_f64() * d.variation.to_f64()).to_f32() }
+    }
+    result * sign
+}
+
+// WeaponBasedRecoilComp.
+
+pub struct WeaponBasedRecoil {
+    saved_relative_position: game.Vec3 = game.NOWHERE
+    recoil_end_tick: u32 = 0
+    return_end_tick: u32 = 0
+}
+
+/// The client's tick conversion of TickConversion.h: 0 minus the truncated count.
+pub fn recoil_ticks(period: f32) -> u32 {
+    let product = period * -30.0
+    0 - std.f32.trunc(product * 0.5).to_i64().to_u32()
+}
+
+pub fn recoil_return_ticks(period: f32) -> u32 {
+    let product = period * -30.0
+    0 - std.f32.trunc(product).to_i64().to_u32()
+}
+
+/// One update of the weapon's relative Z translation, after WeaponBasedRecoilComp::updateComponent.
+/// Returns the new relative transform.
+pub fn weapon_update(
+    mut s: WeaponBasedRecoil,
+    t: WeaponBasedTemplate,
+    tick: u32,
+    transform_in: game.Mat4,
+) -> game.Mat4 {
+    let transform = transform_in
+    if !(t.recoil_speed > 0.0) || s.recoil_end_tick == 0 { return transform }
+    let size = t.recoil_size
+    if s.recoil_end_tick < tick {
+        if s.return_end_tick < tick {
+            transform.m[12] = s.saved_relative_position.x
+            transform.m[13] = s.saved_relative_position.y
+            transform.m[14] = s.saved_relative_position.z
+            s.recoil_end_tick = 0
+            s.return_end_tick = 0
+            return transform
+        }
+        let seconds = (s.return_end_tick - tick).to_f32() / 30.0
+        let phase = seconds / t.recoil_speed_gb_period
+        let x = transform.m[8] * size
+        let y = transform.m[9] * size
+        let z = transform.m[10] * size
+        x *= 0.050000001
+        y *= 0.050000001
+        z *= 0.050000001
+        x *= -0.5
+        y *= -0.5
+        z *= -0.5
+        transform.m[12] = s.saved_relative_position.x + x * phase
+        transform.m[13] = s.saved_relative_position.y + y * phase
+        transform.m[14] = s.saved_relative_position.z + z * phase
+        return transform
+    }
+    let seconds = (s.recoil_end_tick - tick).to_f32() / 30.0
+    let x = transform.m[8] * size
+    let y = transform.m[9] * size
+    let z = transform.m[10] * size
+    x *= 0.050000001
+    y *= 0.050000001
+    z *= 0.050000001
+    x *= -0.5
+    y *= -0.5
+    z *= -0.5
+    let phase = std.f32.sin((0.5 * t.recoil_speed_period + seconds) * t.recoil_speed)
+    transform.m[12] = s.saved_relative_position.x + x * phase
+    transform.m[13] = s.saved_relative_position.y + y * phase
+    transform.m[14] = s.saved_relative_position.z + z * phase
+    transform
+}
+
+/// What WeaponBasedRecoilComp::postFire asks the world to do besides the timer writes.
+pub struct WeaponFireSide {
+    /// The acceleration along the weapon's Z row when recoilForce is above zero.
+    acceleration: Option<game.Vec3>
+    /// The radius of the explosion that force above 5 asks for (at most 12).
+    explosion_radius: Option<f32>
+    /// Camera recoil impulse speed and size when the weapon's parent chain has a player-control object.
+    camera_impulse: Option<f32>
+}
+
+/// The timer and snapshot part of WeaponBasedRecoilComp::postFire. `has_camera` is whether the parent chain
+/// holds a player-control object with a live camera; `transform` is the weapon's relative transformation and
+/// `absolute` its absolute one.
+pub fn weapon_post_fire(
+    mut s: WeaponBasedRecoil,
+    t: WeaponBasedTemplate,
+    tick: u32,
+    transform: game.Mat4,
+    absolute: game.Mat4,
+    has_physics: bool,
+    has_camera: bool,
+    camera_has_recoil: bool,
+) -> WeaponFireSide {
+    let side = WeaponFireSide { acceleration: .None, explosion_radius: .None, camera_impulse: .None }
+    if t.recoil_force > 0.0 {
+        if has_physics {
+            side.acceleration = .Some(game.Vec3 {
+                x: -absolute.m[8] * t.recoil_force
+                y: -absolute.m[9] * t.recoil_force
+                z: -absolute.m[10] * t.recoil_force
+            })
+            if t.recoil_force > 5.0 {
+                side.explosion_radius = .Some(if t.recoil_force > 12.0 { 12.0 } else { t.recoil_force })
+            }
+        }
+    }
+    if s.recoil_end_tick == 0 && s.return_end_tick == 0 {
+        s.saved_relative_position = game.Vec3 { x: transform.m[12], y: transform.m[13], z: transform.m[14] }
+    }
+    let recoil = recoil_ticks(t.recoil_speed_period)
+    s.recoil_end_tick = tick + recoil
+    let ret = recoil_return_ticks(t.recoil_speed_gb_period)
+    s.return_end_tick = s.recoil_end_tick + ret
+    if has_camera && camera_has_recoil && t.camera_recoil_size > 0.0 {
+        side.camera_impulse = .Some(t.camera_recoil_speed)
+    }
+    side
+}
+
+// SoldierBasedRecoilComp.
+
+pub struct SoldierBasedRecoil {
+    recoil_ticks_at: [u32; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    current_recoil_index: i32 = -1
+    zoomed: bool = false
+    pitch_recoil: f32 = 0.0
+    yaw_recoil: f32 = 0.0
+    /// The leaf's own reference count, read as a tick when the index wraps to -1 (shipped defect).
+    leaf_ref_count: i32 = 1
+}
+
+/// The index a raw array read lands on, including the shipped wrap to 10 and its two aliases.
+priv fn tick_at_index(s: SoldierBasedRecoil, index: i32) -> u32 {
+    if index == -1 { return s.leaf_ref_count.to_u32() }
+    if index == 10 { return s.current_recoil_index.to_u32() }
+    s.recoil_ticks_at[index.to_u64()]
+}
+
+pub fn soldier_get_recoil_force_modifier(s: SoldierBasedRecoil, t: SoldierBasedTemplate) -> f32 {
+    if s.zoomed { t.zoom_modifier } else { 1.0 }
+}
+
+pub fn soldier_has_random_recoil_force(t: SoldierBasedTemplate) -> bool { t.has_recoil_force }
+pub fn soldier_get_go_back_on_recoil(t: SoldierBasedTemplate) -> bool { t.go_back_on_recoil }
+
+pub fn soldier_set_zoom(mut s: SoldierBasedRecoil, zoom: i32) { s.zoomed = zoom > 0 }
+pub fn soldier_reset(mut s: SoldierBasedRecoil) { s.zoomed = false }
+pub fn soldier_disable(mut s: SoldierBasedRecoil) { s.zoomed = false }
+
+/// The newest non-future history entry drives a reverse-indexed sample of the recoil graph.
+pub fn soldier_get_recoil(s: SoldierBasedRecoil, t: SoldierBasedTemplate, recoil: f32, tick: u32, dev_mod: f32) -> f32 {
+    if !t.has_recoil_force { return 0.0 }
+    let vector = if t.go_back_on_recoil { t.recoil_graph_go_back } else { t.recoil_graph }
+    let start_tick: u32 = 0
+    let index = s.current_recoil_index
+    let sentinel = (s.current_recoil_index + 1) % 10
+    if index != sentinel {
+        while tick_at_index(s, index) > tick {
+            index -= 1
+            if index < 0 { index = 10 }
+            if index == sentinel { break }
+        }
+        if index != sentinel { start_tick = tick_at_index(s, index) }
+    }
+    if tick >= start_tick + vector.len().to_u32() { return 0.0 }
+    let elapsed = tick.to_i64() - start_tick.to_i64()
+    if elapsed >= vector.len().to_i64() - 1 { return 0.0 }
+    let vector_index = vector.len() - elapsed.to_u64() - 1
+    let graphed_recoil = recoil * vector[vector_index]
+    dev_mod * graphed_recoil
+}
+
+/// One recalculation of the two recoil samples: a local seeded generator discards one draw because the
+/// game's input index seeds it. `input_index` is game->getCurrentInputIndex().
+pub fn soldier_calc_recoil(mut s: SoldierBasedRecoil, t: SoldierBasedTemplate, input_index: u32, cache: game.weapons.spread.NormalCache) -> game.weapons.spread.NormalCache {
+    if !t.has_recoil_force { return cache }
+    let r = game.weapons.spread.Random { seed: input_index & 0x7FFFFFFF }
+    let _ = game.weapons.spread.get_raw(mut r)
+    r.seed = r.seed & 0x7FFFFFFF
+    let c = cache.clone()
+    let modifier = soldier_get_recoil_force_modifier(s, t)
+    s.pitch_recoil = sample_distribution(t.recoil_force_up, mut r, mut c) * modifier
+    s.yaw_recoil = sample_distribution(t.recoil_force_left_right, mut r, mut c) * modifier
+    c
+}
+
+/// One postFire: sample a new recoil, advance the ring and write the tick when the parent chain holds a
+/// soldier. `parent_is_soldier` is whether any ancestor answers IID_ISoldier.
+pub fn soldier_post_fire(mut s: SoldierBasedRecoil, t: SoldierBasedTemplate, input_index: u32, tick: u32, parent_is_soldier: bool, cache: game.weapons.spread.NormalCache) -> game.weapons.spread.NormalCache {
+    if t.has_recoil_force && parent_is_soldier {
+        let c = soldier_calc_recoil(mut s, t, input_index, cache)
+        s.current_recoil_index += 1
+        if s.current_recoil_index > 9 { s.current_recoil_index = 0 }
+        s.recoil_ticks_at[s.current_recoil_index.to_u64()] = tick
+        return c
+    }
+    cache
+}
+
+pub fn soldier_get_pitch_recoil(s: SoldierBasedRecoil, t: SoldierBasedTemplate, tick: u32, dev_mod: f32) -> f32 {
+    soldier_get_recoil(s, t, s.pitch_recoil, tick, dev_mod)
+}
+
+pub fn soldier_get_yaw_recoil(s: SoldierBasedRecoil, t: SoldierBasedTemplate, tick: u32, dev_mod: f32) -> f32 {
+    soldier_get_recoil(s, t, s.yaw_recoil, tick, dev_mod)
+}
+
+/// One update tick of the soldier's recoil history: a duplicate tick recalculates once per matching slot.
+pub fn soldier_update(
+    mut s: SoldierBasedRecoil,
+    t: SoldierBasedTemplate,
+    tick: u32,
+    flags: u32,
+    parent_is_soldier: bool,
+    input_index: u32,
+    cache: game.weapons.spread.NormalCache,
+) -> game.weapons.spread.NormalCache {
+    let c = cache.clone()
+    if flags & 4 == 0 || !t.has_recoil_force { return c }
+    for i in 0..10 {
+        if s.recoil_ticks_at[i] == tick && parent_is_soldier {
+            c = soldier_calc_recoil(mut s, t, input_index, c)
+        }
+    }
+    c
+}

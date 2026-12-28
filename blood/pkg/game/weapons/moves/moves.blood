@@ -1,0 +1,158 @@
+/// What the weapon and the hands show, after AnimationComponents/AnimationComp.cpp, DefaultAnimationComp.cpp
+/// and ThrownAnimationComp.cpp. The animation system is passed as a struct that records its trigger calls.
+namespace game.weapons.moves
+
+pub struct AnimTemplate { animate_on_zoom: bool = true }
+
+pub struct DefaultAnimTemplate {
+    base: AnimTemplate
+    use_shift_animation: bool = false
+    shift_delay: f32 = 0.0
+    shift_delay_in_ticks: i32 = 0
+    looping_fire: bool = false
+}
+
+/// The animation system's triggers, as the components call them. The C++ object is a pointer that may be
+/// null; `active` says whether there is one.
+pub struct Calls {
+    triggers_once: Vec<u32> = []
+    triggers: Vec<u32> = []
+    cleared: Vec<u32> = []
+    disables: i32 = 0
+}
+
+pub fn Calls.new() -> Calls { Calls {} }
+
+pub fn AnimTemplate.new() -> AnimTemplate { AnimTemplate {} }
+pub fn DefaultAnimTemplate.new() -> DefaultAnimTemplate { DefaultAnimTemplate { base: AnimTemplate {} } }
+
+/// unspilled(seconds) after TickConversion.h: truncates the live product to an integer.
+pub fn unspilled_ticks(seconds: f32) -> i32 { (seconds * 30.0).to_i32() }
+
+pub fn set_shift_delay(mut t: DefaultAnimTemplate, seconds: f32) {
+    t.shift_delay = seconds
+    t.shift_delay_in_ticks = unspilled_ticks(seconds)
+}
+
+pub fn set_active(active: bool, wanted: bool) -> bool { wanted }
+
+pub fn post_switch_fire_rate(active: bool, mut c: Calls) {
+    if active { c.triggers_once.push(8) }
+}
+
+/// The base AnimationComp::reload asks for trigger 2 once.
+pub fn base_reload(active: bool, mut c: Calls) {
+    if active { c.triggers_once.push(2) }
+}
+
+pub fn base_update_on_zooming(active: bool, t: AnimTemplate, zoom: i32, mut c: Calls) {
+    if !t.animate_on_zoom || !active { return }
+    if zoom != 0 { c.triggers.push(4) } else { c.cleared.push(4) }
+}
+
+// DefaultAnimationComp.
+
+pub struct DefaultAnimation {
+    active: bool = true
+    shift_pending: bool = false
+    shift_delay_started_at_tick: u32 = 0
+    signal_delay_shift_started: bool = false
+    ammo_left: i32 = 0
+}
+
+pub fn DefaultAnimation.new() -> DefaultAnimation { DefaultAnimation {} }
+
+pub fn request_fire(s: DefaultAnimation, released: bool, alternate: bool) -> bool {
+    !s.shift_pending && s.shift_delay_started_at_tick == 0
+}
+
+pub fn update_component(mut s: DefaultAnimation, t: DefaultAnimTemplate, tick: u32, firearm_busy: bool, mut c: Calls) {
+    if s.shift_pending && !firearm_busy {
+        shift(s.active, mut c)
+        s.shift_pending = false
+        s.shift_delay_started_at_tick = tick
+        s.signal_delay_shift_started = true
+    }
+    if s.shift_delay_started_at_tick != 0 {
+        if tick >= s.shift_delay_started_at_tick + t.shift_delay_in_ticks.to_u32() {
+            s.shift_delay_started_at_tick = 0
+        }
+    }
+}
+
+pub fn post_fire(active: bool, t: DefaultAnimTemplate, mut c: Calls) {
+    if !active { return }
+    if t.looping_fire { c.triggers.push(1) } else { c.triggers_once.push(1) }
+}
+
+pub fn fire_stop(active: bool, t: DefaultAnimTemplate, alternate: bool, mut c: Calls) {
+    if active && t.looping_fire && !alternate { c.cleared.push(1) }
+}
+
+pub fn fire_complete(mut s: DefaultAnimation, t: DefaultAnimTemplate) {
+    if s.ammo_left > 0 && t.use_shift_animation { s.shift_pending = true }
+}
+
+pub fn shift(active: bool, mut c: Calls) {
+    if active { c.triggers_once.push(32) }
+}
+
+pub fn reload(active: bool, state: i32, mut c: Calls) {
+    if !active { return }
+    if state == 0 || state == 6 { c.cleared.push(2) }
+    else if state == 1 || state == 2 || state == 5 { return }
+    else if state == 3 { c.triggers_once.push(2) }
+    else if state == 4 { c.triggers.push(2) }
+}
+
+pub fn busy(s: DefaultAnimation) -> bool { s.shift_delay_started_at_tick != 0 }
+
+pub fn disable(mut s: DefaultAnimation) { s.active = false }
+
+pub fn set_ammo_left(mut s: DefaultAnimation, rounds: i32) { s.ammo_left = rounds }
+
+pub fn get_signal_delay_shift_started(mut s: DefaultAnimation) -> bool {
+    let signalled = s.signal_delay_shift_started
+    s.signal_delay_shift_started = false
+    signalled
+}
+
+// ThrownAnimationComp.
+
+pub struct ThrownAnimation {
+    active: bool = true
+    throw_started: bool = false
+}
+
+pub fn ThrownAnimation.new() -> ThrownAnimation { ThrownAnimation {} }
+
+pub fn update_on_firing(active: bool, mut s: ThrownAnimation, state: i32, mut c: Calls) {
+    if !active { return }
+    if state == 2 {
+        if !s.throw_started { c.triggers_once.push(16) }
+        s.throw_started = true
+    }
+    if s.throw_started { c.cleared.push(8) } else { c.triggers.push(8) }
+}
+
+pub fn thrown_post_fire(active: bool, fire_strength: f32, mut c: Calls) {
+    if !active { return }
+    c.triggers_once.push(if fire_strength < 0.050000001 { 4 } else { 1 })
+}
+
+pub fn thrown_reload(active: bool, mut s: ThrownAnimation, state: i32, mut c: Calls) {
+    if active && state != 0 {
+        c.disables += 1
+        c.triggers_once.push(2)
+        s.throw_started = false
+    }
+}
+
+pub fn thrown_enable(mut s: ThrownAnimation) { s.throw_started = false }
+
+pub fn thrown_disable(mut s: ThrownAnimation, mut c: Calls) {
+    if s.active { c.disables += 1 }
+    s.active = false
+}
+
+pub fn thrown_get_signal_delay_shift_started() -> bool { false }
