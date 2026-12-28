@@ -1,0 +1,90 @@
+namespace check_depot
+
+priv fn num(s: str) -> i32 { (std.num.parse_i64(s) catch { _ => 0 }).to_i32() }
+priv fn real(s: str) -> f32 { (std.num.parse_f64(s) catch { _ => 0.0 }).to_f32() }
+priv fn bits(f: f32) -> u32 { std.f32.to_bits(f) }
+priv fn bit(b: bool) -> str { if b { "1" } else { "0" } }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
+    let template = game.damage.SupplyDepotTemplate {}
+    let state = game.damage.DepotState {}
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let t = line.trim()
+        if t == "" { continue }
+        let f = t.split(" ")
+        let op = f[0]
+        if op == "tpl" {
+            template = game.damage.SupplyDepotTemplate {
+                heal_rate: real(f[3])
+                inverse_heal_rate: 1.0 / real(f[3])
+                health_regeneration: real(f[4])
+                work_on_soldiers: f[5] == "1"
+                work_on_vehicles: f[6] == "1"
+                team: num(f[7])
+            }
+        } else if op == "a" {
+            let rate = real(f[3])
+            template.ammo.push(game.damage.DepotAmmo {
+                ammo_type: num(f[1])
+                initial: real(f[2])
+                max: real(f[2])
+                rate: rate
+                inverse_rate: 1.0 / rate
+                regeneration: real(f[4])
+            })
+        } else if op == "r" {
+            let rate = real(f[2])
+            template.repairs.push(game.damage.DepotRepair {
+                name: ""
+                initial: real(f[1])
+                max: real(f[1])
+                rate: rate
+                inverse_rate: 1.0 / rate
+                regeneration: real(f[3])
+            })
+        } else if op == "health" {
+            template.initial_health = real(f[1])
+            template.max_health = real(f[1])
+            template.heal_rate = real(f[2])
+            template.inverse_heal_rate = 1.0 / real(f[2])
+            template.health_regeneration = real(f[3])
+        } else if op == "mk" {
+            state = game.damage.depot_new(template)
+        } else if op == "meta" {
+            out.push("M ${bit(game.damage.depot_get_work_on_vehicles(template))} ${bit(game.damage.depot_get_work_on_soldiers(template))} ${bit(game.damage.depot_is_healing(template))} ${bit(game.damage.depot_is_repairing(template))} ${bit(game.damage.depot_is_reloading(template))}")
+        } else if op == "vid" {
+            state.vehicle_ids.push(num(f[1]).to_u32())
+        } else if op == "vtest" {
+            out.push("V ${bit(game.damage.depot_has_vehicle_type(state, num(f[1]).to_u32()))}")
+        } else if op == "set" {
+            let i = num(f[1]).to_u64()
+            if i < state.ammo.len() {
+                state.ammo[i] = real(f[2])
+                state.ammo_time[i] = real(f[3])
+            }
+        } else if op == "seth" {
+            state.health = real(f[1])
+        } else if op == "setr" {
+            let i = num(f[1]).to_u64()
+            if i < state.repair.len() { state.repair[i] = real(f[2]) }
+        } else if op == "update" {
+            game.damage.depot_update(mut state, template, real(f[1]))
+            let row = "D ${state.team}"
+            for i in 0..state.ammo.len() {
+                row = "${row} ${bits(state.ammo[i])} ${bits(state.ammo_time[i])} ${state.ammo_to_give[i]}"
+            }
+            row = "${row} ${bits(state.health)} ${bits(state.health_to_give)}"
+            for i in 0..state.repair.len() {
+                row = "${row} ${bits(state.repair[i])}"
+            }
+            row = "${row} ${bit(state.has_ammo)} ${bit(state.has_heal)} ${bit(state.has_repair)}"
+            out.push(row)
+        }
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}

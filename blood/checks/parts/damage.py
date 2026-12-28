@@ -54,6 +54,10 @@ SUPPLY_SOURCES = [
     *(f"Scene/Object/{f}.cpp" for f in ("Object", "ObjectUtil")),
     *(f"Core/{f}.cpp" for f in ("System", "Debug", "StringUtil", "Globals", "EventManager", "SettingsRepostitory")),
     "Math/Mat4.cpp", "Math/Vec3.cpp"]
+DEPOT_DAMAGE = ("pkg/game/damage/depot.blood",
+                "state.ammo[i] = state.ammo[i] + dt * template.ammo[i].regeneration",
+                "state.ammo[i] = state.ammo[i] - dt * template.ammo[i].regeneration")
+DEPOT_SOURCES = ["Game/Objects/Game/SupplyDepot.cpp", *SUPPLY_SOURCES]
 SOURCES_WINDOWS = [
     "Game/Objects/Game/DestroyableWindowsBundle.cpp", "Game/Objects/Game/DestroyableWindow.cpp",
     "Game/Objects/TemplateLeaves.cpp",
@@ -268,6 +272,50 @@ def SupplyScript(seed):
     return "\n".join(lines) + "\n"
 
 
+def DepotScript(seed):
+    r = random.Random(seed)
+    lines = []
+
+    def tpl():
+        na, nr = r.randint(1, 3), r.randint(0, 2)
+        lines.append(f"tpl {na} {nr} {fl(r.choice([-1.0, 0.0, 0.5, 2.0]))} "
+                     f"{fl(r.choice([0.0, 0.25, 1.0]))} {r.randint(0, 1)} {r.randint(0, 1)} {r.choice([0, 1, 2])}")
+        for _ in range(na):
+            lines.append(f"a {r.randint(0, 2)} {r.choice([-1, 0, 1, 3, 5, 10])} "
+                         f"{fl(r.choice([0.5, 1.0, 2.0, 3.0]))} {fl(r.choice([0.0, 0.25, 1.0, 2.0]))}")
+        for _ in range(nr):
+            lines.append(f"r {r.choice([-1, 0, 1, 3, 5])} "
+                         f"{fl(r.choice([0.5, 1.0, 2.0]))} {fl(r.choice([0.0, 0.25, 1.0]))}")
+        lines.append(f"health {r.choice([-1, 0, 2, 5, 10])} "
+                     f"{fl(r.choice([0.0, 0.5, 2.0]))} {fl(r.choice([0.0, 0.25, 1.0]))}")
+        lines.append("mk")
+        return na, nr
+
+    for _ in range(300):
+        na, nr = tpl()
+        lines.append("meta")
+        for vid in r.sample([100, 200, 300], 2):
+            lines.append(f"vid {vid}")
+        for vid in r.sample([100, 200, 300, 400], 3):
+            lines.append(f"vtest {vid}")
+        for _ in range(12):
+            op = r.choice(["set", "set", "seth", "setr", "update", "update", "meta"])
+            if op == "set":
+                lines.append(f"set {r.randint(0, na - 1)} "
+                             f"{fl(r.choice([-1.0, 0.0, 1.0, 5.0, 10.5]))} "
+                             f"{fl(r.choice([-2.0, -0.5, -0.0625, 0.0, 0.125, 0.5, 1.0]))}")
+            elif op == "seth":
+                lines.append(f"seth {fl(r.choice([-1.0, 0.0, 1.0, 3.5, 10.0]))}")
+            elif op == "setr":
+                if nr > 0:
+                    lines.append(f"setr {r.randint(0, nr - 1)} {fl(r.choice([-1.0, 0.0, 2.0, 6.0]))}")
+            elif op == "update":
+                lines.append(f"update {fl(r.choice([0.0, 0.0625, 0.125, 0.5, 1.0, 2.5, 10.0]))}")
+            else:
+                lines.append("meta")
+    return "\n".join(lines) + "\n"
+
+
 def check(ctx, damaged):
     return [objects.compare(ctx, NAME, "damage", SOURCES, "check_damage", [DAMAGE] if damaged else [], [()],
                             Script(41), "armour hit points, damage states, wrecks, effects, collisions and template properties"),
@@ -282,4 +330,7 @@ def check(ctx, damaged):
                             "kit ability meter and geometry defaults"),
             objects.compare(ctx, "supply", "supply", SUPPLY_SOURCES, "check_supply",
                             [SUPPLY_DAMAGE] if damaged else [], [()], SupplyScript(59),
-                            "supply crate gauges and ability flags")]
+                            "supply crate gauges and ability flags"),
+            objects.compare(ctx, "depot", "depot", DEPOT_SOURCES, "check_depot",
+                            [DEPOT_DAMAGE] if damaged else [], [()], DepotScript(61),
+                            "supply depot stock regeneration and menu flags")]

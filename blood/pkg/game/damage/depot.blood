@@ -1,0 +1,97 @@
+/// The client-visible regeneration and menu state of a supply depot, after SupplyDepot.cpp.
+namespace game.damage
+
+/// A depot's stock and timers as its constructor leaves them.
+pub struct DepotState {
+    team: i32 = 0
+    ammo: Vec<f32> = []
+    ammo_to_give: Vec<i32> = []
+    ammo_time: Vec<f32> = []
+    health: f32 = 0.0
+    repair: Vec<f32> = []
+    vehicle_ids: Vec<u32> = []
+    health_to_give: f32 = 0.0
+    has_repair: bool = false
+    has_ammo: bool = false
+    has_heal: bool = false
+}
+
+fn trunc_i32(x: f32) -> i32 {
+    if x >= 0.0 { return x.to_i32() }
+    let positive = -x
+    return 0 - positive.to_i32()
+}
+
+/// Builds the depot state from its template. A client has no game-server interface, so its
+/// constructor leaves the update phase at zero; the repair ids read as absent templates (-1).
+pub fn depot_new(template: SupplyDepotTemplate) -> DepotState {
+    let state = DepotState {
+        team: template.team,
+        health: template.initial_health,
+        has_heal: template.heal_rate != 0.0,
+        has_repair: template.repairs.len() > 0,
+    }
+    for i in 0..template.ammo.len() {
+        state.ammo.push(template.ammo[i].initial)
+        state.ammo_to_give.push(0)
+        state.ammo_time.push(0.0)
+    }
+    for i in 0..template.repairs.len() {
+        state.repair.push(template.repairs[i].initial)
+        state.vehicle_ids.push(0xFFFFFFFF)
+    }
+    state
+}
+
+/// Advances the depot stock timers by dt: the ammo and repair gauges regenerate and cap at max,
+/// a stock above zero counts its give timer down, and a negative timer computes what to give and
+/// adds time back through the inverse rate. The player and vehicle walks act on no objects here.
+pub fn depot_update(mut state: DepotState, template: SupplyDepotTemplate, dt: f32) {
+    state.has_ammo = false
+    for i in 0..state.ammo.len() {
+        if state.ammo[i] != -1.0 {
+            state.ammo[i] = state.ammo[i] + dt * template.ammo[i].regeneration
+            if state.ammo[i] > template.ammo[i].max { state.ammo[i] = template.ammo[i].max }
+        }
+        if state.ammo[i] != 0.0 {
+            state.ammo_time[i] = state.ammo_time[i] - dt
+            if state.ammo_time[i] < 0.0 {
+                state.ammo_to_give[i] = trunc_i32((0.0 - state.ammo_time[i]) * template.ammo[i].rate)
+                if state.ammo_to_give[i] > 0 {
+                    state.ammo_time[i] = state.ammo_time[i] + state.ammo_to_give[i].to_f32() * template.ammo[i].inverse_rate
+                    state.has_ammo = true
+                }
+            }
+        }
+    }
+    if template.work_on_soldiers {
+        if state.has_heal {
+            if state.health != -1.0 {
+                state.health = state.health + dt * template.health_regeneration
+                if state.health > template.max_health { state.health = template.max_health }
+            }
+            state.health_to_give = dt * template.heal_rate
+        }
+    }
+    if template.work_on_vehicles {
+        if state.has_repair {
+            for i in 0..state.repair.len() {
+                if state.repair[i] != -1.0 {
+                    state.repair[i] = state.repair[i] + dt * template.repairs[i].regeneration
+                    if state.repair[i] > template.repairs[i].max { state.repair[i] = template.repairs[i].max }
+                }
+            }
+        }
+    }
+}
+
+pub fn depot_has_vehicle_type(state: DepotState, id: u32) -> bool {
+    for i in 0..state.vehicle_ids.len() { if state.vehicle_ids[i] == id { return true } }
+    false
+}
+
+pub fn depot_get_work_on_vehicles(template: SupplyDepotTemplate) -> bool { template.work_on_vehicles }
+pub fn depot_get_work_on_soldiers(template: SupplyDepotTemplate) -> bool { template.work_on_soldiers }
+pub fn depot_is_healing(template: SupplyDepotTemplate) -> bool { template.heal_rate > 0.0 }
+pub fn depot_is_repairing(template: SupplyDepotTemplate) -> bool { template.repairs.len() > 0 }
+pub fn depot_is_reloading(template: SupplyDepotTemplate) -> bool { template.ammo.len() > 0 }
