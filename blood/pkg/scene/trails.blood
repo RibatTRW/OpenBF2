@@ -189,3 +189,36 @@ pub fn spoke(m: [f32; 9], c: V3) -> V3 {
         f(z * d(m[8]) + d(m[2]) * x + y * d(m[5])),
     )
 }
+
+/// Adds the corners of the trail's ribbons, two triangles between each two particles, as trail.fx places and fades them.
+fn System.ribbons(s: System, c: Camera, mut out: Vec<f32>) {
+    let e: view Emitter = s.emitter
+    let ways = rim(e.planes)
+    let frame = e.frames_at(s.frame)
+    let later = s.frame - std.f32.floor(s.frame)
+    let ahead_of = unit(c.forward)
+    for plane in 0..e.planes.to_u64() {
+        for i in 1..s.grains.len() {
+            for (which, side) in [(i - 1, 1.0f32), (i - 1, -1.0), (i, 1.0), (i, 1.0), (i - 1, -1.0), (i, -1.0)] {
+                let g: view Grain = s.grains[which]
+                let t = g.share
+                let out_from = spoke(g.axes, ways[plane * 2])
+                let along = v3(g.axes[6], g.axes[7], g.axes[8])
+                let to_eye = sub(c.eye, g.world)
+                let facing = dot(unit(sub(to_eye, scaled(along, dot(to_eye, along)))), cross(along, scaled(out_from, -1.0)))
+                // One ribbon alone is never thinned for being seen from its edge.
+                let thin = facing * facing + (if e.planes == 1 { 1.0 } else { 0.0 })
+                if e.fade_in > 0.0 { thin *= share(t / e.fade_in) }
+                if e.fade_out > 0.0 { thin *= share((1.0 - t) / e.fade_out) }
+                let alpha = std.num.min(curve(e.alpha_curve, t), 1.0) * g.alpha * e.far_fade(dot(sub(g.world, c.eye), ahead_of), c) * thin
+                let size = std.num.min(curve(e.size_curve, t), 1.0) * e.size
+                let u = (g.along - t * e.slip) * e.frame_width * e.tile / std.num.max(e.size, 0.0001) + e.frame_width
+                let v = (e.frame_height - side * e.frame_height) * 0.5
+                put_corner(
+                    mut out, add(g.world, scaled(out_from, size * side)), [frame[0] + u, frame[1] + v, frame[2] + u, frame[3] + v], later,
+                    e.color_of(g), std.num.max(alpha, 0.0),
+                )
+            }
+        }
+    }
+}
