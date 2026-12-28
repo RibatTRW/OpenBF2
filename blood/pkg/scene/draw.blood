@@ -72,6 +72,7 @@ pub struct Renderer {
     priv late: Vec<Late>
     priv bound: [u32; 16]
     priv grass: UndergrowthDraw
+    priv overgrowth: OvergrowthDraw
 }
 
 priv fn samplers(p: window.Program, names: [str]) needs { window.Gl } fails { window.Error } {
@@ -110,6 +111,7 @@ pub fn Renderer.free(move r: Renderer) needs { window.Gl } fails { window.Error 
     keep_first(mut first, try window.free_mesh(r.sheet))
     keep_first(mut first, try r.smoke.free())
     keep_first(mut first, try undergrowth_free(mut r.grass))
+    keep_first(mut first, try overgrowth_free(r.overgrowth))
     if first is .Some(e) { fail e }
 }
 
@@ -187,9 +189,10 @@ priv fn prepare(s: Scene, mut made: Vec<window.Program>) -> Renderer needs { std
     let smoke = Smoke.new(sprites, s.effect_sun)?
     errdefer { let _ = try smoke.free() }
     let grass = undergrowth_prepare(s)?
+    let overgrowth = overgrowth_prepare(s)
     Renderer {
         programs: [], statics, ground, road, sky, water, sheet, smoke, slot_shape, slot_level, waiting,
-        used: [], late: [], bound: [std.u32.MAX; 16], grass,
+        used: [], late: [], bound: [std.u32.MAX; 16], grass, overgrowth,
     }
 }
 
@@ -305,6 +308,7 @@ pub fn Renderer.frame(mut r: Renderer, s: Scene, c: Camera, size: window.Size) -
     r.late.clear()
     for i in 0..s.objects.len() {
         let o: view Placed = s.objects[i]
+        if overgrowth_has(r.overgrowth, i) { continue }
         let distance = length(sub(o.position, c.eye))
         if length(sub(o.centre, c.eye)) - o.radius > c.far || !seen.sees(o.centre, o.radius) { continue }
         let shape: view Shape = s.shapes[o.shape.to_u64()]
@@ -351,6 +355,7 @@ pub fn Renderer.frame(mut r: Renderer, s: Scene, c: Camera, size: window.Size) -
         }
         r.waiting[slot].clear()
     }
+    overgrowth_draw(mut r, r.overgrowth, s, c, seen, view, range, tint, mut counts)?
 
     window.set_blend(.Alpha)?
     window.set_cull(.Off, true)?
