@@ -33,9 +33,13 @@ others in the order the C++ client does. It follows the client build only; what 
 
 Write in your own folder. Put fields in its `State`, with their first value in `State.new`: the folder above it, `World` and
 `package.blood` already know every folder. What an object of yours needs beyond `Object` goes into your `State` too, with the
-object's id beside it. A class of its own, such as `Kind.Projectile`, gets its functions from the object core: `init`, `destroy`,
-`sleep` and the others ask your folder, and your function calls `base_init` and so on where the C++ calls the class above. A case of `Kind`, `Class`, `What`, `Listener` or `About`, a field in `Template` and a `Dep` are for one
-person to add, so that two parts never change `objects/state.blood`, `events.blood` or `package.blood` at the same time.
+object's id beside it.
+
+A class of its own, such as `Kind.Projectile`, gets its functions from the object core: `init`, `destroy`, `sleep` and the
+others ask your folder, and your function calls `base_init` and so on where the C++ calls the class above.
+
+A case of `Kind`, `Class`, `What`, `Listener` or `About`, a field in `Template` and a `Dep` are for one person to add, so that
+two parts never change `objects/state.blood`, `events.blood` or `package.blood` at the same time.
 
 ```
 let w = game.World.new()

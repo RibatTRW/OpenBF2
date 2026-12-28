@@ -6,7 +6,39 @@ namespace game.rules.players
 pub struct PlayerId { at: u64, generation: u32 }
 
 @derive(Copy, Eq)
-pub struct Score { score: i32 = 0, kills: i32 = 0, deaths: i32 = 0, rank: u32 = 0 }
+pub struct Score {
+    score: i32 = 0
+    kills: i32 = 0
+    deaths: i32 = 0
+    /// Not told yet: the highest number, which sorts before every rank.
+    rank: u32 = 0xFFFF_FFFF
+    /// The part of the score earned by fighting.
+    skill: i32 = 0
+    /// The part earned by helping the team.
+    team_work: i32 = 0
+    /// The part earned as commander.
+    command: i32 = 0
+    team_kills: i32 = 0
+    /// Rounds ended in first, second and third place.
+    firsts: i32 = 0
+    seconds: i32 = 0
+    thirds: i32 = 0
+}
+
+/// What a commander can call for, as the server last said.
+@derive(Copy, Eq)
+pub struct Assets {
+    drone_ready: bool = false
+    scan_ready: bool = false
+    /// Whether the commander's side still has them.
+    scan_on: bool = false
+    artillery_on: bool = false
+    drone_on: bool = false
+    /// How far each is loaded again, 0 to 1.
+    scan: f32 = 0.0
+    artillery: f32 = 0.0
+    drone: f32 = 0.0
+}
 
 pub struct Player {
     generation: u32
@@ -175,9 +207,9 @@ pub fn from_text(w: game.World, text: str) -> Option<PlayerId> {
     if from_name(w, text) is .Some(id) { return .Some(id) }
     for b in std.bytes.of_str(text) { if b < 48 || b > 57 { return .None } }
     if text.is_empty() { return from_number(w, 0) }
-    let number = std.num.parse_i64(text) ?? -1
-    if number < 0 || number > 2147483647 { return .None }
-    from_number(w, number.to_i32())
+    // As atoi of the Linux client: too long a number is the largest i64, and of that the lower 32 bits count.
+    let low = (std.num.parse_i64(text) ?? 0x7fffffffffffffff) & 0xffffffff
+    from_number(w, (if low > 0x7fffffff { low - 0x100000000 } else { low }).to_i32())
 }
 
 /// The player with the next higher number, after the last one the first.
@@ -232,13 +264,13 @@ pub fn count_connected_people(w: game.World) -> u64 {
 /// connected longer than the start value below, the list ends early, as shipped.
 pub fn by_score(w: game.World, players: Vec<PlayerId>) -> Vec<PlayerId> { sorted(w, players, false) }
 
-/// The highest rank first, then by score. Among equals the one with fewer kills is first, unlike in `by_score`.
+/// The highest rank first, then by score. Among equals the one with less skill is first, unlike in `by_score`.
 pub fn by_rank(w: game.World, players: Vec<PlayerId>) -> Vec<PlayerId> { sorted(w, players, true) }
 
 priv fn sorted(w: game.World, players: Vec<PlayerId>, by_rank: bool) -> Vec<PlayerId> {
     let out: Vec<PlayerId> = []
     while out.len() < players.len() {
-        let best = Score { score: -999999, kills: -999999, deaths: 999999, rank: 0 }
+        let best = Score { score: -999999, skill: -999999, deaths: 999999, rank: 0 }
         let longest: f64 = 999999.0
         let chosen: Option<PlayerId> = .None
         for id in players {
@@ -260,7 +292,7 @@ priv fn sorted(w: game.World, players: Vec<PlayerId>, by_rank: bool) -> Vec<Play
 priv fn is_better(a: Score, a_time: f64, b: Score, b_time: f64, by_rank: bool) -> bool {
     if by_rank && a.rank != b.rank { return a.rank > b.rank }
     if a.score != b.score { return a.score > b.score }
-    if a.kills != b.kills { return if by_rank { a.kills < b.kills } else { a.kills > b.kills } }
+    if a.skill != b.skill { return if by_rank { a.skill < b.skill } else { a.skill > b.skill } }
     if a.deaths != b.deaths { return a.deaths < b.deaths }
     a_time > b_time
 }

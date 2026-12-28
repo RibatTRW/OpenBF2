@@ -70,6 +70,7 @@ extern IGameLogic* gameLogic;
 IBase* g_renderer;
 INametagManager* SingletonServer::m_iNametagManager;
 bool isDedicated() { return false; }
+namespace io { class OldConsole; OldConsole* mainConsole; }  // a bundle that lists an unknown template would report it there
 namespace world {
 extern PhysicsNodeManager* physicsNodeManager;
 extern ResponsePhysicsManager* responsePhysicsManager;
@@ -339,7 +340,7 @@ static const struct { const char* name; unsigned id; } classes[] = {
     {"GenericFireArm", CID_GenericFireArmTemplate}, {"EffectBundle", CID_EffectBundleTemplate},
     {"AirDraftEffectBundle", CID_AirDraftEffectBundleTemplate}, {"WheelEffectBundle", CID_WheelEffectBundleTemplate},
     {"OverheadCamera", CID_OverheadCameraTemplate}, {"Zipline", CID_ZiplineTemplate},
-    {"GrapplingHookRope", CID_GrapplingHookRopeTemplate}};
+    {"GrapplingHookRope", CID_GrapplingHookRopeTemplate}, {"GenericProjectile", CID_GenericProjectileTemplate}};
 static unsigned class_id(const string& name)
 {
     for (const auto& c : classes) if (name == c.name) return c.id;
@@ -798,6 +799,7 @@ static void make_person(void* at, int id)
     p->team = -1;
     p->time = -1;
     p->score = static_cast<PlayerScoreData*>(calloc(1, sizeof(PlayerScoreData)));
+    p->score->m_rank = -1;
     p->alive = true;
     people.push_back(p);
 }
@@ -831,9 +833,9 @@ static void print_players()
     print_list("playing", m->m_players);
     for (Person* p : people)
         if (p->alive)
-            out.push_back(text("p %d %d %s %d %d %d%d%d%d%d %u %d %d %d %d found=%d", p->index, p->id, p->name.c_str(), p->team, p->squad,
+            out.push_back(text("p %d %d %s %d %d %d%d%d%d%d %u %d %d %d %u found=%d", p->index, p->id, p->name.c_str(), p->team, p->squad,
                                p->commander, p->leader, p->bot, p->remote, p->connected, p->invited, p->score->m_score,
-                               p->score->m_field08, p->score->m_field10, p->score->m_rank, index_of(m->getPlayerFromName(p->name))));
+                               p->score->m_field08, p->score->m_field10, static_cast<unsigned>(p->score->m_rank), index_of(m->getPlayerFromName(p->name))));
 }
 static void play_players(const Words& w)
 {
@@ -899,7 +901,7 @@ static void play_players(const Words& w)
         if (w[2] == "connected") p->connected = v;
         if (w[2] == "time") p->time = v * 0.5;
         if (w[2] == "score") p->score->m_score = v;
-        if (w[2] == "kills") p->score->m_field08 = v;
+        if (w[2] == "skill") p->score->m_field08 = v;
         if (w[2] == "deaths") p->score->m_field10 = v;
         if (w[2] == "rank") p->score->m_rank = v;
         return;
