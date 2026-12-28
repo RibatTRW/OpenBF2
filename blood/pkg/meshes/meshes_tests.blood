@@ -1,0 +1,251 @@
+namespace meshes
+
+priv fn u32b(mut b: std.bytes.Bytes, x: u32) {
+    b.push_u32_le(x)
+}
+
+priv fn f32b(mut b: std.bytes.Bytes, x: f32) {
+    b.push_u32_le(std.f32.to_bits(x))
+}
+
+priv fn header(mut b: std.bytes.Bytes, head: u32, version: u32) {
+    u32b(mut b, head)
+    u32b(mut b, version)
+    u32b(mut b, 0)
+    u32b(mut b, 0)
+    u32b(mut b, 0)
+    b.push_byte(0)
+}
+
+priv fn pos_attr(mut b: std.bytes.Bytes) {
+    // FLOAT3 at offset 0, POSITION, usage index 0
+    b.push_u16_le(0)
+    b.push_u16_le(0)
+    b.push_byte(2)
+    b.push_byte(0)
+    b.push_byte(0)
+    b.push_byte(0)
+}
+
+priv fn end_attr(mut b: std.bytes.Bytes) {
+    b.push_u16_le(255)
+    b.push_u16_le(0)
+    b.push_byte(0)
+    b.push_byte(0)
+    b.push_byte(0)
+    b.push_byte(0)
+}
+
+priv fn minmax(mut b: std.bytes.Bytes, mnx: f32, mny: f32, mnz: f32, mxx: f32, mxy: f32, mxz: f32) {
+    f32b(mut b, mnx); f32b(mut b, mny); f32b(mut b, mnz)
+    f32b(mut b, mxx); f32b(mut b, mxy); f32b(mut b, mxz)
+}
+
+priv fn legacy(mut b: std.bytes.Bytes, mnx: f32, mny: f32, mnz: f32, mxx: f32, mxy: f32, mxz: f32) {
+    minmax(mut b, mnx, mny, mnz, mxx, mxy, mxz)
+    f32b(mut b, 0.0); f32b(mut b, 0.0); f32b(mut b, 0.0)
+}
+
+priv fn geometry(mut b: std.bytes.Bytes) {
+    u32b(mut b, 1) // geomCount
+    u32b(mut b, 1) // lodCount
+    u32b(mut b, 2) // attributeCount
+    pos_attr(mut b)
+    end_attr(mut b)
+    u32b(mut b, 4)  // D3DPT_TRIANGLELIST
+    u32b(mut b, 12) // vertex stride
+    u32b(mut b, 3)  // vertexCount
+    f32b(mut b, 0.0); f32b(mut b, 0.0); f32b(mut b, 0.0)
+    f32b(mut b, 1.0); f32b(mut b, 0.0); f32b(mut b, 0.0)
+    f32b(mut b, 0.0); f32b(mut b, 2.0); f32b(mut b, 0.0)
+    u32b(mut b, 3) // indexCount
+    b.push_u16_le(0); b.push_u16_le(1); b.push_u16_le(2)
+    u32b(mut b, 8) // trailer
+}
+
+priv fn static_basics(mut b: std.bytes.Bytes, version: u32, shader: str) {
+    header(mut b, 0, version)
+    geometry(mut b)
+    if version >= 10 {
+        minmax(mut b, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0)
+    } else {
+        legacy(mut b, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0)
+    }
+    u32b(mut b, 0) // nodeCount
+    u32b(mut b, 1) // materialCount
+    u32b(mut b, 0) // alphaMode
+    u32b(mut b, 0) // fx name length
+    u32b(mut b, shader.len().to_u32())
+    b.push_str(shader)
+    u32b(mut b, 1) // mapCount
+    u32b(mut b, 3)
+    b.push_str("a.d")
+    u32b(mut b, 0) // vertexStart
+    u32b(mut b, 0) // indexStart
+    u32b(mut b, 3) // indexCount
+    u32b(mut b, 3) // vertexCount
+    u32b(mut b, 7) // u4
+    u32b(mut b, 9) // u5u6
+    if version >= 11 {
+        minmax(mut b, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0)
+    }
+}
+
+priv fn static_bytes(version: u32, shader: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    static_basics(mut b, version, shader)
+    b.into_vec()
+}
+
+priv fn bundled_bytes(version: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    header(mut b, 0, version)
+    geometry(mut b)
+    if version >= 10 {
+        minmax(mut b, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0)
+    } else {
+        legacy(mut b, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0)
+    }
+    u32b(mut b, 2) // partCount
+    u32b(mut b, 1) // materialCount
+    if version >= 5 {
+        u32b(mut b, 0) // kind
+    }
+    u32b(mut b, 0) // fx name length
+    u32b(mut b, 0) // state name length
+    u32b(mut b, 1) // mapCount
+    u32b(mut b, 1)
+    b.push_str("x")
+    u32b(mut b, 0) // vertexStart
+    u32b(mut b, 0) // indexStart
+    u32b(mut b, 3) // indexCount
+    u32b(mut b, 3) // vertexCount
+    u32b(mut b, 0); u32b(mut b, 0)
+    b.into_vec()
+}
+
+test "static v11 opens with decoded vertices and draw" {
+    let d = static_bytes(11, "BaseDetail")
+    let m = parse_static(d)?
+    assert m.format == 0
+    assert m.version == 11
+    assert m.vertex_count == 3
+    assert m.index_count == 3
+    assert m.vertex_stride == 12
+    assert m.stride_floats == 3
+    assert m.attributes.len() == 1
+    assert m.attributes[0].kind == 2
+    assert m.attributes[0].usage == 0
+    assert m.vertices.len() == 9
+    assert m.vertices[3] == 1.0
+    assert m.vertices[7] == 2.0
+    assert m.indices.len() == 3
+    assert m.indices[2] == 2
+    assert m.bounds.min_x == 0.0
+    assert m.bounds.max_y == 2.0
+    assert m.geoms.len() == 1
+    assert m.geoms[0].lods.len() == 1
+    let lod = m.geoms[0].lods[0]
+    assert lod.draws.len() == 1
+    let dr = lod.draws[0]
+    assert dr.first_index == 0
+    assert dr.index_count == 3
+    assert dr.primitive_count == 1
+    assert dr.vertex_start == 0
+    assert dr.vertex_count == 3
+    assert dr.alpha_mode == 0
+    assert !dr.two_sided
+    assert dr.shader == "basedetail"
+    assert dr.shader_combo == 11
+    assert dr.textures.len() == 1
+    assert dr.textures[0] == "Textures/a.d"
+    assert dr.u4 == 7
+    assert dr.u5u6 == 9
+}
+
+test "static legacy versions read 36-byte bounds and compute material bounds" {
+    let m9 = parse_static(static_bytes(9, "Base"))?
+    assert m9.version == 9
+    assert m9.bounds.max_y == 2.0
+    let dr9 = m9.geoms[0].lods[0].draws[0]
+    assert dr9.shader == "base"
+    assert dr9.shader_combo == 10
+    assert dr9.bounds.min_x == 0.0
+    assert dr9.bounds.max_x == 1.0
+    assert dr9.bounds.max_y == 2.0
+    let m4 = parse_static(static_bytes(4, "BaseDetail"))?
+    assert m4.version == 4
+    assert m4.bounds.min_x == 0.0
+    let m15 = parse_static(static_bytes(11, "BaseNDetail"))?
+    let dr15 = m15.geoms[0].lods[0].draws[0]
+    assert dr15.shader == "basenbase"
+    assert dr15.shader_combo == 0
+}
+
+test "static version below 3 is rejected" {
+    let d = static_bytes(2, "Base")
+    let r = try { parse_static(d)? }
+    match r {
+        .Err(.BadVersion { version }) => assert version == 2,
+        _ => assert false,
+    }
+}
+
+test "static cut-off files give an error" {
+    let d = static_bytes(11, "BaseDetail")
+    for cut in 0..d.len() {
+        let r = try { parse_static(d[0..cut])? }
+        assert r.is_err()
+    }
+}
+
+test "bundled v10 opens with default texture name and part count" {
+    let d = bundled_bytes(10)
+    let m = parse_bundled(d)?
+    assert m.format == 1
+    assert m.version == 10
+    assert m.vertex_count == 3
+    assert m.index_count == 3
+    assert m.geoms[0].lods[0].part_count == 2
+    let dr = m.geoms[0].lods[0].draws[0]
+    assert dr.alpha_mode == 0
+    assert !dr.two_sided
+    assert dr.shader == ""
+    assert dr.textures.len() == 1
+    assert dr.textures[0] == "Textures/x"
+    let d2 = bundled_bytes(8)
+    let m2 = parse_bundled(d2)?
+    assert m2.bounds.max_y == 2.0
+}
+
+test "bundled version 4 derives material kinds and marks kind 1 two-sided" {
+    let b = std.bytes.Bytes.new()
+    header(mut b, 0, 4)
+    geometry(mut b)
+    legacy(mut b, 0.0, 0.0, 0.0, 1.0, 2.0, 0.0)
+    u32b(mut b, 0) // partCount
+    u32b(mut b, 2) // two materials
+    // material 0: kind 0 derived
+    u32b(mut b, 0); u32b(mut b, 0); u32b(mut b, 0)
+    u32b(mut b, 0); u32b(mut b, 0); u32b(mut b, 3); u32b(mut b, 3)
+    u32b(mut b, 0); u32b(mut b, 0)
+    // material 1: kind 1 derived -> two_sided
+    u32b(mut b, 0); u32b(mut b, 0); u32b(mut b, 0)
+    u32b(mut b, 3); u32b(mut b, 3); u32b(mut b, 0); u32b(mut b, 0)
+    u32b(mut b, 0); u32b(mut b, 0)
+    let m = parse_bundled(b.into_vec())?
+    let draws = m.geoms[0].lods[0].draws
+    assert draws.len() == 2
+    assert draws[0].alpha_mode == 0
+    assert !draws[0].two_sided
+    assert draws[1].alpha_mode == 1
+    assert draws[1].two_sided
+}
+
+test "bundled cut-off files give an error" {
+    let d = bundled_bytes(10)
+    for cut in 0..d.len() {
+        let r = try { parse_bundled(d[0..cut])? }
+        assert r.is_err()
+    }
+}

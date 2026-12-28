@@ -1,0 +1,204 @@
+/// Check program used by tools/check_meshes.py: prints one digest per file for evidence
+/// and parity comparison against the C++ loader.
+namespace meshes
+
+priv fn hex(x: f32) -> str {
+    let out = std.text.with_capacity(8)
+    let bits = std.f32.to_bits(x)
+    let digits = "0123456789abcdef"
+    loop (i: i32 = 7) {
+        if i < 0 { break }
+        let nib = ((bits >> (i * 4).to_u32()) & 15).to_u64()
+        out.push_byte(digits.byte(nib))
+        continue(i - 1)
+    }
+    out
+}
+
+priv fn bhex(b: Bounds) -> str {
+    let out = hex(b.min_x)
+    out.push(" ")
+    out.push(hex(b.min_y))
+    out.push(" ")
+    out.push(hex(b.min_z))
+    out.push(" ")
+    out.push(hex(b.max_x))
+    out.push(" ")
+    out.push(hex(b.max_y))
+    out.push(" ")
+    out.push(hex(b.max_z))
+    out
+}
+
+priv fn sorted_textures(t: Vec<str>) -> str {
+    let v = t.clone()
+    v.sort()
+    let out = ""
+    for s in v {
+        out.push("[")
+        out.push(s)
+        out.push("]")
+    }
+    out
+}
+
+priv fn emit(path: str, m: Mesh) needs { std.sys.Stdio } {
+    let fmt = if m.format == 0 { "S" } else { "B" }
+    let h = ""
+    h.push(fmt)
+    h.push(" ")
+    h.push(path)
+    h.push(" ver=")
+    h.push(std.text.show(m.version))
+    h.push(" vc=")
+    h.push(std.text.show(m.vertex_count))
+    h.push(" ic=")
+    h.push(std.text.show(m.index_count))
+    h.push(" stride=")
+    h.push(std.text.show(m.vertex_stride))
+    h.push(" prim=")
+    h.push(std.text.show(m.primitive_type))
+    h.push(" bounds=")
+    h.push(bhex(m.bounds))
+    h.push(" geoms=")
+    h.push(std.text.show(m.geoms.len()))
+    h.push(" attrs=")
+    h.push(std.text.show(m.attributes.len()))
+    std.sys.Stdio.eprintln(h)
+    for a in m.attributes {
+        let s = " A "
+        s.push(std.text.show(a.stream))
+        s.push(" ")
+        s.push(std.text.show(a.offset))
+        s.push(" ")
+        s.push(std.text.show(a.kind))
+        s.push(" ")
+        s.push(std.text.show(a.method))
+        s.push(" ")
+        s.push(std.text.show(a.usage))
+        s.push(" ")
+        s.push(std.text.show(a.usage_index))
+        std.sys.Stdio.eprintln(s)
+    }
+    for g in 0..m.geoms.len() {
+        for l in 0..m.geoms[g].lods.len() {
+            let lod = m.geoms[g].lods[l]
+            let s = " L "
+            s.push(std.text.show(g))
+            s.push(" ")
+            s.push(std.text.show(l))
+            s.push(" ")
+            s.push(bhex(lod.bounds))
+            s.push(" vc=")
+            s.push(std.text.show(lod.vertex_count))
+            s.push(" pc=")
+            s.push(std.text.show(lod.primitive_count))
+            s.push(" part=")
+            s.push(std.text.show(lod.part_count))
+            s.push(" draws=")
+            s.push(std.text.show(lod.draws.len()))
+            std.sys.Stdio.eprintln(s)
+            for d in lod.draws {
+                let t = "  D "
+                t.push(std.text.show(g))
+                t.push(" ")
+                t.push(std.text.show(l))
+                t.push(" ")
+                t.push(std.text.show(d.first_index))
+                t.push(" ")
+                t.push(std.text.show(d.index_count))
+                t.push(" ")
+                t.push(std.text.show(d.primitive_count))
+                t.push(" ")
+                t.push(std.text.show(d.vertex_start))
+                t.push(" ")
+                t.push(std.text.show(d.vertex_count))
+                t.push(" alpha=")
+                t.push(std.text.show(d.alpha_mode))
+                t.push(" two=")
+                t.push(std.text.show(d.two_sided))
+                t.push(" test=")
+                t.push(std.text.show(d.alpha_test))
+                t.push(" combo=")
+                t.push(std.text.show(d.shader_combo))
+                t.push(" shader=")
+                t.push(d.shader)
+                t.push(" u4=")
+                t.push(std.text.show(d.u4))
+                t.push(" u5=")
+                t.push(std.text.show(d.u5u6))
+                t.push(" tex=")
+                t.push(sorted_textures(d.textures))
+                std.sys.Stdio.eprintln(t)
+            }
+        }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, MeshError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 1 {
+            std.sys.Stdio.eprintln("usage: meshes-check <static|bundled> <file>...")
+            return
+        }
+        let mode = args[0]
+        let bundled = mode == "bundled"
+        let files: u64 = 0
+        let errs: u64 = 0
+        let checked: u64 = 0
+        let bad_indices: u64 = 0
+        let bad_ranges: u64 = 0
+        for i in 1..args.len() {
+            let path = args[i]
+            files += 1
+            let data = std.sys.Fs.read(path)?
+            let parsed = if bundled {
+                try { parse_bundled(data)? }
+            } else {
+                try { parse_static(data)? }
+            }
+            match parsed {
+                .Err(_) => {
+                    errs += 1
+                    let line = "ERR "
+                    line.push(path)
+                    std.sys.Stdio.eprintln(line)
+                },
+                .Ok(m) => {
+                    emit(path, m)
+                    let ic = m.indices.len()
+                    for g in 0..m.geoms.len() {
+                        for l in 0..m.geoms[g].lods.len() {
+                            for d in m.geoms[g].lods[l].draws {
+                                let start = d.first_index.to_u64()
+                                let count = d.index_count.to_u64()
+                                if start + count > ic {
+                                    bad_ranges += 1
+                                } else {
+                                    for k in 0..count {
+                                        checked += 1
+                                        if m.indices[start + k] >= d.vertex_count {
+                                            bad_indices += 1
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        }
+        let sum = "SUMMARY files="
+        sum.push(std.text.show(files))
+        sum.push(" errors=")
+        sum.push(std.text.show(errs))
+        sum.push(" indices_checked=")
+        sum.push(std.text.show(checked))
+        sum.push(" bad_indices=")
+        sum.push(std.text.show(bad_indices))
+        sum.push(" bad_ranges=")
+        sum.push(std.text.show(bad_ranges))
+        std.sys.Stdio.eprintln(sum)
+    }
+}
