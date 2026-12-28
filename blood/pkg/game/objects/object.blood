@@ -1,0 +1,732 @@
+/// One object: its flags, its place, its family and its end. After Object.cpp, and SimpleObject.cpp for `Kind.Simple`.
+///
+/// Functions take the world and the object's id, because almost every one of them can reach other objects.
+/// They do things in the order the C++ does: components, bots and scripts can see that order.
+namespace game.objects
+
+/// Makes an object of a template the way C++ constructs one. `create` in manager.blood is what the game calls.
+pub fn construct(mut w: game.World, template: u64) -> ObjectId {
+    let kind: Kind = match w.objects.templates[template].kind {
+        .Plain => .Plain
+        .Simple => .Simple
+        .Bundle => .Bundle { seat: .None }
+    }
+    let generation: u32 = 1
+    let place = w.objects.free.pop() ?? w.objects.list.len()
+    if place < w.objects.list.len() { generation = w.objects.list[place].generation }
+    let fresh = Object { generation, template, kind, flags: ROOT | OWN_PLACE | ALIVE }
+    if place < w.objects.list.len() { w.objects.list[place] = fresh } else { w.objects.list.push(fresh) }
+    let id = ObjectId { at: place, generation }
+
+    place_changed_below(mut w, id)
+    size_changed(mut w, id)
+    let number = new_number(mut w)
+    w.objects.list[place].number = number
+    put(mut w.objects.registered, number, id)
+    add_template_parts(mut w, id)
+
+    if w.objects.templates[template].kind == .Plain { return id }
+    if w.objects.templates[template].has_node { set_node(mut w, id, .Some(1000 + number.to_u64())) }
+    w.objects.list[place].update_frequency = w.objects.templates[template].update_frequency
+    if w.objects.templates[template].physics_flags & 4 != 0 { update_flags(mut w, id, COLLIDES, 0) }
+    if w.objects.templates[template].has_response { set_response(mut w, id, .Some(2000 + number.to_u64())) }
+    if w.objects.templates[template].mesh is .Some(radius) { set_mesh(mut w, id, .Some(radius)) }
+    id
+}
+
+/// Gives the object every component its template asks for.
+priv fn add_template_parts(mut w: game.World, id: ObjectId) {
+    let t = get(w, id).template
+    for i in 0..w.objects.templates[t].parts.len() {
+        let part = w.objects.templates[t].parts[i].id
+        let what = w.objects.templates[t].parts[i].what
+        template_part_made(mut w, id, part, what)
+        set_part(mut w, id, part, what)
+    }
+}
+
+priv fn template_part_made(mut w: game.World, id: ObjectId, part: u32, what: What) {
+    match what { .Check { .. } => game.check.note(mut w, "made with $part ", number_of(w, id).to_u64()) }
+}
+priv fn template_part_gone(mut w: game.World, id: ObjectId, part: u32, what: What) {
+    match what { .Check { .. } => game.check.note(mut w, "gone with $part ", number_of(w, id).to_u64()) }
+}
+
+/// Deletes the object for good. Only `take_apart` may call it: everything else asks for the end with `destroy`.
+priv fn delete(mut w: game.World, id: ObjectId) {
+    match get(w, id).kind {
+        .Plain => ()
+        .Simple | .Bundle { .. } => {
+            if get(w, id).response.is_some() {
+                game.movement.remove_body(mut w, id)
+                set_response(mut w, id, .None)
+            }
+            if get(w, id).node is .Some(node) {
+                game.movement.remove_node(mut w, node)
+                set_node(mut w, id, .None)
+            }
+        }
+    }
+    let o = get(w, id)
+    if o.flags & POOLED != 0 || o.cache_id != 0 || !o.destroyed { game.stop("an object was deleted before its end") }
+    update_flags(mut w, id, 0, 0x17c18)
+    unregister(mut w, id)
+    let t = get(w, id).template
+    for i in 0..w.objects.templates[t].parts.len() {
+        template_part_gone(mut w, id, w.objects.templates[t].parts[i].id, w.objects.templates[t].parts[i].what)
+    }
+    w.objects.list[id.at].alive = false
+    w.objects.list[id.at].generation += 1
+    w.objects.list[id.at].parts.clear()
+    w.objects.list[id.at].name = ""
+    w.objects.free.push(id.at)
+}
+
+// The links to other systems. C++ keeps them as components without a message or update.
+
+pub fn set_node(mut w: game.World, id: ObjectId, node: Option<u64>) { w.objects.list[at(w, id)].node = node }
+/// `net` is the object's network id, 0 until it has one.
+pub fn set_net(mut w: game.World, id: ObjectId, net: Option<u32>) { w.objects.list[at(w, id)].net = net }
+pub fn set_armour(mut w: game.World, id: ObjectId, armour: Option<u64>) { w.objects.list[at(w, id)].armour = armour }
+
+pub fn set_response(mut w: game.World, id: ObjectId, response: Option<u64>) {
+    if response.is_some() {
+        w.objects.list[at(w, id)].response = response
+        forget_near(mut w, id)
+    } else {
+        forget_near(mut w, id)
+        w.objects.list[at(w, id)].response = .None
+    }
+}
+
+pub fn set_mesh(mut w: game.World, id: ObjectId, radius: Option<f32>) {
+    w.objects.list[at(w, id)].mesh = radius
+    size_changed(mut w, id)
+}
+
+// Components.
+
+priv fn part_place(w: game.World, id: ObjectId, part: u32) -> u64 {
+    let parts = get(w, id).parts
+    for i in 0..parts.len() { if parts[i].id >= part { return i } }
+    parts.len()
+}
+
+/// Adds a component, or puts it in place of the one with the same id.
+pub fn set_part(mut w: game.World, id: ObjectId, part: u32, what: What) {
+    let i = part_place(w, id, part)
+    let o = at(w, id)
+    if i < w.objects.list[o].parts.len() && w.objects.list[o].parts[i].id == part {
+        w.objects.list[o].parts[i].what = what
+    } else {
+        w.objects.list[o].parts.insert(i, Part { id: part, what }) catch { _ => () }
+    }
+}
+
+pub fn drop_part(mut w: game.World, id: ObjectId, part: u32) {
+    let i = part_place(w, id, part)
+    let o = at(w, id)
+    if i < w.objects.list[o].parts.len() && w.objects.list[o].parts[i].id == part {
+        let _ = w.objects.list[o].parts.remove(i) catch { _ => Part { id: part, what: .Check { updates: false } } }
+    }
+}
+
+pub fn part_of(w: game.World, id: ObjectId, part: u32) -> Option<What> {
+    for p in get(w, id).parts { if p.id == part { return .Some(p.what) } }
+    .None
+}
+
+/// The first component with an id above `after`, or the first of all.
+priv fn next_part(w: game.World, id: ObjectId, after: Option<u32>) -> Option<u32> {
+    for p in get(w, id).parts {
+        if after is .Some(a) && p.id <= a { continue }
+        return .Some(p.id)
+    }
+    .None
+}
+
+priv fn part_init(mut w: game.World, id: ObjectId, part: u32) -> bool {
+    let .Some(what) = part_of(w, id, part) else { return false }
+    match what {
+        .Check { updates } => {
+            game.check.called(mut w, "init $part ", number_of(w, id).to_u64())
+            updates
+        }
+    }
+}
+priv fn part_destroy(mut w: game.World, id: ObjectId, part: u32) {
+    let .Some(what) = part_of(w, id, part) else { return }
+    match what { .Check { .. } => game.check.called(mut w, "destroy $part ", number_of(w, id).to_u64()) }
+}
+priv fn part_update(mut w: game.World, id: ObjectId, part: u32, dt: f32) {
+    let .Some(what) = part_of(w, id, part) else { return }
+    match what { .Check { .. } => game.check.called(mut w, "update $part ${std.f32.to_bits(dt)} ", number_of(w, id).to_u64()) }
+}
+priv fn part_message(mut w: game.World, id: ObjectId, part: u32, message: i32) {
+    let .Some(what) = part_of(w, id, part) else { return }
+    match what { .Check { .. } => game.check.called(mut w, "message $part $message ", number_of(w, id).to_u64()) }
+}
+
+// The start.
+
+/// Virtual in C++: makes a constructed object ready for play.
+pub fn init(mut w: game.World, id: ObjectId) {
+    init_object(mut w, id)
+    if get(w, id).kind is .Bundle { .. } { init_bundle(mut w, id) }
+}
+
+priv fn init_object(mut w: game.World, id: ObjectId) {
+    w.objects.list[at(w, id)].destroyed = false
+    let t = get(w, id).template
+    if w.objects.templates[t].flags & 4 == 0 { update_flags(mut w, id, VISIBLE, 0) }
+    if w.objects.templates[t].flags & 2 == 0 { update_flags(mut w, id, IN_GRID, 0) }
+    w.objects.templates[t].flags |= 0x20
+    let updates = false
+    let part = next_part(w, id, .None)
+    while part is .Some(p) {
+        if part_init(mut w, id, p) { updates = true }
+        part = next_part(w, id, .Some(p))
+    }
+    if updates { update_flags(mut w, id, PART_UPDATES | UPDATES, 0) }
+}
+
+// Being told things.
+
+/// Virtual in C++: a tick passes for this object.
+pub fn handle_update(mut w: game.World, id: ObjectId, dt: f32) {
+    match get(w, id).kind {
+        .Plain => ()
+        .Simple | .Bundle { .. } => {
+            let flags = get(w, id).flags
+            if flags & PART_UPDATES != 0 {
+                let part = next_part(w, id, .None)
+                while part is .Some(p) {
+                    part_update(mut w, id, p, dt)
+                    part = next_part(w, id, .Some(p))
+                }
+            }
+            if flags & ROOT != 0 && get(w, id).response is .Some(r) { game.movement.play_effect(mut w, r, dt) }
+        }
+    }
+}
+
+/// Virtual in C++: a picture is about to be drawn.
+pub fn handle_frame(mut w: game.World, id: ObjectId, _dt: f32) {
+    match get(w, id).kind { .Plain | .Simple | .Bundle { .. } => () }
+}
+
+/// Virtual in C++. A message is a number that the templates' scripts and the systems agree on.
+pub fn handle_message(mut w: game.World, id: ObjectId, message: i32) {
+    match get(w, id).kind {
+        .Plain => ()
+        .Simple => simple_message(mut w, id, message)
+        .Bundle { .. } => bundle_message(mut w, id, message)
+    }
+}
+
+/// Components hear only that the object is entered or left.
+pub fn simple_message(mut w: game.World, id: ObjectId, message: i32) {
+    if message != 39 && message != 40 { return }
+    let part = next_part(w, id, .None)
+    while part is .Some(p) {
+        part_message(mut w, id, p, message)
+        part = next_part(w, id, .Some(p))
+    }
+}
+
+// Flags.
+
+/// Virtual in C++. Every list the object belongs to follows from its flags, so they change only here.
+pub fn update_flags(mut w: game.World, id: ObjectId, set: u32, clear: u32) {
+    if set & RESERVED != 0 { game.stop("a flag was set that only the object itself may set") }
+    let i = at(w, id)
+    let old = w.objects.list[i].flags
+    let added = ~old & set
+    let gone = old & clear
+    if added == 0 && gone == 0 { return }
+
+    if added & DISABLED != 0 {
+        if old & UPDATES != 0 { remove_from_update(mut w, id) }
+        if old & FRAMES != 0 { remove_from_frames(mut w, id) }
+    } else if gone & DISABLED != 0 {
+        if (old | added) & UPDATES != 0 && gone & UPDATES == 0 { add_to_update(mut w, id) }
+        if (old | added) & FRAMES != 0 && gone & FRAMES == 0 { add_to_frames(mut w, id) }
+    } else if old & DISABLED == 0 {
+        if added & FRAMES != 0 { add_to_frames(mut w, id) } else if gone & FRAMES != 0 { remove_from_frames(mut w, id) }
+        if added & UPDATES != 0 { add_to_update(mut w, id) } else if gone & UPDATES != 0 { remove_from_update(mut w, id) }
+    }
+    if (added | gone) & DISABLED != 0 { disabled_changed(mut w, id, added & DISABLED != 0) }
+    if added & NAMED != 0 { add_name(mut w, id) } else if gone & NAMED != 0 { remove_name(mut w, id) }
+    if gone & OWN_PLACE != 0 {
+        place_changed_below(mut w, id)
+        // An object without a parent always keeps its own place.
+        if w.objects.list[i].parent.is_none() { gone = gone & ~OWN_PLACE }
+    } else if added & OWN_PLACE != 0 {
+        place_changed_below(mut w, id)
+    }
+    if added & MOBILE != 0 { flag_children(mut w, id, PARENT_MOBILE, 0) } else if gone & MOBILE != 0 { flag_children(mut w, id, 0, PARENT_MOBILE) }
+    if added & PARENT_MOBILE != 0 {
+        flag_children(mut w, id, PARENT_MOBILE, 0)
+    } else if gone & PARENT_MOBILE != 0 && w.objects.list[i].flags & MOBILE == 0 {
+        flag_children(mut w, id, 0, PARENT_MOBILE)
+    }
+    if w.objects.list[i].parent.is_none() {
+        if added & IN_GRID != 0 { add_to_grid(mut w, id) } else if gone & IN_GRID != 0 { remove_from_grid(mut w, id) }
+    }
+    w.objects.list[i].flags = (w.objects.list[i].flags | added) & ~gone
+    if added & COLLIDES != 0 {
+        game.movement.add_body(mut w, id)
+        forget_near(mut w, id)
+    } else if gone & COLLIDES != 0 {
+        game.movement.remove_body(mut w, id)
+        forget_near(mut w, id)
+    }
+}
+
+priv fn disabled_changed(mut w: game.World, id: ObjectId, disabled: bool) {
+    if has(w, id, ROOT) { refresh_grid(mut w, id) }
+    size_changed(mut w, id)
+    forget_near(mut w, id)
+    if disabled {
+        if get(w, id).node is .Some(node) { game.movement.remove_node(mut w, node) }
+        game.movement.remove_body(mut w, id)
+    } else {
+        if get(w, id).node is .Some(node) { game.movement.add_node(mut w, node) }
+        game.movement.add_body(mut w, id)
+    }
+}
+
+priv fn flag_children(mut w: game.World, id: ObjectId, set: u32, clear: u32) {
+    let child = get(w, id).child
+    while child is .Some(c) {
+        update_flags(mut w, c, set, clear)
+        child = get(w, c).sibling
+    }
+}
+
+/// Changes the flags of everything below the object, but not its own.
+pub fn update_flags_below(mut w: game.World, id: ObjectId, set: u32, clear: u32) {
+    let child = get(w, id).child
+    while child is .Some(c) {
+        update_flags(mut w, c, set, clear)
+        update_flags_below(mut w, c, set, clear)
+        child = get(w, c).sibling
+    }
+}
+
+/// Switches the direct children off or on.
+pub fn set_children_off(mut w: game.World, id: ObjectId, off: bool) {
+    w.objects.list[at(w, id)].children_off = off
+    flag_children(mut w, id, if off { DISABLED } else { 0 }, if off { 0 } else { DISABLED })
+}
+
+// The place.
+
+priv fn place_changed_below(mut w: game.World, id: ObjectId) {
+    let i = at(w, id)
+    let old = w.objects.list[i].flags
+    w.objects.list[i].flags = old | 0x40200000
+    if old & PLACE_OLD != 0 { return }
+    w.objects.list[i].flags = old | 0x50280000
+    let child = w.objects.list[i].child
+    while child is .Some(c) {
+        place_changed_below(mut w, c)
+        child = get(w, c).sibling
+    }
+}
+
+priv fn place_changed(mut w: game.World, id: ObjectId) {
+    place_changed_below(mut w, id)
+    if get(w, id).parent.is_none() { refresh_grid(mut w, id) }
+}
+
+/// The object's size, or its place on its parent, changed: every object above it may have grown.
+pub fn size_changed(mut w: game.World, id: ObjectId) {
+    let top = id
+    let above: Option<ObjectId> = .Some(id)
+    while above is .Some(o) {
+        w.objects.list[at(w, o)].flags |= HIT_OLD | RESIZED | SEEN_OLD
+        top = o
+        above = w.objects.list[o.at].parent
+    }
+    refresh_grid(mut w, top)
+}
+
+pub fn placement(mut w: game.World, id: ObjectId) -> game.Mat4 {
+    let i = at(w, id)
+    if w.objects.list[i].flags & (PLACE_OLD | OWN_PLACE) == PLACE_OLD {
+        let .Some(parent) = w.objects.list[i].parent else {
+            game.stop("an object without a parent has no place of its own")
+            return game.IDENTITY
+        }
+        let above = placement(mut w, parent)
+        w.objects.list[i].place = w.objects.list[i].within.then(above)
+    }
+    w.objects.list[i].flags = w.objects.list[i].flags & ~PLACE_OLD
+    w.objects.list[i].place
+}
+
+pub fn way_back(mut w: game.World, id: ObjectId) -> game.Mat4 {
+    let i = at(w, id)
+    let known = w.objects.list[i].back ?? game.IDENTITY
+    if w.objects.list[i].flags & BACK_OLD != 0 {
+        known = placement(mut w, id).back()
+        w.objects.list[i].flags = w.objects.list[i].flags & ~BACK_OLD
+    }
+    w.objects.list[i].back = .Some(known)
+    known
+}
+
+pub fn position(mut w: game.World, id: ObjectId) -> game.Vec3 { placement(mut w, id).place() }
+
+pub fn set_placement(mut w: game.World, id: ObjectId, place: game.Mat4) {
+    let i = at(w, id)
+    if w.objects.list[i].parent is .Some(parent) {
+        let old = w.objects.list[i].within
+        let within = place.then(way_back(mut w, parent))
+        w.objects.list[i].within = within
+        if game.has_moved(old, within) { size_changed(mut w, id) }
+    } else {
+        w.objects.list[i].place = place
+    }
+    place_changed(mut w, id)
+}
+
+pub fn set_position(mut w: game.World, id: ObjectId, p: game.Vec3) {
+    let i = at(w, id)
+    if w.objects.list[i].parent is .Some(parent) {
+        let inside = way_back(mut w, parent).carry(p)
+        w.objects.list[i].within = w.objects.list[i].within.moved(inside)
+        size_changed(mut w, id)
+    } else {
+        w.objects.list[i].place = w.objects.list[i].place.moved(p)
+    }
+    place_changed(mut w, id)
+}
+
+/// Where the object is on its parent, or in the world when it has none.
+pub fn placement_within(w: game.World, id: ObjectId) -> game.Mat4 {
+    if get(w, id).parent.is_some() { get(w, id).within } else { get(w, id).place }
+}
+
+/// Nothing happens to an object without a parent.
+pub fn set_placement_within(mut w: game.World, id: ObjectId, within: game.Mat4) {
+    let i = at(w, id)
+    if w.objects.list[i].parent.is_none() { return }
+    if game.has_moved(w.objects.list[i].within, within) { size_changed(mut w, id) }
+    w.objects.list[i].within = within
+    place_changed(mut w, id)
+}
+
+pub fn set_position_within(mut w: game.World, id: ObjectId, p: game.Vec3) {
+    set_placement_within(mut w, id, get(w, id).within.moved(p))
+}
+
+// The size.
+
+/// The radius of everything that can be seen of the object, 0 while it is disabled.
+pub fn seen_radius(mut w: game.World, id: ObjectId) -> f32 {
+    let i = at(w, id)
+    if w.objects.list[i].flags & DISABLED != 0 {
+        w.objects.list[i].seen_radius = 0.0
+        w.objects.list[i].flags |= SEEN_OLD
+        return 0.0
+    }
+    if w.objects.list[i].flags & SEEN_OLD == 0 { return w.objects.list[i].seen_radius }
+    let radius = w.objects.list[i].mesh ?? 0.0
+    let child = w.objects.list[i].child
+    while child is .Some(c) {
+        // A light reaches far beyond the object that carries it.
+        if class_of(w, c) != .LightSource {
+            let part = seen_radius(mut w, c)
+            if part > 0.0 { radius = wider(w, c, radius, part) }
+        }
+        child = get(w, c).sibling
+    }
+    if std.f32.abs(radius - w.objects.list[i].seen_radius) > 0.0001 {
+        w.objects.list[i].flags |= RESIZED
+        w.objects.list[i].seen_radius = radius
+    }
+    w.objects.list[i].flags = w.objects.list[i].flags & ~SEEN_OLD
+    w.objects.list[i].seen_radius
+}
+
+/// The radius of everything that can be hit of the object, 0 while it is disabled.
+pub fn hit_radius(mut w: game.World, id: ObjectId) -> f32 {
+    let i = at(w, id)
+    if w.objects.list[i].flags & DISABLED != 0 {
+        w.objects.list[i].hit_radius = 0.0
+        w.objects.list[i].flags |= HIT_OLD
+        return 0.0
+    }
+    if w.objects.list[i].flags & HIT_OLD == 0 { return w.objects.list[i].hit_radius }
+    let radius = w.objects.list[i].mesh ?? 0.0
+    let child = w.objects.list[i].child
+    while child is .Some(c) {
+        let part = hit_radius(mut w, c)
+        if part > 0.0 { radius = wider(w, c, radius, part) }
+        child = get(w, c).sibling
+    }
+    if std.f32.abs(radius - w.objects.list[i].hit_radius) > 0.0001 {
+        w.objects.list[i].flags |= RESIZED
+        w.objects.list[i].hit_radius = radius
+    }
+    w.objects.list[i].flags = w.objects.list[i].flags & ~HIT_OLD
+    w.objects.list[i].hit_radius
+}
+
+/// `radius`, or how far a child with a radius of `part` reaches out if that is more.
+priv fn wider(w: game.World, child: ObjectId, radius: f32, part: f32) -> f32 {
+    let far = game.reach(placement_within(w, child).place(), part)
+    if far > radius { far } else { radius }
+}
+
+// The family.
+
+/// The object at the top.
+pub fn root_of(mut w: game.World, id: ObjectId) -> ObjectId {
+    let i = at(w, id)
+    if w.objects.list[i].flags & ROOT != 0 {
+        w.objects.list[i].root = .Some(id)
+        return id
+    }
+    if w.objects.list[i].root is .Some(known) { return known }
+    let .Some(parent) = w.objects.list[i].parent else {
+        game.stop("an object below no other is not marked as a root")
+        return id
+    }
+    let top = root_of(mut w, parent)
+    w.objects.list[i].root = .Some(top)
+    top
+}
+
+/// The object's response, and with it everything at the top of its family, has to look again for what it can touch.
+priv fn forget_near(mut w: game.World, id: ObjectId) {
+    if get(w, id).response.is_none() { return }
+    let top = root_of(mut w, id)
+    if get(w, top).response is .Some(r) { game.movement.forget_near(mut w, r) }
+}
+
+/// Hangs `child` on `id`, last of its children, in the same place as `id`.
+pub fn add_child(mut w: game.World, id: ObjectId, child: ObjectId) {
+    let above: Option<ObjectId> = .Some(id)
+    while above is .Some(o) {
+        if get(w, o).template == get(w, child).template { game.stop("an object was hung on one of its own template") }
+        above = get(w, o).parent
+    }
+    if get(w, id).destroyed { game.stop("an object was hung on a destroyed one") }
+    if get(w, id).node is .Some(on) && get(w, child).node is .Some(node) { game.movement.node_parent(mut w, node, .Some(on)) }
+    game.movement.remove_body(mut w, child)
+    set_parent(mut w, child, .Some(id))
+    if get(w, id).child is .Some(first) {
+        let last = first
+        while get(w, last).sibling is .Some(next) { last = next }
+        w.objects.list[at(w, last)].sibling = .Some(child)
+    } else {
+        w.objects.list[at(w, id)].flags |= HAS_CHILD
+        w.objects.list[at(w, id)].child = .Some(child)
+    }
+    if has(w, id, MOBILE) { update_flags(mut w, child, PARENT_MOBILE, 0) }
+    if has(w, child, IN_GRID) { remove_from_grid(mut w, child) }
+    update_flags(mut w, child, 0, OWN_PLACE)
+    set_placement_within(mut w, child, game.IDENTITY)
+    size_changed(mut w, id)
+    forget_near(mut w, id)
+    if get(w, child).node is .Some(node) { game.movement.reset_node(mut w, node) }
+    if get(w, child).response is .Some(r) { game.movement.reset_response(mut w, r) }
+}
+
+/// Takes `child` off `id`. It does not keep its place in the world: it goes back to where it last was on its own.
+pub fn remove_child(mut w: game.World, id: ObjectId, child: ObjectId) {
+    if get(w, child).parent.is_none() { return }
+    forget_near(mut w, child)
+    if get(w, child).node is .Some(node) { game.movement.node_parent(mut w, node, .None) }
+    if get(w, id).child == .Some(child) {
+        w.objects.list[at(w, id)].child = get(w, child).sibling
+        set_parent(mut w, child, .None)
+        if get(w, id).child.is_none() { w.objects.list[at(w, id)].flags = get(w, id).flags & ~HAS_CHILD }
+    } else {
+        let before = get(w, id).child
+        while before is .Some(b) {
+            let next = get(w, b).sibling
+            if next == .Some(child) {
+                w.objects.list[at(w, b)].sibling = get(w, child).sibling
+                set_parent(mut w, child, .None)
+                break
+            }
+            before = next
+        }
+    }
+    game.movement.add_body(mut w, child)
+    if get(w, child).node is .Some(node) { game.movement.reset_node(mut w, node) }
+    if get(w, child).response is .Some(r) { game.movement.reset_response(mut w, r) }
+}
+
+priv fn set_parent(mut w: game.World, id: ObjectId, parent: Option<ObjectId>) {
+    let i = at(w, id)
+    if w.objects.list[i].parent == parent { return }
+    if w.objects.list[i].parent is .Some(old) && parent.is_some() { remove_child(mut w, old, id) }
+    w.objects.list[i].parent = parent
+    w.objects.list[i].sibling = .None
+    w.objects.list[i].within = game.IDENTITY
+    if parent.is_some() {
+        w.objects.list[i].flags = w.objects.list[i].flags & ~ROOT
+    } else {
+        w.objects.list[i].flags |= ROOT
+    }
+    forget_roots(mut w, id)
+    if parent.is_none() { update_flags(mut w, id, OWN_PLACE, PARENT_MOBILE) }
+    place_changed(mut w, id)
+    if parent.is_none() && has(w, id, IN_GRID) { add_to_grid(mut w, id) }
+    size_changed(mut w, id)
+}
+
+/// A child can only know its root when its parent does too, so nothing below an object without one is looked at.
+priv fn forget_roots(mut w: game.World, id: ObjectId) {
+    if get(w, id).sibling is .Some(s) { forget_roots(mut w, s) }
+    if get(w, id).root.is_none() { return }
+    w.objects.list[at(w, id)].root = .None
+    if get(w, id).child is .Some(c) { forget_roots(mut w, c) }
+}
+
+/// An object, its children and theirs, then its siblings.
+priv fn collect(w: game.World, id: Option<ObjectId>, mut out: Vec<ObjectId>) {
+    let .Some(o) = id else { return }
+    out.push(o)
+    collect(w, get(w, o).child, mut out)
+    collect(w, get(w, o).sibling, mut out)
+}
+
+/// Virtual in C++: a bundle's children listen to the inputs its template gives them.
+pub fn set_input_id(mut w: game.World, id: ObjectId, input: i8) {
+    w.objects.list[at(w, id)].input_id = input
+    match get(w, id).kind {
+        .Plain | .Simple => ()
+        .Bundle { .. } => bundle_input(mut w, id, input)
+    }
+}
+
+pub fn set_name(mut w: game.World, id: ObjectId, name: str) {
+    if !get(w, id).name.is_empty() { update_flags(mut w, id, 0, NAMED) }
+    w.objects.list[at(w, id)].name = name.clone()
+    update_flags(mut w, id, NAMED, 0)
+}
+
+/// An object that bots must not know does not exist at all on a map played with bots.
+pub fn set_not_in_ai(mut w: game.World, id: ObjectId, hidden: bool) {
+    w.objects.list[at(w, id)].not_in_ai = hidden
+    if hidden && w.rules.coop { destroy(mut w, id, true) }
+}
+
+// The end.
+
+/// Ends the object. With `leave` it also comes off its parent, its children end too, and it is deleted when the
+/// tick's updates are done. Without it the object stays where it is, for a parent that is ending.
+pub fn destroy(mut w: game.World, id: ObjectId, leave: bool) {
+    if get(w, id).cache_id != 0 || has(w, id, POOLED) { game.stop("an object of the pool was destroyed") }
+    if get(w, id).destroyed { return }
+    w.objects.list[at(w, id)].destroyed = true
+    let part = next_part(w, id, .None)
+    while part is .Some(p) {
+        part_destroy(mut w, id, p)
+        part = next_part(w, id, .Some(p))
+    }
+    remove_from_grid(mut w, id)
+    if get(w, id).net.is_some() { let _ = game.events.post(mut w, .Network, 17, .Object(id), 0.0) }
+    if !leave { return }
+    if get(w, id).parent is .Some(parent) { remove_child(mut w, parent, id) }
+    let below: Vec<ObjectId> = []
+    collect(w, get(w, id).child, mut below)
+    for o in below { if !get(w, o).destroyed { destroy(mut w, o, false) } }
+    add_to_leaving(mut w, id)
+}
+
+/// Deletes an ended object with everything below it.
+pub fn take_apart(mut w: game.World, id: ObjectId) {
+    if get(w, id).parent is .Some(parent) { remove_child(mut w, parent, id) }
+    while get(w, id).child is .Some(child) { take_apart(mut w, child) }
+    if !has(w, id, ALIVE) { game.stop("an object was deleted twice") }
+    update_flags(mut w, id, DISABLED, 0x17e18)
+    delete(mut w, id)
+}
+
+// The pool.
+
+/// Puts the object to sleep for `ObjectCache`.
+pub fn sleep(mut w: game.World, id: ObjectId) {
+    if has(w, id, POOLED) || get(w, id).cache_id == 0 { game.stop("an object that is not of the pool was put there") }
+    update_flags(mut w, id, POOLED, 0)
+    let child = get(w, id).child
+    while child is .Some(c) {
+        if get(w, c).cache_id == get(w, id).cache_id {
+            sleep(mut w, c)
+            child = get(w, c).sibling
+        } else {
+            let next = get(w, c).sibling
+            destroy_object(mut w, c)
+            child = next
+        }
+    }
+    while next_part(w, id, .None) is .Some(part) {
+        part_destroy(mut w, id, part)
+        drop_part(mut w, id, part)
+    }
+    size_changed(mut w, id)
+    if get(w, id).parent.is_none() { set_placement(mut w, id, game.IDENTITY) }
+    if get(w, id).node is .Some(node) {
+        game.movement.reset_node(mut w, node)
+        game.movement.enable_node(mut w, node)
+    }
+    if get(w, id).response is .Some(r) {
+        game.movement.reset_response(mut w, r)
+        game.movement.enable_response(mut w, r)
+    }
+    if get(w, id).mesh.is_some() { game.movement.reset_mesh(mut w, id) }
+    update_flags(mut w, id, 0x40000001, 0)
+}
+
+/// Wakes an object of the pool, with the flags it had when it was made.
+pub fn wake(mut w: game.World, id: ObjectId) {
+    if !has(w, id, POOLED) || get(w, id).cache_id == 0 { game.stop("an object that is not in the pool was taken out") }
+    let before = get(w, id).cache_flags
+    update_flags(mut w, id, before, POOLED | (if before & DISABLED != 0 { 0 } else { DISABLED }))
+    add_template_parts(mut w, id)
+    let part = next_part(w, id, .None)
+    while part is .Some(p) {
+        let _ = part_init(mut w, id, p)
+        part = next_part(w, id, .Some(p))
+    }
+    let drops = is_drop_vehicle(w, root_of(mut w, id))
+    if get(w, id).child is .Some(c) && !(drops && is_parachute(w, c)) { wake(mut w, c) }
+    if get(w, id).sibling is .Some(s) && !(drops && is_parachute(w, s)) { wake(mut w, s) }
+}
+
+priv fn is_drop_vehicle(w: game.World, id: ObjectId) -> bool {
+    let name = w.objects.templates[get(w, id).template].name
+    for drop in w.rules.drops { if std.text.eq_ignore_ascii_case(name, drop) { return true } }
+    false
+}
+priv fn is_parachute(w: game.World, id: ObjectId) -> bool { w.objects.templates[get(w, id).template].name == "supply_parachute" }
+
+/// Gives everything made in one go its number in the pool, and remembers its flags. 0 takes it out of the pool.
+pub fn set_cache_id(mut w: game.World, id: ObjectId, cache_id: u32) {
+    let i = at(w, id)
+    w.objects.list[i].cache_id = cache_id
+    if cache_id == 0 {
+        w.objects.list[i].cache_flags = 0
+        return
+    }
+    if w.objects.list[i].cache_flags != 0 { game.stop("an object was given to the pool twice") }
+    w.objects.list[i].cache_flags = w.objects.list[i].flags & 0x8fc3ffdf | 0x40000000
+}
+
+/// The object and everything below it become new ones to all who kept a weak id.
+pub fn renumber(mut w: game.World, id: ObjectId) {
+    unregister(mut w, id)
+    let number = new_number(mut w)
+    w.objects.list[at(w, id)].number = number
+    put(mut w.objects.registered, number, id)
+    w.objects.list[id.at].stamp += 1
+    if get(w, id).child is .Some(c) { renumber(mut w, c) }
+    if get(w, id).sibling is .Some(s) { renumber(mut w, s) }
+}

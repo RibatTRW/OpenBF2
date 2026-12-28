@@ -1,0 +1,49 @@
+// What the comparison with the C++ (checks/parts/objects.py) cannot see, because the C++ has pointers where the
+// world has ids. The rules come from the plan for the world: every id carries a generation, and the server's network
+// id finds the object.
+namespace game
+
+priv fn world_with_a_crate() -> World {
+    let w = World.new()
+    w.objects.use_pool = false
+    let _ = game.objects.add_template(mut w, game.objects.Template { name: "test_crate", number: 1, class: .Simple, kind: .Simple })
+    w
+}
+
+test "the id of a deleted object finds nothing, also after a new object took its place" {
+    let w = world_with_a_crate()
+    let old = game.objects.create(mut w, 0, 0, .None)
+    game.objects.destroy(mut w, old, true)
+    game.objects.delete_leaving(mut w)
+    let new = game.objects.create(mut w, 0, 0, .None)
+    assert new.at == old.at
+    assert !game.objects.is_there(w, old)
+    assert game.objects.is_there(w, new)
+}
+
+test "a network id finds the object that the server gave it to, until that object is deleted" {
+    let w = world_with_a_crate()
+    let other = game.objects.create(mut w, 0, 0, .None)
+    let crate = game.objects.create(mut w, 0, 0, .None)
+    game.objects.set_net(mut w, other, .Some(0))
+    game.objects.set_net(mut w, crate, .Some(0))
+    let _ = game.network.add_object(mut w, other, 71)
+    let _ = game.network.add_object(mut w, crate, 70)
+    assert game.network.object_of(w, 70) == .Some(crate)
+    assert game.network.object_of(w, 71) == .Some(other)
+    assert game.network.object_of(w, 72) == .None
+    game.objects.destroy(mut w, crate, true)
+    game.objects.delete_leaving(mut w)
+    let _ = game.objects.create(mut w, 0, 0, .None)
+    assert game.network.object_of(w, 70) == .None
+}
+
+test "the id of a player who left finds nothing, also after a new player took the place" {
+    let w = World.new()
+    let old = game.rules.players.make(mut w, 1, "Anna")
+    game.rules.players.delete(mut w, old)
+    let new = game.rules.players.make(mut w, 2, "Bo")
+    assert new.at == old.at
+    assert !game.rules.players.is_there(w, old)
+    assert game.rules.players.is_there(w, new)
+}
