@@ -202,7 +202,21 @@ fn run(o: Options) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, window.Gfx }
     let screen = window.open(window.Config {
         title: "Blood client: Project Reality ${o.level}", width: o.width, height: o.height, vsync: o.vsync,
     })?
+    show(screen, o, game, shots) catch {
+        e => {
+            let _ = try window.close(move screen)
+            fail e
+        },
+    }
+    window.close(move screen)?
+}
+
+/// Loads the level and draws it until the window is closed. The caller closes the window's context, which
+/// frees whatever a failure here leaves on the graphics card.
+fn show(screen: window.Window, o: Options, game: str, shots: Vec<Shot>) needs { std.sys.Fs, std.sys.Stdio, window.Gfx }
+    fails { window.Error, scene.Error, std.sys.IoError } {
     std.sys.Stdio.eprintln(window.gl_description()?)
+    if !screen.paced { std.sys.Stdio.eprintln("warning: the driver refuses to keep step with the screen, so the picture may tear") }
     let s = scene.load("$game/mods/pr", o.level, o.mode, o.players, { text => std.sys.Stdio.eprintln(text) })?
     report(s)
     let painter = scene.Renderer.new(s)?
@@ -244,7 +258,7 @@ fn run(o: Options) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, window.Gfx }
             window.save_png(path, size, window.read_frame(size)?)?
             std.sys.Stdio.eprintln("saved $path ${size.width}x${size.height} ${counts.objects} objects ${counts.draws} draws ${counts.triangles} triangles")
             if frames + 1 == shots.len() { running = false }
-        } else if input.went_down(window.KEY_P) {
+        } else if input.went_down(window.KEY_P) && !size.is_empty() {
             window.save_png("blood-gaza-view.png", size, window.read_frame(size)?)?
         }
         screen.swap()?
@@ -261,7 +275,9 @@ fn run(o: Options) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, window.Gfx }
     }
     let took = clock.seconds()
     std.sys.Stdio.eprintln("$frames frames in ${one(took)} s, ${one(frames.to_f64() / std.num.max(took, 0.001))} a second, ${memory_kib()} KiB")
-    window.close(move screen)?
+    letters.free()?
+    painter.free()?
+    s.free()?
 }
 
 /// SDL's scancode for H, which the window package does not name.

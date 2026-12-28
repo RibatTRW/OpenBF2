@@ -74,3 +74,33 @@ test "a saved frame is a PNG that unpacks to the same pixels" {
         for i in 0..14u64 { assert lines[i] == want[i] }
     }
 }
+
+priv fn refusal_of_frame(size: Size) -> str needs { Gl } {
+    try {
+        let _ = read_frame(size)?
+        "accepted"
+    } catch {
+        Error { call, detail } => "$call: $detail",
+    }
+}
+
+priv fn refusal_of_png(size: Size) -> str needs { Zlib } {
+    let nothing: [u8; 0] = []
+    try {
+        let _ = png(size, nothing)?
+        "accepted"
+    } catch {
+        Error { call, detail } => "$call: $detail",
+    }
+}
+
+// A minimised window reported 0 x 0: the PNG written for it was broken, and a negative size wrapped to a
+// huge unsigned one. OpenGL is not asked, so no window is needed.
+test "a window without pixels is refused by name when it is saved" {
+    provide { Gl, Zlib } {
+        assert refusal_of_frame(Size { width: 0, height: 0 }) == "window.read_frame: a picture of 0 x 0 has no pixels; is the window minimised?"
+        assert refusal_of_frame(Size { width: -1, height: 600 }) == "window.read_frame: a picture of -1 x 600 has no pixels; is the window minimised?"
+        assert refusal_of_png(Size { width: 0, height: 0 }) == "window.png: a picture of 0 x 0 has no pixels; is the window minimised?"
+        assert refusal_of_png(Size { width: 800, height: 0 }) == "window.png: a picture of 800 x 0 has no pixels; is the window minimised?"
+    }
+}

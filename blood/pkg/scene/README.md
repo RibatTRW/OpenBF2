@@ -11,6 +11,9 @@ let size = screen.begin_frame(0.7, 0.8, 0.8)?
 let counts = painter.frame(s, scene.camera(scene.v3(112.0, 38.0, -36.0), -164.0, 9.0), size)?
 ```
 
+Before `window.close`, call `painter.free()` and `s.free()`. When `load` or `Renderer.new` fails, it frees what it
+had put on the graphics card. `frame` draws nothing into a window without pixels.
+
 `load` needs an open window. A level it cannot show is a `scene.Error` with the reason in `why`. A single
 picture or mesh that is missing or damaged is listed in `s.assets.missing` or `s.missing_meshes`, and an
 object with nothing to draw in `s.undrawn`; the rest of the level still loads.
@@ -33,7 +36,8 @@ pitch looks down. A matrix is 16 f32 in row-vector order.
   estimate.
 - No shadows move. Placed objects and ground take the level's stored shadows; vehicles and crates take none.
 - Water is one flat colour with fog, without waves or reflections.
-- Leaves stand still in the wind and are slightly brighter.
+- Leaves stand still in the wind. What counts as leaves is the engine's rule (`is_leaf`), which takes in the
+  camouflage nets, because their meshes lie in the game's `vegitation` folder too.
 - Edges are not smoothed, so leaves, wires and thin rails look jagged.
 - Coarser detail takes over about a tenth nearer, because the C++ client scales the distance by its zoom.
 - Not drawn: grass and small stones on the ground, smoke, fire and other effects, sun glare, vehicle

@@ -82,9 +82,13 @@ const FRAGMENT_2D: str = """
 
 pub fn Draw2d.new() -> Draw2d needs { Sdl, Gl } fails { Error } {
     let p = program(VERTEX_2D, FRAGMENT_2D)?
-    let screen_at = p.location("screen")?
     let vao: u32 = 0
     let vbo: u32 = 0
+    errdefer {
+        Gl.delete_program(p.id)
+        drop_mesh(vao, vbo, 0)
+    }
+    let screen_at = p.location("screen")?
     Gl.gen_vertex_array(1, mut vao)
     gl_check("glGenVertexArrays")?
     Gl.bind_vertex_array(vao)
@@ -109,10 +113,21 @@ pub fn Draw2d.new() -> Draw2d needs { Sdl, Gl } fails { Error } {
     let solid: [u8; 4] = [255, 255, 255, 255]
     let offsets: [u64; 1] = [0]
     let white = texture(1, 1, .Rgba8, offsets, solid)?
+    errdefer { drop_texture(white.id) }
     let pixels = font_pixels()?
     let font = texture(128, 48, .Rgba8, offsets, pixels)?
+    errdefer { drop_texture(font.id) }
     font.set_sampling(Sampling { linear: false, repeat: false, mipmaps: false })?
     Draw2d { program: p, screen_at, vao, vbo, white, font, vertices: [], runs: [] }
+}
+
+/// Frees its program, buffers and font. Textures passed to `quad` stay their owner's.
+pub fn Draw2d.free(move d: Draw2d) needs { Gl } fails { Error } {
+    Gl.delete_program(d.program.id)
+    drop_mesh(d.vao, d.vbo, 0)
+    drop_texture(d.white.id)
+    drop_texture(d.font.id)
+    gl_check("Draw2d.free")?
 }
 
 priv fn corner(mut out: Vec<f32>, x: f32, y: f32, u: f32, v: f32, color: u32) {
@@ -169,8 +184,12 @@ pub fn Draw2d.text(mut d: Draw2d, x: f32, y: f32, scale: f32, color: u32, text: 
 }
 
 /// Draws the collected quads over a drawable of this size, alpha blended and ignoring depth,
-/// then leaves depth testing on and blending off.
+/// then leaves depth testing on and blending off. On an empty drawable the quads are dropped.
 pub fn Draw2d.flush(mut d: Draw2d, screen: Size) needs { Gl } fails { Error } {
+    if screen.is_empty() {
+        d.vertices.clear()
+        d.runs.clear()
+    }
     if d.runs.len() == 0 { return }
     set_depth(.Off)?
     set_blend(.Alpha)?

@@ -52,6 +52,8 @@ priv struct Late { object: u32, material: Material, shape: u32, level: u32, dist
 
 /// The shaders and the per-frame lists, kept between frames so that drawing takes no new memory.
 pub struct Renderer {
+    /// Every program below, for `free`.
+    priv programs: Vec<window.Program>
     priv statics: StaticAt
     priv ground: GroundAt
     priv road: RoadAt
@@ -77,9 +79,37 @@ priv fn set_v3(p: window.Program, name: str, v: V3) needs { window.Gl } fails { 
 
 priv fn from_script(v: scripts.Vec3) -> V3 { v3(v.x, v.y, v.z) }
 
+priv fn compiled(mut made: Vec<window.Program>, vertex: str, fragment: str) -> window.Program
+    needs { window.Gl } fails { window.Error } {
+    let p = window.program(vertex, fragment)?
+    made.push(p)
+    p
+}
+
 pub fn Renderer.new(s: Scene) -> Renderer needs { window.Gl } fails { window.Error } {
+    let programs: Vec<window.Program> = []
+    let r = prepare(s, mut programs) catch {
+        window.Error { call, detail } => {
+            for p in programs { let _ = try window.free_program(p) }
+            fail window.Error { call, detail }
+        },
+    }
+    r.programs = move programs
+    r
+}
+
+/// Frees the shaders and the water. The scene it draws stays its owner's.
+pub fn Renderer.free(move r: Renderer) needs { window.Gl } fails { window.Error } {
+    let first: Option<window.Error> = .None
+    for p in r.programs { keep_first(mut first, try window.free_program(p)) }
+    keep_first(mut first, try window.free_mesh(r.sheet))
+    if first is .Some(e) { fail e }
+}
+
+/// `made` holds each program as soon as it exists, for the caller to free when a later step fails.
+priv fn prepare(s: Scene, mut made: Vec<window.Program>) -> Renderer needs { window.Gl } fails { window.Error } {
     let sun = s.level.sun
-    let p = window.program(STATIC_VERTEX, fragment(STATIC_FRAGMENT))?
+    let p = compiled(mut made, STATIC_VERTEX, fragment(STATIC_FRAGMENT))?
     samplers(p, ["base_map", "detail_map", "dirt_map", "crack_map", "light_map"])?
     set_v3(p, "sun_direction", unit(from_script(sun.direction)))?
     set_v3(p, "sun_color", from_script(sun.static_sun_color))?
@@ -92,7 +122,7 @@ pub fn Renderer.new(s: Scene) -> Renderer needs { window.Gl } fails { window.Err
         eye: p.location("eye")?, fog_color: p.location("fog_color")?, fog_range: p.location("fog_range")?,
     }
 
-    let g = window.program(GROUND_VERTEX, fragment(GROUND_FRAGMENT))?
+    let g = compiled(mut made, GROUND_VERTEX, fragment(GROUND_FRAGMENT))?
     samplers(g, [
         "color_map", "low_map", "light_map", "low_detail", "weights_1", "weights_2",
         "layer_0", "layer_1", "layer_2", "layer_3", "layer_4", "layer_5",
@@ -111,7 +141,7 @@ pub fn Renderer.new(s: Scene) -> Renderer needs { window.Gl } fails { window.Err
         surrounding: g.location("surrounding")?, has_low: g.location("has_low")?, weight_maps: g.location("weight_maps")?,
     }
 
-    let r = window.program(ROAD_VERTEX, fragment(ROAD_FRAGMENT))?
+    let r = compiled(mut made, ROAD_VERTEX, fragment(ROAD_FRAGMENT))?
     samplers(r, ["surface", "overlay", "light_map"])?
     set_v3(r, "sun_color", s.rules.sun)?
     set_v3(r, "gi_color", s.rules.gi)?
@@ -121,21 +151,16 @@ pub fn Renderer.new(s: Scene) -> Renderer needs { window.Gl } fails { window.Err
         origin: r.location("origin")?, patch_rect: r.location("patch_rect")?,
     }
 
-    let k = window.program(SKY_VERTEX, SKY_FRAGMENT)?
+    let k = compiled(mut made, SKY_VERTEX, SKY_FRAGMENT)?
     samplers(k, ["base_map"])?
     let sky = SkyAt { program: k, view: k.location("view_projection")?, world: k.location("world")? }
 
-    let w = window.program(WATER_VERTEX, fragment(WATER_FRAGMENT))?
+    let w = compiled(mut made, WATER_VERTEX, fragment(WATER_FRAGMENT))?
     set_v3(w, "water_color", s.water_color)?
     let water = WaterAt {
         program: w, view: w.location("view_projection")?, eye: w.location("eye")?,
         fog_color: w.location("fog_color")?, fog_range: w.location("fog_range")?, origin: w.location("origin")?,
     }
-    let edge: f32 = 420.0
-    let sheet = window.mesh(
-        [0.0 - edge, 0.0, 0.0 - edge, edge, 0.0, 0.0 - edge, 0.0 - edge, 0.0, edge, edge, 0.0, edge],
-        [3u32], [0u32, 2, 1, 1, 2, 3])?
-
     let slot_shape: Vec<u32> = []
     let slot_level: Vec<u32> = []
     let waiting: Vec<Vec<u32>> = []
@@ -146,8 +171,13 @@ pub fn Renderer.new(s: Scene) -> Renderer needs { window.Gl } fails { window.Err
             waiting.push([])
         }
     }
+    // Last, so that no later step can fail and leave it behind.
+    let edge: f32 = 420.0
+    let sheet = window.mesh(
+        [0.0 - edge, 0.0, 0.0 - edge, edge, 0.0, 0.0 - edge, 0.0 - edge, 0.0, edge, edge, 0.0, edge],
+        [3u32], [0u32, 2, 1, 1, 2, 3])?
     Renderer {
-        statics, ground, road, sky, water, sheet, slot_shape, slot_level, waiting,
+        programs: [], statics, ground, road, sky, water, sheet, slot_shape, slot_level, waiting,
         used: [], late: [], bound: [std.u32.MAX; 16],
     }
 }
@@ -173,7 +203,8 @@ priv fn set_material(mut r: Renderer, s: Scene, m: Material) needs { window.Gl }
 pub fn Renderer.frame(mut r: Renderer, s: Scene, c: Camera, size: window.Size) -> Counts
     needs { window.Gl } fails { window.Error } {
     let counts = Counts {}
-    let view = view_projection(c, size.width.to_f32() / std.num.max(size.height, 1).to_f32())
+    if size.is_empty() { return counts }
+    let view = view_projection(c, size.width.to_f32() / size.height.to_f32())
     let seen = frustum(view)
     let fog = s.level.fog
     let inverse = 1.0 / std.num.max(fog.end - fog.start, 0.001)

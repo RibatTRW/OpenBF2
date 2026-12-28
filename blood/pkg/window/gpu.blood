@@ -31,6 +31,7 @@ priv fn log_text(bytes: Vec<u8>, length: i32) -> str {
 
 priv fn compile(kind: u32, stage: str, source: str) -> u32 needs { Gl } fails { Error } {
     let shader = Gl.create_shader(kind)
+    errdefer Gl.delete_shader(shader)
     gl_check("glCreateShader")?
     let readable = true
     provide { std.mem.Arena } {
@@ -61,8 +62,16 @@ priv fn compile(kind: u32, stage: str, source: str) -> u32 needs { Gl } fails { 
 /// Compiles and links a GLSL 3.30 vertex and fragment shader.
 pub fn program(vertex: str, fragment: str) -> Program needs { Gl } fails { Error } {
     let vs = compile(0x8B31, "vertex", vertex)?
+    // A linked program keeps its shaders until it is deleted itself.
+    defer Gl.delete_shader(vs)
     let fs = compile(0x8B30, "fragment", fragment)?
+    defer Gl.delete_shader(fs)
+    link(vs, fs)?
+}
+
+priv fn link(vs: u32, fs: u32) -> Program needs { Gl } fails { Error } {
     let id = Gl.create_program()
+    errdefer Gl.delete_program(id)
     gl_check("glCreateProgram")?
     Gl.attach_shader(id, vs)
     gl_check("glAttachShader")?
@@ -79,12 +88,12 @@ pub fn program(vertex: str, fragment: str) -> Program needs { Gl } fails { Error
         Gl.program_log(id, 4096, mut length, mut bytes)
         fail Error { call: "glLinkProgram", detail: log_text(bytes, length) }
     }
-    // The program keeps them until it is deleted.
-    Gl.delete_shader(vs)
-    gl_check("glDeleteShader")?
-    Gl.delete_shader(fs)
-    gl_check("glDeleteShader")?
     Program { id }
+}
+
+pub fn free_program(p: Program) needs { Gl } fails { Error } {
+    Gl.delete_program(p.id)
+    gl_check("glDeleteProgram")?
 }
 
 pub fn Program.bind(p: Program) needs { Gl } fails { Error } {
@@ -164,6 +173,7 @@ pub fn mesh(vertices: [f32], attributes: [u32], indices: [u32]) -> Mesh needs { 
     let vao: u32 = 0
     let vbo: u32 = 0
     let ebo: u32 = 0
+    errdefer { drop_mesh(vao, vbo, ebo) }
     Gl.gen_vertex_array(1, mut vao)
     gl_check("glGenVertexArrays")?
     Gl.bind_vertex_array(vao)
@@ -204,15 +214,18 @@ pub fn draw(m: Mesh, first: u32, count: u32) needs { Gl } fails { Error } {
     gl_check("glDrawElements")?
 }
 
+/// OpenGL ignores the name 0, so this also takes a mesh that was only partly made.
+priv fn drop_mesh(vao: u32, vbo: u32, ebo: u32) needs { Gl } {
+    let layout = vao
+    let vertices = vbo
+    let indices = ebo
+    Gl.delete_vertex_array(1, mut layout)
+    Gl.delete_buffer(1, mut vertices)
+    Gl.delete_buffer(1, mut indices)
+}
+
 pub fn free_mesh(m: Mesh) needs { Gl } fails { Error } {
-    let vao = m.vao
-    let vbo = m.vbo
-    let ebo = m.ebo
-    Gl.delete_vertex_array(1, mut vao)
-    gl_check("glDeleteVertexArrays")?
-    Gl.delete_buffer(1, mut vbo)
-    gl_check("glDeleteBuffers")?
-    Gl.delete_buffer(1, mut ebo)
+    drop_mesh(m.vao, m.vbo, m.ebo)
     gl_check("glDeleteBuffers")?
 }
 

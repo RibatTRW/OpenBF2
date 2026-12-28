@@ -20,6 +20,9 @@ pub struct Window {
 @derive(Copy, Eq)
 pub struct Size { width: i32, height: i32 }
 
+/// Whether there is nothing to draw on or to save: a minimised window can report no width or height.
+pub fn Size.is_empty(s: Size) -> bool { s.width <= 0 || s.height <= 0 }
+
 /// Initialises SDL video, opens the window and makes its context current. Depth testing is on; blending and culling are off.
 pub fn open(config: Config) -> Window needs { Sdl, Gl } fails { Error } {
     sdl_ok(Sdl.set_metadata(c"OpenBF2 Blood", c"0.1", c"openbf2-blood"), "SDL_SetAppMetadata")?
@@ -41,6 +44,7 @@ pub fn open(config: Config) -> Window needs { Sdl, Gl } fails { Error } {
     let .Some(raw) = made else { fail sdl_error("SDL_CreateWindow") }
     errdefer Sdl.destroy_window(raw)
     let .Some(context) = Sdl.create_context(raw) else { fail sdl_error("SDL_GL_CreateContext") }
+    errdefer { let _ = Sdl.destroy_context(context) }
     let paced = Sdl.swap_interval(if config.vsync { 1 } else { 0 })
     Gl.enable(0x0B71)
     gl_check("glEnable(GL_DEPTH_TEST)")?
@@ -58,8 +62,9 @@ pub fn open(config: Config) -> Window needs { Sdl, Gl } fails { Error } {
 pub fn close(move w: Window) needs { Sdl, Gl } fails { Error } {
     defer Sdl.quit()
     defer Sdl.destroy_window(w.raw)
-    gl_check("an OpenGL call before window.close")?
+    let pending = try gl_check("an OpenGL call before window.close")
     sdl_ok(Sdl.destroy_context(w.context), "SDL_GL_DestroyContext")?
+    pending?
 }
 
 /// The GPU and driver, for reports.
