@@ -838,7 +838,7 @@ priv fn Grain.tumble(mut g: Grain, e: Emitter, dt: f32) {
 }
 
 /// The mesh of stones, sparks and splinters: for every corner of every triangle its place and its place in the picture.
-pub struct Piece { name: str, picture: u32, corners: Vec<f32>, reach: f32 }
+pub struct Piece { path: str, picture: u32, corners: Vec<f32>, reach: f32 }
 
 /// The corners of the first of the copies that a particle mesh holds. The engine draws up to 26 particles with one
 /// call and has a copy for each, told apart by the number of its bone.
@@ -870,32 +870,40 @@ pub fn piece_corners(m: meshes.Mesh) -> Vec<f32> {
     out
 }
 
-/// The mesh that a script calls `name`, loaded once, or `.None` when no archive holds it.
+/// The mesh that a mesh particle system calls `name`.
 fn Assets.piece(mut s: Assets, a: archives.Archives, name: str) -> Option<u32>
     needs { std.sys.Fs, window.Gl } fails { window.Error } {
-    for i in 0..s.pieces.len() { if s.pieces[i].name == name { return .Some(i.to_u32()) } }
-    let path = "objects/effects/geometry/meshparticles/meshes/$name.bundledmesh"
-    let .Some(m) = read_mesh(a, path) else { s.missing.push(path); return .None }
+    s.piece_at(a, "objects/effects/geometry/meshparticles/meshes/$name.bundledmesh")?
+}
+
+/// A small mesh, loaded once, or `.None` when no archive holds it.
+fn Assets.piece_at(mut s: Assets, a: archives.Archives, path: str) -> Option<u32>
+    needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    for i in 0..s.pieces.len() { if s.pieces[i].path == path { return .Some(i.to_u32()) } }
+    let .Some(m) = read_mesh(a, path) else { s.missing.push(path.clone()); return .None }
     let corners = piece_corners(m)
-    if corners.is_empty() { s.missing.push(path); return .None }
+    if corners.is_empty() { s.missing.push(path.clone()); return .None }
     let picture = WHITE
     if !m.geoms[0].lods[0].draws[0].textures.is_empty() { picture = s.picture(a, m.geoms[0].lods[0].draws[0].textures[0])? ?? WHITE }
     let reach: f32 = 0.0
     for i in 0..corners.len() / 5 { reach = std.num.max(reach, length(v3(corners[i * 5], corners[i * 5 + 1], corners[i * 5 + 2]))) }
-    s.pieces.push(Piece { name: name.clone(), picture, corners, reach })
+    s.pieces.push(Piece { path: path.clone(), picture, corners, reach })
     .Some((s.pieces.len() - 1).to_u32())
 }
 
 /// Adds a mesh particle's corners, turned and enlarged by its own axes, with the colours of meshparticlemesh.fx.
 fn Piece.stand(p: Piece, g: Grain, e: Emitter, alpha: f32, effect_sun: V3, mut out: Vec<f32>) {
-    let m = g.axes
     // A solid piece takes neither its script's colour nor the light: the shader writes `(rgb, a)` without a type,
     // which in HLSL is the last number alone. Dividing takes back the light that the sprites' shader puts on.
     let color = e.color_of(g)
     color = if e.additive { v3(share(color.x), share(color.y), share(color.z)) }
         else { v3(alpha / std.num.max(effect_sun.x, 0.001), alpha / std.num.max(effect_sun.y, 0.001), alpha / std.num.max(effect_sun.z, 0.001)) }
     // A glowing one is masked by its opacity twice.
-    let cover = if e.additive { alpha * alpha } else { alpha }
+    p.put(g.world, g.axes, color, if e.additive { alpha * alpha } else { alpha }, mut out)
+}
+
+/// Adds its corners at `at`, turned and enlarged by the axes `m`.
+fn Piece.put(p: Piece, at: V3, m: [f32; 9], color: V3, alpha: f32, mut out: Vec<f32>) {
     for i in 0..p.corners.len() / 5 {
         let x = p.corners[i * 5]
         let y = p.corners[i * 5 + 1]
@@ -903,7 +911,7 @@ fn Piece.stand(p: Piece, g: Grain, e: Emitter, alpha: f32, effect_sun: V3, mut o
         let u = p.corners[i * 5 + 3]
         let v = p.corners[i * 5 + 4]
         put_corner(mut out, v3(
-            x * m[0] + y * m[3] + z * m[6] + g.world.x, x * m[1] + y * m[4] + z * m[7] + g.world.y, x * m[2] + y * m[5] + z * m[8] + g.world.z,
-        ), [u, v, u, v], 0.0, color, cover)
+            x * m[0] + y * m[3] + z * m[6] + at.x, x * m[1] + y * m[4] + z * m[7] + at.y, x * m[2] + y * m[5] + z * m[8] + at.z,
+        ), [u, v, u, v], 0.0, color, alpha)
     }
 }

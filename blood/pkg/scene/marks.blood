@@ -1,0 +1,268 @@
+/// The marks that rounds and explosions leave on walls and ground, as Geom/DecalSystem of the engine makes and ages
+/// them and Project Reality's decals.fx shades them.
+namespace scene
+
+/// How a script says that a mark looks. Metres and degrees.
+pub struct Stain {
+    picture: str = ""
+    slot: u32 = 0
+    /// Half its side.
+    size: f32 = 1.0
+    random_size: f32 = 0.0
+    color: V3
+    random_light: f32 = 0.0
+    turn: f32 = 0.0
+    random_turn: f32 = 0.0
+    animated: bool = false
+    random_frame: bool = false
+    frames: u32 = 0
+    columns: u32 = 0
+    frame_width: f32 = 0.0
+    frame_height: f32 = 0.0
+}
+
+/// A corner of a mark: its place, and its place in the picture.
+@derive(Copy)
+pub struct Corner { p: V3, u: f32, v: f32 }
+
+/// One mark on the wall or the ground, as triangles.
+pub struct Mark { slot: u32, age: f32, middle: V3, normal: V3, color: V3, corners: Vec<Corner> }
+
+/// All marks of a round, the oldest first.
+pub struct Marks {
+    known: Map<str, Stain>
+    ground: Vec<Mark>
+    things: Vec<Mark>
+    series: Series
+    /// Marks the material table names that no script or no picture was found for.
+    refused: Vec<str>
+}
+
+/// A ring of the engine holds one less than its room.
+const MOST_ON_GROUND: u64 = 63
+/// [CHOSEN, not recovered] The engine lets every object keep 31. The server does not say which object was hit, so all
+/// of them share this many.
+const MOST_ON_THINGS: u64 = 255
+
+const MARK_LIFE: f32 = 20.0
+/// The last seconds of its life, in which a mark fades.
+const MARK_FADE: f32 = 3.0
+/// It fades from this distance on, over so many metres.
+const MARK_FAR: f32 = 100.0
+const MARK_GONE: f32 = 30.0
+/// How far it lies above what it is on.
+const MARK_LIFT: f32 = 0.01
+
+pub fn Marks.new() -> Marks { Marks { known: Map.new(), ground: [], things: [], series: Series {}, refused: [] } }
+
+/// What the trace of its scripts says about the mark `name`.
+pub fn stain(trace: [u8], name: str) -> Stain {
+    let out = Stain { color: v3(1.0, 1.0, 1.0) }
+    for (command, value) in each_setting(trace, name) {
+        let x = sane(scripts.atof(value).to_f32())
+        match command {
+            "decaltexturename" => { out.picture = "${lower(value)}.dds" },
+            "size" => { out.size = x },
+            "randomsize" => { out.random_size = x },
+            "color" => { out.color = three(value) },
+            "randomcolorintensity" => { out.random_light = x },
+            "rotation" => { out.turn = x },
+            "randomrotation" => { out.random_turn = x },
+            "animationenable" => { out.animated = x != 0.0 },
+            "animationrandomizedstartframe" => { out.random_frame = x != 0.0 },
+            "animationframecount" => { out.frames = std.num.max(x, 0.0).to_u32() },
+            "animationframecountx" => { out.columns = std.num.max(x, 0.0).to_u32() },
+            "setanimationframewidthrelative" => { out.frame_width = x },
+            "setanimationframeheightrelative" => { out.frame_height = x },
+            _ => {},
+        }
+    }
+    out
+}
+
+priv const MARK_CORNERS: [[f32; 2]; 4] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
+
+/// Draws a mark's colour and its four corners by lot, in the engine's order, for a mark at `place` whose second row
+/// points away from the wall.
+pub fn Stain.lay(t: Stain, place: [f32; 16], mut series: Series) -> (V3, [Corner; 4]) {
+    let light = share(f(series.either() * d(t.random_light) + 1.0))
+    // The colour is packed into bytes.
+    let packed = v3(std.f32.floor(t.color.x * light * 255.0) / 255.0, std.f32.floor(t.color.y * light * 255.0) / 255.0, std.f32.floor(t.color.z * light * 255.0) / 255.0)
+    let shown: u32 = 0
+    if t.random_frame && t.frames > 1 { shown = std.f64.floor(series.draw() * (t.frames - 1).to_f64() * PER_DRAW).to_u32() }
+    let (sine, cosine) = std.f32.sin_cos((t.turn + f(series.either() * d(t.random_turn))) * RADIANS)
+    let size = t.size + f(series.either() * d(t.random_size))
+    let wide: f32 = 1.0
+    let high: f32 = 1.0
+    let left: f32 = 0.0
+    let top: f32 = 0.0
+    if t.animated {
+        wide = t.frame_width
+        high = t.frame_height
+        if t.frames > 0 && t.columns > 0 {
+            left = (shown % t.columns).to_f32() * wide
+            top = (shown / t.columns).to_f32() * high
+        }
+    }
+    let out = [Corner { p: v3(0.0, 0.0, 0.0), u: 0.0, v: 0.0 }; 4]
+    for i in 0..4 {
+        let x = MARK_CORNERS[i][0]
+        let z = MARK_CORNERS[i][1]
+        out[i] = Corner {
+            p: transform(v3((cosine * x - sine * z) * size, 0.0, (sine * x + cosine * z) * size), place),
+            u: left + (x + 1.0) * wide * 0.5, v: top + (1.0 - z) * high * 0.5,
+        }
+    }
+    (packed, out)
+}
+
+/// The part of a polygon on the side of the edge from `a` to `b` where `within` is, seen along `normal`.
+priv fn cut(shape: Vec<Corner>, a: V3, b: V3, within: V3, normal: V3) -> Vec<Corner> {
+    let away = cross(sub(b, a), normal)
+    if dot(away, sub(within, a)) > 0.0 { away = scaled(away, -1.0) }
+    let out: Vec<Corner> = []
+    for i in 0..shape.len() {
+        let p = shape[i]
+        let q = shape[(i + 1) % shape.len()]
+        let from = dot(away, sub(p.p, a))
+        let to = dot(away, sub(q.p, a))
+        if from <= 0.0 { out.push(p) }
+        if (from <= 0.0) == (to <= 0.0) { continue }
+        let k = from / (from - to)
+        out.push(Corner { p: add(p.p, scaled(sub(q.p, p.p), k)), u: p.u + (q.u - p.u) * k, v: p.v + (q.v - p.v) * k })
+    }
+    out
+}
+
+/// Adds the part of `quad` that lies over the triangle, laid onto it and lifted along `up`.
+fn drape(quad: [Corner; 4], triangle: [V3; 3], up: V3, mut out: Vec<Corner>) {
+    let normal = unit(cross(sub(triangle[1], triangle[0]), sub(triangle[2], triangle[0])))
+    let shape: Vec<Corner> = [quad[0], quad[1], quad[2], quad[3]]
+    for i in 0..3 {
+        shape = cut(shape, triangle[i], triangle[(i + 1) % 3], triangle[(i + 2) % 3], normal)
+        if shape.len() < 3 { return }
+    }
+    for i in 0..shape.len() {
+        shape[i].p = add(sub(shape[i].p, scaled(normal, dot(normal, sub(shape[i].p, triangle[0])))), scaled(up, MARK_LIFT))
+    }
+    for i in 1..shape.len() - 1 { for k in [0u64, i, i + 1] { out.push(shape[k]) } }
+}
+
+/// A mark's triangles on the ground around `at`: the nine cells of the height map there, each of two triangles that
+/// share the edge from (1, 0) to (0, 1).
+pub fn over_ground(quad: [Corner; 4], at: V3, height: (f32, f32) -> f32, cell: f32, first_x: f32, first_z: f32) -> Vec<Corner> {
+    let out: Vec<Corner> = []
+    if !(cell > 0.0) { return out }
+    let left = std.f32.floor((at.x - first_x) / cell) - 1.0
+    let near = std.f32.floor((at.z - first_z) / cell) - 1.0
+    let up = v3(0.0, 1.0, 0.0)
+    for row in 0..3 {
+        for column in 0..3 {
+            let x = first_x + (left + column.to_f32()) * cell
+            let z = first_z + (near + row.to_f32()) * cell
+            let a = v3(x, height(x, z), z)
+            let b = v3(x + cell, height(x + cell, z), z)
+            let c = v3(x, height(x, z + cell), z + cell)
+            let e = v3(x + cell, height(x + cell, z + cell), z + cell)
+            drape(quad, [a, b, c], up, mut out)
+            drape(quad, [e, b, c], up, mut out)
+        }
+    }
+    out
+}
+
+/// Reads how a mark looks and loads its picture, once.
+fn Marks.load(mut m: Marks, mut s: Scene, a: archives.Archives, files: Map<str, str>, name: str)
+    needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let key = lower(name)
+    if key.is_empty() || m.known.get_cloned(key).is_some() || m.refused.contains(key) { return }
+    let trace = effect_trace(files, { p => game_file(a, p) }, key)
+    let found = stain(trace.view_of(), key)
+    let slot: Option<u32> = if found.picture.is_empty() { .None } else { s.assets.picture(a, found.picture)? }
+    let .Some(picture) = slot else { m.refused.push(key); return }
+    s.assets.textures[picture.to_u64()].set_sampling(window.Sampling { repeat: false })?
+    found.slot = picture
+    m.known.insert(key, found)
+}
+
+/// How far from the ground something may land and still have landed on it. The server's ground and this one are the
+/// same height map, but the place comes rounded over the network.
+const ON_GROUND: f32 = 0.15
+
+/// Leaves a mark at `place`, as `landing` gives it. A mark that was not loaded before leaves none.
+fn Marks.leave(mut m: Marks, s: Scene, name: str, place: [f32; 16]) {
+    let .Some(t) = m.known.get_cloned(lower(name)) else { return }
+    let at = v3(place[12], place[13], place[14])
+    let (color, quad) = t.lay(place, mut m.series)
+    let normal = v3(place[4], place[5], place[6])
+    if !s.cluster.tiles.is_empty() && std.f32.abs(s.height(at.x, at.z) - at.y) < ON_GROUND {
+        let meta = s.cluster.tiles[0].meta
+        let corners = over_ground(quad, at, { x, z => s.height(x, z) }, meta.scale_x, meta.pos_x.to_f32(), meta.pos_z.to_f32())
+        if corners.is_empty() { return }
+        if m.ground.len() >= MOST_ON_GROUND { let _ = try m.ground.remove(0) }
+        m.ground.push(Mark { slot: t.slot, age: 0.0, middle: at, normal, color, corners })
+        return
+    }
+    let corners: Vec<Corner> = []
+    for i in [0u64, 1, 2, 2, 3, 0] {
+        let c = quad[i]
+        c.p = add(c.p, scaled(normal, MARK_LIFT))
+        corners.push(c)
+    }
+    if m.things.len() >= MOST_ON_THINGS { let _ = try m.things.remove(0) }
+    m.things.push(Mark { slot: t.slot, age: 0.0, middle: at, normal, color, corners })
+}
+
+/// Makes every mark `dt` seconds older and forgets those that have faded.
+priv fn grow_old(mut marks: Vec<Mark>, dt: f32) {
+    for i in 0..marks.len() { marks[i].age += dt }
+    while !marks.is_empty() && marks[0].age > MARK_LIFE { let _ = try marks.remove(0) }
+}
+
+/// How much of a mark is left at its age, seen from `distance`.
+pub fn Mark.left(m: Mark, distance: f32) -> f32 {
+    (1.0 - share((m.age - (MARK_LIFE - MARK_FADE)) / MARK_FADE)) * (1.0 - share((distance - MARK_FAR) / MARK_GONE))
+}
+
+/// Draws the marks in view, for the sprites' program.
+fn Renderer.draw_marks(mut r: Renderer, s: Scene, c: Camera, view: [f32; 16], dt: f32) needs { window.Gl } fails { window.Error } {
+    grow_old(mut r.smoke.marks.ground, dt)
+    grow_old(mut r.smoke.marks.things, dt)
+    let seen = frustum(view)
+    let to_sun = scaled(unit(from_script(s.level.sun.direction)), -1.0)
+    let sun = from_script(s.level.sun.color)
+    let ambient = from_script(s.level.sun.ambient_color)
+    let by = r.smoke.effect_sun
+    r.smoke.flakes.clear()
+    r.smoke.corners.clear()
+    for ring in 0..2 {
+        let marks: view Vec<Mark> = if ring == 0 { r.smoke.marks.ground } else { r.smoke.marks.things }
+        for m in marks {
+            let alpha = m.left(length(sub(m.middle, c.eye)))
+            if !(alpha > 0.0) || !seen.sees(m.middle, 5.0) { continue }
+            let lit = add(ambient, scaled(sun, dot(m.normal, to_sun) * 0.5 + 0.5))
+            // Dividing takes back the light that the sprites' shader puts on.
+            let color = v3(
+                m.color.x * lit.x / std.num.max(by.x, 0.001), m.color.y * lit.y / std.num.max(by.y, 0.001),
+                m.color.z * lit.z / std.num.max(by.z, 0.001),
+            )
+            let first = r.smoke.corners.len() / CORNER_NUMBERS
+            for k in m.corners { put_corner(mut r.smoke.corners, k.p, [k.u, k.v, k.u, k.v], 0.0, color, alpha) }
+            r.smoke.flakes.push(Flake {
+                distance: 0.0, picture: m.slot, additive: false, plume: 0, grain: 0, alpha, first: first.to_u32(), corners: m.corners.len().to_u32(),
+            })
+        }
+    }
+    let count = r.smoke.flakes.len()
+    if count == 0 { return }
+    r.send_sprites(s, c, view)?
+    let counts = Counts {}
+    r.draw_sprites(s, 0, count, mut counts)?
+}
+
+/// Loads a mark by the name that the material table gives it.
+pub fn Renderer.load_mark(mut r: Renderer, mut s: Scene, a: archives.Archives, e: Effects, name: str)
+    needs { std.sys.Fs, window.Gl } fails { window.Error } { r.smoke.marks.load(mut s, a, e.files, name)? }
+
+/// Leaves a mark, seen from the next frame on.
+pub fn Renderer.mark(mut r: Renderer, s: Scene, name: str, place: [f32; 16]) { r.smoke.marks.leave(s, name, place) }

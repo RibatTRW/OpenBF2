@@ -7,6 +7,9 @@ struct Flash { effect: str, place: [f32; 16] }
 /// What a round's script says about its end.
 struct Round { material: u16 = 0, ends_as: str = "", explosive: u16 = 0, by_ground: bool = false }
 
+/// The tracer of a weapon's rounds, its mesh, and how fast the weapon sends it off.
+struct Shine { tracer: scene.Tracer, piece: u32, speed: f32 }
+
 /// The bones that a weapon's first part follows, as `read_weapon` in the soldiers package puts it on them.
 const OWN_WEAPON_BONE: u64 = 54
 const WEAPON_BONE: u64 = 64
@@ -22,6 +25,10 @@ struct Blasts {
     rounds: Map<str, Round>
     /// Effects still to load, and how many of `Actors.weapons` have named theirs.
     to_load: Vec<str>
+    marks_to_load: Vec<str>
+    /// The tracers of `Actors.weapons`, by the same index, and how many shots everybody has fired.
+    tracers: Vec<Option<Shine>>
+    fired: Map<u16, u32>
     weapons_seen: u64
     shots: u64
     impacts: u64
@@ -96,24 +103,40 @@ fn Blasts.round(mut b: Blasts, mut a: Actors, name: str) -> Round needs { std.sy
 
 fn Blasts.new(a: Actors) -> Blasts needs { std.sys.Fs } {
     Blasts {
-        effects: scene.Effects.new(a.files), world: [], hands: [], rounds: Map.new(), to_load: [], weapons_seen: 0,
+        effects: scene.Effects.new(a.files), world: [], hands: [], rounds: Map.new(), to_load: [], marks_to_load: [], tracers: [], fired: Map.new(), weapons_seen: 0,
         shots: 0, impacts: 0, explosions: 0,
     }
 }
 
 /// Loads the next effect that a weapon of the round may need. False when all are there.
-fn Blasts.prepare(mut b: Blasts, mut s: scene.Scene, mut a: Actors) -> bool needs { std.sys.Fs, window.Gl } fails { window.Error } {
+fn Blasts.prepare(mut b: Blasts, mut painter: scene.Renderer, mut s: scene.Scene, mut a: Actors) -> bool needs { std.sys.Fs, window.Gl } fails { window.Error } {
     if b.weapons_seen < a.weapons.len() {
         for f in a.weapons[b.weapons_seen].flashes { b.to_load.push(f.effect.clone()) }
         let name = a.weapons[b.weapons_seen].round.clone()
+        let speed = a.weapons[b.weapons_seen].speed
         b.weapons_seen += 1
-        if name.is_empty() { return true }
+        if name.is_empty() { b.tracers.push(.None); return true }
+        let shine: Option<Shine> = .None
+        if a.paths.get_cloned("${plain(name)}.con") is .Some(file) {
+            let files: Map<str, str> = Map.new()
+            files.insert(plain(name), file)
+            let trace = scene.effect_trace(files, { p => try { .Some(a.files.read(p)?) } catch { _ => .None } }, name)
+            if scene.tracer(trace.view_of(), name) is .Some(tracer) {
+                if b.effects.piece(mut s, a.files, tracer.template)? is .Some((piece, _)) { shine = .Some(Shine { tracer, piece, speed }) }
+            }
+        }
+        b.tracers.push(move shine)
         let r = b.round(mut a, name)
         b.to_load.push(r.ends_as.clone())
         for e in b.effects.table.all_of(r.material) { b.to_load.push(e.clone()) }
-        if r.by_ground { for e in b.effects.table.all_of(r.explosive) { b.to_load.push(e.clone()) } }
+        for m in b.effects.table.marks_of(r.material) { b.marks_to_load.push(m.clone()) }
+        if r.by_ground {
+            for e in b.effects.table.all_of(r.explosive) { b.to_load.push(e.clone()) }
+            for m in b.effects.table.marks_of(r.explosive) { b.marks_to_load.push(m.clone()) }
+        }
         return true
     }
+    if !b.marks_to_load.is_empty() { let m = b.marks_to_load.pop() ?? ""; painter.load_mark(mut s, a.files, b.effects, m)?; return true }
     let name = b.to_load.pop() catch { _ => return false }
     b.effects.load(mut s, a.files, name)?
     true
@@ -130,18 +153,36 @@ priv fn sweep(mut plumes: Vec<scene.Plume>) {
     }
 }
 
+/// Who fired: the soldier's number, the height of the ground he stands on, and where and which way he looks.
+struct Shooter { id: u16, floor: f32, eye: scene.V3, ahead: scene.V3, own_hands: bool }
+
+/// Where a tracer and the player's line of sight meet.
+const MEETING: f32 = 20.0
+
 /// Starts the effects of one shot of `weapon`, whose first part stands at `place`.
-priv fn Blasts.flash(mut b: Blasts, a: Actors, weapon: u64, place: [f32; 16], own_hands: bool) {
+priv fn Blasts.flash(mut b: Blasts, mut painter: scene.Renderer, a: Actors, weapon: u64, place: [f32; 16], by: Shooter) {
     b.shots += 1
+    let muzzle = place
     for f in a.weapons[weapon].flashes {
         let at = scene.multiply(f.place, place)
-        if own_hands { b.effects.start(f.effect, at, true, mut b.hands) } else { b.effects.start(f.effect, at, false, mut b.world) }
+        if by.own_hands { b.effects.start(f.effect, at, true, mut b.hands) } else { b.effects.start(f.effect, at, false, mut b.world) }
+        painter.toss(b.effects, f.effect, at, by.own_hands, by.floor)
+        if f.effect.starts_with("e_muzz") { muzzle = at }
     }
+    let count = (b.fired.get_cloned(by.id) ?? 0) + 1
+    b.fired.insert(by.id, count)
+    if weapon >= b.tracers.len() { return }
+    let .Some(t) = b.tracers[weapon] else { return }
+    if count % t.tracer.interval != 0 { return }
+    let from = scene.v3(muzzle[12], muzzle[13], muzzle[14])
+    let to = scene.v3(by.eye.x + by.ahead.x * MEETING - from.x, by.eye.y + by.ahead.y * MEETING - from.y, by.eye.z + by.ahead.z * MEETING - from.z)
+    let far = std.num.max(std.f32.sqrt(to.x * to.x + to.y * to.y + to.z * to.z), 0.001)
+    painter.trace(t.tracer, t.piece, from, scene.v3(to.x / far * t.speed, to.y / far * t.speed, to.z / far * t.speed))
 }
 
 /// Starts the flashes of every weapon that has fired since the last frame. `own` counts the player's own shots,
-/// seen through his own eyes.
-fn Blasts.fire(mut b: Blasts, mut a: Actors, p: Playback, own: u32, view: View) {
+/// seen through his own eyes, and `own_id` is his number.
+fn Blasts.fire(mut b: Blasts, mut painter: scene.Renderer, mut a: Actors, p: Playback, own: u32, own_id: u16, view: View) {
     sweep(mut b.world)
     sweep(mut b.hands)
     for id in std.mem.take(mut a.shots) {
@@ -151,17 +192,21 @@ fn Blasts.fire(mut b: Blasts, mut a: Actors, p: Playback, own: u32, view: View) 
             let bones: view Vec<soldiers.Mat4> = a.bodies[i].soldier.pose.world
             if bones.len() <= WEAPON_BONE { continue }
             let at = scene.world_matrix(scene.v3(spot.position.x, spot.position.y, spot.position.z), spot.yaw, 0.0, 0.0)
-            b.flash(a, a.bodies[i].weapon, scene.multiply(bones[WEAPON_BONE].m, at), false)
+            let place = scene.multiply(bones[WEAPON_BONE].m, at)
+            let aim = scene.camera(scene.v3(place[12], place[13], place[14]), spot.yaw, spot.pitch)
+            b.flash(mut painter, a, a.bodies[i].weapon, place, Shooter { id, floor: spot.position.y - 1.0, eye: aim.eye, ahead: aim.forward, own_hands: false })
         }
     }
     if own == 0 || !view.own_eyes || a.arms.is_empty() { return }
     let bones: view Vec<soldiers.Mat4> = a.arms[0].soldier.pose.world
     if bones.len() <= OWN_WEAPON_BONE { return }
-    b.flash(a, a.arms[0].weapon, scene.multiply(bones[OWN_WEAPON_BONE].m, scene.world_matrix(view.camera.eye, view.yaw, view.pitch, 0.0)), true)
+    let place = scene.multiply(bones[OWN_WEAPON_BONE].m, scene.world_matrix(view.camera.eye, view.yaw, view.pitch, 0.0))
+    let floor = if p.spot(own_id) is .Some(spot) { spot.position.y - 1.0 } else { view.camera.eye.y - 1.47 }
+    b.flash(mut painter, a, a.arms[0].weapon, place, Shooter { id: own_id, floor, eye: view.camera.eye, ahead: view.camera.forward, own_hands: true })
 }
 
 /// Starts what the server said landed or blew up.
-fn Blasts.land(mut b: Blasts, mut a: Actors, impacts: Vec<bridge.Impact>, names: bridge.Tables) needs { std.sys.Fs } {
+fn Blasts.land(mut b: Blasts, mut painter: scene.Renderer, s: scene.Scene, mut a: Actors, impacts: Vec<bridge.Impact>, names: bridge.Tables) needs { std.sys.Fs } {
     for i in impacts {
         if b.world.len() >= MOST_PLUMES { return }
         let place = scene.landing(
@@ -175,7 +220,8 @@ fn Blasts.land(mut b: Blasts, mut a: Actors, impacts: Vec<bridge.Impact>, names:
             b.explosions += 1
             b.effects.start(r.ends_as, place, false, mut b.world)
             if !r.by_ground { continue }
-        } else { b.impacts += 1 }
+        } else { b.impacts += 1; painter.landed(scene.v3(i.position.x, i.position.y, i.position.z)) }
         b.effects.start(by_ground, place, false, mut b.world)
+        painter.mark(s, b.effects.table.mark(i.own, i.other, i.how), place)
     }
 }
