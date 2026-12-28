@@ -158,7 +158,7 @@ class Script:
         name = r.choice(SQUADS)
         return r.choice([
             self.time, self.time, self.time, self.tick, self.tick, self.tick, self.tick, self.update, self.update, self.update, self.update, self.update,
-            self.update, self.update, self.set, self.set, self.set, self.set, self.set, self.set, self.created, self.gone,
+            self.update, self.update, self.set, self.set, self.set, self.set, self.set, self.set, self.created, self.gone, self.checks, self.messages, self.leaders,
             lambda: f"renamed {p} {r.choice(PEOPLE)}{r.choice(['', '_2'])}",
             lambda: f"teamfix {p} {r.randint(0, 2)} {self.player()} {r.randint(0, 2)}",
             lambda: f"named {team} {squad} {name}", lambda: f"private {team} {squad} {yes}", lambda: f"leader {team} {squad} {r.choice([p, p, 255])}",
@@ -177,6 +177,28 @@ class Script:
             lambda: f"unlocked {p} {r.randint(0, 15)} {r.randint(0, 2)}", lambda: f"spam {p} {yes}", lambda: f"spam {p} 1", lambda: f"reloads {p}",
             lambda: f"choose {p} {r.randint(0, 15)} {r.randint(0, 2)} {r.randint(0, 15)}", lambda: f"level {yes}",
             lambda: f"radio {r.randint(1, 6)} {r.randint(1, 9)} {r.randint(1, 40)}"])()
+
+    def checks(self):
+        """The server is asked about a changed team three times and no more."""
+        p, team = self.player(), self.r.randint(1, 2)
+        return "\n".join(f"set {p} team {(team + i) % 2 + 1} 1\n{self.tick()}" for i in range(5))
+
+    def messages(self):
+        """More radio messages than allowed, and a while later."""
+        r = self.r
+        p = self.player()
+        lines = [f"set {p} commander {r.randint(0, 1)}", f"radio {r.randint(1, 3)} {r.randint(1, 9)} {r.choice([10, 20, 60])}"]
+        lines += [f"spam {p} 1"] * r.randint(1, 8) + [line for _ in range(3) for line in (self.time(), self.tick())]
+        return "\n".join(lines)
+
+    def leaders(self):
+        """Several leaders in one squad, as between two updates: the one with the best score counts."""
+        r, team, squad = self.r, self.r.randint(1, 2), self.r.randint(1, 9)
+        lines = []
+        for _ in range(3):
+            p = self.player()
+            lines += [f"set {p} team {team} 0", f"set {p} squad {squad}", f"set {p} leader 1", f"score {p} {r.randint(0, 9)} 0"]
+        return "\n".join([*lines, f"who-leads {team} {squad}"])
 
     def time(self):
         r = self.r
