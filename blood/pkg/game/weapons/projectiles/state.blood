@@ -1,6 +1,223 @@
-/// Bullets, grenades and rockets in flight.
+/// Bullets, grenades and rockets in flight, after GenericProjectile.cpp and GenericProjectileTemplate.cpp.
+///
+/// A projectile is an object (`game.objects`) and one `Projectile` here, which keeps what only projectiles have.
+/// `at` finds it by the object's id. How it moves is its `Flight`; what it does when it hits is its `Parts`.
 namespace game.weapons.projectiles
 
-pub struct State {}
+/// How a value is drawn: Core/Random.h. The numbers are the C++ ones.
+@derive(Copy, Eq)
+pub enum Draw { Fixed, Uniform, Exponential, Normal }
 
-pub fn State.new() -> State { State {} }
+/// `value` and `variation` mean what `draw` says. `relative` gives half of the draws the other sign.
+@derive(Copy, Eq)
+pub struct Spread { draw: Draw = .Fixed, value: f32 = 1.0, variation: f32 = 0.0, relative: bool = false }
+
+/// What moves the object. `Mesh` bodies belong to the vehicles; here they only keep their values.
+@derive(Copy, Eq)
+pub enum BodyKind { Point, TurningPoint, Mesh }
+
+/// What a projectile's template sets beyond `game.objects.Template`, with the values it has before a script changes them.
+pub struct ProjectileTemplate {
+    /// The place of its object template in `game.objects.State.templates`.
+    template: u64
+    /// The components each projectile of it starts with.
+    parts: game.weapons.projectiles.parts.Parts = game.weapons.projectiles.parts.Parts {}
+    body: Option<BodyKind> = .Some(.Point)
+    mass: f32 = 1.0
+    gravity: f32 = 1.0
+    drag: f32 = 0.0
+    /// -1 leaves it to the kind of the body.
+    other_collision_lod: i32 = -1
+    material: i32 = 0
+    /// Its networkable info is not empty: the server tells the clients about it.
+    networked: bool = false
+    has_geometry: bool = true
+    time_to_live: Spread = Spread { draw: .Uniform, value: 3.0 }
+    max_tracer_scale: f32 = 100.0
+    min_tracer_scale: f32 = 5.0
+    /// Above 0 only for the template that is drawn as a tracer.
+    tracer_scale: f32 = 0.0
+    tracer_size: f32 = 1.0
+    /// Seconds after which a hit on the own team no longer counts as a team kill, or -1 for never.
+    team_kill_ends: f32 = -1.0
+    /// The geometry template that a round turned into a tracer is drawn with, above and under water.
+    tracer: str = ""
+    water_tracer: str = ""
+    tracer_interval: i32 = 1
+    tracer_converges_at: f32 = 100.0
+    /// Seconds, and the same in ticks. `set_arming_delay` keeps them together.
+    arming_delay: f32 = 0.0
+    arming_ticks: i32 = 0
+    start_delay: f32 = 0.0
+    damage: f32 = 10.0
+    /// -1 means `damage`. Read it with `least_damage`.
+    min_damage: f32 = -1.0
+    loses_damage_from: f32 = 0.0
+    loses_damage_to: f32 = 0.0
+    acceleration: f32 = 0.0
+    max_speed: f32 = 0.0
+    /// It goes off when its time is over, instead of only going away.
+    ends_with_effect: bool = true
+    invisible: bool = false
+    is_listed: bool = false
+    has_camera: bool = false
+    damages_owner: bool = false
+    damages_downed: bool = false
+    on_map: bool = false
+    map_icon: i32 = -1
+    /// The client shows its own guess until the server's projectile takes over.
+    guessed: bool = false
+    water_slows: f32 = 0.5
+    /// The effect behind it: under water and in the air.
+    water_trail: str = ""
+    trail: str = ""
+    /// The objects' templates of the two trails, once they were looked up.
+    water_trail_template: Option<u64> = .None
+    trail_template: Option<u64> = .None
+    /// It goes off once it has come to rest.
+    ends_at_rest: bool = false
+    rest_speed: f32 = 0.125
+    can_pick_up: bool = false
+}
+
+/// A body that moves as one point, after PointPhysicsNode.cpp. `turn` is there for RotationalPointPhysicsNode.cpp.
+@derive(Copy, Eq)
+pub struct Flight {
+    kind: BodyKind = .Point
+    enabled: bool = true
+    speed: game.Vec3 = game.NOWHERE
+    acceleration: game.Vec3 = game.NOWHERE
+    /// Speed to add in the next tick.
+    impulse: game.Vec3 = game.NOWHERE
+    /// The mean speed of the last tick, which moved it.
+    mean_speed: game.Vec3 = game.NOWHERE
+    drag: f32 = 0.0
+    mass: f32 = 1.0
+    gravity: f32 = 1.0
+    under_water: f32 = 0.0
+    /// Something else moves it, so the tick leaves it alone.
+    held: bool = false
+    sleep_after: i32 = 30
+    awake_for: i32 = 0
+    last_place: game.Vec3 = game.NOWHERE
+    /// How fast it really went over the last tick, whatever moved it.
+    real_speed: game.Vec3 = game.NOWHERE
+    other_collision_lod: i32 = 0
+    turning: game.Vec3 = game.NOWHERE
+    mean_turning: game.Vec3 = game.NOWHERE
+    turning_acceleration: game.Vec3 = game.NOWHERE
+    friction: game.Vec3 = game.NOWHERE
+    turning_friction: game.Vec3 = game.NOWHERE
+}
+
+/// The effect that `game.damage` shows for it, which the C++ takes from its template's name.
+@derive(Copy, Eq)
+pub enum Blast { Plain, Flash, Fire, Gas }
+
+/// The geometry a projectile is drawn with, as far as the rules ask.
+@derive(Copy, Eq)
+pub enum Look { Nothing, Own, Tracer, WaterTracer }
+
+pub struct Projectile {
+    id: game.objects.ObjectId
+    /// The place of its template in `State.templates`.
+    template: u64
+    flight: Option<Flight> = .None
+    parts: game.weapons.projectiles.parts.Parts = game.weapons.projectiles.parts.Parts {}
+    look: Look = .Nothing
+    team: i32 = 0
+    player: Option<game.rules.players.PlayerId> = .None
+    helpers: Vec<game.rules.players.PlayerId> = []
+    launcher_weapon: Option<game.objects.WeakId> = .None
+    launcher_vehicle: Option<game.objects.WeakId> = .None
+    active: bool = false
+    /// It is over, or waits for its launch: it neither moves by its parts nor hits.
+    hidden: bool = false
+    /// Two clocks at the launch: the exact one of the machine, and that of the round.
+    launched_exactly: f32 = 0.0
+    launched_at: f32 = 0.0
+    launch_tick: u32 = 0
+    launches: i32 = 0
+    start: game.Vec3 = game.NOWHERE
+    damage: f32
+    /// The last hit: what it was made of, when, where, which way it faced and what was hit.
+    hit_material: i32 = 0
+    hit_tick: i32 = NEVER_HIT
+    hit_normal: game.Vec3 = game.NOWHERE
+    hit_place: game.Vec3 = game.NOWHERE
+    hit_object: Option<game.objects.WeakId> = .None
+    hit_effect_tick: u32 = 0
+    counted_hit_tick: u32 = 0
+    counts_hit: bool = false
+    camera: Option<game.objects.ObjectId> = .None
+    camera_before: i32 = -1
+    /// The visible round that flies with it, for a gun that shows only every so many.
+    tracer: Option<game.objects.WeakId> = .None
+    is_tracer: bool = false
+    /// This is the client's guess, not the server's projectile.
+    guess: bool = false
+    /// No projectile of the server has taken this guess over yet.
+    guess_is_free: bool = true
+    /// On the server's projectile: the guess that is still shown for it, and the copy that the guess is led to.
+    stand_in: Option<game.objects.WeakId> = .None
+    lead: Option<game.objects.WeakId> = .None
+    waits_for_rest: bool = false
+    /// Where it was a tick ago.
+    before: game.Vec3 = game.NOWHERE
+    trail: Option<game.objects.ObjectId> = .None
+    blast: Blast = .Plain
+    tracer_speed: game.Vec3 = game.NOWHERE
+}
+
+/// The tick of a hit that never was.
+pub const NEVER_HIT: i32 = -1000
+
+pub struct State {
+    list: Vec<Projectile>
+    templates: Vec<ProjectileTemplate>
+    /// For each place in the objects' list and in the objects' templates: one more than the place here, or 0.
+    by_object: Vec<u64>
+    by_template: Vec<u64>
+    materials: Materials
+    random: Random
+    /// What pulls and blows at every body.
+    gravity: f32
+    wind: game.Vec3
+    /// The exact clock of the machine and the clock of the round, both in seconds.
+    exact_time: f64
+    round_time: f64
+}
+
+pub fn State.new() -> State {
+    State {
+        list: [], templates: [], by_object: [], by_template: [], materials: Materials.new(), random: Random.new()
+        gravity: 0.0, wind: game.NOWHERE, exact_time: 0.0, round_time: 0.0
+    }
+}
+
+/// The place of the object's projectile in `State.list`, if it is one.
+pub fn find(w: game.World, id: game.objects.ObjectId) -> Option<u64> {
+    let s = w.weapons.projectiles
+    if id.at >= s.by_object.len() || s.by_object[id.at] == 0 { return .None }
+    let place = s.by_object[id.at] - 1
+    if s.list[place].id == id { .Some(place) } else { .None }
+}
+
+/// The same for an object that has to be a projectile. Stops the program for any other.
+pub fn at(w: game.World, id: game.objects.ObjectId) -> u64 {
+    let place = find(w, id)
+    if place.is_none() { game.stop("an object that is not a projectile was used as one") }
+    place ?? 0
+}
+
+pub fn get(w: game.World, id: game.objects.ObjectId) -> view Projectile { w.weapons.projectiles.list[at(w, id)] }
+
+/// The template of a projectile.
+pub fn template_of(w: game.World, id: game.objects.ObjectId) -> view ProjectileTemplate {
+    w.weapons.projectiles.templates[get(w, id).template]
+}
+
+/// The projectile a weak id leads to, unless it was deleted since.
+pub fn still(w: game.World, weak: Option<game.objects.WeakId>) -> Option<game.objects.ObjectId> {
+    if weak is .Some(id) { game.objects.find_weak(w, id) } else { .None }
+}
