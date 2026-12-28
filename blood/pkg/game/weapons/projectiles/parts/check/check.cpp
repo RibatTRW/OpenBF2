@@ -47,7 +47,10 @@ extern ObjectManager* objectManager;
 extern PhysicsNodeManager* physicsNodeManager;
 extern ObjectTemplateManager* objectTemplateManager;
 extern ResponsePhysicsManager* responsePhysicsManager;
+extern IBase* heightmapCluster;
 } } }
+
+namespace dice { namespace hfe { bool isDedicated() { return false; } } }
 
 static long nothing() { return 0; }
 static double zeroDouble() { return 0.0; }
@@ -279,6 +282,7 @@ int main(int, char** argv) {
     static void* retTable[512]; for (void*& t : retTable) t = reinterpret_cast<void*>(&retOne);
     retTable[63] = reinterpret_cast<void*>(&nothing);
     retTable[174] = reinterpret_cast<void*>(&nothing);
+    retTable[111] = reinterpret_cast<void*>(&nothing);
     static void* logic[1024]; logic[0] = retTable;
     Object::mObjectManager = reinterpret_cast<ObjectManager*>(manager);
     objectManager = reinterpret_cast<ObjectManager*>(manager);
@@ -293,6 +297,10 @@ int main(int, char** argv) {
     physTable[8] = reinterpret_cast<void*>(&zeroDouble);
     static void* physObj[4]; physObj[0] = physTable;
     basicPhysicsSystem = reinterpret_cast<IBase*>(physObj);
+    static void* hmTable[64]; for (void*& t : hmTable) t = reinterpret_cast<void*>(&nothing);
+    hmTable[39] = reinterpret_cast<void*>(&zeroDouble);
+    static void* hmObj[4]; hmObj[0] = hmTable;
+    dice::hfe::world::heightmapCluster = reinterpret_cast<IBase*>(hmObj);
     static FakeManager physicsManager;
     physicsNodeManager = reinterpret_cast<PhysicsNodeManager*>(&physicsManager);
     MaterialManager* mm = new MaterialManager();
