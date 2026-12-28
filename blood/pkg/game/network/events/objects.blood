@@ -26,6 +26,7 @@ pub fn make(mut w: game.World, template: u32, net: u32, position: net.Vec3, rota
     } else {
         place = turned(-rotation.z, -rotation.y, -rotation.x)
     }
+    free_ids(mut w)
     let id = game.objects.create(mut w, t, net, .Some(place.moved(spot_of(position))))
     game.objects.update_flags(mut w, id, FROM_SERVER, 0)
     be_still(mut w, id)
@@ -37,6 +38,14 @@ pub fn make(mut w: game.World, template: u32, net: u32, position: net.Vec3, rota
     }
     if game.objects.get(w, id).net != .Some(net) { miss(mut w, "same id", net.to_u64()) }
     .Some(id)
+}
+
+/// Takes the ids back from objects that are gone, so that the server can give them again. The C++ client does it when it
+/// hears of each deletion, network event 17; here it is done before an id is needed.
+pub fn free_ids(mut w: game.World) {
+    let kept: Vec<game.network.Known> = []
+    for k in w.network.known { if game.objects.is_there(w, k.id) { kept.push(k) } }
+    if kept.len() < w.network.known.len() { w.network.known = move kept }
 }
 
 /// A template by the number the server uses.
@@ -57,9 +66,20 @@ pub fn switch_on(mut w: game.World, id: game.objects.ObjectId) {
 /// Whether a player can control it. Its class is asked, as the C++ asks for `IPlayerControlObject`.
 priv fn is_control(w: game.World, id: game.objects.ObjectId) -> bool {
     match game.objects.class_of(w, id) {
-        .PlayerControlObject | .Soldier => true
-        .Plain | .Simple | .Bundle | .LightSource | .Engine | .GenericFireArm | .EffectBundle | .AirDraftEffectBundle => false
-        .WheelEffectBundle | .OverheadCamera | .Zipline | .GrapplingHookRope => false
+        .PlayerControlObject | .Soldier | .FreeCamera | .LadderContainer | .ZiplineContainer => true
+        .GrapplingHookRopeContainer | .Parachute => true
+        .Plain | .Simple | .Bundle | .LightSource | .Engine | .GenericFireArm | .EffectBundle => false
+        .AirDraftEffectBundle | .WheelEffectBundle | .OverheadCamera | .Zipline | .GrapplingHookRope => false
+        .DynamicBundle | .Camera | .EntryPoint | .RotationalBundle | .GroundEffectBundle | .Emitter => false
+        .Particle | .SpriteParticle | .SpriteParticleSystem | .MeshParticleSystem | .TrailSystem => false
+        .ParticleSystemEmitter | .NonScreenAlignedParticleSystem | .Decal | .EnvMap | .FloatingBundle => false
+        .Spring | .Wing | .LandingGear | .Rotor | .ForceObject | .AntennaObject | .AnimatedBundle | .Item => false
+        .ItemContainer | .DestroyableObject | .DestroyableWindowsBundle | .DestroyableWindow | .Kit => false
+        .MaskObject | .GenericProjectile | .ObjectSpawner | .KitPart | .SupplyDepot | .SupplyObject => false
+        .ControlPoint | .Obstacle | .AreaObject | .TargetObject | .Ladder | .ZiplineRope | .RopeLink => false
+        .HookLink | .RemoteControlledObject | .TurnableRemoteControlledObject | .Trigger => false
+        .AmbientEffectArea | .Triggerable | .TriggerableTarget | .UAVVehicle | .DropVehicle | .Sound => false
+        .SpawnPoint => false
     }
 }
 
