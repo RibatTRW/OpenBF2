@@ -18,8 +18,6 @@ pub enum BodyKind { Point, TurningPoint, Mesh }
 
 /// What a projectile's template sets beyond `game.objects.Template`, with the values it has before a script changes them.
 pub struct ProjectileTemplate {
-    /// The place of its object template in `game.objects.State.templates`.
-    template: u64
     /// The components each projectile of it starts with.
     parts: game.weapons.projectiles.parts.Parts = game.weapons.projectiles.parts.Parts {}
     body: Option<BodyKind> = .Some(.Point)
@@ -120,7 +118,7 @@ pub enum Look { Nothing, Own, Tracer, WaterTracer }
 
 pub struct Projectile {
     id: game.objects.ObjectId
-    /// The place of its template in `State.templates`.
+    /// The place of its object template in `game.objects.State.templates`.
     template: u64
     flight: Option<Flight> = .None
     parts: game.weapons.projectiles.parts.Parts = game.weapons.projectiles.parts.Parts {}
@@ -174,10 +172,10 @@ pub const NEVER_HIT: i32 = -1000
 
 pub struct State {
     list: Vec<Projectile>
-    templates: Vec<ProjectileTemplate>
-    /// For each place in the objects' list and in the objects' templates: one more than the place here, or 0.
+    free: Vec<u64>
+    templates: game.objects.templates.reader.Table<ProjectileTemplate>
+    /// For each place in the objects' list: one more than the place here, or 0.
     by_object: Vec<u64>
-    by_template: Vec<u64>
     materials: Materials
     random: Random
     /// What pulls and blows at every body.
@@ -190,7 +188,7 @@ pub struct State {
 
 pub fn State.new() -> State {
     State {
-        list: [], templates: [], by_object: [], by_template: [], materials: Materials.new(), random: Random.new()
+        list: [], free: [], templates: game.objects.templates.reader.Table.new(), by_object: [], materials: Materials.new(), random: Random.new()
         gravity: 0.0, wind: game.NOWHERE, exact_time: 0.0, round_time: 0.0
     }
 }
@@ -214,7 +212,8 @@ pub fn get(w: game.World, id: game.objects.ObjectId) -> view Projectile { w.weap
 
 /// The template of a projectile.
 pub fn template_of(w: game.World, id: game.objects.ObjectId) -> view ProjectileTemplate {
-    w.weapons.projectiles.templates[get(w, id).template]
+    let s = w.weapons.projectiles
+    s.templates.rows[s.templates.find(get(w, id).template) ?? 0]
 }
 
 /// The projectile a weak id leads to, unless it was deleted since.
