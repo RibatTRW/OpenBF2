@@ -209,7 +209,12 @@ bool BF2Render::init()
     // gamever filter clause - so a branded stamp cut the rebuilt client off from every real server.
     // A window title reaches nothing but the taskbar.
     std::ostringstream title;
-    title << "BF2 (v" << BuildNrUtil::getBuildNrString() << "-LC"
+#if defined(BF2_LINUX_CLIENT)
+    title << "Battlefield 2 (C++ client, v"
+#else
+    title << "BF2 (v"
+#endif
+          << BuildNrUtil::getBuildNrString() << "-LC"
 #if defined(_WIN32)
           << ", pid: " << ::GetCurrentProcessId() << ")";
 #else

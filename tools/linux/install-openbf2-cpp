@@ -1,0 +1,41 @@
+#!/bin/bash
+# Installs a built C++ Linux client, its openbf2-cpp command and its app menu entry for this user.
+set -eu
+
+if [ $# -lt 1 ]; then
+    cat >&2 <<'TEXT'
+usage: install-openbf2-cpp CLIENT_DIR [LIBRARY...]
+
+  CLIENT_DIR  the build's bin_linux folder, with bf2_client, libaidll.so and libdice_py.so
+  LIBRARY     libraries to keep beside the client: the project's patched libopenal.so.1 (from
+              Code/Build/build_openal_soft.py), DXVK Native's libdxvk_d3d9.so.0 and
+              libjpeg.so.62 where the system has none; an update of the client needs none
+
+Everything goes to ~/Games/openbf2-blood/cpp-client, or to cpp-client in the folder
+OPENBF2_CPP_HOME names; saved profiles and caches there are kept. Game files are not installed:
+the command reads them from the game folder beside cpp-client.
+TEXT
+    exit 2
+fi
+
+source=$(cd "$(dirname "$0")" && pwd)
+built=$1
+shift
+home=${OPENBF2_CPP_HOME:-$HOME/Games/openbf2-blood}
+client=$home/cpp-client
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+
+mkdir -p "$client/bin" "$client/lib" "$HOME/.local/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
+install -m 755 "$built/bf2_client" "$built/libaidll.so" "$built/libdice_py.so" "$client/bin/"
+[ ! -f "$built/bf2_client.build.json" ] || install -m 644 "$built/bf2_client.build.json" "$client/bin/"
+for library in "$@"; do
+    # The client loads its sound library from its own folder only, never the system's.
+    case $(basename "$library") in libopenal.so*) install -m 755 "$library" "$client/bin/" ;; *) install -m 755 "$library" "$client/lib/" ;; esac
+done
+install -m 755 "$source/openbf2-cpp" "$client/openbf2-cpp"
+install -m 644 "$source/openbf2-cpp.svg" "$data/icons/hicolor/scalable/apps/openbf2-cpp.svg"
+ln -sfn "$client/openbf2-cpp" "$HOME/.local/bin/openbf2-cpp"
+# App menus do not always have ~/.local/bin on their PATH.
+sed "s|^Exec=openbf2-cpp|Exec=\"$client/openbf2-cpp\"|" "$source/openbf2-cpp.desktop" > "$data/applications/openbf2-cpp.desktop"
+if command -v update-desktop-database > /dev/null; then update-desktop-database "$data/applications"; fi
+echo "Installed to $client. Start it with openbf2-cpp, or from the app menu: Battlefield 2 (C++ client)."

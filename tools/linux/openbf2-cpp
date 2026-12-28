@@ -1,0 +1,102 @@
+#!/bin/bash
+# Starts OpenBF2's own client, written in C++, in a local match against bots.
+set -u
+
+usage() {
+    cat <<'TEXT'
+openbf2-cpp: Battlefield 2 (C++ client), a local match against 16 bots.
+This is OpenBF2's own client, written in C++. It is not the Blood client.
+
+usage: openbf2-cpp [gaza|oman|greatwall] [--window] [-- client options]
+
+  gaza       Project Reality, Gaza (default)
+  oman       Battlefield 2, Gulf of Oman
+  greatwall  Battlefield 2, Great Wall
+  --window   play in a window instead of full screen
+
+The game files and the built client are read from the folder it is installed in, normally
+~/Games/openbf2-blood, or from the folder OPENBF2_CPP_HOME names. The log of the last match is cpp-client/log/client.log there.
+TEXT
+}
+
+here=$(dirname "$(readlink -f "$0")")
+home=$HOME/Games/openbf2-blood
+[ -x "$here/bin/bf2_client" ] && home=$(dirname "$here")
+home=${OPENBF2_CPP_HOME:-$home}
+map=gaza
+fullscreen=1
+extra=()
+while [ $# -gt 0 ]; do
+    case $1 in
+        gaza|oman|greatwall) map=$1 ;;
+        --window) fullscreen=0 ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; extra=("$@"); break ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
+
+case $map in
+    gaza)      content=$home/game/pr-gaza2     mod=mods/pr  level=gaza_2 ;;
+    oman)      content=$home/game/bf2-demo-150 mod=mods/bf2 level=Gulf_of_Oman ;;
+    greatwall) content=$home/game/bf2-demo-150 mod=mods/bf2 level=GreatWall ;;
+esac
+
+fail() {
+    echo "openbf2-cpp: $1" >&2
+    [ -t 2 ] || notify-send -a "Battlefield 2 (C++ client)" "Battlefield 2 (C++ client)" "$1" 2>/dev/null
+    exit 1
+}
+
+client=$home/cpp-client
+[ -x "$client/bin/bf2_client" ] || fail "The client is missing: $client/bin/bf2_client"
+[ -d "$content/$mod" ] || fail "The game files are missing: $content/$mod"
+
+log=${OPENBF2_CPP_LOG_DIR:-$client/log}
+state=$client/state
+cache=$client/cache
+mkdir -p "$log" "$cache/effects" "$cache/dxvk" || fail "Cannot write to $client"
+
+# One match at a time: two clients would write the same profile and effect cache.
+exec 9>"$client/lock"
+flock -n 9 || fail "The C++ client is already running."
+
+profiles=$state/OpenBF2/Profiles
+if [ ! -f "$profiles/Global.con" ]; then
+    mkdir -p "$profiles/0001"
+    printf 'GlobalSettings.setDefaultUser "0001"\nGlobalSettings.setNamePrefix ""\n' > "$profiles/Global.con"
+    printf 'LocalProfile.setName "Player"\nLocalProfile.setNick "Player"\nLocalProfile.setGamespyNick ""\nLocalProfile.setEmail ""\nLocalProfile.setTotalPlayedTime 0\nLocalProfile.setNumTimesLoggedIn 1\n' > "$profiles/0001/Profile.con"
+    for name in General ServerSettings Audio Video Haptic; do : > "$profiles/0001/$name.con"; done
+    controls=$(find "$home/game/bf2-demo-150/mods/bf2/Settings" -maxdepth 1 -iname controls.con | head -1)
+    [ -n "$controls" ] && cp "$controls" "$profiles/0001/Controls.con"
+fi
+
+# DXVK Native 3.1.1 stops on the shaders the game picks for an NVIDIA card (d3d9_shader.cpp:406,
+# assertion dstIndex), so there the card is reported as an AMD one. DXVK prefers a discrete card,
+# which makes a loaded NVIDIA driver the sign that this is the card it will use, unless
+# DXVK_FILTER_DEVICE_NAME picks another one.
+nvidia=0
+[ -e /proc/driver/nvidia/version ] && nvidia=1
+case ${DXVK_FILTER_DEVICE_NAME:-NVIDIA} in *NVIDIA*|*GeForce*) ;; *) nvidia=0 ;; esac
+if [ "$nvidia" = 1 ] && [ -z "${DXVK_CONFIG:-}" ]; then
+    export DXVK_CONFIG="d3d9.customVendorId=1002;d3d9.customDeviceId=15bf"
+fi
+
+export XDG_DATA_HOME=$state XDG_CACHE_HOME=$cache BF2_FX_NATIVE_CACHE=$cache/effects
+export DXVK_WSI_DRIVER=SDL3 DXVK_LOG_PATH=$log DXVK_SHADER_CACHE_PATH=$cache/dxvk
+export SDL_APP_ID=openbf2-cpp
+# Without it full screen is drawn at the desktop's scaled size and stretched to the screen.
+export SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY=${SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY:-1}
+export LD_LIBRARY_PATH=$client/lib:$client/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+
+cd "$content" || fail "Cannot open $content"
+size=()
+[ "$fullscreen" = 1 ] || size=(+szx 1280 +szy 800)
+
+# The match is hosted inside its own network space: nothing outside this computer can reach it,
+# and it cannot take a port from another server.
+exec unshare -rn sh -c 'ip link set lo up; exec "$@"' sh "$client/bin/bf2_client" \
+    +modPath "$mod" +multi 1 +fullscreen "$fullscreen" ${size[@]+"${size[@]}"} +port 16697 +restart 1 \
+    +hostServer 1 +loadLevel "$level" +ai 1 +gameMode sp1 +maxPlayers 16 +playerName Player \
+    ${extra[@]+"${extra[@]}"} > "$log/client.log" 2>&1

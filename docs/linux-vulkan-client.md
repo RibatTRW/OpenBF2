@@ -274,6 +274,36 @@ on macOS; Linux never defines `__APPLE__`. Native ELF plugins are prelinked with
 globals. Private COMDAT signatures are renamed too, so plugin destructors and RTTI cannot be
 coalesced across images. A host-plus-two-plugins runtime fixture checks that isolation.
 
+### Play a local match with one command
+
+`tools/linux/install-openbf2-cpp` installs a built client for the current user together with the
+`openbf2-cpp` command and an app menu entry, "Battlefield 2 (C++ client)". It needs no
+administrator rights and copies no game files:
+
+```sh
+tools/linux/install-openbf2-cpp out/build/linux-client/bin_linux \
+  /path/to/patched/libopenal.so.1 /path/to/dxvk-prefix/lib/libdxvk_d3d9.so.0
+openbf2-cpp                 # Project Reality, Gaza, full screen, 16 bots
+openbf2-cpp oman --window   # Battlefield 2, Gulf of Oman, in a window
+```
+
+The client goes to `~/Games/openbf2-blood/cpp-client`. The command reads the games from the
+`game` folder beside it: `pr-gaza2` for Project Reality and `bf2-demo-150` for Battlefield 2.
+Profiles, caches and the last log (`cpp-client/log`) stay inside `cpp-client`. The match is
+hosted in its own network space on port 16697, so it is not reachable from other computers.
+The first start of a map compiles its effects and can take more than a minute.
+
+- **Project Reality content.** The client runs Battlefield 2's menu scripts, because Project
+  Reality's use engine variables that the client lacks. `tools/linux/prepare-pr-content.py` adds
+  Project Reality's list of picture atlases and Battlefield 2's English text to the installed
+  copy; without them the kits, flags and weapons read MISSING TEXTURE and menu buttons show
+  their text keys.
+- **Spawning on Gaza with bots.** In the bot layout the player's side has one spawn point open to
+  people, the IDF hotel at the top of the map. The other bases there are for bots only.
+- **NVIDIA.** DXVK Native 3.1.1 stops on the shaders the game chooses for an NVIDIA card. The
+  command reports the card as an AMD one, only when an NVIDIA card is used. Setting `DXVK_CONFIG`
+  replaces this.
+
 ### Shared host and input
 
 `Platform/Host/ClientHost.h` defines the application, window, cursor, clipboard and input
