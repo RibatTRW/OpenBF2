@@ -50,7 +50,7 @@ pub fn dump_edit(c: EditCtl) -> str {
 }
 
 pub fn dump_listdata(d: ListDataCtl) -> str {
-    let out = "${d.row}\t${d.column}\t${d.column_count}\t${d.active_column}\t${d.field028}\t${d.field021}\t${d.field022}\t${d.field023}\t${d.outline}\t${d.field024}"
+    let out = "${d.row}\t${d.column}\t${d.column_count}\t${d.active_column}\t${d.field028}\t${b2i(d.field021)}\t${b2i(d.field022)}\t${b2i(d.field023)}\t${b2i(d.outline)}\t${d.field024}\tRC:${list_data_row_count(d)},${list_data_element_count(d)}"
     let ci = 0u64
     while ci < d.columns.len() {
         let col = d.columns[ci]
@@ -59,10 +59,21 @@ pub fn dump_listdata(d: ListDataCtl) -> str {
         let ri = 0u64
         while ri < col.cells.len() {
             let c = col.cells[ri]
-            out = "${out}\tX:${c.narrow}|${c.wide}|${b2i(c.is_wide)}|${c.color.r},${c.color.g},${c.color.b},${c.color.a}|${c.texture}|${c.image_w},${c.image_h},${c.image_x},${c.image_y}|${b2i(c.is_image)}|${c.field064}|${c.field068}|${b2i(c.field06c)}|${c.hl_080},${c.hl_084},${c.hl_088}|${c.resource_index}|${c.field090}"
+            out = "${out}\tX:${c.narrow}|${c.wide}|${b2i(c.is_wide)}|${c.color.r},${c.color.g},${c.color.b},${c.color.a}|${c.texture}|${c.image_w},${c.image_h},${c.image_x},${c.image_y}|${b2i(c.is_image)}|${c.field064}|${c.field068}|${b2i(c.field06c)}|${c.highlight.r},${c.highlight.g},${c.highlight.b},${c.highlight.a}|${c.hl_080},${c.hl_084},${c.hl_088}|${c.resource_index}|${c.field090}"
             ri += 1
         }
         ci += 1
+    }
+    let gi = 0i32
+    while gi < d.column_count {
+        out = "${out}\tS:${list_data_get_selected_string(d, gi)}"
+        let gr = 0i32
+        while gr < 3 {
+            let col4 = list_data_get_cell_color(d, gi, gr)
+            out = "${out}\tG:${col4[0]},${col4[1]},${col4[2]},${col4[3]}|${b2i(list_data_is_image_cell(d, gi, gr))}|${list_data_get_cell_image_x(d, gi, gr)}|${list_data_get_cell_field064(d, gi, gr)}|${list_data_get_cell_field068(d, gi, gr)}|${list_data_get_wide_cell(d, gi, gr)}|${list_data_get_character_element(d, gr, 0)},${list_data_get_character_element(d, gr, 1)},${list_data_get_character_element(d, gr, 2)}"
+            gr += 1
+        }
+        gi += 1
     }
     out
 }
@@ -121,10 +132,10 @@ pub fn run_lists_main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails {
                     lab.lock = parse_i32_simple(toks[2].clone())
                 } else if op == "mouse" && toks.len() >= 3 {
                     lab.mouse_down = parse_bool(toks[2].clone())
-                } else if op == "data" && toks.len() >= 4 {
-                    let kind = ascii_lower(toks[2].clone())
-                    if kind == "f" { lab.set_float_data(toks[1].clone(), parse_f32_simple(toks[3].clone())) }
-                    else { lab.set_string_data(toks[1].clone(), toks[3].clone()) }
+                } else if op == "data" && toks.len() >= 5 {
+                    let kind = ascii_lower(toks[3].clone())
+                    if kind == "f" { lab.set_float_data(toks[2].clone(), parse_f32_simple(toks[4].clone())) }
+                    else { lab.set_string_data(toks[2].clone(), toks[4].clone()) }
                 } else if op == "editdata" && toks.len() >= 3 {
                     lab.ensure_edit_data(toks[2].clone())
                 }
@@ -321,7 +332,7 @@ pub fn run_op(
             slot.sld.minimum = parse_f32_simple(toks[2].clone())
             slot.sld.maximum = parse_f32_simple(toks[3].clone())
             slot.sld.thumb_span = parse_f32_simple(toks[4].clone())
-            slot.sld.step = parse_f32_simple(toks[5].clone())
+            if slot.sld.kind == 1 || slot.sld.kind == 3 { slot.sld.step = parse_f32_simple(toks[5].clone()) }
             return true
         }
         if op == "child" && toks.len() >= 3 { slot.sld.has_child = parse_bool(toks[2].clone()); return true }
@@ -467,6 +478,7 @@ pub fn run_op(
 
     if slot.kind == 5 {
         // List data operations.
+        if op == "create" && toks.len() >= 3 { slot.ld.create_action = parse_i32_simple(toks[2].clone()); return true }
         if op == "addcol" && toks.len() >= 5 {
             return list_data_add_column(mut slot.ld, parse_i32_simple(toks[2].clone()), parse_bool(toks[3].clone()), parse_bool(toks[4].clone()))
         }
@@ -665,7 +677,7 @@ pub fn dump_slot(mut lab: Lab, slot: Slot, other: Slot) -> str {
         let isname = slot.ed.int_string.clone()
         let sval = if sname.len() > 0 { lab.get_string(sname) } else { "".clone() }
         let ival = if isname.len() > 0 { lab.get_string(isname) } else { "".clone() }
-        let vval = lab.get_float(vname)
+        let vval = if vname.len() > 0 { lab.get_string(vname) } else { "".clone() }
         let vset = if vname.len() > 0 {
             let idx = lab.find_data(vname)
             if idx >= 0 { lab.datas[idx.to_u64()].set_count } else { 0 }
