@@ -1,0 +1,129 @@
+/// Functions written in script, and every call of a function. Follows as_as_function and
+/// call_method in gameswf_action.cpp.
+namespace flash.script
+
+struct Function {
+    program: u32,
+    start: i32,
+    length: i32,
+    /// Declared with registers (ActionDefineFunction2).
+    registers: bool,
+    args: Vec<Parameter>,
+    flags: i32,
+    /// Holds the static members and the prototype new instances get.
+    statics: ObjectId,
+    made: u32,
+}
+
+struct Parameter { register: i32, name: str }
+
+fn new_function<H: Storable>(mut m: Machine<H>, program: u32, registers: bool) -> FunctionId {
+    let statics = make(mut m, .Bag)
+    let prototype = new_object(mut m)
+    m.objects[statics.at.to_u64()].instance_prototype = prototype
+    m.functions.push(Function {
+        program, start: 0, length: 0, registers, args: [], flags: 0, statics, made: 1,
+    })
+    FunctionId { at: (m.functions.len() - 1).to_u32(), made: 1 }
+}
+
+/// `m_instance_prototype` of a function.
+fn prototype_of<H: Storable>(m: Machine<H>, f: FunctionId) -> ObjectId {
+    if is_no_function(f) { return no_object() }
+    m.objects[m.functions[f.at.to_u64()].statics.at.to_u64()].instance_prototype
+}
+
+/// `call_method`. Argument n is the operand at `first - n` from the bottom; the caller drops them.
+fn call_method<H: Storable>(
+    mut m: Machine<H>, method: Value, e: u32, this: ObjectId, nargs: i32, first: i32,
+) -> Value {
+    let saved = m.envs[e.to_u64()].super_constructor
+    m.envs[e.to_u64()].super_constructor = m.call_super
+    let result: Value = .Undefined
+    if method is .Native(at) {
+        call_native(mut m, at, e, this, nargs, first, mut result)
+    } else if method is .Function(f) {
+        if is_no_function(f) {
+            log_line(mut m, "error in call_method(): method is not a function")
+        } else {
+            call_script(mut m, f, e, this, nargs, first, mut result)
+        }
+    } else {
+        log_line(mut m, "error in call_method(): method is not a function")
+    }
+    m.envs[e.to_u64()].super_constructor = saved
+    result.clone()
+}
+
+fn call_native<H: Storable>(
+    mut m: Machine<H>, at: u32, e: u32, this: ObjectId, nargs: i32, first: i32, mut result: Value,
+) {
+    let args: Vec<Value> = []
+    // A count from a broken script may pass any size; operands below the bottom are undefined, so
+    // a list of them is only made up to a size no real call reaches.
+    let most = if nargs > 1024 && nargs > first + 1 { if first + 1 > 1024 { first + 1 } else { 1024 } } else { nargs }
+    for n in 0..most { args.push(bottom(m, e, first - n)) }
+    let saved = m.env
+    m.env = e
+    let run = m.natives[at.to_u64()].run
+    run(mut m, Call { this, args }, mut result)
+    m.env = saved
+}
+
+const PRELOADS: Vec<i32> = [0x01, 0x04, 0x10, 0x40, 0x80, 0x100]
+
+/// Runs a script function in the caller's environment. One declared with registers borrows the
+/// caller's: it writes only the arguments it was given and puts back the first ten afterwards.
+fn call_script<H: Storable>(
+    mut m: Machine<H>, f: FunctionId, e: u32, this: ObjectId, nargs: i32, first: i32, mut result: Value,
+) {
+    let at = f.at.to_u64()
+    let en = e.to_u64()
+    let locals = m.envs[en].locals.len()
+    let saved: Vec<Value> = []
+    let args = m.functions[at].args.clone()
+    let given = if nargs < args.len().to_i32() { nargs } else { args.len().to_i32() }
+    if m.functions[at].registers {
+        for r in 0..10i32 { saved.push(register(m, e, r)) }
+        for n in 0..given { set_register(mut m, e, args[n.to_u64()].register, bottom(m, e, first - n)) }
+        let r = 1
+        for flag in PRELOADS {
+            if m.functions[at].flags & flag == 0 { continue }
+            let value: Value = if flag == 0x01 { .Object(this) }
+                else if flag == 0x04 { .Text("arguments unimplemented") }
+                else if flag == 0x10 { .Function(m.envs[en].super_constructor) }
+                else if flag == 0x40 { .Object(m.root) }
+                else if flag == 0x80 { .Text("_parent unimplemented") }
+                else { .Object(global_object(m)) }
+            set_register(mut m, e, r, value)
+            r += 1
+        }
+    } else {
+        for n in 0..given { add_local(mut m, e, args[n.to_u64()].name, bottom(m, e, first - n)) }
+    }
+    let before = m.envs[en].this
+    m.envs[en].this = this
+    let start = m.functions[at].start
+    execute(mut m, e, m.functions[at].program, start, start + m.functions[at].length, mut result)
+    if !m.functions[at].registers {
+        if m.envs[en].locals.len() > locals { m.envs[en].locals.truncate(locals) }
+    }
+    m.envs[en].this = before
+    if m.functions[at].registers { for r in 0..10i32 { set_register(mut m, e, r, saved[r.to_u64()]) } }
+}
+
+/// Calls a function from the game or from a native, as `call_method` with its arguments pushed.
+pub fn call_function<H: Storable>(
+    mut m: Machine<H>, function: Value, this: ObjectId, args: Vec<Value>,
+) -> Value {
+    let e = m.env
+    if e == 0 && !is_no_object(m.root) { e = environment_of(m, m.root) }
+    let i = args.len()
+    while i > 0 {
+        i -= 1
+        push_operand(mut m, e, args[i])
+    }
+    let result = call_method(mut m, function, e, this, args.len().to_i32(), depth_of(m, e) - 1)
+    drop_operands(mut m, e, args.len().to_i32())
+    result
+}

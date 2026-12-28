@@ -21,6 +21,12 @@ pub enum Kind {
     Words { narrow: str, wide: str },
     Truth { value: bool },
     Count { value: f64 },
+    /// A movie clip. `text` is what a text field shows and `None` for every other clip.
+    Clip { text: Option<str> },
+    /// The static members of a script function.
+    Bag,
+    /// Color: the clip it paints and the last colour script gave it.
+    Paint { rgb: i32, clip: ObjectId },
 }
 
 struct Accessor { getter: FunctionId, setter: FunctionId }
@@ -34,7 +40,11 @@ pub struct Object {
     /// What script reads as "__proto__".
     pub prototype: ObjectId,
     pub constructor: FunctionId,
-    accessors: Vec<(str, Accessor)>,
+    accessors: Members<Accessor>,
+    /// A clip's place in `Machine.envs`; 0, the spare one, for every other object.
+    env: u32,
+    /// How far a String object's stated length differs from its narrow text (see words.blood).
+    more: i32,
     made: u32,
 }
 
@@ -42,13 +52,30 @@ pub struct Machine<H> {
     /// The game's own state. Natives reach it only through `ask`.
     pub host: H,
     answer: fn(mut Machine<H>, str, Vec<Data>, mut Data) -> (),
+    clip_side: fn(mut Machine<H>, ObjectId, ClipCall, mut Option<Value>) -> (),
     objects: Vec<Object>,
+    functions: Vec<Function>,
+    programs: Vec<Program>,
+    /// Environment 0 belongs to no clip; accessors the game calls outside a script run in it.
+    envs: Vec<Environment>,
+    /// `fn.env` of the running native, 0 outside one.
+    env: u32,
+    /// The environment of the innermost running script, 0 outside one.
+    running: u32,
+    /// The parent constructor the last member lookup found; the next call gives it to `super`.
+    call_super: FunctionId,
+    /// The published root movie, `_root` in script.
+    root: ObjectId,
+    /// Set while a member lookup gives up on links that form a ring.
+    lost: bool,
+    random: Random,
+    /// The members every new object starts with.
+    fresh: Members<Value>,
     pub natives: Vec<Native<H>>,
     modules: Members<Value>,
     constructors: Members<Value>,
     /// What the C++ writes through its log handler, oldest first, until `take_log`.
     log: Vec<str>,
-    target: ObjectId,
     pub player: flash.natives.player.State,
     pub game: flash.natives.game.State,
     pub match_menu: flash.natives.match.State,
@@ -62,17 +89,23 @@ pub fn no_answer<H: Storable>(mut m: Machine<H>, what: str, args: Vec<Data>, mut
 pub fn new_machine<H: Storable>(
     move host: H,
     answer: fn(mut Machine<H>, str, Vec<Data>, mut Data) -> (),
+) -> Machine<H> { start_machine(move host, answer, bare_clip) }
+
+fn start_machine<H: Storable>(
+    move host: H,
+    answer: fn(mut Machine<H>, str, Vec<Data>, mut Data) -> (),
+    clip_side: fn(mut Machine<H>, ObjectId, ClipCall, mut Option<Value>) -> (),
 ) -> Machine<H> {
     let m = Machine {
-        host: move host, answer, objects: [], natives: [],
-        modules: no_members(), constructors: no_members(), log: [], target: no_object(),
+        host: move host, answer, clip_side, objects: [], functions: [], programs: [],
+        envs: [new_environment(no_object())], env: 0, running: 0, call_super: no_function(),
+        root: no_object(), lost: false, random: new_random(), fresh: no_members(), natives: [],
+        modules: no_members(), constructors: no_members(), log: [],
         player: flash.natives.player.new_state(),
         game: flash.natives.game.new_state(),
         match_menu: flash.natives.match.new_state(),
     }
-    let global = new_object(mut m)
-    m.objects[global.at.to_u64()].members = no_members()
-    put(mut m.modules, "_global", .Object(global))
+    offer_built_ins(mut m)
     flash.natives.player.offer_all(mut m)
     flash.natives.game.offer_all(mut m)
     flash.natives.match.offer_all(mut m)
@@ -125,22 +158,31 @@ pub fn global_object<H: Storable>(m: Machine<H>) -> ObjectId {
 }
 
 /// `fn.env->get_target()`: the clip whose script runs.
-pub fn target<H>(m: Machine<H>) -> ObjectId { m.target }
+pub fn target<H: Storable>(m: Machine<H>) -> ObjectId { m.envs[m.env.to_u64()].target }
 
-pub fn log_line<H>(mut m: Machine<H>, line: str) { m.log.push(line.clone()) }
+/// The oldest lines go once nobody has taken ten thousand.
+pub fn log_line<H: Storable>(mut m: Machine<H>, line: str) {
+    if m.log.len() >= 10000 { m.log.clear() }
+    m.log.push(line.clone())
+}
 pub fn take_log<H: Storable>(mut m: Machine<H>) -> Vec<str> { std.mem.replace(mut m.log, []) }
 
 fn make<H: Storable>(mut m: Machine<H>, kind: Kind) -> ObjectId {
     let made: u32 = 1
     m.objects.push(Object {
         kind: kind.clone(), items: [], members: no_members(), instance_prototype: no_object(),
-        prototype: no_object(), constructor: no_function(), accessors: [], made,
+        prototype: no_object(), constructor: no_function(), accessors: no_members(), env: 0, more: 0,
+        made,
     })
     ObjectId { at: (m.objects.len() - 1).to_u32(), made }
 }
 
 /// `new as_object`.
-pub fn new_object<H: Storable>(mut m: Machine<H>) -> ObjectId { make(mut m, .Plain) }
+pub fn new_object<H: Storable>(mut m: Machine<H>) -> ObjectId {
+    let id = make(mut m, .Plain)
+    m.objects[id.at.to_u64()].members = m.fresh.clone()
+    id
+}
 
 /// `create_array_object()`.
 pub fn new_list<H: Storable>(mut m: Machine<H>) -> ObjectId { make(mut m, .List) }
@@ -156,29 +198,16 @@ pub fn push<H: Storable>(mut m: Machine<H>, list: ObjectId, value: Value) {
     m.objects[list.at.to_u64()].items.push(value.clone())
 }
 
-/// `object->set_member(name, value)`; may run a script setter.
-pub fn set_member<H: Storable>(mut m: Machine<H>, object: ObjectId, name: str, value: Value) {
-    put(mut m.objects[object.at.to_u64()].members, name, value)
-}
-
-/// `object->get_member(name, &value)`, `None` where the C++ answers false; may run a script getter.
-pub fn get_member<H: Storable>(mut m: Machine<H>, object: ObjectId, name: str) -> Option<Value> {
-    find(m.objects[object.at.to_u64()].members, name)
-}
-
-/// `call_method`: runs a native or a script function and gives its answer.
-pub fn call_function<H: Storable>(
-    mut m: Machine<H>, function: Value, this: ObjectId, args: Vec<Value>,
-) -> Value {
-    let result: Value = .Undefined
-    if function is .Native(at) {
-        let run = m.natives[at.to_u64()].run
-        run(mut m, Call { this, args: args.clone() }, mut result)
-    }
-    if function is .Function(_) {
-        // [FRONTIER] Stops, and names itself in the trap: script functions are not run yet.
-        let frontier_call_function_runs_script = false
-        assert frontier_call_function_runs_script
-    }
-    result.clone()
+/// The names script finds without a path, and the objects `new` makes. Follows `action_init`.
+fn offer_built_ins<H: Storable>(mut m: Machine<H>) {
+    let register = native_value(mut m, "registerClass", register_class)
+    put(mut m.fresh, "registerClass", register)
+    put(mut m.fresh, "addProperty", native_value(mut m, "addProperty", add_property))
+    let global = make(mut m, .Plain)
+    put(mut m.modules, "_global", .Object(global))
+    let class = make(mut m, .Plain)
+    put(mut m.objects[class.at.to_u64()].members, "registerClass", register)
+    put(mut m.modules, "Object", .Object(class))
+    set_member(mut m, global, "ASSetPropFlags", native_value(mut m, "ASSetPropFlags", do_nothing))
+    set_member(mut m, global, "MovieClip", native_value(mut m, "MovieClip", do_nothing))
 }

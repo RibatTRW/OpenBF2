@@ -47,3 +47,86 @@ test "a native reaches the game through ask and answers script with a list of ro
     let .Words { narrow, wide } = m.objects[name.at.to_u64()].kind.clone() else { assert false; return }
     assert narrow == "" && wide == "Söldner"
 }
+
+/// Bytecode for the tests, written as the compiler of the menus lays it out.
+fn block(action: u8, data: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = [action]
+    out.push_u16_le(data.len().to_u16())
+    for b in data { out.push(b) }
+    out
+}
+
+fn words(all: Vec<str>) -> Vec<u8> {
+    let data: Vec<u8> = []
+    for w in all {
+        data.push(0)
+        data.push_str(w)
+        data.push(0)
+    }
+    block(0x96, data)
+}
+
+fn whole_numbers(all: Vec<u32>) -> Vec<u8> {
+    let data: Vec<u8> = []
+    for n in all {
+        data.push(7)
+        data.push_u32_le(n)
+    }
+    block(0x96, data)
+}
+
+fn chain(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts { for b in p { out.push(b) } }
+    out
+}
+
+/// A function with registers: `args` go to registers 1, 2 and on.
+fn function_code(name: str, args: Vec<str>, flags: u16, body: Vec<u8>) -> Vec<u8> {
+    let data: Vec<u8> = []
+    data.push_str(name)
+    data.push(0)
+    data.push_u16_le(args.len().to_u16())
+    data.push(10)
+    data.push_u16_le(flags)
+    let r: u8 = 1
+    for a in args {
+        data.push(r)
+        data.push_str(a)
+        data.push(0)
+        r += 1
+    }
+    data.push_u16_le(body.len().to_u16())
+    chain([block(0x8E, data), body.clone()])
+}
+
+fn run_code(mut m: Machine<Recorder>, code: Vec<u8>) {
+    let clip = root(m)
+    let program = add_program(mut m, code.view_of())
+    run_program(mut m, clip, program)
+}
+
+fn said(mut m: Machine<Recorder>, name: str) -> str {
+    let clip = root(m)
+    text_of(m, get_member(mut m, clip, name) ?? .Undefined)
+}
+
+// Source: the crash of the shipped menu's settings page, where a nested call must read the
+// register its caller left (gameswf_action.cpp, as_as_function::operator()).
+test "a script function answers, and leaves its caller's registers as they were" {
+    let m = new_machine(Recorder { asked: [] }, recorder_answer)
+    let _ = new_clip(mut m)
+    // function join(a, b) { return a + b + "!"; }
+    let body = chain([block(0x96, [4, 1]), block(0x96, [4, 2]), [0x47], words(["!"]), [0x47, 0x3E]])
+    run_code(mut m, chain([
+        function_code("join", ["a", "b"], 0, body), [0x17],
+        words(["kept"]), block(0x87, [1]), [0x17],
+        words(["answer"]), words(["two"]), whole_numbers([1]), whole_numbers([2]), words(["join"]), [0x3D],
+        [0x1D],
+        words(["after"]), block(0x96, [4, 1]), [0x1D],
+        [0],
+    ]))
+    assert said(mut m, "answer") == "1two!"
+    assert said(mut m, "after") == "kept"
+    assert take_log(mut m).len() == 0
+}
