@@ -778,6 +778,309 @@ pub fn build_undergrowth_cell(lv: UgLevel, index: u32) -> UgPatch {
 }
 
 
+// ---- Drawing the near cells ----
+
+priv const GRASS_VERTEX: str = """
+#version 330 core
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec2 uv;
+uniform mat4 view_projection;
+out vec2 painted;
+out vec3 at;
+void main() {
+    at = position;
+    painted = uv;
+    gl_Position = view_projection * vec4(position, 1.0);
+}
+"""
+
+priv const GRASS_FRAGMENT: str = """
+in vec2 painted;
+in vec3 at;
+uniform sampler2D atlas;
+uniform float alpha_ref;
+uniform vec3 sun_color;
+uniform vec3 sky_color;
+out vec4 color;
+void main() {
+    vec4 c = textureLod(atlas, painted, 0.0);
+    if (c.a < alpha_ref) discard;
+    
+    vec3 light = sky_color * 0.6 + sun_color * 0.4;
+    vec3 rgb = c.rgb * light;
+    color = vec4(fogged(rgb, at), 1.0);
+}
+"""
+
+/// The undergrowth draw state held by the scene renderer; empty when the level has no undergrowth data.
+pub struct UndergrowthDraw {
+    program: Option<window.Program>
+    atlas: Option<window.Texture>
+    level: Option<UgLevel>
+    rects: Map<str, [f32; 4]>
+    mesh: Option<window.Mesh>
+    built: bool
+    built_x: f32
+    built_z: f32
+    view_distance: f32
+    alpha_ref: f32
+    sun: V3
+    sky: V3
+    at_view: i32
+    at_atlas: i32
+    at_alpha: i32
+    at_sun: i32
+    at_sky: i32
+    at_eye: i32
+    at_fog_color: i32
+    at_fog_range: i32
+}
+
+fn ug_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else if c == '\\' { '/' } else { c })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn ug_base_name(path: str) -> str {
+    let s = path.trim()
+    let cut = s.len()
+    for i in 0..s.len() { if s.byte(i) == '.' { cut = i; break } }
+    let from: u64 = 0
+    for i in 0..cut { if s.byte(i) == '/' || s.byte(i) == '\\' { from = i + 1 } }
+    ug_lower(s[from..cut])
+}
+
+priv fn ug_parse_f32_str(s: str) -> f32 {
+    let clean = s.trim().replace(",", "")
+    let r: Option<f32> = try { .Some(std.num.parse_f32(clean)?) } catch { _ => .None }
+    r ?? 0.0
+}
+
+fn ug_atlas_rects(text: [u8]) -> Map<str, [f32; 4]> {
+    let out: Map<str, [f32; 4]> = Map.new()
+    let all = std.text.from_utf8_lossy(text)
+    for raw in all.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() || line.byte(0) == '#' { continue }
+        let parts = line.replace("\t", " ").split(" ")
+        let words: Vec<str> = []
+        for p in parts { if !p.is_empty() { words.push(p.clone()) } }
+        if words.len() < 7 { continue }
+        // filename, atlas filename, idx, woffset, hoffset, width, height
+        let key = ug_base_name(words[0])
+        let rect: [f32; 4] = [
+            ug_parse_f32_str(words[3]), ug_parse_f32_str(words[4]),
+            ug_parse_f32_str(words[5]), ug_parse_f32_str(words[6]),
+        ]
+        out.insert(key, rect)
+    }
+    out
+}
+
+priv fn ug_make_raw_tile(sector_x: i64, sector_z: i64, pos_x: f32, pos_z: f32, side: i64, bits: u8,
+                         scale_x: f32, scale_y: f32, scale_z: f32, move data: Vec<u8>) -> UgTile {
+    ug_make_tile(sector_x, sector_z, pos_x, pos_z, side, bits, scale_x, scale_y, scale_z, move data)
+}
+
+priv fn ug_load_tile(a: archives.Archives, name: str, sector_x: i64, sector_z: i64, bits: u8,
+                     side: i64, scale_x: f32, scale_y: f32, scale_z: f32, file: str) -> Option<UgTile> needs { std.sys.Fs } {
+    let got: Option<Vec<u8>> = try { .Some(a.read("levels/$name/$file")?) } catch { _ => .None }
+    if got is .Some(data) {
+        return .Some(ug_make_raw_tile(sector_x, sector_z, sector_x.to_f32() * 1024.0, sector_z.to_f32() * 1024.0,
+            side, bits, scale_x, scale_y, scale_z, data))
+    }
+    .None
+}
+
+priv fn ug_upload(a: archives.Archives, path: str) -> Option<window.Texture> needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let img: Option<archives.Image> = try { .Some(a.texture(path)?) } catch { _ => .None }
+    let .Some(image) = img else { return .None }
+    let format: window.PixelFormat = match image.format { .Bc1 => .Bc1, .Bc2 => .Bc2, .Bc3 => .Bc3, .Rgba8 => .Rgba8 }
+    let t = window.texture(image.width, image.height, format, image.mip_offsets, image.bytes)?
+    window.bind_texture(t, 0)?
+    .Some(t)
+}
+
+/// Loads the level's undergrowth model, atlas and height maps when the game folder holds them.
+/// Returns an empty draw state when the game folder is unknown or the level has no undergrowth data.
+pub fn undergrowth_prepare(s: Scene) -> UndergrowthDraw needs { std.sys.Fs, std.sys.Env, window.Gl } fails { window.Error } {
+    let empty = UndergrowthDraw {
+        program: .None, atlas: .None, level: .None, rects: Map.new(), mesh: .None, built: false,
+        built_x: 0.0, built_z: 0.0, view_distance: 65.0, alpha_ref: 0.25,
+        sun: v3(1.0, 1.0, 1.0), sky: v3(0.5, 0.5, 0.5), at_view: 0 - 1, at_atlas: 0 - 1,
+        at_alpha: 0 - 1, at_sun: 0 - 1, at_sky: 0 - 1, at_eye: 0 - 1, at_fog_color: 0 - 1, at_fog_range: 0 - 1,
+    }
+    let root = std.sys.Env.var("BF2_BLOOD_DATA") ?? ""
+    if root.is_empty() { return empty }
+    let mod_root = "$root/mods/pr"
+    let a = archives.open(mod_root) catch { _ => return empty }
+    let level_name = s.level.name
+    archives.mount_level(mut a, "levels/$level_name", true) catch { _ => return empty }
+    let got_cfg: Option<Vec<u8>> = try { .Some(a.read("levels/$level_name/undergrowth.cfg")?) } catch { _ => .None }
+    let got_dat: Option<Vec<u8>> = try { .Some(a.read("levels/$level_name/undergrowth.dat")?) } catch { _ => .None }
+    let got_raw: Option<Vec<u8>> = try { .Some(a.read("levels/$level_name/undergrowth.raw")?) } catch { _ => .None }
+    let got_tai: Option<Vec<u8>> = try { .Some(a.read("levels/$level_name/undergrowthatlas.tai")?) } catch { _ => .None }
+    if got_cfg is .None || got_dat is .None || got_raw is .None || got_tai is .None { return empty }
+    let .Some(cfg_bytes) = got_cfg else { return empty }
+    let cfg = read_undergrowth_config(cfg_bytes) catch { _ => ug_default_config() }
+    let view_distance = cfg.view_distance
+    let alpha_ref = cfg.alpha_ref
+    let .Some(dat_bytes) = got_dat else { return empty }
+    let materials = read_undergrowth_dat(dat_bytes) catch { _ => return empty }
+    let model = UgModel { config: cfg, materials, sway: undergrowth_sway() }
+    let primary = ug_load_tile(a, level_name, 0, 0, 16, 513, 2.0, 0.0025, 2.0, "heightmapprimary.raw")
+    if primary is .None { return empty }
+    let tiles: Vec<UgTile> = []
+    let names: [str; 9] = ["l1u1", "u1", "r1u1", "l1", "primary", "r1", "l1d1", "d1", "r1d1"]
+    let sxs: [i64; 9] = [0 - 1, 0, 1, 0 - 1, 0, 1, 0 - 1, 0, 1]
+    let szs: [i64; 9] = [0 - 1, 0 - 1, 0 - 1, 0, 0, 0, 1, 1, 1]
+    for k in 0..9 {
+        if sxs[k] == 0 && szs[k] == 0 {
+            let p = ug_load_tile(a, level_name, 0, 0, 16, 513, 2.0, 0.0025, 2.0, "heightmapprimary.raw")
+            if p is .Some(t) { tiles.push(t) }
+        } else {
+            let nam = names[k]
+            if ug_load_tile(a, level_name, sxs[k], szs[k], 8, 257, 4.0, 0.64, 4.0, "heightmapsecondary_$nam.raw") is .Some(t) {
+                tiles.push(t)
+            }
+        }
+    }
+    let cluster = ug_make_cluster(tiles, 3, 1024.0)
+    let grid = UgGrid { patch_count: 4, patch_size: 128, world_scale_x: 2.0, world_scale_z: 2.0, subdivide: 15 }
+    let .Some(raw_bytes) = got_raw else { return empty }
+    let level = bind_undergrowth_level(model, grid, cluster, raw_bytes) catch { _ => return empty }
+    let p = window.program(GRASS_VERTEX, fragment(GRASS_FRAGMENT))?
+    let atlas = ug_upload(a, "levels/$level_name/undergrowthatlas0.dds")?
+    if atlas is .None {
+        let _ = try window.free_program(p)
+        return empty
+    }
+    let .Some(tai_bytes) = got_tai else { return empty }
+    let rects = ug_atlas_rects(tai_bytes)
+    let d = UndergrowthDraw {
+        program: .Some(p), atlas, level: .Some(level), rects, mesh: .None, built: false,
+        built_x: 0.0, built_z: 0.0, view_distance, alpha_ref,
+        sun: s.tree_sun, sky: s.tree_ambient, at_view: 0 - 1, at_atlas: 0 - 1, at_alpha: 0 - 1,
+        at_sun: 0 - 1, at_sky: 0 - 1, at_eye: 0 - 1, at_fog_color: 0 - 1, at_fog_range: 0 - 1,
+    }
+    d
+}
+
+/// Frees the undergrowth shader, atlas and near-cell mesh.
+pub fn undergrowth_free(mut d: UndergrowthDraw) needs { window.Gl } fails { window.Error } {
+    let first: Option<window.Error> = .None
+    if d.mesh is .Some(m) {
+        match try window.free_mesh(m) { .Ok(_) => {}, .Err(e) => { if first.is_none() { first = .Some(e) } } }
+        d.mesh = .None
+    }
+    if d.atlas is .Some(t) {
+        match try window.free_texture(t) { .Ok(_) => {}, .Err(e) => { if first.is_none() { first = .Some(e) } } }
+        d.atlas = .None
+    }
+    if d.program is .Some(p) {
+        match try window.free_program(p) { .Ok(_) => {}, .Err(e) => { if first.is_none() { first = .Some(e) } } }
+        d.program = .None
+    }
+    if first is .Some(e) { fail e }
+}
+
+priv fn ug_rebuild(mut d: UndergrowthDraw, lv: UgLevel, eye: V3) needs { window.Gl } fails { window.Error } {
+    if d.mesh is .Some(old) { let _ = try window.free_mesh(old); d.mesh = .None }
+    let verts: Vec<f32> = []
+    let inds: Vec<u32> = []
+    let reach = (d.view_distance + lv.cell_size)
+    let reach2 = reach * reach
+    let half = (lv.cells_per_side >> 1).to_f32()
+    for index in 0..lv.cell_count {
+        let column = (index % lv.cells_per_side).to_f32()
+        let row = (index / lv.cells_per_side).to_f32()
+        let cx = (column - half + 0.5) * lv.cell_size
+        let cz = (row - half + 0.5) * lv.cell_size
+        let dx = cx - eye.x
+        let dz = cz - eye.z
+        if dx * dx + dz * dz > reach2 { continue }
+        let patch = build_undergrowth_cell(lv, index)
+        if patch.indices.len() == 0 { continue }
+        let b = ug_cell_box(lv, index)
+        let base = (verts.len() / 5).to_u32()
+        for plant in patch.plants {
+            let rect: [f32; 4] = [0.0, 0.0, 1.0, 1.0]
+            if plant.material < lv.model.materials.len().to_u32() {
+                let mat = lv.model.materials[plant.material.to_u64()]
+                if plant.kind < mat.types.len().to_u32() {
+                    let key = ug_base_name(mat.types[plant.kind.to_u64()].texture)
+                    if d.rects.get_cloned(key) is .Some(r) { rect = r }
+                }
+            }
+            let end = plant.first_vertex + plant.vertex_count
+            let at = plant.first_vertex
+            while at < end {
+                let v = patch.vertices[at.to_u64()]
+                verts.push(v.x.to_f32() / 131.068 + b.center_x)
+                verts.push(v.ground.to_f32() / 131.068 + v.y.to_f32() / 131.068 + b.center_y)
+                verts.push(v.z.to_f32() / 131.068 + b.center_z)
+                let u = (v.tex & 0xFFFF).to_f32() * 0.000030517578125
+                let vv = ((v.tex >> 16) & 0xFFFF).to_f32() * 0.000030517578125
+                verts.push(rect[0] + u * rect[2])
+                verts.push(rect[1] + vv * rect[3])
+                at += 1
+            }
+        }
+        for i in patch.indices { inds.push(i.to_u32() + base) }
+    }
+    if inds.len() > 0 {
+        d.mesh = .Some(window.mesh(verts, [3u32, 2u32], inds)?)
+    }
+    d.built = true
+    d.built_x = eye.x
+    d.built_z = eye.z
+}
+
+/// Draws the level's undergrowth near the camera; a new near mesh is built only when the camera moves.
+pub fn undergrowth_draw(mut d: UndergrowthDraw, s: Scene, c: Camera, view: [f32; 16],
+                        range: [f32; 4], tint: [f32; 4], mut counts: Counts)
+    needs { window.Gl } fails { window.Error } {
+    if d.program is .Some(p) && d.level is .Some(lv) && d.atlas is .Some(tex) {
+    let dx = c.eye.x - d.built_x
+    let dz = c.eye.z - d.built_z
+    if !d.built || dx * dx + dz * dz > 64.0 {
+        ug_rebuild(mut d, lv, c.eye)?
+    }
+    if d.mesh is .Some(m) {
+    if d.at_view < 0 {
+        d.at_view = p.location("view_projection")?
+        d.at_atlas = p.location("atlas")?
+        d.at_alpha = p.location("alpha_ref")?
+        d.at_sun = p.location("sun_color")?
+        d.at_sky = p.location("sky_color")?
+        d.at_eye = p.location("eye")?
+        d.at_fog_color = p.location("fog_color")?
+        d.at_fog_range = p.location("fog_range")?
+    }
+    p.bind()?
+    p.set_mat4(d.at_view, view)?
+    p.set_i32(d.at_atlas, 0)?
+    p.set_f32(d.at_alpha, d.alpha_ref)?
+    p.set_vec3(d.at_eye, c.eye.x, c.eye.y, c.eye.z)?
+    p.set_vec4(d.at_fog_range, range[0], range[1], range[2], range[3])?
+    p.set_vec4(d.at_fog_color, tint[0], tint[1], tint[2], tint[3])?
+    p.set_vec3(d.at_sun, d.sun.x, d.sun.y, d.sun.z)?
+    p.set_vec3(d.at_sky, d.sky.x, d.sky.y, d.sky.z)?
+    window.bind_texture(tex, 0)?
+    window.set_depth(.ReadWrite)?
+    window.set_blend(.Off)?
+    window.set_cull(.Off, true)?
+    window.draw(m, 0, m.index_count)?
+    counts.draws += 1
+    counts.triangles += m.index_count.to_u64() / 3
+    }
+    }
+}
+
 // ---- Tests with made-up data ----
 
 priv fn t_u32(mut out: Vec<u8>, v: u32) {

@@ -71,6 +71,7 @@ pub struct Renderer {
     priv used: Vec<u32>
     priv late: Vec<Late>
     priv bound: [u32; 16]
+    priv grass: UndergrowthDraw
 }
 
 priv fn samplers(p: window.Program, names: [str]) needs { window.Gl } fails { window.Error } {
@@ -90,7 +91,7 @@ priv fn compiled(mut made: Vec<window.Program>, vertex: str, fragment: str) -> w
     p
 }
 
-pub fn Renderer.new(s: Scene) -> Renderer needs { window.Gl } fails { window.Error } {
+pub fn Renderer.new(s: Scene) -> Renderer needs { std.sys.Fs, std.sys.Env, window.Gl } fails { window.Error } {
     let programs: Vec<window.Program> = []
     let r = prepare(s, mut programs) catch {
         window.Error { call, detail } => {
@@ -108,11 +109,12 @@ pub fn Renderer.free(move r: Renderer) needs { window.Gl } fails { window.Error 
     for p in r.programs { keep_first(mut first, try window.free_program(p)) }
     keep_first(mut first, try window.free_mesh(r.sheet))
     keep_first(mut first, try r.smoke.free())
+    keep_first(mut first, try undergrowth_free(mut r.grass))
     if first is .Some(e) { fail e }
 }
 
 /// `made` holds each program as soon as it exists, for the caller to free when a later step fails.
-priv fn prepare(s: Scene, mut made: Vec<window.Program>) -> Renderer needs { window.Gl } fails { window.Error } {
+priv fn prepare(s: Scene, mut made: Vec<window.Program>) -> Renderer needs { std.sys.Fs, std.sys.Env, window.Gl } fails { window.Error } {
     let sun = s.level.sun
     let p = compiled(mut made, STATIC_VERTEX, fragment(STATIC_FRAGMENT))?
     samplers(p, ["base_map", "detail_map", "dirt_map", "crack_map", "light_map"])?
@@ -183,9 +185,11 @@ priv fn prepare(s: Scene, mut made: Vec<window.Program>) -> Renderer needs { win
         [3u32], [0u32, 2, 1, 1, 2, 3])?
     errdefer { let _ = try window.free_mesh(sheet) }
     let smoke = Smoke.new(sprites, s.effect_sun)?
+    errdefer { let _ = try smoke.free() }
+    let grass = undergrowth_prepare(s)?
     Renderer {
         programs: [], statics, ground, road, sky, water, sheet, smoke, slot_shape, slot_level, waiting,
-        used: [], late: [], bound: [std.u32.MAX; 16],
+        used: [], late: [], bound: [std.u32.MAX; 16], grass,
     }
 }
 
@@ -269,6 +273,9 @@ pub fn Renderer.frame(mut r: Renderer, s: Scene, c: Camera, size: window.Size) -
             counts.triangles += k.count.to_u64() / 3
         }
     }
+
+    undergrowth_draw(mut r.grass, s, c, view, range, tint, mut counts)?
+    r.bound[0] = std.u32.MAX
 
     window.set_depth(.Read)?
     window.set_blend(.Alpha)?

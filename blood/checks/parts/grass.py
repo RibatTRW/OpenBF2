@@ -13,8 +13,7 @@ import common
 from parts import tests
 
 NAME = "grass"
-DAMAGE = ("pkg/scene/undergrowth.blood", "(kind.size_hi - kind.size_lo) * ((random >> 16) & 0x3F).to_f32() * 0.015625",
-          "(kind.size_hi - kind.size_lo) * ((random >> 16) & 0x3F).to_f32() * 0.0157")
+DAMAGE = ("pkg/scene/undergrowth.blood", "let turn = (random >> 26) & 0x1F", "let turn = (random >> 26) & 0x0F")
 TEST_DAMAGE = ("pkg/scene/undergrowth.blood", "ug_trunc(size * kind.size_y * 85.0)", "ug_trunc(size * kind.size_y * 86.0)")
 FLAGS = ["-std=gnu++14", "-O2", "-w", "-fno-access-control", "-fno-strict-aliasing", "-fwrapv",
          "-fno-delete-null-pointer-checks", "-ffp-contract=off", "-fno-omit-frame-pointer", "-fno-devirtualize",
