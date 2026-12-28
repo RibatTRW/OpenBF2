@@ -4,14 +4,10 @@
 [Blood](https://github.com/anomalyco/blood).** The client is in Blood. The server and the bots are
 still in C++.
 
-**[Progress: what you can play, what merged and what comes next](PROGRESS.md)**
-
 | Part of a running match | Language | Lines of source | Share |
 |---|---|---|---|
-| Client | Blood | 21,636 | 3% |
-| Server and bots | C++ | 690,161 | 97% |
-
-Part of the Blood code is not used by the game yet.
+| Client | Blood | 20,373 | 3% |
+| Server and bots | C++ | 690,349 | 97% |
 
 **You bring your own game files.** This repository holds none. This project is not connected with EA,
 B2BF, kr4uzi or Project Reality. **AI agents write much of the code.**
@@ -26,7 +22,7 @@ C++ client: tracers and the marks that hits leave are not drawn, for example.
 
 Counted on December 29, 2026, as lines of this repository's own source, third-party code left out:
 
-- Blood: the `.blood` files of the `play` program and of the packages it builds with, tests and check programs left out.
+- Blood: the `.blood` files of the `play` program and of the packages it builds with, tests left out.
 - C++: every file of this repository that the preprocessor opens to build `bf2`, `libaidll.so` and
   `libdice_py.so` with the `linux-x64` preset, headers included.
 
