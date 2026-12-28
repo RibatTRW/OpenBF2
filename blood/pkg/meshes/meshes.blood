@@ -1,0 +1,709 @@
+/// Readers for Battlefield 2 .staticMesh and .bundledMesh files.
+///
+/// The layout follows the recovered C++ loaders in Code/BF2/Geom/MeshTemplate.cpp,
+/// StaticMeshTemplate.cpp, StaticMeshMaterial.cpp (through StaticMeshStateManager.cpp),
+/// BundledMeshTemplate.cpp and BundledMeshStateManager.cpp, including the per-version
+/// differences. Renderer LOD skipping is taken as zero, so every geometry and level of
+/// detail stored in the file is returned; the C++ loader reaches the same result when the
+/// renderer's LOD-skip settings are zero.
+///
+/// Vertices are decoded into interleaved f32 rows in declaration order. Attributes describe
+/// where each attribute sits in the row and keep the D3D declaration fields. Indices are the
+/// expanded u32 copy of the file's u16 index buffer; mesh-wide, because the file stores one
+/// vertex and one index buffer shared by every geometry and level of detail.
+namespace meshes
+
+pub enum MeshError {
+    Truncated { at: u64 },
+    BadVersion { version: u32 },
+    BadAttribute { kind: u8 },
+    BadDeclaration { at: u64, offset: u64 },
+}
+
+@derive(Copy)
+pub struct Bounds {
+    pub min_x: f32 = 0.0,
+    pub min_y: f32 = 0.0,
+    pub min_z: f32 = 0.0,
+    pub max_x: f32 = 0.0,
+    pub max_y: f32 = 0.0,
+    pub max_z: f32 = 0.0,
+}
+
+@derive(Copy)
+pub struct Attribute {
+    pub stream: u16,
+    pub offset: u16,
+    pub kind: u8,
+    pub method: u8,
+    pub usage: u8,
+    pub usage_index: u8,
+    pub float_offset: u32,
+    pub float_count: u32,
+}
+
+pub struct Draw {
+    pub first_index: u32,
+    pub index_count: u32,
+    pub primitive_count: u32,
+    pub vertex_start: u32,
+    pub vertex_count: u32,
+    pub textures: Vec<str>,
+    pub alpha_mode: u32,
+    pub two_sided: bool,
+    pub alpha_test: bool,
+    pub shader: str,
+    pub shader_combo: u32,
+    pub bounds: Bounds,
+    pub u4: u32,
+    pub u5u6: u32,
+}
+
+pub struct Lod {
+    pub bounds: Bounds,
+    pub part_count: u32,
+    pub vertex_count: u32,
+    pub index_count: u32,
+    pub primitive_count: u32,
+    pub draws: Vec<Draw>,
+}
+
+pub struct Geometry {
+    pub lods: Vec<Lod>,
+}
+
+pub struct Mesh {
+    /// 0 for .staticMesh, 1 for .bundledMesh.
+    pub format: u8,
+    pub version: u32,
+    pub bounds: Bounds,
+    pub attributes: Vec<Attribute>,
+    pub stride_floats: u32,
+    pub vertices: Vec<f32>,
+    pub indices: Vec<u32>,
+    pub geoms: Vec<Geometry>,
+    pub vertex_count: u32,
+    pub index_count: u32,
+    pub vertex_stride: u32,
+    pub primitive_type: u32,
+    pub trailer: u32,
+}
+
+priv fn zero_bounds() -> Bounds {
+    Bounds { min_x: 0.0, min_y: 0.0, min_z: 0.0, max_x: 0.0, max_y: 0.0, max_z: 0.0 }
+}
+
+// Ordered comparisons match rendmath::expand: a NaN leaves the box unchanged.
+priv fn expand(mut b: Bounds, x: f32, y: f32, z: f32) {
+    if x > b.max_x { b.max_x = x }
+    if x < b.min_x { b.min_x = x }
+    if y > b.max_y { b.max_y = y }
+    if y < b.min_y { b.min_y = y }
+    if z > b.max_z { b.max_z = z }
+    if z < b.min_z { b.min_z = z }
+}
+
+priv fn take(mut r: std.bytes.Reader, n: u64) -> [u8] fails { MeshError } {
+    let at = r.pos()
+    match r.take(n) {
+        .Some(b) => b,
+        .None => fail .Truncated { at: at },
+    }
+}
+
+priv fn skip(mut r: std.bytes.Reader, n: u64) fails { MeshError } {
+    let at = r.pos()
+    match r.skip(n) {
+        .Some(_) => (),
+        .None => fail .Truncated { at: at },
+    }
+}
+
+priv fn ru8(mut r: std.bytes.Reader) -> u8 fails { MeshError } {
+    take(mut r, 1)?[0]
+}
+
+priv fn ul16(b: [u8], at: u64) -> u16 {
+    b[at].to_u16() | (b[at + 1].to_u16() << 8)
+}
+
+priv fn ul32(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+priv fn ru16(mut r: std.bytes.Reader) -> u16 fails { MeshError } {
+    let b = take(mut r, 2)?
+    ul16(b, 0)
+}
+
+priv fn ru32(mut r: std.bytes.Reader) -> u32 fails { MeshError } {
+    let b = take(mut r, 4)?
+    ul32(b, 0)
+}
+
+priv fn rf32(mut r: std.bytes.Reader) -> f32 fails { MeshError } {
+    std.f32.from_bits(ru32(mut r)?)
+}
+
+priv fn read_text(mut r: std.bytes.Reader, n: u32) -> str fails { MeshError } {
+    let b = take(mut r, n.to_u64())?
+    std.text.from_utf8_lossy(b)
+}
+
+
+priv fn lower(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    for c in s.chars() {
+        if c >= 65 && c <= 90 {
+            out.push_scalar(c + 32)
+        } else {
+            out.push_scalar(c)
+        }
+    }
+    out
+}
+
+priv fn attr_bytes(kind: u8) -> u32 {
+    match kind {
+        0 => 4, 1 => 8, 2 => 12, 3 => 16,
+        4 => 4, 5 => 4, 6 => 4, 7 => 8, 8 => 4,
+        9 => 4, 10 => 8, 11 => 4, 12 => 8,
+        13 => 4, 14 => 4, 15 => 4, 16 => 8,
+        _ => 0,
+    }
+}
+
+priv fn attr_float_count(kind: u8) -> u32 fails { MeshError } {
+    match kind {
+        0 => 1, 1 => 2, 2 => 3, 3 => 4,
+        4 => 4, 5 => 4, 6 => 2, 7 => 4, 8 => 4,
+        9 => 2, 10 => 4, 11 => 2, 12 => 4,
+        13 => 3, 14 => 3, 15 => 2, 16 => 4,
+        _ => fail .BadAttribute { kind: kind },
+    }
+}
+
+priv fn f32_at(b: [u8], at: u64) -> f32 {
+    std.f32.from_bits(ul32(b, at))
+}
+
+priv fn signed16(u: u16) -> f32 {
+    let v = if u >= 32768 { u.to_i32() - 65536 } else { u.to_i32() }
+    v.to_f32()
+}
+
+priv fn decode_attr(mut out: Vec<f32>, b: [u8], base: u64, kind: u8, limit: u64) fails { MeshError } {
+    let n = attr_bytes(kind).to_u64()
+    if base + n > limit {
+        fail .BadDeclaration { at: base, offset: kind.to_u64() }
+    }
+    match kind {
+        0 => out.push(f32_at(b, base)),
+        1 => { out.push(f32_at(b, base)); out.push(f32_at(b, base + 4)) },
+        2 => { out.push(f32_at(b, base)); out.push(f32_at(b, base + 4)); out.push(f32_at(b, base + 8)) },
+        3 => { out.push(f32_at(b, base)); out.push(f32_at(b, base + 4)); out.push(f32_at(b, base + 8)); out.push(f32_at(b, base + 12)) },
+        4 => {
+            // D3DCOLOR: bytes B, G, R, A repeated as normalized RGBA.
+            out.push(b[base + 2].to_f32() / 255.0)
+            out.push(b[base + 1].to_f32() / 255.0)
+            out.push(b[base + 0].to_f32() / 255.0)
+            out.push(b[base + 3].to_f32() / 255.0)
+        },
+        5 => {
+            for i in 0..4 { out.push(b[base + i].to_f32()) }
+        },
+        6 => { out.push(signed16(ul16(b, base))); out.push(signed16(ul16(b, base + 2))) },
+        7 => {
+            for i in 0..4 { out.push(signed16(ul16(b, base + i * 2))) }
+        },
+        8 => {
+            for i in 0..4 { out.push(b[base + i].to_f32() / 255.0) }
+        },
+        9 => {
+            out.push(signed16(ul16(b, base)) / 32767.0)
+            out.push(signed16(ul16(b, base + 2)) / 32767.0)
+        },
+        10 => {
+            for i in 0..4 { out.push(signed16(ul16(b, base + i * 2)) / 32767.0) }
+        },
+        11 => {
+            out.push(ul16(b, base).to_f32() / 65535.0)
+            out.push(ul16(b, base + 2).to_f32() / 65535.0)
+        },
+        12 => {
+            for i in 0..4 { out.push(ul16(b, base + i * 2).to_f32() / 65535.0) }
+        },
+        13 => {
+            let v = ul32(b, base)
+            out.push((v & 1023).to_f32() / 1023.0)
+            out.push(((v >> 10) & 1023).to_f32() / 1023.0)
+            out.push(((v >> 20) & 1023).to_f32() / 1023.0)
+        },
+        14 => {
+            let v = ul32(b, base)
+            for i in 0..3 {
+                let raw = (v >> (i * 10).to_u32()) & 1023
+                let signed = if raw >= 512 { raw.to_i32() - 1024 } else { raw.to_i32() }
+                out.push(signed_10(signed) / 511.0)
+            }
+        },
+        15 => {
+            out.push(std.f16.from_bits(ul16(b, base)).to_f32())
+            out.push(std.f16.from_bits(ul16(b, base + 2)).to_f32())
+        },
+        16 => {
+            for i in 0..4 { out.push(std.f16.from_bits(ul16(b, base + i * 2)).to_f32()) }
+        },
+        _ => fail .BadAttribute { kind: kind },
+    }
+}
+
+priv fn signed_10(v: i32) -> f32 {
+    v.to_f32()
+}
+
+struct Common {
+    head: u32,
+    version: u32,
+    lod_counts: Vec<u32>,
+    attributes: Vec<Attribute>,
+    stride_floats: u32,
+    vertices: Vec<f32>,
+    positions: Vec<f32>,
+    indices: Vec<u32>,
+    primitive_type: u32,
+    vertex_stride: u32,
+    vertex_count: u32,
+    index_count: u32,
+    trailer: u32,
+    attribute_error_at: u64,
+}
+
+priv fn read_common(mut r: std.bytes.Reader) -> Common fails { MeshError } {
+    let head = ru32(mut r)?
+    let version = ru32(mut r)?
+    if version < 3 {
+        fail .BadVersion { version: version }
+    }
+    ru32(mut r)?
+    ru32(mut r)?
+    ru32(mut r)?
+    ru8(mut r)?
+
+    let geom_count = ru32(mut r)?
+    if geom_count.to_u64() > r.remaining() / 4 {
+        fail .Truncated { at: r.pos() }
+    }
+    let lod_counts = Vec.new<u32>()
+    for i in 0..geom_count.to_u64() {
+        let _ = i
+        lod_counts.push(ru32(mut r)?)
+    }
+
+    let attr_count = ru32(mut r)?
+    if attr_count.to_u64() > r.remaining() / 8 {
+        fail .Truncated { at: r.pos() }
+    }
+    let attributes = Vec.new<Attribute>()
+    let float_offset: u32 = 0
+    let ended = false
+    for _i in 0..attr_count.to_u64() {
+        let a = take(mut r, 8)?
+        let stream = ul16(a, 0)
+        let offset = ul16(a, 2)
+        let kind = a[4]
+        let method = a[5]
+        let usage = a[6]
+        let usage_index = a[7]
+        if !ended {
+            if stream == 255 {
+                ended = true
+            } else {
+                let fc = attr_float_count(kind)?
+                attributes.push(Attribute {
+                    stream: stream, offset: offset, kind: kind, method: method,
+                    usage: usage, usage_index: usage_index,
+                    float_offset: float_offset, float_count: fc,
+                })
+                float_offset += fc
+            }
+        }
+    }
+
+    let primitive_type = ru32(mut r)?
+    let vertex_stride = ru32(mut r)?
+    let vertex_count = ru32(mut r)?
+
+    let vertex_bytes = vertex_stride.to_u64() * vertex_count.to_u64()
+    if vertex_bytes > r.remaining() {
+        fail .Truncated { at: r.pos() }
+    }
+    let vdata_pos = r.pos()
+    let vbytes = take(mut r, vertex_bytes)?
+
+    // Position for the version<11 material bounds is the raw first 12 bytes of each row.
+    let positions = Vec.new<f32>()
+    let vertices = Vec.new<f32>()
+    if vertex_count > 0 && vertex_stride < 12 {
+        fail .BadDeclaration { at: r.pos(), offset: 0 }
+    }
+    let attrs_len = attributes.len()
+    for v in 0..vertex_count.to_u64() {
+        let row = v * vertex_stride.to_u64()
+        positions.push(f32_at(vbytes, row))
+        positions.push(f32_at(vbytes, row + 4))
+        positions.push(f32_at(vbytes, row + 8))
+        for ai in 0..attrs_len {
+            let at = attributes[ai]
+            decode_attr(mut vertices, vbytes, row + at.offset.to_u64(), at.kind, vertex_bytes)?
+        }
+    }
+    let _ = vdata_pos
+
+    let index_count = ru32(mut r)?
+    let index_bytes = index_count.to_u64() * 2
+    if index_bytes > r.remaining() {
+        fail .Truncated { at: r.pos() }
+    }
+    let ibytes = take(mut r, index_bytes)?
+    let indices = Vec.new<u32>()
+    indices.reserve(index_count.to_u64())
+    for i in 0..index_count.to_u64() {
+        indices.push(ul16(ibytes, i * 2).to_u32())
+    }
+    let trailer = ru32(mut r)?
+
+    Common {
+        head: head, version: version, lod_counts: lod_counts, attributes: attributes,
+        stride_floats: float_offset, vertices: vertices, positions: positions,
+        indices: indices, primitive_type: primitive_type, vertex_stride: vertex_stride,
+        vertex_count: vertex_count, index_count: index_count, trailer: trailer,
+        attribute_error_at: 0,
+    }
+}
+
+priv fn read_lod_bounds(mut r: std.bytes.Reader, head: u32, version: u32) -> (Bounds, Bounds) fails { MeshError } {
+    if head != 0 || version >= 10 {
+        let mnx = rf32(mut r)?
+        let mny = rf32(mut r)?
+        let mnz = rf32(mut r)?
+        let mxx = rf32(mut r)?
+        let mxy = rf32(mut r)?
+        let mxz = rf32(mut r)?
+        let b = Bounds { min_x: mnx, min_y: mny, min_z: mnz, max_x: mxx, max_y: mxy, max_z: mxz }
+        (b, b)
+    } else {
+        // Legacy 36-byte block: 12-byte min, 12-byte max, then radii/dirty ignored.
+        let mnx = rf32(mut r)?
+        let mny = rf32(mut r)?
+        let mnz = rf32(mut r)?
+        let mxx = rf32(mut r)?
+        let mxy = rf32(mut r)?
+        let mxz = rf32(mut r)?
+        skip(mut r, 12)?
+        let b = Bounds { min_x: mnx, min_y: mny, min_z: mnz, max_x: mxx, max_y: mxy, max_z: mxz }
+        (b, b)
+    }
+}
+
+priv fn resolve_texture(path: str, raw: str) -> str {
+    let prefix = ""
+    if !raw.contains("/") {
+        prefix.push(path)
+        prefix.push("Textures/")
+    }
+    let map_name = raw.clone()
+    if raw.contains("default_sdgbmfbf_color_lut") {
+        map_name = "_SpecularLUT_pow36_"
+    }
+    if raw.contains("SpecularLUT_pow36") {
+        map_name = "@@ABSOLUTE@@Common/Textures/SpecularLUT_pow36.dds"
+    }
+    prefix.push(map_name)
+    prefix
+}
+
+// staticMeshDecodeShaderCombo (PE 0x101A8D10): longer names tested first.
+priv fn decode_shader_combo(name: str) -> u32 {
+    let lower_name = lower(name)
+    if lower_name.contains("basedetaildirtcrackndetailncrack") {
+        if lower_name.contains("parallaxdetail") { return 8 } else { return 7 }
+    }
+    if lower_name.contains("basedetaildirtcrack") { return 14 }
+    if lower_name.contains("basedetailcrackndetailncrack") {
+        if lower_name.contains("parallaxdetail") { return 6 } else { return 5 }
+    }
+    if lower_name.contains("basedetailcrack") { return 13 }
+    if lower_name.contains("basedetaildirtndetail") {
+        if lower_name.contains("parallaxdetail") { return 4 } else { return 3 }
+    }
+    if lower_name.contains("basedetaildirt") { return 12 }
+    if lower_name.contains("basedetailndetail") {
+        if lower_name.contains("parallaxdetail") { return 2 } else { return 1 }
+    }
+    if lower_name.contains("basedetail") { return 11 }
+    if lower_name.contains("basendetail") { return 0 }
+    if lower_name.contains("base") { return 10 }
+    0
+}
+
+priv fn primitive_count_of(primitive_type: u32, index_count: u32) -> u32 {
+    if primitive_type == 4 {
+        index_count / 3
+    } else if primitive_type == 5 {
+        if index_count >= 2 { index_count - 2 } else { 0 }
+    } else {
+        0
+    }
+}
+
+/// Parses a .staticMesh with an empty template path for texture names.
+pub fn parse_static(data: [u8]) -> Mesh fails { MeshError } {
+    parse_static_at(data, "")?
+}
+
+/// Parses a .staticMesh; unqualified texture names get `path` + "Textures/" like the loader.
+pub fn parse_static_at(data: [u8], path: str) -> Mesh fails { MeshError } {
+    let r = std.bytes.Reader.new(data)
+    let c = read_common(mut r)?
+
+    let mesh_bounds = zero_bounds()
+    let geoms = Vec.new<Geometry>()
+    for g in 0..c.lod_counts.len() {
+        let lods = Vec.new<Lod>()
+        for l in 0..c.lod_counts[g].to_u64() {
+            let _ = l
+            let (lb, _lb2) = read_lod_bounds(mut r, c.head, c.version)?
+            expand(mut mesh_bounds, lb.min_x, lb.min_y, lb.min_z)
+            expand(mut mesh_bounds, lb.max_x, lb.max_y, lb.max_z)
+            let node_count = ru32(mut r)?
+            let node_bytes = node_count.to_u64() * 64
+            if node_bytes > r.remaining() {
+                fail .Truncated { at: r.pos() }
+            }
+            skip(mut r, node_bytes)?
+            lods.push(Lod {
+                bounds: lb, part_count: 0, vertex_count: 0, index_count: 0,
+                primitive_count: 0, draws: Vec.new<Draw>(),
+            })
+        }
+        geoms.push(Geometry { lods: lods })
+    }
+
+    for g in 0..geoms.len() {
+        let lod_count = geoms[g].lods.len()
+        for l in 0..lod_count {
+            let material_count = ru32(mut r)?
+            if material_count.to_u64() > r.remaining() / 4 {
+                fail .Truncated { at: r.pos() }
+            }
+            let first_vc: u32 = 0
+            let first_ic: u32 = 0
+            let first_pc: u32 = 0
+            let is_first = true
+            for _m in 0..material_count.to_u64() {
+                let alpha_mode = ru32(mut r)?
+                let fx_len = ru32(mut r)?
+                if fx_len.to_u64() > r.remaining() {
+                    fail .Truncated { at: r.pos() }
+                }
+                skip(mut r, fx_len.to_u64())?
+
+                let shader_len = ru32(mut r)?
+                if shader_len.to_u64() > r.remaining() {
+                    fail .Truncated { at: r.pos() }
+                }
+                let shader_raw = read_text(mut r, shader_len)?
+                // ShaderMaterial lowercases the name, and staticMeshDecodeShaderCombo
+                // rewrites an unmatched BaseNDetail name to basenbase in place.
+                let shader_lower = lower(shader_raw)
+                let combo = decode_shader_combo(shader_lower)
+                let shader = if combo == 0 && shader_lower.contains("basendetail") { "basenbase" } else { shader_lower }
+
+                let map_count = ru32(mut r)?
+                if map_count.to_u64() > r.remaining() / 4 {
+                    fail .Truncated { at: r.pos() }
+                }
+                let textures = Vec.new<str>()
+                for _k in 0..map_count.to_u64() {
+                    let raw_len = ru32(mut r)?
+                    if raw_len.to_u64() > r.remaining() {
+                        fail .Truncated { at: r.pos() }
+                    }
+                    let raw = read_text(mut r, raw_len)?
+                    textures.push(resolve_texture(path, raw))
+                }
+
+                let vertex_start = ru32(mut r)?
+                let index_start = ru32(mut r)?
+                let index_count = ru32(mut r)?
+                let vertex_count = ru32(mut r)?
+                let u4 = ru32(mut r)?
+                let u5u6 = ru32(mut r)?
+                let primitive_count = primitive_count_of(c.primitive_type, index_count)
+
+                let db = zero_bounds()
+                if c.version < 11 {
+                    db = Bounds { min_x: 10000.0, min_y: 10000.0, min_z: 10000.0, max_x: -10000.0, max_y: -10000.0, max_z: -10000.0 }
+                    if index_start.to_u64() + index_count.to_u64() > c.indices.len() {
+                        fail .Truncated { at: r.pos() }
+                    }
+                    let pos_count = c.positions.len() / 3
+                    for i in 0..index_count.to_u64() {
+                        let idx = c.indices[index_start.to_u64() + i]
+                        let vertex = ((vertex_start + idx) & 65535).to_u64()
+                        if vertex >= pos_count {
+                            fail .BadDeclaration { at: r.pos(), offset: 0 }
+                        }
+                        expand(mut db, c.positions[vertex * 3], c.positions[vertex * 3 + 1], c.positions[vertex * 3 + 2])
+                    }
+                } else {
+                    let mnx = rf32(mut r)?
+                    let mny = rf32(mut r)?
+                    let mnz = rf32(mut r)?
+                    let mxx = rf32(mut r)?
+                    let mxy = rf32(mut r)?
+                    let mxz = rf32(mut r)?
+                    db = Bounds { min_x: mnx, min_y: mny, min_z: mnz, max_x: mxx, max_y: mxy, max_z: mxz }
+                }
+
+                if is_first {
+                    first_vc = vertex_count
+                    first_ic = index_count
+                    first_pc = primitive_count
+                    is_first = false
+                }
+                geoms[g].lods[l].draws.push(Draw {
+                    first_index: index_start, index_count: index_count,
+                    primitive_count: primitive_count, vertex_start: vertex_start,
+                    vertex_count: vertex_count, textures: textures,
+                    alpha_mode: alpha_mode, two_sided: false,
+                    alpha_test: alpha_mode == 1 || alpha_mode == 2,
+                    shader: shader, shader_combo: combo, bounds: db,
+                    u4: u4, u5u6: u5u6,
+                })
+            }
+            geoms[g].lods[l].vertex_count = first_vc
+            geoms[g].lods[l].index_count = first_ic
+            geoms[g].lods[l].primitive_count = first_pc
+        }
+    }
+
+    Mesh {
+        format: 0, version: c.version, bounds: mesh_bounds, attributes: c.attributes,
+        stride_floats: c.stride_floats, vertices: c.vertices, indices: c.indices,
+        geoms: geoms, vertex_count: c.vertex_count, index_count: c.index_count,
+        vertex_stride: c.vertex_stride, primitive_type: c.primitive_type, trailer: c.trailer,
+    }
+}
+
+/// Parses a .bundledMesh with an empty template path for texture names.
+pub fn parse_bundled(data: [u8]) -> Mesh fails { MeshError } {
+    parse_bundled_at(data, "")?
+}
+
+/// Parses a .bundledMesh; unqualified texture names get `path` + "Textures/" like the loader.
+pub fn parse_bundled_at(data: [u8], path: str) -> Mesh fails { MeshError } {
+    let r = std.bytes.Reader.new(data)
+    let c = read_common(mut r)?
+
+    let mesh_bounds = zero_bounds()
+    let geoms = Vec.new<Geometry>()
+    for g in 0..c.lod_counts.len() {
+        let lods = Vec.new<Lod>()
+        for l in 0..c.lod_counts[g].to_u64() {
+            let _ = l
+            let (lb, _lb2) = read_lod_bounds(mut r, c.head, c.version)?
+            expand(mut mesh_bounds, lb.min_x, lb.min_y, lb.min_z)
+            expand(mut mesh_bounds, lb.max_x, lb.max_y, lb.max_z)
+            let part_count = ru32(mut r)?
+            lods.push(Lod {
+                bounds: lb, part_count: part_count, vertex_count: 0, index_count: 0,
+                primitive_count: 0, draws: Vec.new<Draw>(),
+            })
+        }
+        geoms.push(Geometry { lods: lods })
+    }
+
+    for g in 0..geoms.len() {
+        let lod_count = geoms[g].lods.len()
+        for l in 0..lod_count {
+            let material_count = ru32(mut r)?
+            if material_count.to_u64() > r.remaining() / 4 {
+                fail .Truncated { at: r.pos() }
+            }
+            let total_vc: u32 = 0
+            let total_ic: u32 = 0
+            let total_pc: u32 = 0
+            for mi in 0..material_count.to_u64() {
+                let kind = if c.version < 5 {
+                    if mi == 1 { 1 } else { 0 }
+                } else {
+                    ru32(mut r)?
+                }
+                let fx_len = ru32(mut r)?
+                if fx_len.to_u64() > r.remaining() {
+                    fail .Truncated { at: r.pos() }
+                }
+                skip(mut r, fx_len.to_u64())?
+
+                let state_len = ru32(mut r)?
+                if state_len.to_u64() > r.remaining() {
+                    fail .Truncated { at: r.pos() }
+                }
+                let state_name = read_text(mut r, state_len)?
+
+                let map_count = ru32(mut r)?
+                if map_count.to_u64() > r.remaining() / 4 {
+                    fail .Truncated { at: r.pos() }
+                }
+                let textures = Vec.new<str>()
+                for _k in 0..map_count.to_u64() {
+                    let raw_len = ru32(mut r)?
+                    if raw_len == 0 {
+                        let default_name = ""
+                        default_name.push(path)
+                        default_name.push("Textures/default")
+                        textures.push(default_name)
+                    } else {
+                        if raw_len.to_u64() > r.remaining() {
+                            fail .Truncated { at: r.pos() }
+                        }
+                        let raw = read_text(mut r, raw_len)?
+                        textures.push(resolve_texture(path, raw))
+                    }
+                }
+
+                let vertex_start = ru32(mut r)?
+                let index_start = ru32(mut r)?
+                let index_count = ru32(mut r)?
+                let vertex_count = ru32(mut r)?
+                skip(mut r, 4)?
+                skip(mut r, 4)?
+                let primitive_count = primitive_count_of(c.primitive_type, index_count)
+
+                total_vc += vertex_count
+                total_ic += index_count
+                total_pc += primitive_count
+                geoms[g].lods[l].draws.push(Draw {
+                    first_index: index_start, index_count: index_count,
+                    primitive_count: primitive_count, vertex_start: vertex_start,
+                    vertex_count: vertex_count, textures: textures,
+                    alpha_mode: kind, two_sided: kind == 1, alpha_test: kind == 2,
+                    shader: state_name, shader_combo: 0, bounds: zero_bounds(),
+                    u4: 0, u5u6: 0,
+                })
+            }
+            geoms[g].lods[l].vertex_count = total_vc
+            geoms[g].lods[l].index_count = total_ic
+            geoms[g].lods[l].primitive_count = total_pc
+        }
+    }
+
+    Mesh {
+        format: 1, version: c.version, bounds: mesh_bounds, attributes: c.attributes,
+        stride_floats: c.stride_floats, vertices: c.vertices, indices: c.indices,
+        geoms: geoms, vertex_count: c.vertex_count, index_count: c.index_count,
+        vertex_stride: c.vertex_stride, primitive_type: c.primitive_type, trailer: c.trailer,
+    }
+}
