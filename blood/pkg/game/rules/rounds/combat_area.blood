@@ -1,0 +1,182 @@
+/// Battlefield boundaries, after CombatArea.cpp and CombatAreaManager.cpp.
+///
+/// Exclusions run after inclusions and clear an inside result. The player and vehicle filters need a player, vehicle
+/// and heightmap; what the manager stores and answers without a player is here.
+namespace game.rules.rounds
+
+
+fn same(a: str, b: str) -> bool { std.text.eq_ignore_ascii_case(a, b) }
+
+/// Finds or adds an area by case-insensitive name and makes it active. A new area accepts all vehicles and uses AI
+/// layer 1.
+pub fn create_area(mut w: game.World, name: str) -> u64 {
+    for i in 0..w.rules.rounds.areas.len() {
+        if same(w.rules.rounds.areas[i].name, name) {
+            w.rules.rounds.active_area = i.to_i64()
+            return i
+        }
+    }
+    let area = Area {
+        is_polygon: 0, min_x: 0.0, min_z: 0.0, max_x: 0.0, max_z: 0.0, vehicle_category: 4, name: name.clone()
+        team: 0, is_exclusion: false, used_by_pathfinding: false, points: [], layer: 1
+    }
+    w.rules.rounds.areas.push(move area)
+    w.rules.rounds.active_area = (w.rules.rounds.areas.len() - 1).to_i64()
+    w.rules.rounds.areas.len() - 1
+}
+
+/// Selects an area by name; a miss clears the active area.
+pub fn set_active_area(mut w: game.World, name: str) -> Option<u64> {
+    for i in 0..w.rules.rounds.areas.len() {
+        if same(w.rules.rounds.areas[i].name, name) {
+            w.rules.rounds.active_area = i.to_i64()
+            return .Some(i)
+        }
+    }
+    w.rules.rounds.active_area = -1
+    .None
+}
+
+/// Erases and forgets the active area, if it belongs to the manager.
+pub fn delete_active_area(mut w: game.World) {
+    let at = w.rules.rounds.active_area
+    if at < 0 { return }
+    let i = at.to_u64()
+    if i < w.rules.rounds.areas.len() {
+        let _ = w.rules.rounds.areas.remove(i) catch { e => return }
+        w.rules.rounds.active_area = -1
+    }
+}
+
+pub fn active_area_name(w: game.World) -> str {
+    let at = w.rules.rounds.active_area
+    if at >= 0 && at.to_u64() < w.rules.rounds.areas.len() { return w.rules.rounds.areas[at.to_u64()].name.clone() }
+    ""
+}
+
+/// Sets or replaces one category's damage override.
+pub fn add_vehicle_damage(mut w: game.World, category: i32, damage: f32) {
+    for i in 0..w.rules.rounds.vehicle_damage.len() {
+        if w.rules.rounds.vehicle_damage[i].category == category {
+            w.rules.rounds.vehicle_damage[i].value = damage
+            return
+        }
+    }
+    put(mut w.rules.rounds.vehicle_damage, CategoryValue { category, value: damage })
+}
+
+/// Sets or replaces one category's grace period.
+pub fn add_vehicle_timer(mut w: game.World, category: i32, seconds: f32) {
+    for i in 0..w.rules.rounds.vehicle_timers.len() {
+        if w.rules.rounds.vehicle_timers[i].category == category {
+            w.rules.rounds.vehicle_timers[i].value = seconds
+            return
+        }
+    }
+    put(mut w.rules.rounds.vehicle_timers, CategoryValue { category, value: seconds })
+}
+
+priv fn put(mut list: Vec<CategoryValue>, move item: CategoryValue) {
+    let at: u64 = 0
+    while at < list.len() && list[at].category < item.category { at += 1 }
+    list.insert(at, move item) catch { _ => () }
+}
+
+/// Clears every area and restores the default filters, damage and category timers.
+pub fn manager_reset(mut w: game.World) {
+    w.rules.rounds.areas = []
+    w.rules.rounds.active_area = -1
+    w.rules.rounds.use_combat_areas = false
+    w.rules.rounds.default_time_allowed_outside = 10.0
+    w.rules.rounds.default_damage = 20.0
+    w.rules.rounds.vehicle_damage = []
+    w.rules.rounds.vehicle_timers = [
+        CategoryValue { category: 0, value: 10.0 }, CategoryValue { category: 2, value: 10.0 }
+    ]
+}
+
+/// Inclusive rectangle test in XZ.
+pub fn check_position_rect(a: Area, x: f32, z: f32) -> bool {
+    if a.min_x > x { return false }
+    if x > a.max_x { return false }
+    if a.min_z > z { return false }
+    if z > a.max_z { return false }
+    true
+}
+
+/// Closed polygon test in XZ by crossing parity. An empty polygon is outside.
+pub fn check_position_polygon(a: Area, x: f32, z: f32) -> bool {
+    let count = a.points.len()
+    if count == 0 { return false }
+    let inside = false
+    for i in 0..count {
+        let next = if i + 1 == count { 0 } else { i + 1 }
+        let cur = a.points[i]
+        let nxt = a.points[next]
+        let cur_above = z > cur.y
+        let nxt_above = z > nxt.y
+        if cur_above == nxt_above { continue }
+        let cross = (z - cur.y) / (nxt.y - cur.y) * (nxt.x - cur.x) + cur.x
+        if x > cross { inside = !inside }
+    }
+    inside
+}
+
+pub fn hit(a: Area, x: f32, z: f32) -> bool {
+    if a.is_polygon != 0 { check_position_polygon(a, x, z) } else { check_position_rect(a, x, z) }
+}
+
+/// The first edge's left-hand normal offsets its midpoint; where that lands tells the winding. Requires two points.
+pub fn is_clockwise(a: Area) -> bool {
+    let p0 = a.points[0]
+    let p1 = a.points[1]
+    let dx = p1.x - p0.x
+    let dz = p1.y - p0.y
+    let x = -dz + (p1.x + p0.x) * 0.5
+    let z = dx + (p1.y + p0.y) * 0.5
+    !check_position_polygon(a, x, z)
+}
+
+/// Sum of squared lengths of consecutive edges, without the closing edge. Empty polygon gives -1.
+pub fn circumference_sqrs(a: Area) -> f32 {
+    let count = a.points.len()
+    if count == 0 { return -1.0 }
+    let sum: f32 = 0.0
+    if count > 1 {
+        for i in 0..count - 1 {
+            let first = a.points[i]
+            let second = a.points[i + 1]
+            let x = first.x - second.x
+            let z = first.y - second.y
+            sum += x * x + z * z
+        }
+    }
+    sum
+}
+
+/// Areas marked for pathfinding, and whether the resulting list holds exactly one.
+pub fn ai_areas(w: game.World) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..w.rules.rounds.areas.len() {
+        if w.rules.rounds.areas[i].used_by_pathfinding { out.push(i) }
+    }
+    out
+}
+
+/// Position test over a borrowed list of areas: inclusions set inside, exclusions clear it. With no inclusion in the
+/// list the heightmap bounds are consulted in the C++ but its result is never used, so inside starts true.
+pub fn is_ai_position_inside(w: game.World, x: f32, z: f32, borrowed: Vec<u64>) -> bool {
+    let any_inclusion = false
+    for i in borrowed { if !w.rules.rounds.areas[i].is_exclusion { any_inclusion = true } }
+    let inside = false
+    if !any_inclusion { inside = true }
+    for i in borrowed {
+        let area = w.rules.rounds.areas[i]
+        if !area.is_exclusion && hit(area, x, z) { inside = true }
+    }
+    for i in borrowed {
+        let area = w.rules.rounds.areas[i]
+        if area.is_exclusion && hit(area, x, z) { inside = false }
+    }
+    inside
+}

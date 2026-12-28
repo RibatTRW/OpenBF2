@@ -1,0 +1,191 @@
+/// Plays a script of calls on the round, flags, combat areas and spawn points and prints every field after each
+/// one. checks/cpp/rounds.cpp plays the same script with the C++ classes and must print the same.
+namespace check_rounds
+
+priv fn fl(s: str) -> f32 { std.f32.from_bits((std.num.parse_i64(s) catch { _ => 0 }).to_u32()) }
+priv fn whole(s: str) -> i32 { (std.num.parse_i64(s) catch { _ => 0 }).to_i32() }
+priv fn u32v(s: str) -> u32 { (std.num.parse_i64(s) catch { _ => 0 }).to_u32() }
+priv fn num(s: str) -> f64 { std.num.parse_f64(s) catch { _ => 0.0 } }
+priv fn bit(b: bool) -> str { if b { "1" } else { "0" } }
+priv fn b(f: f32) -> str { "${std.f32.to_bits(f)}" }
+
+priv fn groups(g: Option<Vec<game.rules.rounds.SupplyGroup>>) -> str {
+    let .Some(list) = g else { return "-" }
+    let out = ""
+    for item in list {
+        out = if out.is_empty() { "${item.group}:${bit(item.needed)}" } else { "$out,${item.group}:${bit(item.needed)}" }
+    }
+    out
+}
+
+priv fn dump(w: game.World, last: str) -> str {
+    let r = w.rules.rounds
+    let out = "S"
+    for i in 0..r.control_points.len() {
+        let cp = r.control_points[i]
+        let t = cp.template
+        out = "$out\ncp|$i|${cp.team}|${b(cp.take_over_change_per_second)}|${b(cp.take_over_change_time)}|${b(cp.take_over_counter)}|${bit(cp.is_neutral)}|${cp.current_flag_team}|${cp.capturing_state}|${bit(cp.allow_capture_team1)}|${bit(cp.allow_capture_team2)}|${b(cp.flag_pole_height)}|${cp.player}"
+        out = "$out|${t.control_point_id}|${cp.name}|${t.control_point_name}|${b(t.radius)}|${t.start_team}|${b(t.time_to_get_control)}|${b(t.time_to_lose_control)}|${bit(t.disable_if_enemy_inside_radius)}|${bit(t.disable_when_losing_control)}|${bit(t.lose_control_when_enemy_close)}|${bit(t.lose_control_when_not_close)}|${bit(t.unable_to_change_team)}|${t.min_nr_to_take_control}|${bit(t.is_unstrategic)}|${bit(t.is_hemisphere)}|${t.only_takeable_by_team}|${t.area_value_team1}|${t.area_value_team2}|${t.enemy_ticket_loss_when_captured}|${bit(t.show_on_minimap)}|${t.group_id}|${t.supply_value_needed1}|${t.supply_value_needed2}|${t.supply_value1}|${t.supply_value2}|${bit(t.hoist_flag)}|${t.flag_template_team0}|${t.flag_template_team1}|${t.flag_template_team2}|${b(t.hoist_min)}|${b(t.hoist_max)}|${t.signal_trigger_id}|${b(t.radius_offset.x)}|${b(t.radius_offset.y)}|${b(t.radius_offset.z)}|${bit(t.for_soldier_only)}|${bit(t.has_grey_capturing_state)}|${b(t.minimap_name_offset_x)}|${b(t.minimap_name_offset_y)}"
+        out = "$out|sg1:${groups(game.rules.rounds.supply_groups_needed(w, i, 1))}|sg2:${groups(game.rules.rounds.supply_groups_needed(w, i, 2))}"
+        out = "$out|${b(game.rules.rounds.time_until_take_over(w, i))}|${game.rules.rounds.area_value_team1(w, i)}|${game.rules.rounds.area_value_team2(w, i)}|${bit(game.rules.rounds.allow_capture(w, i, 0))}|${bit(game.rules.rounds.allow_capture(w, i, 1))}|${bit(game.rules.rounds.allow_capture(w, i, 2))}|${game.rules.rounds.object_name(w, i)}|${game.rules.rounds.controler_id(w, i)}"
+    }
+    for i in 0..r.spawn_points.len() {
+        let sp = r.spawn_points[i]
+        let t = sp.template
+        out = "$out\nsp|$i|${b(sp.spawn_prevention_delay)}|${sp.spawn_group_id}|${b(sp.last_spawn_time)}|${bit(sp.active)}|${b(sp.position.x)}|${b(sp.position.y)}|${b(sp.position.z)}|${b(sp.last_spawn_position.x)}|${b(sp.last_spawn_position.y)}|${b(sp.last_spawn_position.z)}|${bit(sp.override_enter_on_spawn)}|${bit(sp.prone_on_spawn)}|${bit(sp.bool156)}|${bit(game.rules.rounds.get_ai_enter_on_spawn(w, i))}|${bit(game.rules.rounds.get_enter_on_spawn(w, i))}|${bit(game.rules.rounds.get_only_for_ai(w, i))}|${bit(game.rules.rounds.get_only_for_human(w, i))}|${bit(game.rules.rounds.is_occupied(w, i))}"
+        out = "$out|${t.id}|${b(t.offset_x)}|${b(t.offset_y)}|${b(t.offset_z)}|${b(t.spawn_prevention_delay)}|${t.group}|${t.control_point_id}|${bit(t.active)}|${bit(t.enter_on_spawn)}|${bit(t.ai_enter_on_spawn)}|${bit(t.spawn_as_paratroper)}|${b(t.min_spawn_height)}|${bit(t.scatter_spawn_positions)}|${bit(t.only_for_human)}|${bit(t.only_for_ai)}|${bit(t.allow_spawn_close_to_vehicle)}"
+    }
+    out = "$out\ntn|${r.round.tickets.len()}"
+    for t in r.round.tickets {
+        out = "$out\ntk|${t.map}|${t.mode}|${t.player_limit}|${t.victory_type}|${t.winning_team}|${t.pair0.text}|${t.pair0.value}|${t.pair1.text}|${t.pair1.value}"
+    }
+    out = "$out\nam|${r.areas.len()}|${r.active_area}|${bit(r.use_combat_areas)}|${b(r.default_time_allowed_outside)}|${b(r.default_damage)}|"
+    for cv in r.vehicle_timers { out = "$out${cv.category}:${b(cv.value)};" }
+    out = "$out|"
+    for cv in r.vehicle_damage { out = "$out${cv.category}:${b(cv.value)};" }
+    out = "$out|${game.rules.rounds.active_area_name(w)}"
+    for i in 0..r.areas.len() {
+        let a = r.areas[i]
+        out = "$out\nar|$i|${a.is_polygon}|${b(a.min_x)}|${b(a.min_z)}|${b(a.max_x)}|${b(a.max_z)}|${a.vehicle_category}|${a.name}|${a.team}|${bit(a.is_exclusion)}|${bit(a.used_by_pathfinding)}|${a.layer}|"
+        for p in a.points { out = "$out${b(p.x)},${b(p.y)};" }
+        let cw = if a.points.len() >= 2 { bit(game.rules.rounds.is_clockwise(a)) } else { "-" }
+        out = "$out|${b(game.rules.rounds.circumference_sqrs(a))}|$cw"
+    }
+    out = "$out\nlast|$last"
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${args[0]}"); return 2 } }
+    let w = game.World.new()
+    let cpt = game.rules.rounds.ControlPointTemplate {}
+    let spt = game.rules.rounds.SpawnPointTemplate {}
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let f = line.split(" ")
+        let last = ""
+        match f[0] {
+            "new" => { w = game.World.new() }
+            "time" => w.rules.rounds.round.world_time = num(f[1])
+            "tick" => w.tick = u32v(f[1])
+            "cpt" => {
+                cpt = game.rules.rounds.ControlPointTemplate {
+                    radius: fl(f[1]), start_team: whole(f[2]), control_point_name: f[3].clone(), control_point_id: whole(f[4])
+                    time_to_get_control: fl(f[5]), time_to_lose_control: fl(f[6])
+                    disable_if_enemy_inside_radius: f[7] == "1", disable_when_losing_control: f[8] == "1"
+                    lose_control_when_enemy_close: f[9] == "1", lose_control_when_not_close: f[10] == "1"
+                    unable_to_change_team: f[11] == "1", min_nr_to_take_control: u32v(f[12]), is_unstrategic: f[13] == "1"
+                    is_hemisphere: f[14] == "1", only_takeable_by_team: u32v(f[15])
+                    area_value_team1: u32v(f[16]), area_value_team2: u32v(f[17]), enemy_ticket_loss_when_captured: whole(f[18])
+                    show_on_minimap: f[19] == "1", group_id: whole(f[20])
+                    supply_value_needed1: whole(f[21]), supply_value_needed2: whole(f[22])
+                    supply_value1: whole(f[23]), supply_value2: whole(f[24])
+                    hoist_flag: f[25] == "1", flag_template_team0: f[26].clone(), flag_template_team1: f[27].clone()
+                    flag_template_team2: f[28].clone(), hoist_min: fl(f[29]), hoist_max: fl(f[30]), signal_trigger_id: whole(f[31])
+                    radius_offset: game.Vec3 { x: fl(f[32]), y: fl(f[33]), z: fl(f[34]) }
+                    for_soldier_only: f[35] == "1", has_grey_capturing_state: f[36] == "1"
+                    minimap_name_offset_x: fl(f[37]), minimap_name_offset_y: fl(f[38])
+                }
+            }
+            "cpsupply" => {
+                let team = whole(f[1])
+                let item = game.rules.rounds.SupplyGroup { group: whole(f[2]), needed: f[3] == "1" }
+                if team == 1 { cpt.supply_groups1.push(item) } else if team == 2 { cpt.supply_groups2.push(item) }
+            }
+            "cpadd" => { let _ = game.rules.rounds.control_point_new(mut w, cpt.clone(), f[1].clone()) }
+            "cpaddflags" => game.rules.rounds.add_flags(mut w, u32v(f[1]).to_u64())
+            "cpteam" => game.rules.rounds.set_team(mut w, u32v(f[1]).to_u64(), whole(f[2]))
+            "cpflag" => game.rules.rounds.set_flag(mut w, u32v(f[1]).to_u64(), whole(f[2]), f[3] == "1")
+            "cprate" => game.rules.rounds.set_take_over_rate(mut w, u32v(f[1]).to_u64(), fl(f[2]))
+            "cpreset" => game.rules.rounds.control_point_reset(mut w, u32v(f[1]).to_u64())
+            "cpupdate" => game.rules.rounds.handle_update(mut w, u32v(f[1]).to_u64(), fl(f[2]))
+            "cpstate" => w.rules.rounds.control_points[u32v(f[1]).to_u64()].capturing_state = whole(f[2])
+            "cpplayer" => w.rules.rounds.control_points[u32v(f[1]).to_u64()].player = whole(f[2])
+            "cpallow" => game.rules.rounds.set_allow_capture(mut w, u32v(f[1]).to_u64(), whole(f[2]), f[3] == "1")
+            "spt" => {
+                spt = game.rules.rounds.SpawnPointTemplate {
+                    id: u32v(f[1]), offset_x: fl(f[2]), offset_y: fl(f[3]), offset_z: fl(f[4])
+                    spawn_prevention_delay: fl(f[5]), group: u32v(f[6]), control_point_id: u32v(f[7])
+                    active: f[8] == "1", enter_on_spawn: f[9] == "1", ai_enter_on_spawn: f[10] == "1"
+                    spawn_as_paratroper: f[11] == "1", min_spawn_height: fl(f[12]), scatter_spawn_positions: f[13] == "1"
+                    only_for_human: f[14] == "1", only_for_ai: f[15] == "1", allow_spawn_close_to_vehicle: f[16] == "1"
+                }
+            }
+            "spadd" => { let _ = game.rules.rounds.spawn_point_new(mut w, spt.clone()) }
+            "spactive" => game.rules.rounds.set_active(mut w, u32v(f[1]).to_u64(), f[2] == "1")
+            "spoverride" => game.rules.rounds.set_override_enter_on_spawn(mut w, u32v(f[1]).to_u64(), f[2] == "1")
+            "spprone" => game.rules.rounds.set_prone_on_spawn(mut w, u32v(f[1]).to_u64(), f[2] == "1")
+            "spgroup" => game.rules.rounds.set_spawn_group_id(mut w, u32v(f[1]).to_u64(), whole(f[2]))
+            "sppos" => game.rules.rounds.set_position(mut w, u32v(f[1]).to_u64(), fl(f[2]), fl(f[3]), fl(f[4]))
+            "spposget" => {
+                let r = game.rules.rounds.get_spawn_position(mut w, u32v(f[1]).to_u64(), f[2] == "1")
+                last = if r is .Some(_) { "ok" } else { "none" }
+            }
+            "sprotget" => {
+                let r = game.rules.rounds.get_spawn_rotation(mut w, u32v(f[1]).to_u64())
+                if r is .Some(v) { last = "${b(v.x)},${b(v.y)},${b(v.z)}" } else { last = "none" }
+            }
+            "tclear" => { let _ = game.rules.rounds.set_ticket_history(mut w, []); last = "ok" }
+            "tadd" => {
+                let list = game.rules.rounds.get_ticket_history(w)
+                list.push(game.rules.rounds.Ticket {
+                    map: f[1].clone(), mode: f[2].clone(), player_limit: whole(f[3]), victory_type: whole(f[4])
+                    winning_team: whole(f[5]), pair0: game.rules.rounds.Pair { text: f[6].clone(), value: whole(f[7]) }
+                    pair1: game.rules.rounds.Pair { text: f[8].clone(), value: whole(f[9]) }
+                })
+                game.rules.rounds.set_ticket_history(mut w, list)
+                last = "ok"
+            }
+            "areaadd" => { let _ = game.rules.rounds.create_area(mut w, f[1].clone()); last = "ok" }
+            "areaactive" => {
+                let r = game.rules.rounds.set_active_area(mut w, f[1].clone())
+                last = if r is .Some(i) { "$i" } else { "none" }
+            }
+            "areadelete" => { game.rules.rounds.delete_active_area(mut w); last = "ok" }
+            "areaset" => {
+                let ai = u32v(f[1]).to_u64()
+                w.rules.rounds.areas[ai].is_polygon = whole(f[2])
+                w.rules.rounds.areas[ai].min_x = fl(f[3])
+                w.rules.rounds.areas[ai].min_z = fl(f[4])
+                w.rules.rounds.areas[ai].max_x = fl(f[5])
+                w.rules.rounds.areas[ai].max_z = fl(f[6])
+                w.rules.rounds.areas[ai].vehicle_category = whole(f[7])
+                w.rules.rounds.areas[ai].team = whole(f[8])
+                w.rules.rounds.areas[ai].is_exclusion = f[9] == "1"
+                w.rules.rounds.areas[ai].used_by_pathfinding = f[10] == "1"
+                w.rules.rounds.areas[ai].layer = whole(f[11])
+                last = "ok"
+            }
+            "areapoint" => {
+                w.rules.rounds.areas[u32v(f[1]).to_u64()].points.push(game.rules.rounds.Point { x: fl(f[2]), y: fl(f[3]) })
+                last = "ok"
+            }
+            "areadmg" => { game.rules.rounds.add_vehicle_damage(mut w, whole(f[1]), fl(f[2])); last = "ok" }
+            "areatimer" => { game.rules.rounds.add_vehicle_timer(mut w, whole(f[1]), fl(f[2])); last = "ok" }
+            "areaquery" => {
+                let a = w.rules.rounds.areas[u32v(f[1]).to_u64()]
+                last = bit(game.rules.rounds.hit(a, fl(f[2]), fl(f[3])))
+            }
+            "areacirc" => { last = b(game.rules.rounds.circumference_sqrs(w.rules.rounds.areas[u32v(f[1]).to_u64()])) }
+            "areaclose" => { last = bit(game.rules.rounds.is_clockwise(w.rules.rounds.areas[u32v(f[1]).to_u64()])) }
+            "areareset" => { game.rules.rounds.manager_reset(mut w); last = "ok" }
+            "areaai" => {
+                let borrowed: Vec<u64> = []
+                for s in f[1].split(",") { if !s.is_empty() { borrowed.push(u32v(s).to_u64()) } }
+                last = bit(game.rules.rounds.is_ai_position_inside(w, fl(f[2]), fl(f[3]), borrowed))
+            }
+            "areaailist" => {
+                let list = game.rules.rounds.ai_areas(w)
+                let s = ""
+                for i in list { s = if s.is_empty() { "$i" } else { "$s,$i" } }
+                last = "$s|${bit(list.len() == 1)}"
+            }
+            _ => { last = "?" }
+        }
+        out.push(dump(w, last))
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}

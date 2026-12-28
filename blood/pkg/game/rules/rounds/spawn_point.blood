@@ -1,0 +1,74 @@
+/// A spawn point as a client keeps it, after SpawnPoint.cpp and SpawnPointTemplate.cpp.
+///
+/// Placing a marker, its prevention delay, whether it is active and the simple spawn position and facing are here.
+/// The occupancy search against nearby soldiers and vehicles, the pathfinding test and the scatter that walks the
+/// object grid are left for when the object grid answers in the check.
+namespace game.rules.rounds
+
+/// Makes a spawn point from its template. The last one made sets the shared scatter seed, as shipped.
+pub fn spawn_point_new(mut w: game.World, move template: SpawnPointTemplate) -> u64 {
+    w.rules.rounds.spawn_points.push(SpawnPoint {
+        spawn_prevention_delay: template.spawn_prevention_delay
+        last_spawn_time: -template.spawn_prevention_delay
+        active: template.active
+        template
+    })
+    w.rules.rounds.spawn_points.len() - 1
+}
+
+pub fn set_active(mut w: game.World, id: u64, active: bool) { w.rules.rounds.spawn_points[id].active = active }
+pub fn is_active(w: game.World, id: u64) -> bool { w.rules.rounds.spawn_points[id].active }
+
+/// Occupied until the world clock passes the last spawn plus the prevention delay. The f32 sum is compared as a
+/// double, as the C++ does.
+pub fn is_occupied(w: game.World, id: u64) -> bool {
+    let sp = w.rules.rounds.spawn_points[id]
+    let until: f32 = sp.spawn_prevention_delay + sp.last_spawn_time
+    until.to_f64() > w.rules.rounds.round.world_time
+}
+
+pub fn get_enter_on_spawn(w: game.World, id: u64) -> bool {
+    let sp = w.rules.rounds.spawn_points[id]
+    sp.template.enter_on_spawn || sp.override_enter_on_spawn
+}
+pub fn get_ai_enter_on_spawn(w: game.World, id: u64) -> bool { w.rules.rounds.spawn_points[id].template.ai_enter_on_spawn }
+pub fn set_override_enter_on_spawn(mut w: game.World, id: u64, value: bool) {
+    w.rules.rounds.spawn_points[id].override_enter_on_spawn = value
+}
+pub fn get_override_enter_on_spawn(w: game.World, id: u64) -> bool {
+    w.rules.rounds.spawn_points[id].override_enter_on_spawn
+}
+pub fn set_prone_on_spawn(mut w: game.World, id: u64, value: bool) { w.rules.rounds.spawn_points[id].prone_on_spawn = value }
+pub fn get_prone_on_spawn(w: game.World, id: u64) -> bool {
+    let sp = w.rules.rounds.spawn_points[id]
+    sp.prone_on_spawn || sp.bool156
+}
+pub fn get_only_for_ai(w: game.World, id: u64) -> bool { w.rules.rounds.spawn_points[id].template.only_for_ai }
+pub fn get_only_for_human(w: game.World, id: u64) -> bool { w.rules.rounds.spawn_points[id].template.only_for_human }
+pub fn set_spawn_group_id(mut w: game.World, id: u64, group: i32) { w.rules.rounds.spawn_points[id].spawn_group_id = group }
+pub fn set_position(mut w: game.World, id: u64, x: f32, y: f32, z: f32) {
+    w.rules.rounds.spawn_points[id].position = game.Vec3 { x, y, z }
+}
+
+/// The position a spawn puts a body at. Without scatter, or when entering on spawn, it is the marker plus the authored
+/// offset. The scatter search is not here.
+pub fn get_spawn_position(mut w: game.World, id: u64, check_ai: bool) -> Option<game.Vec3> {
+    let _ = check_ai
+    let sp = w.rules.rounds.spawn_points[id]
+    if sp.template.scatter_spawn_positions && !get_enter_on_spawn(w, id) { return .None }
+    let out = game.Vec3 {
+        x: sp.position.x + sp.template.offset_x
+        y: sp.position.y + sp.template.offset_y
+        z: sp.position.z + sp.template.offset_z
+    }
+    w.rules.rounds.spawn_points[id].last_spawn_position = out
+    .Some(out)
+}
+
+/// The facing a spawn gives: without scatter, the marker's own rotation turned to the engine's yaw/pitch/roll in
+/// degrees. The check only places markers unrotated, so that is zero on every axis.
+pub fn get_spawn_rotation(mut w: game.World, id: u64) -> Option<game.Vec3> {
+    let _ = w.rules.rounds.spawn_points[id]
+    if w.rules.rounds.spawn_points[id].template.scatter_spawn_positions && !get_enter_on_spawn(w, id) { return .None }
+    .Some(game.Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+}

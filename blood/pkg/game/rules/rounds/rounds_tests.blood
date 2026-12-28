@@ -1,0 +1,76 @@
+// The round's own status and timer, which have no stand-alone C++ class in the same-calls check.
+// Source: BF-60 "Follow the round, flags, spawning and tickets" and ClientGameLogic.cpp / GameLogic.cpp.
+namespace game.rules.rounds
+
+test "a playing round advances the world tick once an update, and other statuses do not" {
+    let w = game.World.new()
+    game.rules.rounds.set_status(mut w, .Playing)
+    game.rules.rounds.update(mut w, 0.033)
+    assert w.tick == 1
+    game.rules.rounds.set_status(mut w, .EndGame)
+    game.rules.rounds.update(mut w, 0.033)
+    assert w.tick == 1
+}
+
+test "the reset enters the pre-game status, clears both clocks and re-seats the combat area" {
+    let w = game.World.new()
+    game.rules.rounds.set_status(mut w, .Playing)
+    w.tick = 55
+    w.rules.rounds.round.world_time = 12.5
+    game.rules.rounds.set_active_combat_area(mut w, 1.0, 2.0, 3.0, 4.0)
+    game.rules.rounds.round_reset(mut w)
+    assert game.rules.rounds.get_status(w) is .PreGame
+    assert w.tick == 0
+    assert w.rules.rounds.round.world_time == 0.0
+    assert game.rules.rounds.get_use_active_combat_area(w)
+    let area = game.rules.rounds.get_active_combat_area(w)
+    assert area[0] == 0.0 && area[1] == 0.0 && area[2] == 512.0 && area[3] == 512.0
+}
+
+test "a status event sets the status and a reset event resets the round" {
+    let w = game.World.new()
+    assert game.rules.rounds.handle_event(mut w, 0, 1, 1)
+    assert game.rules.rounds.get_status(w) is .Playing
+    w.tick = 9
+    assert game.rules.rounds.handle_event(mut w, 0, 6, 0)
+    assert game.rules.rounds.get_status(w) is .PreGame && w.tick == 0
+    assert game.rules.rounds.handle_event(mut w, 1, 6, 0)
+    assert !game.rules.rounds.handle_event(mut w, 1, 9, 0)
+}
+
+test "the next state change counts down in thirtieths of a second and never below zero" {
+    let w = game.World.new()
+    w.tick = 10
+    game.rules.rounds.set_next_state_change_at(mut w, 40)
+    assert std.f32.to_bits(game.rules.rounds.time_to_next_state_change(w)) == std.f32.to_bits(1.0)
+    w.tick = 40
+    assert game.rules.rounds.time_to_next_state_change(w) == 0.0
+    w.tick = 60
+    assert game.rules.rounds.time_to_next_state_change(w) == 0.0
+}
+
+test "team flags exist for teams 0 to 2 and other teams read empty and change nothing" {
+    let w = game.World.new()
+    assert game.rules.rounds.get_team_flag(w, 0) == "flag_neutral"
+    assert game.rules.rounds.get_team_flag(w, 1) == "flag_ch"
+    assert game.rules.rounds.get_team_flag(w, 2) == "flag_"
+    game.rules.rounds.set_team_flag(mut w, 2, "flag_us")
+    game.rules.rounds.set_team_flag(mut w, 3, "ignored")
+    game.rules.rounds.set_team_flag(mut w, -1, "ignored")
+    assert game.rules.rounds.get_team_flag(w, 2) == "flag_us"
+    assert game.rules.rounds.get_team_flag(w, 3) == ""
+    assert game.rules.rounds.get_team_flag(w, -1) == ""
+}
+
+test "the ticket history is copied in and out, so changing the copy leaves the round unchanged" {
+    let w = game.World.new()
+    let one = [Ticket { map: "gaza_2", mode: "gpm_cq", player_limit: 16, victory_type: 1, winning_team: 2,
+                        pair0: Pair { text: "USMC", value: 0 }, pair1: Pair { text: "MEC", value: 34 } }]
+    game.rules.rounds.set_ticket_history(mut w, one)
+    let out = game.rules.rounds.get_ticket_history(w)
+    out[0].pair0.value = 99
+    assert game.rules.rounds.get_ticket_history(w)[0].pair0.value == 0
+    assert game.rules.rounds.get_ticket_history(w)[0].pair1.value == 34
+    game.rules.rounds.set_ticket_history(mut w, [])
+    assert game.rules.rounds.get_ticket_history(w).is_empty()
+}

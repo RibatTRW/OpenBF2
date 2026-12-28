@@ -1,0 +1,71 @@
+/// The round's own state, after ClientGameLogic.cpp and the client branches of GameLogic.cpp.
+namespace game.rules.rounds
+
+/// ClientGameLogic::reset: enters the pre-game status, then the base reset clears the tick and world clocks and
+/// re-seats the active combat area. The re-entrancy guard and the objects and players belong to the world and
+/// players parts.
+pub fn round_reset(mut w: game.World) {
+    w.rules.rounds.round.status = .PreGame
+    w.tick = 0
+    w.rules.rounds.round.world_time = 0.0
+    set_active_combat_area(mut w, 0.0, 0.0, 512.0, 512.0)
+}
+
+/// ClientGameLogic::update: the client advances the world tick itself while the round is in status 1.
+pub fn update(mut w: game.World, delta_time: f32) {
+    let _ = delta_time
+    if w.rules.rounds.round.status is .Playing { w.tick += 1 }
+}
+
+/// A game event's effect on the round, in the order ClientGameLogic::handleEvent tests it. Returns whether the
+/// round took it.
+pub fn handle_event(mut w: game.World, category: i32, id: u32, data: i32) -> bool {
+    if category == 0 {
+        if id == 6 { round_reset(mut w); return true }
+        if id <= 6 {
+            if id == 1 { w.rules.rounds.round.status = status_of(data); return true }
+            return false
+        }
+        return false
+    }
+    if category == 1 {
+        // The client swallows status, reset, game-status, team and end events for the server to answer.
+        if id == 6 || id == 8 || (id >= 1 && id <= 4) { return true }
+    }
+    false
+}
+
+pub fn set_status(mut w: game.World, value: Status) { w.rules.rounds.round.status = value }
+pub fn get_status(w: game.World) -> Status { w.rules.rounds.round.status }
+pub fn set_begin_round_state(mut w: game.World, state: i32) { w.rules.rounds.round.begin_round_state = state }
+pub fn get_begin_round_state(w: game.World) -> i32 { w.rules.rounds.round.begin_round_state }
+pub fn set_next_state_change_at(mut w: game.World, value: u32) { w.rules.rounds.round.next_state_change_at = value }
+pub fn get_next_state_change_at(w: game.World) -> u32 { w.rules.rounds.round.next_state_change_at }
+
+/// Seconds until the next state change, 0 when the tick is past. One tick is a thirtieth of a second.
+pub fn time_to_next_state_change(w: game.World) -> f32 {
+    let at = w.rules.rounds.round.next_state_change_at
+    if at > w.tick { (at - w.tick).to_f32() / 30.0 } else { 0.0 }
+}
+
+pub fn set_use_active_combat_area(mut w: game.World, use: bool) { w.rules.rounds.round.use_active_combat_area = use }
+pub fn get_use_active_combat_area(w: game.World) -> bool { w.rules.rounds.round.use_active_combat_area }
+
+/// Stores the four bounds and switches their use on, as the C++ does.
+pub fn set_active_combat_area(mut w: game.World, a: f32, b: f32, c: f32, d: f32) {
+    set_use_active_combat_area(mut w, true)
+    w.rules.rounds.round.active_combat_area = [a, b, c, d]
+}
+pub fn get_active_combat_area(w: game.World) -> Vec<f32> { w.rules.rounds.round.active_combat_area.clone() }
+
+/// Team flags are kept for teams 0, 1 and 2 only.
+pub fn set_team_flag(mut w: game.World, team: i32, flag: str) {
+    if team >= 0 && team <= 2 { w.rules.rounds.round.team_flags[team.to_u64()] = flag.clone() }
+}
+pub fn get_team_flag(w: game.World, team: i32) -> str {
+    if team >= 0 && team <= 2 { w.rules.rounds.round.team_flags[team.to_u64()].clone() } else { "" }
+}
+
+/// The round history the server sends, copied by value on the way in and out.
+pub fn set_ticket_history(mut w: game.World, tickets: Vec<Ticket>) { w.rules.rounds.round.tickets = tickets.clone() }
+pub fn get_ticket_history(w: game.World) -> Vec<Ticket> { w.rules.rounds.round.tickets.clone() }

@@ -1,6 +1,193 @@
-/// The round, flags, spawning and tickets.
+/// The round, flags, spawning and tickets, as the client follows them.
+///
+/// The server decides who owns a flag and how many tickets a team has; the client keeps the same values, counts the
+/// capture timer forward from the last update and keeps the lists the display shows. After ClientGameLogic.cpp, the
+/// client branches of GameLogic.cpp, ControlPoint.cpp, ControlPointTemplate.cpp, CombatArea.cpp, CombatAreaManager.cpp,
+/// SpawnPoint.cpp and SpawnPointTemplate.cpp.
 namespace game.rules.rounds
 
-pub struct State {}
+/// What the server last said of the round itself. `None` is 0, before any status was told.
+@derive(Copy, Eq)
+pub enum Status { None, Playing, EndGame, PreGame, Paused, Restart, Disconnected }
+
+pub fn status_number(s: Status) -> i32 {
+    match s { .None => 0, .Playing => 1, .EndGame => 2, .PreGame => 3, .Paused => 4, .Restart => 5, .Disconnected => 6 }
+}
+pub fn status_of(n: i32) -> Status {
+    match n { 1 => .Playing, 2 => .EndGame, 3 => .PreGame, 4 => .Paused, 5 => .Restart, 6 => .Disconnected, _ => .None }
+}
+
+/// The round's own state: GameLogic +0x34 and its neighbours.
+pub struct Round {
+    status: Status = .None
+    /// GameLogic +0x190, an unfinished enumerator in the C++.
+    begin_round_state: i32 = 0
+    /// GameLogic +0x194: the tick of the next state change, 0 for none.
+    next_state_change_at: u32 = 0
+    level_loaded: bool = false
+    use_active_combat_area: bool = false
+    /// The four floats GameLogic +0x1D4..+0x1E0 store; (0, 0, 1024, 1024) before the first reset.
+    active_combat_area: Vec<f32> = [0.0, 0.0, 1024.0, 1024.0]
+    /// GameLogic +0xE4..+0xEC, the flag template of teams 0, 1 and 2.
+    team_flags: Vec<str> = ["flag_neutral", "flag_ch", "flag_"]
+    /// WorldPref::getWorldTime, the clock the capture extrapolation and spawn occupancy read.
+    world_time: f64 = 0.0
+    /// What the server last sent through the ticket history.
+    tickets: Vec<Ticket> = []
+}
+
+/// One line of the round's ticket history, TicketHistory.h Ticket (36 bytes in the C++).
+pub struct Pair { text: str, value: i32 = 0 }
+pub struct Ticket {
+    map: str
+    mode: str
+    player_limit: i32 = 0
+    victory_type: i32 = 0
+    winning_team: i32 = 0
+    pair0: Pair = Pair { text: "" }
+    pair1: Pair = Pair { text: "" }
+}
+
+/// An entering or leaving team flag.
+pub struct SupplyGroup { group: i32, needed: bool }
+
+/// The authored fields of ControlPointTemplate.cpp's constructor.
+pub struct ControlPointTemplate {
+    radius: f32 = 1.0
+    start_team: i32 = 0
+    control_point_name: str = ""
+    control_point_id: i32 = -1
+    time_to_get_control: f32 = 10.0
+    time_to_lose_control: f32 = 10.0
+    disable_if_enemy_inside_radius: bool = false
+    disable_when_losing_control: bool = false
+    lose_control_when_enemy_close: bool = true
+    lose_control_when_not_close: bool = false
+    unable_to_change_team: bool = false
+    min_nr_to_take_control: u32 = 1
+    is_unstrategic: bool = false
+    is_hemisphere: bool = false
+    only_takeable_by_team: u32 = 0
+    area_value_team1: u32 = 0
+    area_value_team2: u32 = 0
+    enemy_ticket_loss_when_captured: i32 = 0
+    show_on_minimap: bool = true
+    group_id: i32 = -1
+    supply_groups1: Vec<SupplyGroup> = []
+    supply_groups2: Vec<SupplyGroup> = []
+    supply_value_needed1: i32 = 0
+    supply_value_needed2: i32 = 0
+    supply_value1: i32 = 0
+    supply_value2: i32 = 0
+    hoist_flag: bool = true
+    flag_template_team0: str = ""
+    flag_template_team1: str = ""
+    flag_template_team2: str = ""
+    hoist_min: f32 = 0.2
+    hoist_max: f32 = 0.9
+    signal_trigger_id: i32 = -1
+    radius_offset: game.Vec3 = game.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    for_soldier_only: bool = false
+    has_grey_capturing_state: bool = false
+    minimap_name_offset_x: f32 = 0.0
+    minimap_name_offset_y: f32 = 0.0
+}
+
+/// The C++ ControlPoint's own fields. The flag objects it spawns are not kept: this build has no object templates to
+/// make them of, so `add_flags` finds none, as the C++ does for an unresolved template name.
+pub struct ControlPoint {
+    template: ControlPointTemplate
+    /// The template name (`getName` of the object and of the template).
+    name: str = ""
+    team: i32 = 0
+    take_over_change_per_second: f32 = 0.0
+    /// The world time the rate was set at, cast to f32.
+    take_over_change_time: f32 = 0.0
+    take_over_counter: f32 = 0.0
+    /// ctor false; reset makes it `team == 0`.
+    is_neutral: bool = false
+    current_flag_team: i32 = 0
+    capturing_state: i32 = 0
+    allow_capture_team1: bool = true
+    allow_capture_team2: bool = true
+    /// ctor 3.0; reset and the first flag move read the bounding box's max y (0 with no mesh or children).
+    flag_pole_height: f32 = 3.0
+    player: i32 = -1
+}
+
+/// The authored fields of SpawnPointTemplate.cpp's constructor.
+pub struct SpawnPointTemplate {
+    /// The template's id, which seeds the scatter generator.
+    id: u32 = 0
+    offset_x: f32 = 0.0
+    offset_y: f32 = 1.02
+    offset_z: f32 = 0.0
+    spawn_prevention_delay: f32 = 0.0
+    group: u32 = 0
+    control_point_id: u32 = 4294967295
+    active: bool = true
+    enter_on_spawn: bool = false
+    ai_enter_on_spawn: bool = false
+    spawn_as_paratroper: bool = false
+    min_spawn_height: f32 = -1.0
+    scatter_spawn_positions: bool = false
+    only_for_human: bool = false
+    only_for_ai: bool = false
+    allow_spawn_close_to_vehicle: bool = false
+}
+
+/// The C++ SpawnPoint's own fields, without the object core's.
+pub struct SpawnPoint {
+    template: SpawnPointTemplate
+    spawn_prevention_delay: f32 = 0.0
+    spawn_group_id: i32 = 0
+    /// Seeded to minus the prevention delay.
+    last_spawn_time: f32 = 0.0
+    active: bool = true
+    /// World position of the marker (the absolute transformation's translation).
+    position: game.Vec3 = game.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    last_spawn_position: game.Vec3 = game.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    override_enter_on_spawn: bool = false
+    prone_on_spawn: bool = false
+    /// The unrecovered byte getProneOnSpawn ORs in.
+    bool156: bool = false
+}
+
+/// One battlefield boundary (CombatArea.h).
+pub struct Area {
+    /// 0 rectangle, non-0 polygon.
+    is_polygon: i32 = 0
+    min_x: f32 = 0.0
+    min_z: f32 = 0.0
+    max_x: f32 = 0.0
+    max_z: f32 = 0.0
+    /// 4 all, 5 categories 2 and 3.
+    vehicle_category: i32 = 4
+    name: str = ""
+    team: i32 = 0
+    is_exclusion: bool = false
+    used_by_pathfinding: bool = false
+    /// Polygon vertices in (x, z) in the C++'s Vec2.
+    points: Vec<Point> = []
+    layer: i32 = 1
+}
+pub struct Point { x: f32, y: f32 }
+
+/// One entry of a per-category map (std::map keeps them sorted by category).
+pub struct CategoryValue { category: i32, value: f32 }
+
+pub struct State {
+    round: Round = Round {}
+    areas: Vec<Area> = []
+    /// Place of the active area in `areas`, -1 for none.
+    active_area: i64 = -1
+    use_combat_areas: bool = false
+    default_time_allowed_outside: f32 = 10.0
+    default_damage: f32 = 20.0
+    vehicle_damage: Vec<CategoryValue> = []
+    vehicle_timers: Vec<CategoryValue> = [CategoryValue { category: 0, value: 10.0 }, CategoryValue { category: 2, value: 10.0 }]
+    control_points: Vec<ControlPoint> = []
+    spawn_points: Vec<SpawnPoint> = []
+}
 
 pub fn State.new() -> State { State {} }

@@ -1,0 +1,122 @@
+/// A control point as the client follows it, after ControlPoint.cpp and ControlPointTemplate.cpp.
+///
+/// The server decides a flag's owner and tells it in setTeam. The client extrapolates the capture time from the
+/// counter and rate the server sent, hoists the shown flag, and keeps what the display reads. The flag objects are
+/// not made here: this build has no object templates to make them of, so every flag slot stays empty and
+/// updateFlagPosition returns after the pole height, as the C++ does when a name resolves to nothing.
+namespace game.rules.rounds
+
+/// Makes a control point from its template. On a client the authored start team is forgotten unless the template
+/// does not allow it to change.
+pub fn control_point_new(mut w: game.World, move template: ControlPointTemplate, name: str) -> u64 {
+    let team = if !template.unable_to_change_team { -1 } else { template.start_team }
+    w.rules.rounds.control_points.push(ControlPoint {
+        template, name: name.clone(), team
+    })
+    w.rules.rounds.control_points.len() - 1
+}
+
+/// Adds the three flag objects, then hoists the current owner's. With no templates to make them of all three stay
+/// empty and the hoist changes only the shown team and the pole height.
+pub fn add_flags(mut w: game.World, id: u64) {
+    let team = w.rules.rounds.control_points[id].team
+    set_flag(mut w, id, team, true)
+}
+
+/// The client stores the new team; the HUD events and the spawn groups belong to the server's override.
+pub fn set_team(mut w: game.World, id: u64, team: i32) {
+    w.rules.rounds.control_points[id].team = team
+}
+
+/// Hides every flag, then shows the given team's, raises the authored trigger and stores the shown team and capture
+/// state. A raise of the same team still runs.
+pub fn set_flag(mut w: game.World, id: u64, team: i32, raise: bool) {
+    if team == w.rules.rounds.control_points[id].current_flag_team && !raise { return }
+    if team >= 0 && team <= 2 {
+        w.rules.rounds.control_points[id].current_flag_team = team
+        // signalTriggerId != -1 calls triggerManager; the check has no trigger manager, as in an empty level.
+        w.rules.rounds.control_points[id].capturing_state = team
+        update_flag_position(mut w, id)
+    }
+}
+
+/// On a client the pole height is the bounding box's max y on first use; with no mesh or children that is 0. No flag
+/// object is there to place.
+pub fn update_flag_position(mut w: game.World, id: u64) {
+    if w.rules.rounds.control_points[id].flag_pole_height == 3.0 { w.rules.rounds.control_points[id].flag_pole_height = 0.0 }
+}
+
+/// A fully captured point refuses a positive rate; an empty counter refuses a negative one. An accepted rate is
+/// stamped with the world time as an f32.
+pub fn set_take_over_rate(mut w: game.World, id: u64, rate: f32) {
+    let cp = w.rules.rounds.control_points[id]
+    if cp.take_over_counter >= 1.0 && rate > 0.0 { return }
+    if 0.0 < cp.take_over_counter || 0.0 <= rate {
+        w.rules.rounds.control_points[id].take_over_change_per_second = rate
+        w.rules.rounds.control_points[id].take_over_change_time = w.rules.rounds.round.world_time.to_f32()
+    }
+}
+
+/// -1 without a rate; otherwise the seconds to 1.0, extrapolating the counter from the last world time on a client.
+pub fn time_until_take_over(w: game.World, id: u64) -> f32 {
+    let cp = w.rules.rounds.control_points[id]
+    if cp.take_over_change_per_second == 0.0 { return -1.0 }
+    let now = w.rules.rounds.round.world_time.to_f32()
+    let extrapolated = (now - cp.take_over_change_time) * cp.take_over_change_per_second
+    let rate = cp.take_over_change_per_second
+    let size = if rate < 0.0 { -rate } else { rate }
+    (1.0 - (extrapolated + cp.take_over_counter)) / size
+}
+
+/// Teams 1 and 2 only; any other team reads false and writes nothing.
+pub fn allow_capture(w: game.World, id: u64, team: i32) -> bool {
+    if team == 1 { return w.rules.rounds.control_points[id].allow_capture_team1 }
+    if team == 2 { return w.rules.rounds.control_points[id].allow_capture_team2 }
+    false
+}
+pub fn set_allow_capture(mut w: game.World, id: u64, team: i32, allow: bool) {
+    if team == 1 { w.rules.rounds.control_points[id].allow_capture_team1 = allow }
+    else if team == 2 { w.rules.rounds.control_points[id].allow_capture_team2 = allow }
+}
+
+/// The template's area value while the point is neutral; 0 once owned.
+pub fn area_value_team1(w: game.World, id: u64) -> u32 {
+    let cp = w.rules.rounds.control_points[id]
+    if cp.is_neutral { cp.template.area_value_team1 } else { 0 }
+}
+pub fn area_value_team2(w: game.World, id: u64) -> u32 {
+    let cp = w.rules.rounds.control_points[id]
+    if cp.is_neutral { cp.template.area_value_team2 } else { 0 }
+}
+
+/// The template's supply groups for teams 1 and 2.
+pub fn supply_groups_needed(w: game.World, id: u64, team: i32) -> Option<Vec<SupplyGroup>> {
+    let cp = w.rules.rounds.control_points[id]
+    if team == 1 { return .Some(cp.template.supply_groups1.clone()) }
+    if team == 2 { return .Some(cp.template.supply_groups2.clone()) }
+    .None
+}
+
+/// Restores the authored team and capture state, raises its flag and measures the pole height from the bounding box.
+pub fn control_point_reset(mut w: game.World, id: u64) {
+    let start = w.rules.rounds.control_points[id].template.start_team
+    set_team(mut w, id, start)
+    w.rules.rounds.control_points[id].take_over_counter = if start != 0 { 1.0 } else { 0.0 }
+    w.rules.rounds.control_points[id].take_over_change_per_second = 0.0
+    w.rules.rounds.control_points[id].is_neutral = start == 0
+    set_flag(mut w, id, start, true)
+    w.rules.rounds.control_points[id].flag_pole_height = 0.0
+    update_flag_position(mut w, id)
+}
+
+/// Server only: a client's capture counter moves only when the server sends a new one.
+pub fn handle_update(mut w: game.World, id: u64, dt: f32) {
+    let _ = w.rules.rounds.control_points[id]
+    let _ = dt
+}
+
+pub fn control_point_name(w: game.World, id: u64) -> str {
+    w.rules.rounds.control_points[id].template.control_point_name.clone()
+}
+pub fn object_name(w: game.World, id: u64) -> str { w.rules.rounds.control_points[id].name.clone() }
+pub fn controler_id(w: game.World, id: u64) -> i32 { w.rules.rounds.control_points[id].template.control_point_id }
