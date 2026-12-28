@@ -1,0 +1,156 @@
+/// The HUD's input and output. The input mirrors what the local bridge sends, field for field, so a
+/// program can copy a decoded message across; the output is plain rectangles, pictures and text.
+namespace hud
+
+/// Metres, Y up, left-handed, as the game writes them. A rotation is yaw, pitch, roll in degrees: yaw 0
+/// looks along +Z and grows toward +X.
+@derive(Copy, Eq, Show)
+pub struct Vec3 { x: f32, y: f32, z: f32 }
+
+@derive(Copy, Eq, Show)
+pub struct Entity {
+    id: u16
+    kind: u8
+    team: u8
+    flags: u16
+    name: u16
+    position: Vec3
+    rotation: Vec3
+    health: f32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Own {
+    entity: u16
+    alive: bool
+    health: f32
+    magazine: u16
+    spare_magazines: u16
+    /// Index into `Tables.names`; `NONE` for no weapon in hand.
+    weapon: u16
+    can_spawn: bool
+    seconds_to_spawn: f32
+}
+
+@derive(Eq, Show)
+pub struct State {
+    tick: u32
+    tickets: [u16; 2]
+    /// The team that holds each flag, in the order of `Tables.flags`; 0 is nobody.
+    owners: Vec<u8>
+    own: Own
+    entities: Vec<Entity>
+}
+
+@derive(Copy, Eq, Show)
+pub struct Flag { id: u16, name: u16, position: Vec3 }
+
+@derive(Copy, Eq, Show)
+pub struct SpawnPoint {
+    id: u16
+    team: u8
+    /// Index into `Tables.flags`, or 255 for none.
+    flag: u8
+    position: Vec3
+}
+
+@derive(Copy, Eq, Show)
+pub struct Kit { team: u8, slot: u8, name: u16 }
+
+/// The server lists only the spawn points the player can choose now, so their team is the player's.
+@derive(Eq, Show)
+pub struct Tables { names: Vec<str>, flags: Vec<Flag>, spawn_points: Vec<SpawnPoint>, kits: Vec<Kit> }
+
+/// What the bridge does not send and the level's own files say.
+@derive(Eq, Show)
+pub struct Level {
+    /// Shown names of team 1 and team 2.
+    team_names: [str; 2]
+    /// The faction folders of the menu archive's flag pictures, such as "hamas" and "idf".
+    team_codes: [str; 2]
+    /// The small map covers -half_size to +half_size metres in x and in z.
+    half_size: f32
+    /// The level's game path, such as "levels/gaza_2", whose client archive holds its map picture.
+    folder: str
+}
+
+pub const NONE: u16 = 0xFFFF
+pub const NO_KIT: u8 = 0xFF
+pub const SOLDIER: u8 = 0
+pub const RELOADING: u16 = 8
+
+/// Drawable pixels.
+@derive(Copy, Eq, Show)
+pub struct Size { width: i32, height: i32 }
+
+/// Pixels from the top left.
+@derive(Copy, Show)
+pub struct Rect { x: f32, y: f32, w: f32, h: f32 }
+
+/// Colours are 0xRRGGBBAA. Text is in an 8x8 font scaled by `scale` and is ASCII, so it is exactly
+/// `8 * scale * text.len()` wide. A picture's `name` is a path in the game's archives.
+pub enum Item {
+    Fill { at: Rect, color: u32 },
+    Picture { at: Rect, uv: Rect, color: u32, name: str },
+    Text { x: f32, y: f32, scale: f32, color: u32, text: str },
+}
+
+/// One thing on screen. Everything it draws stays inside `bounds`, and no two widgets' bounds overlap.
+pub struct Widget {
+    name: str
+    bounds: Rect
+    items: Vec<Item>
+}
+
+/// Draw the widgets in order, and each widget's items in order.
+pub struct Frame { widgets: Vec<Widget> }
+
+/// The paths of the pictures a program could load. A picture missing from it is drawn as plain shapes.
+pub struct Pictures { names: Vec<str> }
+
+/// A key that went down since the last update.
+@derive(Copy, Eq, Show)
+pub enum Key {
+    Up,
+    Down,
+    Left,
+    Right,
+    Confirm,
+    /// Row 1 to 9 of the list in focus.
+    Number { n: u8 },
+}
+
+/// What the player did since the last update. `clicked` is the left button, at `mouse_x`, `mouse_y` in
+/// drawable pixels.
+pub struct Controls {
+    mouse_x: f32
+    mouse_y: f32
+    clicked: bool
+    keys: Vec<Key>
+}
+
+/// What the player chose, for the next message to the server.
+@derive(Copy, Eq, Show)
+pub struct Choice {
+    /// A kit's slot, or `NO_KIT`.
+    kit: u8
+    /// A spawn point's id once the player asked to spawn, otherwise 0.
+    spawn_point: u16
+    /// True on the one update where the player picked the other side: press the switch-team button.
+    switch_team: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum Screen { Waiting, Choosing, Alive, Dead, RoundOver }
+
+/// The key a physical key's SDL scancode stands for: arrows or WASD move, Tab moves right, Enter or
+/// Space confirm, 1 to 9 pick a row.
+pub fn key_for_scancode(code: u32) -> Option<Key> {
+    if code == 26 || code == 82 { return .Some(.Up) }
+    if code == 22 || code == 81 { return .Some(.Down) }
+    if code == 4 || code == 80 { return .Some(.Left) }
+    if code == 7 || code == 79 || code == 43 { return .Some(.Right) }
+    if code == 40 || code == 44 { return .Some(.Confirm) }
+    if code >= 30 && code <= 38 { return .Some(.Number { n: (code - 29).to_u8() }) }
+    .None
+}

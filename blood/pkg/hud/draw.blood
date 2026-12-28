@@ -1,0 +1,177 @@
+/// Building blocks for widgets: rectangles, text that fits its box, names fit to show, and pictures
+/// that fall back to plain shapes.
+namespace hud
+
+pub const WHITE: u32 = 0xFFFFFFFF
+pub const DIM: u32 = 0xB8C0C8FF
+pub const PANEL: u32 = 0x101418C8
+pub const BUTTON: u32 = 0x2A3138E0
+pub const SELECTED: u32 = 0xC89018FF
+pub const FRIENDLY: u32 = 0x3C8CF0FF
+pub const ENEMY: u32 = 0xE04848FF
+pub const NEUTRAL: u32 = 0xC8C8C8FF
+pub const OWN: u32 = 0x58E058FF
+pub const WARN: u32 = 0xFFC030FF
+pub const DANGER: u32 = 0xFF5050FF
+
+/// Design units are pixels of a 1280x720 screen.
+pub fn unit(screen: Size) -> f32 {
+    let x = screen.width.to_f32() / 1280.0
+    let y = screen.height.to_f32() / 720.0
+    if x < y { x } else { y }
+}
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
+
+pub fn inside(r: Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+
+pub fn widget(name: str, bounds: Rect) -> Widget { Widget { name: name.clone(), bounds, items: [] } }
+
+pub fn Widget.fill(mut w: Widget, at: Rect, color: u32) { w.items.push(Item.Fill { at, color }) }
+
+pub fn text_width(scale: f32, text: str) -> f32 { 8.0f32 * scale * text.len().to_f32() }
+
+/// `text` cut to at most `width` pixels at this scale, ending in ".." when it was cut.
+pub fn fit(text: str, scale: f32, width: f32) -> str {
+    let step = 8.0f32 * scale
+    // The small allowance keeps a width that is an exact number of characters from losing one to rounding.
+    let room = ((width + 0.01) / step).to_u64()
+    if text.len() <= room { return text.clone() }
+    if room < 3 { return "" }
+    let out: str = text[0..room - 2].clone()
+    out.push("..")
+    out
+}
+
+/// Text with its left edge at `x`, cut to `width`.
+pub fn Widget.label(mut w: Widget, x: f32, y: f32, scale: f32, color: u32, width: f32, text: str) {
+    let shown = fit(text, scale, width)
+    if shown.len() > 0 { w.items.push(Item.Text { x, y, scale, color, text: shown }) }
+}
+
+/// Text centred in `box`, cut to its width.
+pub fn Widget.centred(mut w: Widget, box: Rect, scale: f32, color: u32, text: str) {
+    let shown = fit(text, scale, box.w)
+    let x = box.x + (box.w - text_width(scale, shown)) / 2.0
+    let y = box.y + (box.h - 8.0 * scale) / 2.0
+    if shown.len() > 0 { w.items.push(Item.Text { x, y, scale, color, text: shown }) }
+}
+
+pub fn Pictures.has(p: Pictures, name: str) -> bool {
+    for n in p.names {
+        if n == name { return true }
+    }
+    false
+}
+
+pub const PICTURE_AMMO: str = "menu/hud/texture/ingame/bars/ammobackground.tga"
+pub const PICTURE_NEUTRAL: str = "menu/hud/texture/ingame/flags/icons/minimap/neutral/minimap_cp.tga"
+
+/// Project Reality's own menu archive. The base game's menu archive is mounted beside it and wins for a
+/// name both hold, such as the ammunition panel's, so a program reads this one first.
+pub const OWN_MENU_ARCHIVE: str = "content/menu_client.zip"
+
+/// The entry of a menu picture inside `OWN_MENU_ARCHIVE`, or nothing for a picture that is not a menu one.
+pub fn own_menu_entry(path: str) -> Option<str> {
+    if !path.starts_with("menu/") { return .None }
+    .Some(path[5..path.len()].clone())
+}
+
+pub fn picture_score_flag(code: str) -> str { "menu/hud/texture/ingame/flags/icons/hud/score/$code/scoreboard_flag.tga" }
+
+pub fn picture_map_flag(code: str) -> str { "menu/hud/texture/ingame/flags/icons/minimap/$code/minimap_cp.tga" }
+
+pub fn picture_map(level: Level) -> str {
+    let folder = level.folder.clone()
+    folder.push("/hud/minimap/ingamemap.dds")
+    folder
+}
+
+/// The game path of every picture the HUD can use, for a program to try loading. The menu archives hold
+/// all but the map, which is in the level's own client archive.
+pub fn wanted_pictures(level: Level) -> Vec<str> {
+    let names: Vec<str> = [PICTURE_AMMO.clone(), picture_map(level), PICTURE_NEUTRAL.clone()]
+    for i in 0..2u64 {
+        names.push(picture_score_flag(level.team_codes[i]))
+        names.push(picture_map_flag(level.team_codes[i]))
+    }
+    names
+}
+
+/// Draws the picture, or `plain` as a filled rectangle where the program could not load it.
+pub fn Widget.picture(mut w: Widget, have: Pictures, name: str, at: Rect, plain: u32) {
+    if have.has(name) {
+        w.items.push(Item.Picture { at, uv: rect(0.0, 0.0, 1.0, 1.0), color: 0xFFFFFFFF, name: name.clone() })
+    } else {
+        w.fill(at, plain)
+    }
+}
+
+/// A name from the server as ASCII capitals with spaces, without the prefix the game's files give it.
+pub fn shown_name(raw: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for c in raw.chars() {
+        if c == 95 { out.push_byte(32) }
+        else if c >= 97 && c <= 122 { out.push_byte((c - 32).to_u8()) }
+        else if c >= 32 && c < 127 { out.push_byte(c.to_u8()) }
+        else { out.push_byte(63) }
+    }
+    let text = out.to_str() ?? ""
+    // A control point's name carries its level and game mode first, as in "cpname_gaza_2_coop16_hotel":
+    // what follows the last word ending in a digit is the place.
+    if text.starts_with("CPNAME ") {
+        let place = ""
+        for word in text.split(" ") {
+            if word.len() == 0 { continue }
+            let last = word.byte(word.len() - 1)
+            if last >= 48 && last <= 57 { place = "" }
+            else if word != "CPNAME" {
+                if place.len() > 0 { place.push(" ") }
+                place.push(word)
+            }
+        }
+        return place
+    }
+    if text.starts_with("CP ") { return text[3..text.len()].clone() }
+    text
+}
+
+/// A kit's name without the faction it begins with, which the side buttons already show.
+pub fn kit_name(tables: Tables, level: Level, kit: Kit) -> str {
+    let name = name_at(tables, kit.name)
+    if kit.team != 1 && kit.team != 2 { return name }
+    let code = shown_name(level.team_codes[kit.team.to_u64() - 1])
+    code.push(" ")
+    if name.starts_with(code) { return name[code.len()..name.len()].clone() }
+    name
+}
+
+pub fn name_at(tables: Tables, index: u16) -> str {
+    shown_name(tables.names.get_cloned(index.to_u64()) ?? "")
+}
+
+/// The names of a side's kits. Where every one ends in the same word, as a faction variant's do
+/// ("idf_medic_ziptie"), that word is left out.
+pub fn kit_labels(tables: Tables, level: Level, side: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in kits_of(tables, side) { out.push(kit_name(tables, level, k)) }
+    if out.len() < 2 { return out }
+    let words = out[0].split(" ")
+    let ending = " "
+    ending.push(words[words.len() - 1])
+    for label in out {
+        if !label.ends_with(ending) || label.len() == ending.len() { return out }
+    }
+    let cut: Vec<str> = []
+    for label in out { cut.push(label[0..label.len() - ending.len()].clone()) }
+    cut
+}
+
+/// Flags of the player's side are blue and the other side's red.
+pub fn owner_color(owner: u8, side: u8) -> u32 {
+    if owner == 0 { NEUTRAL } else if owner == side { FRIENDLY } else { ENEMY }
+}
+
+pub fn team_name(level: Level, team: u8) -> str {
+    if team == 1 || team == 2 { shown_name(level.team_names[team.to_u64() - 1]) } else { "NOBODY" }
+}

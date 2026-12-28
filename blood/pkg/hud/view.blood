@@ -1,0 +1,281 @@
+/// Lays out each screen as widgets.
+namespace hud
+
+priv fn crosshair(screen: Size) -> Widget {
+    let u = unit(screen)
+    let cx = screen.width.to_f32() / 2.0
+    let cy = screen.height.to_f32() / 2.0
+    let w = widget("crosshair", rect(cx - 14.0 * u, cy - 14.0 * u, 28.0 * u, 28.0 * u))
+    let long = 9.0f32 * u
+    let thin = 2.0f32 * u
+    let gap = 5.0f32 * u
+    w.fill(rect(cx - gap - long, cy - thin / 2.0, long, thin), WHITE)
+    w.fill(rect(cx + gap, cy - thin / 2.0, long, thin), WHITE)
+    w.fill(rect(cx - thin / 2.0, cy - gap - long, thin, long), WHITE)
+    w.fill(rect(cx - thin / 2.0, cy + gap, thin, long), WHITE)
+    w
+}
+
+priv fn tickets(level: Level, tables: Tables, state: State, side: u8, have: Pictures, screen: Size) -> Widget {
+    let u = unit(screen)
+    let mid = screen.width.to_f32() / 2.0
+    let w = widget("tickets", rect(mid - 224.0 * u, 8.0 * u, 448.0 * u, 76.0 * u))
+    w.fill(w.bounds, PANEL)
+    for team in 1..3u8 {
+        let code = level.team_codes[team.to_u64() - 1].clone()
+        let color = owner_color(team, side)
+        let x = if team == 1 { mid - 216.0 * u } else { mid + 8.0 * u }
+        let flag_x = if team == 1 { x } else { x + 208.0 * u - 36.0 * u }
+        w.picture(have, picture_score_flag(code), rect(flag_x, 16.0 * u, 36.0 * u, 24.0 * u), color)
+        let name = team_name(level, team)
+        let count = state.tickets[team.to_u64() - 1]
+        let text = if team == 1 { "$name $count" } else { "$count $name" }
+        let box = if team == 1 { rect(x + 44.0 * u, 16.0 * u, 160.0 * u, 24.0 * u) } else { rect(x, 16.0 * u, 164.0 * u, 24.0 * u) }
+        let size = 2.0f32 * u
+        let shown = fit(text, size, box.w)
+        let tx = if team == 1 { box.x } else { box.x + box.w - text_width(size, shown) }
+        w.label(tx, 20.0 * u, size, color, box.w, shown)
+    }
+    // One square a flag, coloured by who holds it, shrinking when a map has many.
+    let count = tables.flags.len()
+    if count > 0 {
+        let step = if count * 24 > 432 { 432.0f32 / count.to_f32() } else { 24.0f32 }
+        let start = mid - count.to_f32() * step * u / 2.0
+        for i in 0..count {
+            let owner: u8 = if i < state.owners.len() { state.owners[i] } else { 0 }
+            w.fill(rect(start + (i.to_f32() * step + step * 0.1) * u, 52.0 * u, step * 0.8 * u, 20.0 * u), owner_color(owner, side))
+        }
+    }
+    w
+}
+
+priv fn feed(h: Hud, tick: u32, screen: Size) -> Widget {
+    let u = unit(screen)
+    let w = widget("messages", rect(8.0 * u, 8.0 * u, 400.0 * u, 92.0 * u))
+    let row = 0u64
+    for n in h.notices {
+        // A tick before the message's means the server restarted.
+        if tick < n.tick || tick - n.tick >= NOTICE_TICKS { continue }
+        w.label(12.0 * u, (12.0 + row.to_f32() * 22.0) * u, 2.0 * u, n.color, 392.0 * u, n.text)
+        row += 1
+    }
+    w
+}
+
+priv fn health(state: State, have: Pictures, screen: Size) -> Widget {
+    let u = unit(screen)
+    let h = screen.height.to_f32()
+    let w = widget("health", rect(8.0 * u, h - 72.0 * u, 300.0 * u, 64.0 * u))
+    w.picture(have, PICTURE_AMMO, w.bounds, PANEL)
+    let value = held(state.own.health, 0.0, 9999.0)
+    let part = held(value / 100.0, 0.0, 1.0)
+    let color = if value <= 25.0 { DANGER } else { WHITE }
+    // Rounded up, so a soldier who is alive never reads 0.
+    let shown = (value + 0.999).to_u64()
+    w.label(20.0 * u, h - 62.0 * u, 2.0 * u, color, 280.0 * u, "HEALTH $shown")
+    w.fill(rect(20.0 * u, h - 34.0 * u, 276.0 * u, 16.0 * u), BUTTON)
+    w.fill(rect(20.0 * u, h - 34.0 * u, 276.0 * u * part, 16.0 * u), if value <= 25.0 { DANGER } else { OWN })
+    w
+}
+
+/// What to warn about for a weapon that holds `capacity` rounds, or nothing.
+pub fn ammo_warning(magazine: u16, spare: u16, capacity: u16, reloading: bool) -> str {
+    if reloading { return "RELOADING" }
+    if capacity == 0 { return "" }
+    if magazine == 0 && spare == 0 { return "OUT OF AMMO" }
+    if magazine == 0 { return "EMPTY - RELOAD" }
+    // A grenade or a rocket holds too few for a quarter to mean anything.
+    if capacity > 3 && magazine.to_u32() * 4 <= capacity.to_u32() { return "LOW AMMO" }
+    if capacity > 3 && spare == 0 { return "NO SPARE MAGAZINES" }
+    ""
+}
+
+priv fn ammo(h: Hud, tables: Tables, state: State, have: Pictures, screen: Size) -> Widget {
+    let u = unit(screen)
+    let right = screen.width.to_f32() - 8.0 * u
+    let bottom = screen.height.to_f32() - 8.0 * u
+    let w = widget("ammo", rect(right - 320.0 * u, bottom - 112.0 * u, 320.0 * u, 112.0 * u))
+    w.picture(have, PICTURE_AMMO, w.bounds, PANEL)
+    let own = state.own
+    let x = w.bounds.x + 12.0 * u
+    let reloading = false
+    for e in state.entities {
+        if e.id == own.entity && (e.flags & RELOADING) != 0 { reloading = true }
+    }
+    let capacity = h.capacity(own.weapon)
+    let warning = ammo_warning(own.magazine, own.spare_magazines, capacity, reloading)
+    w.label(x, w.bounds.y + 8.0 * u, 2.0 * u, WARN, 296.0 * u, warning)
+    if capacity > 0 {
+        let magazine = own.magazine
+        let spare = own.spare_magazines
+        let color = if magazine.to_u32() * 4 <= capacity.to_u32() { DANGER } else { WHITE }
+        w.label(x, w.bounds.y + 36.0 * u, 4.0 * u, color, 128.0 * u, "$magazine")
+        w.label(x + 136.0 * u, w.bounds.y + 44.0 * u, 2.0 * u, DIM, 160.0 * u, "$spare MAGS")
+    }
+    w.label(x, w.bounds.y + 84.0 * u, 2.0 * u, DIM, 296.0 * u, name_at(tables, own.weapon))
+    w
+}
+
+priv fn small_map(level: Level, tables: Tables, state: State, side: u8, have: Pictures, screen: Size) -> Widget {
+    let u = unit(screen)
+    let width = screen.width.to_f32()
+    let area = rect(width - 228.0 * u, 8.0 * u, 220.0 * u, 220.0 * u)
+    let w = widget("map", area)
+    draw_map_ground(mut w, level, area, have)
+    let marks = markers(area, level.half_size, flag_positions(tables), 18.0 * u)
+    for i in 0..marks.len() {
+        let owner: u8 = if i < state.owners.len() { state.owners[i] } else { 0 }
+        draw_flag_marker(mut w, level, owner, side, marks[i], have)
+    }
+    for e in state.entities {
+        if e.id == state.own.entity { draw_own(mut w, area, level.half_size, e.position, e.rotation.x, u) }
+    }
+    w
+}
+
+/// One scrolling list of the spawn screen.
+priv fn list(l: SpawnLayout, name: str, title: str, area: Rect, labels: Vec<str>, chosen: u64, focused: bool) -> Widget {
+    let u = l.u
+    let w = widget(name, area)
+    w.fill(area, PANEL)
+    w.label(area.x + 8.0 * u, area.y + 8.0 * u, 2.0 * u, if focused { WARN } else { DIM }, area.w - 16.0 * u, title)
+    let first = first_row(chosen)
+    let count = labels.len()
+    if first > 0 { w.centred(scroll_up(l, area), 2.0 * u, DIM, "^ MORE") }
+    for i in 0..ROWS {
+        let at = first + i
+        if at >= count { break }
+        let row = list_row(l, area, i)
+        w.fill(row, if at == chosen { SELECTED } else { BUTTON })
+        let number = i + 1
+        let label = labels[at].clone()
+        w.label(row.x + 4.0 * u, row.y + 4.0 * u, 2.0 * u, WHITE, row.w - 8.0 * u, "$number $label")
+    }
+    if first + ROWS < count { w.centred(scroll_down(l, area), 2.0 * u, DIM, "v MORE") }
+    if count == 0 { w.label(area.x + 8.0 * u, area.y + 60.0 * u, 2.0 * u, DIM, area.w - 16.0 * u, "NONE") }
+    w
+}
+
+priv fn spawn_screen(h: Hud, level: Level, tables: Tables, state: State, dead: bool, have: Pictures, screen: Size, mut out: Vec<Widget>) {
+    let l = spawn_layout(screen)
+    let u = l.u
+    let side = h.side()
+    let own = state.own
+    let seconds = (held(own.seconds_to_spawn, 0.0, 999.0) + 0.999).to_u64()
+
+    let title = widget("title", l.title)
+    title.fill(l.title, PANEL)
+    let heading = if !dead { "CHOOSE SIDE, KIT AND SPAWN POINT" } else if seconds > 0 { "YOU DIED - RESPAWN IN $seconds S" } else { "YOU DIED - CHOOSE WHERE TO SPAWN" }
+    title.centred(l.title, 2.0 * u, if dead { DANGER } else { WHITE }, heading)
+    out.push(title)
+
+    let sides = widget("side", l.side)
+    sides.fill(l.side, PANEL)
+    sides.label(l.side.x + 8.0 * u, l.side.y + 8.0 * u, 2.0 * u, if h.column == 0 { WARN } else { DIM }, l.side.w - 16.0 * u, "SIDE")
+    for team in 1..3u8 {
+        let button = side_button(l, team)
+        sides.fill(button, if team == side { SELECTED } else { BUTTON })
+        sides.picture(have, picture_score_flag(level.team_codes[team.to_u64() - 1]), rect(button.x + 4.0 * u, button.y + 4.0 * u, 30.0 * u, 20.0 * u), DIM)
+        sides.label(button.x + 42.0 * u, button.y + 6.0 * u, 2.0 * u, WHITE, button.w - 46.0 * u, team_name(level, team))
+    }
+    out.push(sides)
+
+    let kit_labels = kit_labels(tables, level, side)
+    out.push(list(l, "kits", "KIT", l.kits, kit_labels, h.kit_row, h.column == 1))
+
+    let spots = places(tables, side)
+    let place_labels: Vec<str> = []
+    for p in spots { place_labels.push(p.label.clone()) }
+    out.push(list(l, "points", "SPAWN POINT", l.points, place_labels, h.place_row, h.column == 2))
+
+    let map = widget("map", l.map)
+    draw_map_ground(mut map, level, l.map, have)
+    let flags = markers(l.map, level.half_size, flag_positions(tables), 22.0 * u)
+    for i in 0..flags.len() {
+        let owner: u8 = if i < state.owners.len() { state.owners[i] } else { 0 }
+        // A flag with a spawn point gets the numbered marker instead.
+        let listed = false
+        for p in spots {
+            if p.flag.to_u64() == i { listed = true }
+        }
+        if !listed { draw_flag_marker(mut map, level, owner, side, flags[i], have) }
+    }
+    let marks = place_markers(l, level, places(tables, side))
+    for i in 0..marks.len() {
+        let at = marks[i]
+        map.fill(at, if i == h.place_row { SELECTED } else { FRIENDLY })
+        let number = i + 1
+        map.centred(at, if number > 9 { u } else { 2.0 * u }, WHITE, "$number")
+    }
+    out.push(map)
+
+    let button = widget("spawn", l.button)
+    button.fill(l.button, if h.asked { SELECTED } else { BUTTON })
+    let words = if h.pending != 0 { "CHANGING SIDE..." }
+        else if spots.len() == 0 { "NO SPAWN POINT" }
+        else if h.asked && seconds > 0 { "SPAWNING IN $seconds S - CANCEL" }
+        else if h.asked { "SPAWNING... - CANCEL" }
+        else { "SPAWN" }
+    button.centred(l.button, 3.0 * u, WHITE, words)
+    out.push(button)
+
+    let help = widget("help", l.help)
+    help.fill(l.help, PANEL)
+    help.label(l.help.x + 8.0 * u, l.help.y + 8.0 * u, 2.0 * u, DIM, l.help.w - 16.0 * u, "ARROWS/WASD, 1-9 OR CLICK: CHOOSE")
+    help.label(l.help.x + 8.0 * u, l.help.y + 30.0 * u, 2.0 * u, DIM, l.help.w - 16.0 * u, "ENTER/SPACE OR SPAWN BUTTON: SPAWN")
+    out.push(help)
+}
+
+priv fn panel(name: str, screen: Size, lines: Vec<str>) -> Widget {
+    let u = unit(screen)
+    let height = 40.0f32 + lines.len().to_f32() * 40.0
+    let box = rect(screen.width.to_f32() / 2.0 - 320.0 * u, screen.height.to_f32() / 2.0 - height * u / 2.0, 640.0 * u, height * u)
+    let w = widget(name, box)
+    w.fill(box, PANEL)
+    for i in 0..lines.len() {
+        let row = rect(box.x, box.y + (20.0 + i.to_f32() * 40.0) * u, box.w, 40.0 * u)
+        w.centred(row, if i == 0 { 4.0 * u } else { 2.0 * u }, if i == 0 { WARN } else { WHITE }, lines[i])
+    }
+    w
+}
+
+/// The frame for this state: `screen` says which widgets it holds.
+pub fn Hud.draw(h: Hud, level: Level, tables: Tables, state: State, connected: bool, have: Pictures, screen: Size) -> Frame {
+    let out: Vec<Widget> = []
+    if screen.width <= 0 || screen.height <= 0 { return Frame { widgets: out } }
+    let side = h.side()
+    match h.screen(tables, state, connected) {
+        .Waiting => { out.push(panel("waiting", screen, ["WAITING", "FOR THE SERVER"])) },
+        .Alive => {
+            out.push(crosshair(screen))
+            out.push(tickets(level, tables, state, side, have, screen))
+            out.push(feed(h, state.tick, screen))
+            out.push(small_map(level, tables, state, side, have, screen))
+            out.push(health(state, have, screen))
+            out.push(ammo(h, tables, state, have, screen))
+        },
+        .Choosing => {
+            out.push(tickets(level, tables, state, side, have, screen))
+            out.push(feed(h, state.tick, screen))
+            spawn_screen(h, level, tables, state, false, have, screen, mut out)
+        },
+        .Dead => {
+            out.push(tickets(level, tables, state, side, have, screen))
+            out.push(feed(h, state.tick, screen))
+            spawn_screen(h, level, tables, state, true, have, screen, mut out)
+        },
+        .RoundOver => {
+            let first = state.tickets[0]
+            let second = state.tickets[1]
+            let one = team_name(level, 1)
+            let two = team_name(level, 2)
+            let winner = if first == second { "DRAW" } else {
+                let name = if first > second { one.clone() } else { two.clone() }
+                "$name WINS"
+            }
+            out.push(tickets(level, tables, state, side, have, screen))
+            out.push(panel("round-over", screen, ["ROUND OVER", winner, "$one $first - $second $two"]))
+        },
+    }
+    Frame { widgets: out }
+}

@@ -1,0 +1,276 @@
+/// What the HUD remembers between updates: the choices made on the spawn screen, and what it has to
+/// compare to tell that something happened.
+namespace hud
+
+/// Server ticks a message stays up; the server sends 30 a second.
+pub const NOTICE_TICKS: u32 = 150
+/// Ticks to wait for the server to move the player before giving the side choice up.
+pub const SWITCH_TICKS: u32 = 90
+pub const NOTICES: u64 = 4
+
+pub struct Notice { text: str, color: u32, tick: u32 }
+
+@derive(Copy)
+pub struct Seen { id: u16, health: f32 }
+
+@derive(Copy)
+pub struct Capacity { weapon: u16, rounds: u16 }
+
+pub struct Hud {
+    /// 0 side, 1 kit, 2 spawn point.
+    column: u8
+    /// The player's team, 0 until the server says it.
+    team: u8
+    /// The team asked for and not yet given, or 0.
+    pending: u8
+    pending_since: u32
+    kit_row: u64
+    place_row: u64
+    /// The player asked to spawn.
+    asked: bool
+    was_alive: bool
+    has_lived: bool
+    /// Both teams have had tickets, so a zero now means the round is over.
+    round_started: bool
+    health: f32
+    owners: Vec<u8>
+    soldiers: Vec<Seen>
+    capacities: Vec<Capacity>
+    notices: Vec<Notice>
+}
+
+pub fn Hud.new() -> Hud {
+    Hud {
+        column: 1, team: 0, pending: 0, pending_since: 0, kit_row: 0, place_row: 0, asked: false,
+        was_alive: false, has_lived: false, round_started: false, health: 0.0,
+        owners: [], soldiers: [], capacities: [], notices: [],
+    }
+}
+
+/// Which screen to show. `connected` is false until the first state message arrives.
+pub fn Hud.screen(h: Hud, tables: Tables, state: State, connected: bool) -> Screen {
+    if !connected { return .Waiting }
+    if h.round_started && (state.tickets[0] == 0 || state.tickets[1] == 0) { return .RoundOver }
+    if state.own.alive { return .Alive }
+    if h.has_lived { return .Dead }
+    if tables.spawn_points.len() == 0 && tables.kits.len() == 0 { return .Waiting }
+    .Choosing
+}
+
+/// The side the spawn screen shows.
+pub fn Hud.side(h: Hud) -> u8 {
+    if h.pending != 0 { h.pending } else if h.team != 0 { h.team } else { 1 }
+}
+
+/// Adds a message, such as a kill the program learned of by other means. The oldest leaves first, and a
+/// message already shown is only renewed.
+pub fn Hud.notice(mut h: Hud, text: str, color: u32, tick: u32) {
+    let kept: Vec<Notice> = []
+    for n in h.notices {
+        if n.text != text { kept.push(Notice { text: n.text.clone(), color: n.color, tick: n.tick }) }
+    }
+    kept.push(Notice { text: text.clone(), color, tick })
+    let skip = if kept.len() > NOTICES { kept.len() - NOTICES } else { 0 }
+    let last: Vec<Notice> = []
+    for i in skip..kept.len() { last.push(Notice { text: kept[i].text.clone(), color: kept[i].color, tick: kept[i].tick }) }
+    h.notices = last
+}
+
+pub fn Hud.capacity(h: Hud, weapon: u16) -> u16 {
+    for c in h.capacities {
+        if c.weapon == weapon { return c.rounds }
+    }
+    0
+}
+
+priv fn learn_capacity(mut h: Hud, weapon: u16, rounds: u16) {
+    for i in 0..h.capacities.len() {
+        if h.capacities[i].weapon == weapon {
+            if rounds > h.capacities[i].rounds { h.capacities[i].rounds = rounds }
+            return
+        }
+    }
+    h.capacities.push(Capacity { weapon, rounds })
+}
+
+priv fn own_team(tables: Tables, state: State) -> u8 {
+    if tables.spawn_points.len() > 0 { return tables.spawn_points[0].team }
+    for e in state.entities {
+        if e.id == state.own.entity { return e.team }
+    }
+    0
+}
+
+/// Compares this state with the last to find what happened: hits, deaths, soldiers going down and flags
+/// changing hands. The server sends no kill messages, so the HUD never says who killed whom.
+priv fn watch(mut h: Hud, level: Level, tables: Tables, state: State) {
+    let tick = state.tick
+    let own = state.own
+    if own.alive && h.was_alive && own.health < h.health { h.notice("YOU ARE HIT", DANGER, tick) }
+    if !own.alive && h.was_alive { h.notice("YOU WERE KILLED", DANGER, tick) }
+    let soldiers: Vec<Seen> = []
+    for e in state.entities {
+        if e.kind != SOLDIER { continue }
+        soldiers.push(Seen { id: e.id, health: e.health })
+        if e.id == own.entity || e.health > 0.0 || h.team == 0 { continue }
+        for before in h.soldiers {
+            if before.id == e.id && before.health > 0.0 {
+                if e.team == h.team { h.notice("FRIENDLY DOWN", FRIENDLY, tick) }
+                else { h.notice("ENEMY DOWN", WHITE, tick) }
+            }
+        }
+    }
+    h.soldiers = soldiers
+    if h.owners.len() == state.owners.len() {
+        for i in 0..state.owners.len() {
+            if state.owners[i] == h.owners[i] || i >= tables.flags.len() { continue }
+            let flag = name_at(tables, tables.flags[i].name)
+            let text = if state.owners[i] == 0 { "$flag LOST" } else {
+                let team = team_name(level, state.owners[i])
+                "$team TOOK $flag"
+            }
+            h.notice(text, owner_color(state.owners[i], h.team), tick)
+        }
+    }
+    let owners: Vec<u8> = []
+    for o in state.owners { owners.push(o) }
+    h.owners = owners
+}
+
+priv fn pick_side(mut h: Hud, team: u8, tick: u32, mut choice: Choice) {
+    // One request at a time: the switch button toggles, so a second press would switch back.
+    if h.pending != 0 || h.team == 0 || team == h.team { return }
+    h.pending = team
+    h.pending_since = tick
+    h.kit_row = 0
+    h.place_row = 0
+    choice.switch_team = true
+}
+
+priv fn step(row: u64, by_down: bool, count: u64) -> u64 {
+    if count == 0 { return 0 }
+    if by_down { if row + 1 < count { row + 1 } else { row } } else if row > 0 { row - 1 } else { 0 }
+}
+
+priv fn press(mut h: Hud, key: Key, tables: Tables, tick: u32, mut choice: Choice) {
+    let kits = kits_of(tables, h.side()).len()
+    let spots = places(tables, h.side()).len()
+    match key {
+        .Left => { if h.column > 0 { h.column -= 1 } },
+        .Right => { if h.column < 2 { h.column += 1 } },
+        .Up => {
+            if h.column == 0 { pick_side(mut h, 1, tick, mut choice) }
+            else if h.column == 1 { h.kit_row = step(h.kit_row, false, kits) }
+            else { h.place_row = step(h.place_row, false, spots) }
+        },
+        .Down => {
+            if h.column == 0 { pick_side(mut h, 2, tick, mut choice) }
+            else if h.column == 1 { h.kit_row = step(h.kit_row, true, kits) }
+            else { h.place_row = step(h.place_row, true, spots) }
+        },
+        .Number { n } => {
+            let row = n.to_u64() - 1
+            if h.column == 0 { if n == 1 || n == 2 { pick_side(mut h, n, tick, mut choice) } }
+            else if h.column == 1 {
+                let at = first_row(h.kit_row) + row
+                if at < kits && row < ROWS { h.kit_row = at }
+            } else {
+                let at = first_row(h.place_row) + row
+                if at < spots && row < ROWS { h.place_row = at }
+            }
+        },
+        .Confirm => { h.asked = !h.asked },
+    }
+}
+
+priv fn click(mut h: Hud, level: Level, tables: Tables, x: f32, y: f32, tick: u32, screen: Size, mut choice: Choice) {
+    let l = spawn_layout(screen)
+    for team in 1..3u8 {
+        if inside(side_button(l, team), x, y) {
+            h.column = 0
+            pick_side(mut h, team, tick, mut choice)
+            return
+        }
+    }
+    let kits = kits_of(tables, h.side()).len()
+    let spots = places(tables, h.side())
+    if inside(l.button, x, y) {
+        h.asked = !h.asked
+        return
+    }
+    for i in 0..ROWS {
+        if inside(list_row(l, l.kits, i), x, y) && first_row(h.kit_row) + i < kits {
+            h.column = 1
+            h.kit_row = first_row(h.kit_row) + i
+            return
+        }
+        if inside(list_row(l, l.points, i), x, y) && first_row(h.place_row) + i < spots.len() {
+            h.column = 2
+            h.place_row = first_row(h.place_row) + i
+            return
+        }
+    }
+    // A scroll row is drawn, and so can be clicked, only when there is more in its direction.
+    if inside(scroll_up(l, l.kits), x, y) && first_row(h.kit_row) > 0 { h.kit_row = step(h.kit_row, false, kits) }
+    else if inside(scroll_down(l, l.kits), x, y) && first_row(h.kit_row) + ROWS < kits { h.kit_row = step(h.kit_row, true, kits) }
+    else if inside(scroll_up(l, l.points), x, y) && first_row(h.place_row) > 0 { h.place_row = step(h.place_row, false, spots.len()) }
+    else if inside(scroll_down(l, l.points), x, y) && first_row(h.place_row) + ROWS < spots.len() { h.place_row = step(h.place_row, true, spots.len()) }
+    else {
+        let marks = place_markers(l, level, places(tables, h.side()))
+        for i in 0..marks.len() {
+            if inside(marks[i], x, y) {
+                h.column = 2
+                h.place_row = i
+                return
+            }
+        }
+    }
+}
+
+/// Takes in the newest state and the player's input. Call once a frame, then `draw`.
+pub fn Hud.update(mut h: Hud, level: Level, tables: Tables, state: State, connected: bool, controls: Controls, screen: Size) -> Choice {
+    let choice = Choice { kit: NO_KIT, spawn_point: 0, switch_team: false }
+    if !connected { return choice }
+    if state.tickets[0] > 0 && state.tickets[1] > 0 { h.round_started = true }
+    let team = own_team(tables, state)
+    if team != 0 { h.team = team }
+    if h.pending != 0 {
+        if h.pending == h.team { h.pending = 0 }
+        else if state.tick >= h.pending_since && state.tick - h.pending_since > SWITCH_TICKS {
+            h.pending = 0
+            h.notice("SIDE CHANGE REFUSED", WARN, state.tick)
+        }
+    }
+    watch(mut h, level, tables, state)
+    // The next round starts at the spawn screen's first showing, not as a death.
+    if h.screen(tables, state, connected) == .RoundOver {
+        h.has_lived = false
+        h.asked = false
+        return choice
+    }
+    let own = state.own
+    if own.alive {
+        h.asked = false
+        h.has_lived = true
+        if own.weapon != NONE { learn_capacity(mut h, own.weapon, own.magazine) }
+    }
+    h.was_alive = own.alive
+    h.health = own.health
+
+    let now = h.screen(tables, state, connected)
+    if now == .Choosing || now == .Dead {
+        // Rows can vanish when flags change hands.
+        let kit_count = kits_of(tables, h.side()).len()
+        let place_count = places(tables, h.side()).len()
+        if h.kit_row >= kit_count && kit_count > 0 { h.kit_row = kit_count - 1 }
+        if h.place_row >= place_count && place_count > 0 { h.place_row = place_count - 1 }
+        for key in controls.keys { press(mut h, key, tables, state.tick, mut choice) }
+        if controls.clicked { click(mut h, level, tables, controls.mouse_x, controls.mouse_y, state.tick, screen, mut choice) }
+        let kits = kits_of(tables, h.side())
+        if h.kit_row < kits.len() { choice.kit = kits[h.kit_row].slot }
+        let spots = places(tables, h.side())
+        // A spawn point of the old side must not be sent while the server is moving the player.
+        if h.asked && h.pending == 0 && h.place_row < spots.len() { choice.spawn_point = spots[h.place_row].id }
+    }
+    choice
+}

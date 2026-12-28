@@ -1,0 +1,98 @@
+/// The spawn screen: what it lists, where each part is, and what a click or a key does. Drawing and
+/// hit testing read the same layout, so what is seen is what is clicked.
+namespace hud
+
+pub const ROWS: u64 = 8
+
+/// One row of the spawn point list. A flag with several points is one row.
+pub struct Place {
+    id: u16
+    flag: u8
+    position: Vec3
+    label: str
+}
+
+/// The spawn points the player can choose, when they belong to `side`.
+pub fn places(tables: Tables, side: u8) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for p in tables.spawn_points {
+        if p.team != side { continue }
+        let listed = false
+        for seen in out {
+            if p.flag != 255 && seen.flag == p.flag { listed = true }
+        }
+        if listed { continue }
+        let label = if p.flag.to_u64() < tables.flags.len() { name_at(tables, tables.flags[p.flag.to_u64()].name) } else { "" }
+        if label.len() == 0 { label = "BASE" }
+        out.push(Place { id: p.id, flag: p.flag, position: p.position, label })
+    }
+    out
+}
+
+/// The kits of `side`, in the server's order.
+pub fn kits_of(tables: Tables, side: u8) -> Vec<Kit> {
+    let out: Vec<Kit> = []
+    for k in tables.kits {
+        if k.team == side { out.push(k) }
+    }
+    out
+}
+
+/// The first row shown, so that `chosen` is always among the `ROWS` shown.
+pub fn first_row(chosen: u64) -> u64 { if chosen >= ROWS { chosen - ROWS + 1 } else { 0 } }
+
+/// Where each part of the spawn screen is, in drawable pixels.
+pub struct SpawnLayout {
+    u: f32
+    title: Rect
+    side: Rect
+    kits: Rect
+    points: Rect
+    map: Rect
+    button: Rect
+    help: Rect
+}
+
+pub fn spawn_layout(screen: Size) -> SpawnLayout {
+    let u = unit(screen)
+    let w = screen.width.to_f32()
+    let h = screen.height.to_f32()
+    let left = 24.0f32 * u
+    let top = 140.0f32 * u
+    let map_side = 544.0f32 * u
+    SpawnLayout {
+        u
+        title: rect(w / 2.0 - 340.0 * u, 106.0 * u, 680.0 * u, 28.0 * u)
+        side: rect(left, top, 304.0 * u, 100.0 * u)
+        kits: rect(left, top + 108.0 * u, 304.0 * u, 304.0 * u)
+        points: rect(left + 312.0 * u, top, 304.0 * u, 412.0 * u)
+        map: rect(w - map_side - left, top, map_side, map_side)
+        button: rect(left, h - 148.0 * u, 616.0 * u, 60.0 * u)
+        help: rect(left, h - 76.0 * u, 616.0 * u, 52.0 * u)
+    }
+}
+
+pub fn side_button(l: SpawnLayout, team: u8) -> Rect {
+    let row = (team - 1).to_f32()
+    rect(l.side.x + 8.0 * l.u, l.side.y + (32.0 + row * 32.0) * l.u, l.side.w - 16.0 * l.u, 28.0 * l.u)
+}
+
+/// Row `i` of the rows shown in a list. Above row 0 and below the last are the rows that scroll.
+pub fn list_row(l: SpawnLayout, list: Rect, i: u64) -> Rect {
+    rect(list.x + 8.0 * l.u, list.y + (56.0 + i.to_f32() * 28.0) * l.u, list.w - 16.0 * l.u, 24.0 * l.u)
+}
+
+pub fn scroll_up(l: SpawnLayout, list: Rect) -> Rect {
+    rect(list.x + 8.0 * l.u, list.y + 32.0 * l.u, list.w - 16.0 * l.u, 20.0 * l.u)
+}
+
+pub fn scroll_down(l: SpawnLayout, list: Rect) -> Rect {
+    rect(list.x + 8.0 * l.u, list.y + (56.0 + 8.0 * 28.0) * l.u, list.w - 16.0 * l.u, 20.0 * l.u)
+}
+
+/// The numbered marker of each place on the large map.
+pub fn place_markers(l: SpawnLayout, level: Level, list: Vec<Place>) -> Vec<Rect> {
+    let points: Vec<Vec3> = []
+    for p in list { points.push(p.position) }
+    markers(l.map, level.half_size, points, 30.0 * l.u)
+}

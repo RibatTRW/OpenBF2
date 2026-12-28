@@ -1,0 +1,53 @@
+/// Finds what is wrong with a frame's layout.
+namespace hud
+
+priv fn contains(outer: Rect, inner: Rect) -> bool {
+    inner.x >= outer.x - 0.01 && inner.y >= outer.y - 0.01
+        && inner.x + inner.w <= outer.x + outer.w + 0.01 && inner.y + inner.h <= outer.y + outer.h + 0.01
+}
+
+pub fn item_area(item: Item) -> Rect {
+    match item {
+        Item.Fill { at, .. } => at,
+        Item.Picture { at, .. } => at,
+        Item.Text { x, y, scale, text, .. } => rect(x, y, text_width(scale, text), 8.0 * scale),
+    }
+}
+
+/// One line for each fault: a widget off the screen, two widgets overlapping, something drawn outside its
+/// widget, or two texts over each other. A frame with a good layout gives none.
+pub fn problems(frame: Frame, screen: Size) -> Vec<str> {
+    let out: Vec<str> = []
+    let all = rect(0.0, 0.0, screen.width.to_f32(), screen.height.to_f32())
+    let texts: Vec<Rect> = []
+    let owners: Vec<str> = []
+    for i in 0..frame.widgets.len() {
+        let name = frame.widgets[i].name.clone()
+        let bounds = frame.widgets[i].bounds
+        if !contains(all, bounds) { out.push("$name is outside the screen") }
+        for j in i + 1..frame.widgets.len() {
+            if overlaps(bounds, frame.widgets[j].bounds) {
+                let other = frame.widgets[j].name.clone()
+                out.push("$name overlaps $other")
+            }
+        }
+        for item in frame.widgets[i].items {
+            let area = item_area(item)
+            if !contains(bounds, area) { out.push("$name draws outside itself") }
+            match item {
+                Item.Text { .. } => {
+                    for k in 0..texts.len() {
+                        if overlaps(texts[k], area) {
+                            let other = owners[k].clone()
+                            out.push("text of $name overlaps text of $other")
+                        }
+                    }
+                    texts.push(area)
+                    owners.push(name.clone())
+                },
+                _ => {},
+            }
+        }
+    }
+    out
+}

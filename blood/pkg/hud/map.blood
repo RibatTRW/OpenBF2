@@ -1,0 +1,92 @@
+/// The small map: the level's picture, the flags and the player's own position and heading.
+namespace hud
+
+/// Where a world position falls on a map drawn in `area`. North (+Z) is up and east (+X) is right. A
+/// position outside the map is held at its edge, `margin` pixels in.
+pub fn map_point(area: Rect, half_size: f32, x: f32, z: f32, margin: f32) -> [f32; 2] {
+    let half = if half_size > 1.0 { half_size } else { 1.0f32 }
+    let px = area.x + (x + half) / (2.0 * half) * area.w
+    let py = area.y + (half - z) / (2.0 * half) * area.h
+    [held(px, area.x + margin, area.x + area.w - margin), held(py, area.y + margin, area.y + area.h - margin)]
+}
+
+/// `v` within the range. A value that is not a number goes to the middle, so bad input stays on screen.
+pub fn held(v: f32, lo: f32, hi: f32) -> f32 {
+    if v != v { return (lo + hi) / 2.0 }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn overlaps(a: Rect, b: Rect) -> bool {
+    // Edges that only touch, or differ by rounding, do not overlap.
+    a.x + 0.01 < b.x + b.w && b.x + 0.01 < a.x + a.w && a.y + 0.01 < b.y + b.h && b.y + 0.01 < a.y + a.h
+}
+
+priv fn is_free(taken: Vec<Rect>, at: Rect) -> bool {
+    for r in taken {
+        if overlaps(r, at) { return false }
+    }
+    true
+}
+
+/// A marker of `size` pixels for each point, each as near its point as it can be without covering an
+/// earlier one, so flags that stand close together all stay readable and clickable.
+pub fn markers(area: Rect, half_size: f32, points: Vec<Vec3>, size: f32) -> Vec<Rect> {
+    let out: Vec<Rect> = []
+    let steps_x: [f32; 9] = [0.0, 1.0, -1.0, 0.0, 0.0, 1.0, -1.0, 1.0, -1.0]
+    let steps_y: [f32; 9] = [0.0, 0.0, 0.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0]
+    for point in points {
+        let at = map_point(area, half_size, point.x, point.z, size / 2.0)
+        let best = rect(at[0] - size / 2.0, at[1] - size / 2.0, size, size)
+        let found = false
+        for ring in 1..5u64 {
+            if found { break }
+            for k in 0..9u64 {
+                let far = ring.to_f32() * size
+                let x = held(at[0] - size / 2.0 + steps_x[k] * far, area.x, area.x + area.w - size)
+                let y = held(at[1] - size / 2.0 + steps_y[k] * far, area.y, area.y + area.h - size)
+                let spot = if ring == 1 && k == 0 { best } else { rect(x, y, size, size) }
+                if is_free(out, spot) {
+                    best = spot
+                    found = true
+                    break
+                }
+            }
+        }
+        out.push(best)
+    }
+    out
+}
+
+pub fn flag_positions(tables: Tables) -> Vec<Vec3> {
+    let out: Vec<Vec3> = []
+    for f in tables.flags { out.push(f.position) }
+    out
+}
+
+pub fn draw_map_ground(mut w: Widget, level: Level, area: Rect, have: Pictures) {
+    w.picture(have, picture_map(level), area, 0x283830E0)
+}
+
+pub fn draw_flag_marker(mut w: Widget, level: Level, owner: u8, side: u8, at: Rect, have: Pictures) {
+    let name = if owner == 1 || owner == 2 { picture_map_flag(level.team_codes[owner.to_u64() - 1]) } else { PICTURE_NEUTRAL.clone() }
+    // The colour says whether the flag is the player's side's; the picture, mostly clear, says whose it is.
+    w.fill(at, owner_color(owner, side))
+    if have.has(name) { w.picture(have, name, at, 0) }
+}
+
+/// The player's position as a square with three smaller ones leading the way they face.
+pub fn draw_own(mut w: Widget, area: Rect, half_size: f32, position: Vec3, yaw: f32, u: f32) {
+    let size = 10.0f32 * u
+    let dot = 4.0f32 * u
+    let at = map_point(area, half_size, position.x, position.z, size / 2.0)
+    let turn = yaw * 0.017453292
+    let dx = std.f32.sin(turn)
+    let dy = 0.0f32 - std.f32.cos(turn)
+    w.fill(rect(at[0] - size / 2.0, at[1] - size / 2.0, size, size), OWN)
+    for i in 1..4u64 {
+        let far = size / 2.0 + i.to_f32() * dot
+        let x = held(at[0] + dx * far - dot / 2.0, area.x, area.x + area.w - dot)
+        let y = held(at[1] + dy * far - dot / 2.0, area.y, area.y + area.h - dot)
+        w.fill(rect(x, y, dot, dot), OWN)
+    }
+}
