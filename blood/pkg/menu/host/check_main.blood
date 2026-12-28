@@ -1,0 +1,169 @@
+/// Runs a script of host calls through the Blood menu host and prints each answer in the
+/// canonical form the C++ oracle prints.
+namespace menu.host
+
+struct Scan {
+    b: Vec<u8>,
+    at: u64,
+}
+
+fn skip_ws(mut s: Scan) {
+    while s.at < s.b.len() {
+        let c = s.b[s.at]
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' { s.at += 1 } else { break }
+    }
+}
+
+fn is_hex(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+fn hex_value(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { c - '0' }
+    else if c >= 'a' && c <= 'f' { (c - 'a') + 10 }
+    else { (c - 'A') + 10 }
+}
+
+fn scan_word(mut s: Scan) -> str {
+    skip_ws(mut s)
+    let a = s.at
+    while s.at < s.b.len() && s.b[s.at] != ' ' && s.b[s.at] != '\t' && s.b[s.at] != '\n' && s.b[s.at] != '\r' {
+        s.at += 1
+    }
+    std.text.from_utf8_lossy(s.b[a..s.at].clone())
+}
+
+fn scan_arg(mut s: Scan) -> flash.script.Data {
+    skip_ws(mut s)
+    if s.at < s.b.len() && s.b[s.at] == '(' { s.at += 1 }
+    if s.at >= s.b.len() { return .Nothing }
+    let c = s.b[s.at]
+    s.at += 1
+    if c == 'N' { return .Nothing }
+    if c == 'B' {
+        let v = s.at < s.b.len() && s.b[s.at] == '1'
+        if s.at < s.b.len() { s.at += 1 }
+        return .Flag(v)
+    }
+    if c == 'I' {
+        let a = s.at
+        if s.at < s.b.len() && s.b[s.at] == '-' { s.at += 1 }
+        while s.at < s.b.len() && s.b[s.at] >= '0' && s.b[s.at] <= '9' { s.at += 1 }
+        let text = std.text.from_utf8_lossy(s.b[a..s.at].clone())
+        return .Whole(std.num.parse_i64(text) ?? 0)
+    }
+    if c == 'F' {
+        let bits = 0u32
+        let n = 0u64
+        while s.at < s.b.len() && n < 8u64 && is_hex(s.b[s.at]) {
+            bits = (bits * 16u32) + hex_value(s.b[s.at]).to_u32()
+            s.at += 1
+            n += 1
+        }
+        return .Number(std.f32.from_bits(bits).to_f64())
+    }
+    if c == 'T' {
+        let buf: Vec<u8> = []
+        while s.at + 1 < s.b.len() && is_hex(s.b[s.at]) && is_hex(s.b[s.at + 1]) {
+            let hi = hex_value(s.b[s.at])
+            let lo = hex_value(s.b[s.at + 1])
+            buf.push((hi * 16) + lo)
+            s.at += 2
+        }
+        return .Text(std.text.from_utf8_lossy(buf))
+    }
+    if c == 'L' {
+        let a = s.at
+        while s.at < s.b.len() && s.b[s.at] >= '0' && s.b[s.at] <= '9' { s.at += 1 }
+        let n = std.num.parse_i64(std.text.from_utf8_lossy(s.b[a..s.at].clone())) ?? 0
+        if s.at < s.b.len() && s.b[s.at] == ':' { s.at += 1 }
+        if s.at < s.b.len() && s.b[s.at] == '(' { s.at += 1 }
+        let items: Vec<flash.script.Data> = []
+        let k = 0
+        while k < n { items.push(scan_arg(mut s)); k += 1 }
+        if s.at < s.b.len() && s.b[s.at] == ')' { s.at += 1 }
+        return .List(items)
+    }
+    .Nothing
+}
+
+fn hex_digit(v: u8) -> u8 {
+    if v < 10 { '0' + v } else { ('a' + v) - 10 }
+}
+
+fn hex_bytes(d: Vec<u8>) -> str {
+    let out = Vec.with_capacity(d.len() * 2)
+    for i in 0..d.len() {
+        let b = d[i]
+        out.push(hex_digit(b >> 4))
+        out.push(hex_digit(b & 15))
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn hex_text(t: str) -> str {
+    hex_bytes(std.bytes.of_str(t))
+}
+
+fn hex8(v: u32) -> str {
+    let out: Vec<u8> = []
+    let shift = 28i32
+    while shift >= 0 {
+        out.push(hex_digit(((v >> shift.to_u32()) & 15).to_u8()))
+        shift -= 4
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn canon(d: flash.script.Data) -> str {
+    match d {
+        .Nothing => "N",
+        .Flag(b) => if b { "B1" } else { "B0" },
+        .Whole(v) => "I${v}",
+        .Number(x) => "F${hex8(std.f32.to_bits(x.to_f32()))}",
+        .Text(t) => "T${hex_text(t)}",
+        .List(items) => {
+            let out = "L("
+            for i in 0..items.len() {
+                if i != 0 { out.push(",") }
+                out.push(canon(items[i].clone()))
+            }
+            out.push(")")
+            out
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let argv = std.os.args()
+    if argv.len() < 1 {
+        std.sys.Stdio.write_out("usage: host_check SCRIPT\n") ?? ()
+        return 2
+    }
+    let text = std.sys.Fs.read_text(argv[0].clone())?
+    let m = new_machine_host()
+    let lines = text.split("\n")
+    let n = 0u64
+    for line in lines {
+        let s = Scan { b: std.bytes.of_str(line.clone()), at: 0 }
+        skip_ws(mut s)
+        if s.at >= s.b.len() { continue }
+        let what = scan_word(mut s)
+        let args: Vec<flash.script.Data> = []
+        while true {
+            skip_ws(mut s)
+            if s.at >= s.b.len() { break }
+            args.push(scan_arg(mut s))
+        }
+        let args_canon = ""
+        for i in 0..args.len() {
+            if i != 0 { args_canon.push(" ") }
+            args_canon.push(canon(args[i].clone()))
+        }
+        let result = flash.script.ask(mut m, what.clone(), args.clone())
+        let out = "${n}:${what}(${args_canon})=${canon(result)}\n"
+        std.sys.Stdio.write_out(out) catch { _ => {} }
+        n += 1
+    }
+    0
+}
