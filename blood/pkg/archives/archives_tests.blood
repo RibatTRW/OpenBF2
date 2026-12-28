@@ -1,0 +1,296 @@
+namespace archives
+
+/// Appends a little-endian u16.
+priv fn put16(mut v: Vec<u8>, x: u16) {
+    v.push((x & 0xFF).to_u8())
+    v.push((x >> 8).to_u8())
+}
+
+/// Appends a little-endian u32.
+priv fn put32(mut v: Vec<u8>, x: u32) {
+    v.push((x & 0xFF).to_u8())
+    v.push(((x >> 8) & 0xFF).to_u8())
+    v.push(((x >> 16) & 0xFF).to_u8())
+    v.push(((x >> 24) & 0xFF).to_u8())
+}
+
+priv struct ZipSpec {
+    name: str
+    data: Vec<u8>
+    deflated: bool
+}
+
+priv struct CenSpec {
+    name: str
+    crc: u32
+    comp_size: u32
+    size: u32
+    method: u16
+    local_offset: u32
+}
+
+/// Builds a ZIP archive in memory (local headers, central directory, EOCD), with raw deflate
+/// taken from the standard library's deflate.
+priv fn build_zip(specs: Vec<ZipSpec>) -> Vec<u8> {
+    let out = Vec.new()
+    let cen = Vec.new()
+    for sp in specs {
+        let comp: Vec<u8> = if sp.deflated { std.compress.deflate.deflate(sp.data) } else { sp.data.clone() }
+        let crc = crc32(sp.data)
+        let name_bytes = std.bytes.of_str(sp.name)
+        let local_offset = out.len()
+        put32(mut out, 0x0403_4b50)
+        put16(mut out, 20)
+        put16(mut out, 0)
+        put16(mut out, if sp.deflated { 8u16 } else { 0u16 })
+        put16(mut out, 0)
+        put16(mut out, 0)
+        put32(mut out, crc)
+        put32(mut out, comp.len().to_u32())
+        put32(mut out, sp.data.len().to_u32())
+        put16(mut out, name_bytes.len().to_u16())
+        put16(mut out, 0)
+        out.push_bytes(name_bytes)
+        out.push_bytes(comp)
+        cen.push(CenSpec {
+            name: sp.name.clone()
+            crc
+            comp_size: comp.len().to_u32()
+            size: sp.data.len().to_u32()
+            method: if sp.deflated { 8u16 } else { 0u16 }
+            local_offset: local_offset.to_u32()
+        })
+    }
+    let cd_offset = out.len()
+    for c in cen {
+        let name_bytes = std.bytes.of_str(c.name)
+        put32(mut out, 0x0201_4b50)
+        put16(mut out, 20)
+        put16(mut out, 20)
+        put16(mut out, 0)
+        put16(mut out, c.method)
+        put16(mut out, 0)
+        put16(mut out, 0)
+        put32(mut out, c.crc)
+        put32(mut out, c.comp_size)
+        put32(mut out, c.size)
+        put16(mut out, name_bytes.len().to_u16())
+        put16(mut out, 0)
+        put16(mut out, 0)
+        put16(mut out, 0)
+        put16(mut out, 0)
+        put32(mut out, 0)
+        put32(mut out, c.local_offset)
+        out.push_bytes(name_bytes)
+    }
+    let cd_size = out.len() - cd_offset
+    put32(mut out, 0x0605_4b50)
+    put16(mut out, 0)
+    put16(mut out, 0)
+    put16(mut out, cen.len().to_u16())
+    put16(mut out, cen.len().to_u16())
+    put32(mut out, cd_size.to_u32())
+    put32(mut out, cd_offset.to_u32())
+    put16(mut out, 0)
+    out
+}
+
+test "stored and deflated entries, names in any letter case, first duplicate wins" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("archives")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "a.zip")
+        let z = build_zip([
+            ZipSpec { name: "Dir/Stored.TXT", data: std.bytes.of_str("stored bytes"), deflated: false },
+            ZipSpec { name: "dir/DEFLATED.txt", data: std.bytes.of_str("deflated bytes repeat repeat repeat"), deflated: true },
+            ZipSpec { name: "dir/dupe.txt", data: std.bytes.of_str("first"), deflated: false },
+            ZipSpec { name: "dir/dupe.txt", data: std.bytes.of_str("second"), deflated: false },
+            ZipSpec { name: "dir/", data: Vec.new(), deflated: false },
+        ])
+        std.sys.Fs.write(path, z)?
+        let a = zip_open(path)?
+        assert a.names.len() == 3
+        assert a.names[0] == "dir/stored.txt"
+        assert zip_read(a, "dir/stored.txt")? == std.bytes.of_str("stored bytes")
+        assert zip_read(a, "dir/deflated.txt")? == std.bytes.of_str("deflated bytes repeat repeat repeat")
+        assert zip_read(a, "dir/dupe.txt")? == std.bytes.of_str("first")
+    }
+}
+
+test "cut-off archive and corrupted entry bytes give errors, not traps" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("archives")?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "d.zip")
+        let z = build_zip([
+            ZipSpec { name: "one.bin", data: std.bytes.of_str("abcdefghijklmnopqrstuvwxyz"), deflated: true },
+            ZipSpec { name: "two.bin", data: std.bytes.of_str("stored payload"), deflated: false },
+        ])
+        std.sys.Fs.write(path, z)?
+        let full = zip_open(path)?
+        assert zip_read(full, "two.bin")? == std.bytes.of_str("stored payload")
+        // corrupt one byte of the stored payload: CRC check must reject it
+        let bad = z.clone()
+        let n3 = bad.len()
+        let marker = std.bytes.find_byte(bad, 0, n3, 's')
+        assert marker < n3
+        bad[marker] = 'X'
+        let p2 = std.path.join(t.path(), "bad.zip")
+        std.sys.Fs.write(p2, bad)?
+        let bz = zip_open(p2)?
+        let corrupt = try { zip_read(bz, "two.bin")?; false } catch { _ => true }
+        assert corrupt
+        // truncation must fail at open
+        let cut = z[0 .. z.len() / 2].to_vec()
+        let p3 = std.path.join(t.path(), "cut.zip")
+        std.sys.Fs.write(p3, cut)?
+        let cut_ok = try { let _ = zip_open(p3)?; false } catch { _ => true }
+        assert cut_ok
+    }
+}
+
+test "first mounted archive wins and .con scripts choose archives" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("archives")?
+        defer std.test.TempDir.close_quiet(move t)
+        let a = build_zip([ZipSpec { name: "p/x.txt", data: std.bytes.of_str("from first"), deflated: false },
+                           ZipSpec { name: "only_a.txt", data: std.bytes.of_str("A"), deflated: false }])
+        let b = build_zip([ZipSpec { name: "P/X.TXT", data: std.bytes.of_str("from second"), deflated: true }])
+        std.sys.Fs.write(std.path.join(t.path(), "a.zip"), a)?
+        std.sys.Fs.write(std.path.join(t.path(), "b.zip"), b)?
+        std.sys.write_text(std.path.join(t.path(), "serverarchives.con"), "fileManager.mountArchive a.zip Objects\nfileManager.mountArchive b.zip Objects\n")?
+        std.sys.write_text(std.path.join(t.path(), "clientarchives.con"), "if v_low == 1\n  fileManager.mountArchive missing.zip Objects\nelse\n  fileManager.mountArchive b.zip Extra\nendIf\n")?
+        let root = t.path().clone()
+        let m = open(root)?
+        // FileManager scans a mount point oldest first, and path letters are free
+        assert m.read("Objects/P/X.TXT")? == std.bytes.of_str("from first")
+        assert m.read("objects/only_a.txt")? == std.bytes.of_str("A")
+        // FileManager::mountArchive refuses to mount the same archive a second time
+        let second = try { m.read("extra/p/x.txt")?; false } catch { Error.NotFound { .. } => true, _ => false }
+        assert second
+    }
+}
+
+test "findArchives picks the first sorted mount key and never tries another" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("archives")?
+        defer std.test.TempDir.close_quiet(move t)
+        let outer = build_zip([ZipSpec { name: "sub/x.txt", data: std.bytes.of_str("outer"), deflated: false }])
+        let inner = build_zip([ZipSpec { name: "x.txt", data: std.bytes.of_str("inner"), deflated: false },
+                               ZipSpec { name: "only.txt", data: std.bytes.of_str("only"), deflated: false }])
+        std.sys.Fs.write(std.path.join(t.path(), "outer.zip"), outer)?
+        std.sys.Fs.write(std.path.join(t.path(), "inner.zip"), inner)?
+        std.sys.write_text(std.path.join(t.path(), "serverarchives.con"), "fileManager.mountArchive outer.zip Common\nfileManager.mountArchive inner.zip Common/Sub\n")?
+        std.sys.write_text(std.path.join(t.path(), "clientarchives.con"), "")?
+        let m = open(t.path().clone())?
+        // "common/" sorts before "common/sub/", so findArchives selects only common/ archives.
+        assert m.read("Common/Sub/x.txt")? == std.bytes.of_str("outer")
+        // The inner archive's only.txt is invisible: only the common/ vector is searched.
+        let missed = try { m.read("common/sub/only.txt")?; false } catch { Error.NotFound { .. } => true, _ => false }
+        assert missed
+    }
+}
+
+priv fn put32_at(mut v: Vec<u8>, at: u64, x: u32) {
+    v[at] = (x & 0xFF).to_u8()
+    v[at + 1] = ((x >> 8) & 0xFF).to_u8()
+    v[at + 2] = ((x >> 16) & 0xFF).to_u8()
+    v[at + 3] = ((x >> 24) & 0xFF).to_u8()
+}
+
+priv fn dds_bytes(width: u32, height: u32, flags: u32, mips: u32, pf_flags: u32, fourcc: str, bits: u32, rm: u32, gm: u32, bm: u32, am: u32) -> Vec<u8> {
+    let v = Vec.filled(128u64, 0u8)
+    put32_at(mut v, 0, 0x2053_4444)
+    put32_at(mut v, 4, 124)
+    put32_at(mut v, 8, flags)
+    put32_at(mut v, 12, height)
+    put32_at(mut v, 16, width)
+    put32_at(mut v, 28, mips)
+    put32_at(mut v, 76, 32)
+    put32_at(mut v, 80, pf_flags)
+    if fourcc.len() == 4 {
+        let fb = std.bytes.of_str(fourcc)
+        for i in 0..4u64 { v[84 + i] = fb[i] }
+    }
+    put32_at(mut v, 88, bits)
+    put32_at(mut v, 92, rm)
+    put32_at(mut v, 96, gm)
+    put32_at(mut v, 100, bm)
+    put32_at(mut v, 104, am)
+    v
+}
+
+test "DDS reads bc1 with mips, uncompressed 565 as rgba8, and rejects cut-off data" {
+    let h = dds_bytes(8, 8, 0x21007, 2, 0x4, "DXT1", 0, 0, 0, 0, 0)
+    let body = Vec.filled(40u64, 7u8)
+    h.append_move(body)
+    let img = parse_dds(h, "x.dds")?
+    assert img.width == 8 && img.height == 8
+    assert img.format is .Bc1
+    assert img.mip_offsets.len() == 2
+    assert img.mip_offsets[0] == 0 && img.mip_offsets[1] == 32
+    assert img.bytes.len() == 40 && img.bytes[39] == 7
+
+    let rgb = dds_bytes(2, 1, 0x1007, 0, 0x40, "", 16, 0xF800, 0x7E0, 0x1F, 0)
+    let two = Vec.new()
+    put16(mut two, 0xF800)
+    put16(mut two, 0x07E0)
+    rgb.append_move(two)
+    let c = parse_dds(rgb, "rgb.dds")?
+    assert c.format is .Rgba8
+    assert c.bytes.len() == 8
+    assert c.bytes[0] == 255 && c.bytes[1] == 0 && c.bytes[2] == 0 && c.bytes[3] == 255
+    assert c.bytes[4] == 0 && c.bytes[5] == 255 && c.bytes[6] == 0 && c.bytes[7] == 255
+
+    let cut = dds_bytes(8, 8, 0x21007, 2, 0x4, "DXT1", 0, 0, 0, 0, 0)
+    let cut_body = Vec.filled(39u64, 0u8)
+    cut.append_move(cut_body)
+    let rejected = try { let _ = parse_dds(cut, "cut.dds")?; false } catch { _ => true }
+    assert rejected
+}
+
+/// A 2x2 bottom-up 32-bit TGA and a top-down 24-bit RLE TGA.
+priv fn tga_header(width: u16, height: u16, depth: u8, desc: u8, img_type: u8, id_len: u8) -> Vec<u8> {
+    let v = Vec.filled(18u64, 0u8)
+    v[0] = id_len
+    v[1] = 0
+    v[2] = img_type
+    v[12] = (width & 0xFF).to_u8()
+    v[13] = (width >> 8).to_u8()
+    v[14] = (height & 0xFF).to_u8()
+    v[15] = (height >> 8).to_u8()
+    v[16] = depth
+    v[17] = desc
+    v
+}
+
+test "TGA reads bottom-up and top-down RLE, rejects cut-off data" {
+    let h = tga_header(2, 2, 32, 0, 2, 3)
+    let raw = std.bytes.of_str("xyz")
+    h.append_move(raw)
+    // bottom row first: pixel (0,1)=red, (1,1)=green; top row: (0,0)=blue, (1,0)=white
+    let bgra = b"\x00\x00\xff\xff\x00\xff\x00\xff\xff\x00\x00\xff\xff\xff\xff\xff"
+    let bv = bgra.to_vec()
+    h.append_move(bv)
+    let img = parse_tga(h, "a.tga")?
+    assert img.width == 2 && img.height == 2 && img.format is .Rgba8
+    assert img.mip_offsets.len() == 1 && img.mip_offsets[0] == 0
+    assert img.bytes[0] == 0 && img.bytes[1] == 0 && img.bytes[2] == 255
+    assert img.bytes[8] == 255 && img.bytes[9] == 0 && img.bytes[10] == 0
+
+    let r = tga_header(2, 2, 24, 0x20, 10, 0)
+    let rle = b"\x81\x00\x00\xff\x01\x00\xff\x00\xff\x00\x00"
+    let rv = rle.to_vec()
+    r.append_move(rv)
+    let ri = parse_tga(r, "r.tga")?
+    assert ri.bytes.len() == 16
+    assert ri.bytes[0] == 255 && ri.bytes[1] == 0 && ri.bytes[2] == 0
+    assert ri.bytes[8] == 0 && ri.bytes[9] == 255 && ri.bytes[10] == 0
+    assert ri.bytes[12] == 0 && ri.bytes[13] == 0 && ri.bytes[14] == 255
+
+    let cut = tga_header(2, 2, 32, 0, 2, 0)
+    let short = Vec.filled(5u64, 0u8)
+    cut.append_move(short)
+    let rejected = try { let _ = parse_tga(cut, "c.tga")?; false } catch { _ => true }
+    assert rejected
+}

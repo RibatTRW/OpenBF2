@@ -1,0 +1,330 @@
+namespace archives
+
+/// Pixel layout of a decoded texture. `Rgba8` holds top-down row-major 8-bit RGBA.
+@derive(Eq, Show, Copy)
+pub enum Format {
+    Bc1
+    Bc2
+    Bc3
+    Rgba8
+}
+
+/// A picture ready for the GPU: dimensions, format, the byte offset of each mip level in
+/// `bytes`, and the payload bytes (block data for compressed formats, RGBA8 for uncompressed).
+pub struct Image {
+    pub width: u32
+    pub height: u32
+    pub format: Format
+    pub mip_offsets: Vec<u64>
+    pub bytes: Vec<u8>
+}
+
+pub fn Format.name(f: Format) -> str {
+    match f {
+        .Bc1 => "bc1",
+        .Bc2 => "bc2",
+        .Bc3 => "bc3",
+        .Rgba8 => "rgba8",
+    }
+}
+
+fn tex_err(path: str, reason: str) -> Error {
+    Error.BadTexture { path: path.clone(), reason: reason.clone() }
+}
+
+fn blocks(w: u64, h: u64) -> u64 {
+    ((w + 3) / 4) * ((h + 3) / 4)
+}
+
+/// Channel expansion from a masked little integer to 8 bits, rounding to nearest.
+fn mask_channel(v: u32, mask: u32) -> u8 {
+    if mask == 0 { return 0 }
+    let shift = mask.trailing_zeros()
+    let width = 32u32 - mask.leading_zeros() - shift
+    if width == 0 || width > 31 { return 0 }
+    let maxv = (1u32 << width) - 1
+    let c = (v & mask) >> shift
+    let num = c.to_u64() * 255u64 + maxv.to_u64() / 2
+    (num / maxv.to_u64()).to_u8()
+}
+
+fn decode_pixels(raw: [u8], at: u64, bits: u32, rm: u32, gm: u32, bm: u32, am: u32, count: u64, path: str) -> Vec<u8> fails { Error } {
+    let out = Vec.with_capacity(count * 4)
+    let step = (bits / 8).to_u64()
+    let grey = rm == 0 && gm == 0 && bm == 0
+    for i in 0..count {
+        let o = at + i * step
+        if o + step > raw.len() {
+            fail tex_err(path, "uncompressed pixel data is cut off")
+        }
+        let v: u32 = if bits == 32 {
+            u32_at(raw, o)
+        } else if bits == 24 {
+            raw[o].to_u32() | (raw[o + 1].to_u32() << 8) | (raw[o + 2].to_u32() << 16)
+        } else if bits == 16 {
+            raw[o].to_u32() | (raw[o + 1].to_u32() << 8)
+        } else if bits == 8 {
+            raw[o].to_u32()
+        } else {
+            fail tex_err(path, "unsupported uncompressed pixel size")
+        }
+        if grey {
+            let g = (v & 0xFF).to_u8()
+            let a = if am != 0 { mask_channel(v, am) } else { 255u8 }
+            out.push(g)
+            out.push(g)
+            out.push(g)
+            out.push(a)
+        } else {
+            out.push(mask_channel(v, rm))
+            out.push(mask_channel(v, gm))
+            out.push(mask_channel(v, bm))
+            out.push(if am != 0 { mask_channel(v, am) } else { 255u8 })
+        }
+    }
+    out
+}
+
+/// Parses a .dds file: BC1 (DXT1), BC2 (DXT3), BC3 (DXT5) or uncompressed 8/16/24/32-bit
+/// (decoded to RGBA8), with every mip level the header declares. Cut-off data is an Error.
+pub fn parse_dds(data: [u8], path: str) -> Image fails { Error } {
+    if data.len() < 128 {
+        fail tex_err(path, "DDS header is shorter than 128 bytes")
+    }
+    if u32_at(data, 0) != 0x20534444 {
+        fail tex_err(path, "missing DDS signature")
+    }
+    if u32_at(data, 4) != 124 {
+        fail tex_err(path, "bad DDS header size")
+    }
+    let flags = u32_at(data, 8)
+    let height = u32_at(data, 12)
+    let width = u32_at(data, 16)
+    let mip_header = u32_at(data, 28)
+    let pf_size = u32_at(data, 76)
+    let pf_flags = u32_at(data, 80)
+    let fourcc = data[84..88]
+    let bits = u32_at(data, 88)
+    let rm = u32_at(data, 92)
+    let gm = u32_at(data, 96)
+    let bm = u32_at(data, 100)
+    let am = u32_at(data, 104)
+    if pf_size != 32 {
+        fail tex_err(path, "bad DDS pixel format size")
+    }
+    if width == 0 || height == 0 || width > 65536 || height > 65536 {
+        fail tex_err(path, "bad DDS dimensions")
+    }
+    let has_mips = (flags & 0x20000) != 0 && mip_header > 0
+    let mip_n = if has_mips { mip_header.to_u64() } else { 1u64 }
+    if mip_n > 20 {
+        fail tex_err(path, "unreasonable DDS mip count")
+    }
+    let offs = Vec.with_capacity(mip_n)
+    let payload_start = 128u64
+    let is_fourcc = (pf_flags & 0x4) != 0
+    if is_fourcc {
+        let fmt: Format = if fourcc == b"DXT1" { .Bc1 } else if fourcc == b"DXT3" { .Bc2 } else if fourcc == b"DXT5" { .Bc3 } else {
+            fail Error.Unsupported { path: path.clone(), reason: "unsupported DDS FourCC" }
+        }
+        let block_bytes: u64 = if fmt is .Bc1 { 8 } else { 16 }
+        let w0 = width.to_u64()
+        let h0 = height.to_u64()
+        let total = loop (m: u64 = 0, w: u64 = w0, h: u64 = h0, sum: u64 = 0) {
+            if m >= mip_n { break sum }
+            continue(m + 1, std.num.max(w / 2, 1), std.num.max(h / 2, 1), sum + blocks(w, h) * block_bytes)
+        }
+        if data.len() - payload_start < total {
+            fail tex_err(path, "DDS payload is cut off")
+        }
+        loop (m: u64 = 0, w: u64 = w0, h: u64 = h0, at: u64 = payload_start, sum: u64 = 0) {
+            if m >= mip_n { break }
+            offs.push(sum)
+            continue(m + 1, std.num.max(w / 2, 1), std.num.max(h / 2, 1), at + blocks(w, h) * block_bytes, sum + blocks(w, h) * block_bytes)
+        }
+        let bytes = Vec.with_capacity(total)
+        for i in payload_start .. payload_start + total {
+            bytes.push(data[i])
+        }
+        Image { width: width, height: height, format: fmt, mip_offsets: offs, bytes }
+    } else if (pf_flags & 0x40) != 0 || (pf_flags & 0x20) != 0 {
+        let rgb_bits = if bits == 0 { 32u32 } else { bits }
+        if rgb_bits != 8 && rgb_bits != 16 && rgb_bits != 24 && rgb_bits != 32 {
+            fail Error.Unsupported { path: path.clone(), reason: "unsupported DDS uncompressed pixel size" }
+        }
+        let w0 = width.to_u64()
+        let h0 = height.to_u64()
+        let bytes = Vec.with_capacity(w0 * h0 * 4)
+        loop (m: u64 = 0, w: u64 = w0, h: u64 = h0, at: u64 = payload_start, sum: u64 = 0) {
+            if m >= mip_n { break }
+            offs.push(sum)
+            let raw_len = w * h * (rgb_bits / 8).to_u64()
+            if at > data.len() || raw_len > data.len() - at {
+                fail tex_err(path, "DDS payload is cut off")
+            }
+            let decoded = decode_pixels(data, at, rgb_bits, rm, gm, bm, am, w * h, path)?
+            bytes.append_move(decoded)
+            continue(m + 1, std.num.max(w / 2, 1), std.num.max(h / 2, 1), at + raw_len, sum + w * h * 4)
+        }
+        Image { width, height, format: .Rgba8, mip_offsets: offs, bytes }
+    } else {
+        fail Error.Unsupported { path: path.clone(), reason: "unsupported DDS pixel format" }
+    }
+}
+
+fn read_px(data: [u8], at: u64, bpp: u64, path: str) -> [u8; 4] fails { Error } {
+    if at + bpp > data.len() {
+        fail tex_err(path, "TGA pixel data is cut off")
+    }
+    let px: [u8; 4] = [0, 0, 0, 255]
+    if bpp == 4 {
+        px[0] = data[at + 2]
+        px[1] = data[at + 1]
+        px[2] = data[at]
+        px[3] = data[at + 3]
+    } else if bpp == 3 {
+        px[0] = data[at + 2]
+        px[1] = data[at + 1]
+        px[2] = data[at]
+        px[3] = 255
+    } else if bpp == 2 {
+        let v = data[at].to_u32() | (data[at + 1].to_u32() << 8)
+        px[0] = (((v >> 10) & 31) * 255 / 31).to_u8()
+        px[1] = (((v >> 5) & 31) * 255 / 31).to_u8()
+        px[2] = ((v & 31) * 255 / 31).to_u8()
+        px[3] = 255
+    } else {
+        px[0] = data[at]
+        px[1] = data[at]
+        px[2] = data[at]
+        px[3] = 255
+    }
+    px
+}
+
+fn decode_color_map(data: [u8], cmap_off: u64, cmap_len: u64, cmap_bits: u64, index: u64, first: u64, path: str) -> [u8; 4] fails { Error } {
+    let step = cmap_bits / 8
+    let rel = if index >= first { index - first } else { index }
+    if rel >= cmap_len { fail tex_err(path, "TGA color map index out of range") }
+    let at = cmap_off + rel * step
+    if at + step > data.len() { fail tex_err(path, "TGA color map is cut off") }
+    read_px(data, at, step, path)?
+}
+
+/// Reads one TGA pixel at `pos` and returns it with the next position.
+fn read_one_px(data: [u8], pos: u64, bpp: u64, is_mapped: bool, cmap_off: u64, cmap_len: u64, cmap_bits: u64, cmap_first: u64, path: str) -> ([u8; 4], u64) fails { Error } {
+    if is_mapped {
+        let idx: u64 = if bpp == 1 {
+            if pos >= data.len() { fail tex_err(path, "TGA pixel data is cut off") }
+            data[pos].to_u64()
+        } else if bpp == 2 {
+            if pos + 2 > data.len() { fail tex_err(path, "TGA pixel data is cut off") }
+            u16_at(data, pos).to_u64()
+        } else {
+            fail tex_err(path, "bad TGA colormap index size")
+        }
+        let px = decode_color_map(data, cmap_off, cmap_len, cmap_bits, idx, cmap_first, path)?
+        (px, pos + bpp)
+    } else {
+        let px = read_px(data, pos, bpp, path)?
+        (px, pos + bpp)
+    }
+}
+
+/// Parses a .tga file (truecolour, greyscale or colour-mapped; raw or RLE) into top-down RGBA8.
+pub fn parse_tga(data: [u8], path: str) -> Image fails { Error } {
+    if data.len() < 18 {
+        fail tex_err(path, "TGA header is shorter than 18 bytes")
+    }
+    let id_len = data[0].to_u64()
+    let cmap_type = data[1]
+    let img_type = data[2]
+    let cmap_first = u16_at(data, 3).to_u64()
+    let cmap_len = u16_at(data, 5).to_u64()
+    let cmap_bits = data[7].to_u64()
+    let width = u16_at(data, 12).to_u64()
+    let height = u16_at(data, 14).to_u64()
+    let depth = data[16].to_u64()
+    let desc = data[17]
+    if width == 0 || height == 0 {
+        fail tex_err(path, "bad TGA dimensions")
+    }
+    if depth != 8 && depth != 15 && depth != 16 && depth != 24 && depth != 32 {
+        fail tex_err(path, "unsupported TGA pixel depth")
+    }
+    let bpp = (depth + 7) / 8
+    let cmap_bytes = if cmap_type == 1 { cmap_len * ((cmap_bits + 7) / 8) } else { 0 }
+    let cmap_off = 18 + id_len
+    let data_off = cmap_off + cmap_bytes
+    if data_off > data.len() {
+        fail tex_err(path, "TGA header or color map is cut off")
+    }
+    let total = width * height
+    let out = Vec.with_capacity(total * 4)
+    let is_rle = img_type == 10 || img_type == 11 || img_type == 9
+    let is_mapped = img_type == 1 || img_type == 9
+    if !(is_rle || img_type == 2 || img_type == 3 || img_type == 1) {
+        fail Error.Unsupported { path: path.clone(), reason: "unsupported TGA image type" }
+    }
+    let pos = data_off
+    let done = 0u64
+    while done < total {
+        if is_rle {
+            if pos >= data.len() { fail tex_err(path, "TGA RLE stream is cut off") }
+            let ctl = data[pos]
+            pos = pos + 1
+            let n = (ctl & 0x7F).to_u64() + 1
+            if (ctl & 0x80) != 0 {
+                let one = read_one_px(data, pos, bpp, is_mapped, cmap_off, cmap_len, cmap_bits, cmap_first, path)?
+                pos = one.1
+                for _ in 0..n {
+                    if done < total {
+                        out.push(one.0[0]); out.push(one.0[1]); out.push(one.0[2]); out.push(one.0[3])
+                        done = done + 1
+                    }
+                }
+            } else {
+                for _ in 0..n {
+                    if done < total {
+                        let p = read_one_px(data, pos, bpp, is_mapped, cmap_off, cmap_len, cmap_bits, cmap_first, path)?
+                        pos = p.1
+                        out.push(p.0[0]); out.push(p.0[1]); out.push(p.0[2]); out.push(p.0[3])
+                        done = done + 1
+                    }
+                }
+            }
+        } else {
+            let p = read_one_px(data, pos, bpp, is_mapped, cmap_off, cmap_len, cmap_bits, cmap_first, path)?
+            pos = p.1
+            out.push(p.0[0]); out.push(p.0[1]); out.push(p.0[2]); out.push(p.0[3])
+            done = done + 1
+        }
+    }
+    let top_down = (desc & 0x20) != 0
+    let right_to_left = (desc & 0x10) != 0
+    let final = Vec.with_capacity(total * 4)
+    for row in 0..height {
+        let src_row = if top_down { row } else { height - 1 - row }
+        for col in 0..width {
+            let src_col = if right_to_left { width - 1 - col } else { col }
+            let o = (src_row * width + src_col) * 4
+            final.push(out[o]); final.push(out[o + 1]); final.push(out[o + 2]); final.push(out[o + 3])
+        }
+    }
+    let offs = Vec.with_capacity(1)
+    offs.push(0)
+    Image { width: width.to_u32(), height: height.to_u32(), format: .Rgba8, mip_offsets: offs, bytes: final }
+}
+
+/// Reads and decodes a .dds or .tga at a game path through the mounted archives.
+pub fn Archives.texture(a: Archives, path: str) -> Image needs { std.sys.Fs } fails { Error } {
+    let data = a.read(path)?
+    let low = lower_ascii(path)
+    if low.ends_with(".dds") {
+        parse_dds(data, path)?
+    } else if low.ends_with(".tga") {
+        parse_tga(data, path)?
+    } else {
+        fail Error.Unsupported { path: path.clone(), reason: "not a .dds or .tga" }
+    }
+}
