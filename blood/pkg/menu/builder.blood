@@ -1,0 +1,867 @@
+/// HUD display script builder and `.con` script runner following Code/BF2/Menu/Bf2HudBuilder.cpp
+/// and driving the BFMeme toolkit in this package.
+namespace menu
+
+/// Builder state matching Bf2HudBuilder's layer cursors (m_field00c, m_field010, m_field088)
+/// and active node selection (m_field014, m_field018, m_field034, m_field050, m_field06c).
+pub struct HudBuilder {
+    cursor_gfx: Id
+    cursor_txt: Id
+    active_data: Id
+    active_data_name: str
+    active_parent: str
+    active_node_name: str
+    last_parent: str
+    sync_txt_cursor: bool
+    commands_run: u64
+}
+
+pub fn HudBuilder.new() -> HudBuilder {
+    HudBuilder {
+        cursor_gfx: NONE_ID
+        cursor_txt: NONE_ID
+        active_data: NONE_ID
+        active_data_name: "NULL"
+        active_parent: "NULL"
+        active_node_name: "NULL"
+        last_parent: "NULL"
+        sync_txt_cursor: true
+        commands_run: 0
+    }
+}
+
+/// Ensures the root SplitNode named `root_name` (usually "IngameHud" or "Top") exists on System.
+pub fn HudBuilder.init_root(mut b: HudBuilder, mut sys: System, root_name: str) -> Id {
+    let existing = sys.find_node(root_name.clone())
+    if existing.is_some() { return existing }
+    let id = sys.alloc_node(root_name.clone(), move NodeKind.Split { child: NONE_ID })
+    sys.register_node_name(id)
+    if sys.root.is_none() {
+        sys.root = id
+    } else {
+        let cur = sys.root
+        while sys.get_child(cur, 0).is_some() {
+            cur = sys.get_child(cur, 0)
+        }
+        sys.set_child(cur, 0, id)
+    }
+    b.active_node_name = root_name.clone()
+    id
+}
+
+/// Bf2HudBuilder::newLayer (BF2.exe 0x00794EC0).
+pub fn HudBuilder.new_layer(mut b: HudBuilder) {
+    b.cursor_gfx = NONE_ID
+    b.cursor_txt = NONE_ID
+}
+
+/// Bf2HudBuilder::findLastNode (BF2.exe 0x00795FC0).
+pub fn find_last_node(sys: System, parent_name: str) -> Id {
+    let cur = sys.find_node(parent_name)
+    if cur.is_none() { return NONE_ID }
+    if sys.get_child_count(cur) > 1 {
+        let ch1 = sys.get_child(cur, 1)
+        if ch1.is_none() { return NONE_ID }
+        cur = ch1
+    }
+    while sys.get_child(cur, 0).is_some() {
+        cur = sys.get_child(cur, 0)
+    }
+    cur
+}
+
+/// Bf2HudBuilder::findNodePredecessor (BF2.exe 0x0079BEC0).
+pub fn find_node_predecessor(sys: System, parent_name: str, name: str) -> Id {
+    let cur = sys.find_node(parent_name)
+    if cur.is_none() { return NONE_ID }
+    let next = sys.get_child(cur, 0)
+    if next.is_none() { return NONE_ID }
+    while true {
+        let ch = sys.get_child(cur, 0)
+        if ch.is_none() { break }
+        let slot = ch.idx.to_u64() - 1
+        if sys.nodes[slot].name == name {
+            return cur
+        }
+        cur = ch
+        if sys.get_child(cur, 0).is_none() { break }
+    }
+    NONE_ID
+}
+
+/// Bf2HudBuilder::insertNode (BF2.exe 0x007960C0).
+/// mode 0 = graphics layer, mode 1 = text layer, mode 2 = append at end (Split/Transform).
+pub fn HudBuilder.insert_node(mut b: HudBuilder, mut sys: System, parent: str, node: Id, mode: i32) -> bool {
+    if parent != b.last_parent {
+        b.last_parent = parent.clone()
+        b.cursor_gfx = NONE_ID
+        b.cursor_txt = NONE_ID
+    }
+    if b.cursor_gfx.is_none() && b.cursor_txt.is_none() {
+        let last = find_last_node(sys, parent.clone())
+        if last.is_some() {
+            b.cursor_gfx = last
+            b.cursor_txt = last
+            b.sync_txt_cursor = true
+        } else {
+            b.cursor_gfx = NONE_ID
+            b.cursor_txt = NONE_ID
+            b.sync_txt_cursor = true
+        }
+    }
+    if mode == 0 || mode == 1 {
+        let cursor = if mode == 0 { b.cursor_gfx } else { b.cursor_txt }
+        if cursor.is_some() {
+            let old_next = sys.get_child(cursor, 0)
+            sys.set_child(node, 0, old_next)
+            sys.set_child(cursor, 0, node)
+        } else {
+            let pnode = sys.find_node(parent.clone())
+            if pnode.is_none() || sys.get_child_count(pnode) <= 1 { return false }
+            let old_ch1 = sys.get_child(pnode, 1)
+            sys.set_child(node, 0, old_ch1)
+            sys.set_child(pnode, 1, node)
+        }
+        if mode == 0 {
+            b.cursor_gfx = node
+            if b.sync_txt_cursor { b.cursor_txt = node }
+        } else {
+            b.cursor_txt = node
+            b.sync_txt_cursor = false
+        }
+        return true
+    }
+    if mode == 2 {
+        let last = find_last_node(sys, parent.clone())
+        if last.is_some() {
+            let old_next = sys.get_child(last, 0)
+            sys.set_child(node, 0, old_next)
+            sys.set_child(last, 0, node)
+            return true
+        }
+        let pnode = sys.find_node(parent.clone())
+        if pnode.is_none() || sys.get_child_count(pnode) <= 1 { return false }
+        let old_ch1 = sys.get_child(pnode, 1)
+        sys.set_child(node, 0, old_ch1)
+        sys.set_child(pnode, 1, node)
+        return true
+    }
+    false
+}
+
+/// Bf2HudBuilder::setActiveObject (BF2.exe 0x00795480).
+pub fn HudBuilder.set_active_object(mut b: HudBuilder, sys: System, parent: str, name: str) -> bool {
+    b.active_data_name = "${name}_notFound"
+    b.active_parent = "${parent}_notFound"
+    let found = sys.find_node(name.clone())
+    if found.is_none() {
+        b.active_data = NONE_ID
+        return false
+    }
+    b.active_data = found
+    b.active_data_name = name.clone()
+    b.active_node_name = name.clone()
+    b.active_parent = parent.clone()
+    true
+}
+
+/// Bf2HudBuilder::registerNode (BF2.exe 0x007963F0).
+pub fn HudBuilder.register_node(mut b: HudBuilder, mut sys: System, parent: str, node: Id, data: Id, mode: i32) -> bool {
+    b.active_node_name = "NULL"
+    if sys.find_node(parent.clone()).is_none() {
+        b.init_root(mut sys, parent.clone())
+    }
+    if !b.insert_node(mut sys, parent.clone(), node, mode) { return false }
+    if node.is_none() { return false }
+    sys.register_node_name(node)
+    if data.is_some() {
+        sys.register_node_name(data)
+        let dname = sys.nodes[data.idx.to_u64() - 1].name.clone()
+        if !b.set_active_object(sys, parent.clone(), dname) { return false }
+        b.active_node_name = sys.nodes[node.idx.to_u64() - 1].name.clone()
+        return true
+    }
+    let nname = sys.nodes[node.idx.to_u64() - 1].name.clone()
+    b.set_active_object(sys, parent, nname)
+}
+
+priv fn make_transform(mut sys: System, name: str, x: f32, y: f32, w: f32, h: f32, child: Id) -> Id {
+    sys.alloc_node(name, move NodeKind.Transform {
+        child
+        pos_x: x
+        pos_y: y
+        size_w: w
+        size_h: h
+        offset_x: 0.0
+        offset_y: 0.0
+        pos_var_x: NONE_ID
+        pos_var_y: NONE_ID
+        state: NodeState.default_on()
+    })
+}
+
+pub fn HudBuilder.create_split_node(mut b: HudBuilder, mut sys: System, parent: str, name: str) -> bool {
+    if find_node_predecessor(sys, parent.clone(), name.clone()).is_some() { return false }
+    let node = sys.alloc_node(name, move NodeKind.Split { child: NONE_ID })
+    b.register_node(mut sys, parent, node, NONE_ID, 2)
+}
+
+pub fn HudBuilder.create_transform_node(mut b: HudBuilder, mut sys: System, parent: str, name: str, x: i32, y: i32, w: i32, h: i32) -> bool {
+    if find_node_predecessor(sys, parent.clone(), name.clone()).is_some() { return false }
+    let node = make_transform(mut sys, name, x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32(), NONE_ID)
+    b.register_node(mut sys, parent, node, NONE_ID, 2)
+}
+
+pub fn HudBuilder.create_picture_node(mut b: HudBuilder, mut sys: System, parent: str, name: str, x: i32, y: i32, w: i32, h: i32) -> bool {
+    if find_node_predecessor(sys, parent.clone(), name.clone()).is_some() { return false }
+    let pic = sys.alloc_node("${name}PictureNode", move NodeKind.Picture {
+        texture: ""
+        var_texture: ""
+        rotation_deg: 0.0
+        rotate_var: NONE_ID
+        center_x: 0.0
+        center_y: 0.0
+    })
+    let tr = make_transform(mut sys, name, x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32(), pic)
+    b.register_node(mut sys, parent, tr, pic, 0)
+}
+
+pub fn HudBuilder.create_text_node(mut b: HudBuilder, mut sys: System, parent: str, name: str, x: i32, y: i32, w: i32, h: i32) -> bool {
+    if find_node_predecessor(sys, parent.clone(), name.clone()).is_some() { return false }
+    let type_d = sys.alloc_data("", move DataKind.Int { value: 0 })
+    let txt = sys.alloc_node("${name}TextNode", move NodeKind.Text {
+        style: NONE_ID
+        data: NONE_ID
+        literal: ""
+        var_name: ""
+        outline_x: 0.0
+        outline_y: 0.0
+        is_bf_text: false
+        type_data: type_d
+    })
+    let tr = make_transform(mut sys, name, x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32(), txt)
+    b.register_node(mut sys, parent, tr, txt, 1)
+}
+
+pub fn HudBuilder.create_list_node(mut b: HudBuilder, mut sys: System, parent: str, name: str, x: i32, y: i32, w: i32, h: i32, row_h: i32, selectable: bool) -> bool {
+    if find_node_predecessor(sys, parent.clone(), name.clone()).is_some() { return false }
+    let list = sys.alloc_node("${name}ListNode", move NodeKind.List {
+        row_height: row_h
+        row_spacing: 0
+        selectable
+        scrollbar_width: 0
+        scrollbar_offset: 0
+        items: []
+        selected: -1
+    })
+    let tr = make_transform(mut sys, name, x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32(), list)
+    b.register_node(mut sys, parent, tr, list, 0)
+}
+
+pub fn HudBuilder.create_edit_node(mut b: HudBuilder, mut sys: System, parent: str, name: str, x: i32, y: i32, w: i32, h: i32) -> bool {
+    if find_node_predecessor(sys, parent.clone(), name.clone()).is_some() { return false }
+    let ed = sys.alloc_node("${name}EditNode", move NodeKind.Edit {
+        data: NONE_ID
+        style: NONE_ID
+        focused: false
+        max_length: 0
+        state: NodeState.default_on()
+    })
+    let tr = make_transform(mut sys, name, x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32(), ed)
+    b.register_node(mut sys, parent, tr, ed, 0)
+}
+
+pub fn HudBuilder.create_slider_node(mut b: HudBuilder, mut sys: System, parent: str, name: str, min_v: f32, max_v: f32, span: f32, step: f32) -> bool {
+    if find_node_predecessor(sys, parent.clone(), name.clone()).is_some() { return false }
+    let sl = sys.alloc_node("${name}SliderNode", move NodeKind.Slider {
+        grab_offset: 0.0
+        thumb_offset: 0.0
+        minimum: min_v
+        maximum: max_v
+        thumb_span: span
+        step
+        data: NONE_ID
+        child: NONE_ID
+        state: NodeState.default_on()
+    })
+    let tr = make_transform(mut sys, name, 0.0, 0.0, 0.0, 0.0, sl)
+    b.register_node(mut sys, parent, tr, sl, 0)
+}
+
+pub fn HudBuilder.create_transform_list_node(mut b: HudBuilder, mut sys: System, parent: str, name: str, x: i32, y: i32, w: i32, h: i32, count: i32) -> bool {
+    if find_node_predecessor(sys, parent.clone(), name.clone()).is_some() { return false }
+    let tl = sys.alloc_node("${name}TransformListNode", move NodeKind.TransformList {
+        count
+        children: []
+        offset_x: 0.0
+        offset_y: 0.0
+        pos_var_x: NONE_ID
+        pos_var_y: NONE_ID
+    })
+    let tr = make_transform(mut sys, name, x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32(), tl)
+    b.register_node(mut sys, parent, tr, tl, 0)
+}
+
+pub fn HudBuilder.create_widget_node(mut b: HudBuilder, mut sys: System, parent: str, name: str, suffix: str, kind_name: str, x: i32, y: i32, w: i32, h: i32, tr_uses_parent_name: bool) -> bool {
+    if !tr_uses_parent_name && find_node_predecessor(sys, parent.clone(), name.clone()).is_some() { return false }
+    let wnode = sys.alloc_node("${name}${suffix}", move NodeKind.Widget { widget_kind: kind_name.clone(), texture: "" })
+    let tr_name = if tr_uses_parent_name { parent.clone() } else { name.clone() }
+    let tr = make_transform(mut sys, tr_name, x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32(), wnode)
+    b.register_node(mut sys, parent, tr, wnode, 0)
+}
+
+pub fn HudBuilder.set_node_pos(b: HudBuilder, mut sys: System, x: i32, y: i32) -> bool {
+    let id = sys.find_node(b.active_node_name.clone())
+    if !sys.node_valid(id) { return false }
+    let slot = id.idx.to_u64() - 1
+    let ok = false
+    let ch = NONE_ID; let sw = 0.0f32; let sh = 0.0f32
+    let ox = 0.0f32; let oy = 0.0f32; let pvx = NONE_ID; let pvy = NONE_ID; let st = NodeState.default_on()
+    match sys.nodes[slot].kind {
+        NodeKind.Transform { child, size_w, size_h, offset_x, offset_y, pos_var_x, pos_var_y, state, .. } => {
+            ok = true; ch = child; sw = size_w; sh = size_h; ox = offset_x; oy = offset_y; pvx = pos_var_x; pvy = pos_var_y; st = state
+        },
+        _ => {},
+    }
+    if !ok { return false }
+    sys.nodes[slot].kind = NodeKind.Transform {
+        child: ch, pos_x: x.to_f32(), pos_y: y.to_f32(), size_w: sw, size_h: sh,
+        offset_x: ox, offset_y: oy, pos_var_x: pvx, pos_var_y: pvy, state: st
+    }
+    true
+}
+
+pub fn HudBuilder.set_node_offset(b: HudBuilder, mut sys: System, x: i32, y: i32) -> bool {
+    let id = sys.find_node(b.active_node_name.clone())
+    if !sys.node_valid(id) { return false }
+    let slot = id.idx.to_u64() - 1
+    let ok = false
+    let ch = NONE_ID; let px = 0.0f32; let py = 0.0f32; let sw = 0.0f32; let sh = 0.0f32
+    let pvx = NONE_ID; let pvy = NONE_ID; let st = NodeState.default_on()
+    match sys.nodes[slot].kind {
+        NodeKind.Transform { child, pos_x, pos_y, size_w, size_h, pos_var_x, pos_var_y, state, .. } => {
+            ok = true; ch = child; px = pos_x; py = pos_y; sw = size_w; sh = size_h; pvx = pos_var_x; pvy = pos_var_y; st = state
+        },
+        _ => {},
+    }
+    if !ok { return false }
+    sys.nodes[slot].kind = NodeKind.Transform {
+        child: ch, pos_x: px, pos_y: py, size_w: sw, size_h: sh,
+        offset_x: x.to_f32(), offset_y: y.to_f32(), pos_var_x: pvx, pos_var_y: pvy, state: st
+    }
+    true
+}
+
+pub fn HudBuilder.set_node_size(b: HudBuilder, mut sys: System, w: i32, h: i32) -> bool {
+    let id = sys.find_node(b.active_node_name.clone())
+    if !sys.node_valid(id) { return false }
+    let slot = id.idx.to_u64() - 1
+    let ok = false
+    let ch = NONE_ID; let px = 0.0f32; let py = 0.0f32
+    let ox = 0.0f32; let oy = 0.0f32; let pvx = NONE_ID; let pvy = NONE_ID; let st = NodeState.default_on()
+    match sys.nodes[slot].kind {
+        NodeKind.Transform { child, pos_x, pos_y, offset_x, offset_y, pos_var_x, pos_var_y, state, .. } => {
+            ok = true; ch = child; px = pos_x; py = pos_y; ox = offset_x; oy = offset_y; pvx = pos_var_x; pvy = pos_var_y; st = state
+        },
+        _ => {},
+    }
+    if !ok { return false }
+    sys.nodes[slot].kind = NodeKind.Transform {
+        child: ch, pos_x: px, pos_y: py, size_w: w.to_f32(), size_h: h.to_f32(),
+        offset_x: ox, offset_y: oy, pos_var_x: pvx, pos_var_y: pvy, state: st
+    }
+    true
+}
+
+/// Wraps active_node's child 1 with a new node (used for CullNode, EffectNode, ShowEffectNode).
+priv fn wrap_active_child(b: HudBuilder, mut sys: System, wrapper: Id) -> bool {
+    let node = sys.find_node(b.active_node_name.clone())
+    if !sys.node_valid(node) { return false }
+    let old_ch1 = sys.get_child(node, 1)
+    sys.set_child(wrapper, 0, old_ch1)
+    sys.set_child(node, 1, wrapper)
+    sys.register_node_name(wrapper)
+    true
+}
+
+pub fn HudBuilder.set_node_color(b: HudBuilder, mut sys: System, r: f32, g: f32, bl: f32, a: f32) -> bool {
+    let cname = "${b.active_node_name}ColorEffect"
+    let existing = sys.find_node(cname.clone())
+    if existing.is_some() {
+        let slot = existing.idx.to_u64() - 1
+        let eff_id = NONE_ID
+        match sys.nodes[slot].kind {
+            NodeKind.Effect { effect } => { eff_id = effect },
+            _ => {},
+        }
+        if eff_id.is_some() {
+            let eslot = eff_id.idx.to_u64() - 1
+            sys.effects[eslot].kind = EffectKind.Color { color: Color { r, g, b: bl, a } }
+            return true
+        }
+    }
+    let eff = sys.alloc_effect(cname.clone(), move EffectKind.Color { color: Color { r, g, b: bl, a } })
+    let carrier = sys.alloc_node(cname, move NodeKind.Effect { effect: eff })
+    wrap_active_child(b, mut sys, carrier)
+}
+
+pub fn HudBuilder.set_node_show_variable(b: HudBuilder, mut sys: System, var_name: str) -> bool {
+    let cname = "${b.active_node_name}CullNode"
+    let d = sys.alloc_data("", move DataKind.NamedVar { var_name: var_name.clone() })
+    let existing = sys.find_node(cname.clone())
+    if existing.is_some() {
+        let slot = existing.idx.to_u64() - 1
+        let ok = false; let it = 0.0f32; let ot = 0.0f32; let fd = 0.0f32
+        match sys.nodes[slot].kind {
+            NodeKind.Cull { in_time, out_time, fade, .. } => { ok = true; it = in_time; ot = out_time; fd = fade },
+            _ => {},
+        }
+        if ok {
+            sys.nodes[slot].kind = NodeKind.Cull { data: d, in_time: it, out_time: ot, fade: fd }
+            return true
+        }
+    }
+    let cull = sys.alloc_node(cname, move NodeKind.Cull { data: d, in_time: 0.0, out_time: 0.0, fade: 0.0 })
+    wrap_active_child(b, mut sys, cull)
+}
+
+pub fn HudBuilder.set_node_logic_show_variable(b: HudBuilder, mut sys: System, op: str, var_name: str, val: i32) -> bool {
+    let cname = "${b.active_node_name}CullNode"
+    let lhs = sys.alloc_data("", move DataKind.NamedVar { var_name: var_name.clone() })
+    let rhs = sys.alloc_data("", move DataKind.Int { value: val })
+    let lop = ascii_lower(op)
+    let expr = if lop == "equal" {
+        sys.alloc_data("", move DataKind.Equal { first: lhs, second: rhs })
+    } else if lop == "notequal" {
+        sys.alloc_data("", move DataKind.NotEqual { first: lhs, second: rhs })
+    } else if lop == "less" {
+        sys.alloc_data("", move DataKind.Less { first: lhs, second: rhs })
+    } else if lop == "lessequal" {
+        sys.alloc_data("", move DataKind.LessEqual { first: lhs, second: rhs })
+    } else if lop == "and" {
+        sys.alloc_data("", move DataKind.And { first: lhs, second: rhs })
+    } else if lop == "or" {
+        sys.alloc_data("", move DataKind.Or { first: lhs, second: rhs })
+    } else if lop == "not" {
+        sys.alloc_data("", move DataKind.Not { first: lhs })
+    } else {
+        lhs
+    }
+    let cull = sys.alloc_node(cname, move NodeKind.Cull { data: expr, in_time: 0.0, out_time: 0.0, fade: 0.0 })
+    wrap_active_child(b, mut sys, cull)
+}
+
+pub fn HudBuilder.set_node_in_time(b: HudBuilder, mut sys: System, secs: f32) -> bool {
+    let existing = sys.find_node("${b.active_node_name}CullNode")
+    if !sys.node_valid(existing) { return false }
+    let slot = existing.idx.to_u64() - 1
+    let ok = false; let dd = NONE_ID; let ot = 0.0f32; let fd = 0.0f32
+    match sys.nodes[slot].kind {
+        NodeKind.Cull { data, out_time, fade, .. } => { ok = true; dd = data; ot = out_time; fd = fade },
+        _ => {},
+    }
+    if !ok { return false }
+    sys.nodes[slot].kind = NodeKind.Cull { data: dd, in_time: secs, out_time: ot, fade: fd }
+    true
+}
+
+pub fn HudBuilder.set_node_out_time(b: HudBuilder, mut sys: System, secs: f32) -> bool {
+    let existing = sys.find_node("${b.active_node_name}CullNode")
+    if !sys.node_valid(existing) { return false }
+    let slot = existing.idx.to_u64() - 1
+    let ok = false; let dd = NONE_ID; let it = 0.0f32; let fd = 0.0f32
+    match sys.nodes[slot].kind {
+        NodeKind.Cull { data, in_time, fade, .. } => { ok = true; dd = data; it = in_time; fd = fade },
+        _ => {},
+    }
+    if !ok { return false }
+    sys.nodes[slot].kind = NodeKind.Cull { data: dd, in_time: it, out_time: secs, fade: fd }
+    true
+}
+
+/// Inserts a ShowEffectNode right after `<activeNode>CullNode` (Bf2HudBuilder.cpp 79B1D0 / 79B2C0).
+priv fn wrap_cull_next(b: HudBuilder, mut sys: System, wrapper: Id) -> bool {
+    let cull = sys.find_node("${b.active_node_name}CullNode")
+    if !sys.node_valid(cull) { return false }
+    let old_next = sys.get_child(cull, 0)
+    sys.set_child(wrapper, 0, old_next)
+    sys.set_child(cull, 0, wrapper)
+    sys.register_node_name(wrapper)
+    true
+}
+
+pub fn HudBuilder.add_node_alpha_show_effect(b: HudBuilder, mut sys: System) -> bool {
+    let cname = "${b.active_node_name}AlphaShowEffect"
+    if sys.find_node(cname.clone()).is_some() { return false }
+    let eff = sys.alloc_effect(cname.clone(), move EffectKind.AlphaFade)
+    let carrier = sys.alloc_node(cname, move NodeKind.ShowEffect { effect: eff })
+    wrap_cull_next(b, mut sys, carrier)
+}
+
+pub fn HudBuilder.add_node_blend_effect(b: HudBuilder, mut sys: System, src: i32, dst: i32) -> bool {
+    let cname = "${b.active_node_name}BlendEffect"
+    if sys.find_node(cname.clone()).is_some() { return false }
+    let eff = sys.alloc_effect(cname.clone(), move EffectKind.BlendFunc { src, dst })
+    let carrier = sys.alloc_node(cname, move NodeKind.Effect { effect: eff })
+    wrap_active_child(b, mut sys, carrier)
+}
+
+pub fn HudBuilder.add_node_move_show_effect(b: HudBuilder, mut sys: System, dir: f32, length: i32) -> bool {
+    let cname = "${b.active_node_name}MoveEffect"
+    if sys.find_node(cname.clone()).is_some() { return false }
+    let dd = sys.alloc_data("", move DataKind.Float { value: dir })
+    let ld = sys.alloc_data("", move DataKind.Int { value: length })
+    let eff = sys.alloc_effect(cname.clone(), move EffectKind.Move { dir_data: dd, len_data: ld })
+    let carrier = sys.alloc_node(cname, move NodeKind.ShowEffect { effect: eff })
+    wrap_cull_next(b, mut sys, carrier)
+}
+
+pub fn HudBuilder.set_picture_texture(b: HudBuilder, mut sys: System, tex: str) -> bool {
+    if !sys.node_valid(b.active_data) { return false }
+    let slot = b.active_data.idx.to_u64() - 1
+    let ok = false; let vt = ""; let rot = 0.0f32; let rv = NONE_ID; let cx = 0.0f32; let cy = 0.0f32
+    match sys.nodes[slot].kind {
+        NodeKind.Picture { var_texture, rotation_deg, rotate_var, center_x, center_y, .. } => {
+            ok = true; vt = var_texture.clone(); rot = rotation_deg; rv = rotate_var; cx = center_x; cy = center_y
+        },
+        _ => {},
+    }
+    if !ok { return false }
+    sys.nodes[slot].kind = NodeKind.Picture { texture: tex.clone(), var_texture: vt, rotation_deg: rot, rotate_var: rv, center_x: cx, center_y: cy }
+    true
+}
+
+pub fn HudBuilder.set_picture_rotation(b: HudBuilder, mut sys: System, deg: f32) -> bool {
+    if !sys.node_valid(b.active_data) { return false }
+    let slot = b.active_data.idx.to_u64() - 1
+    let ok = false; let t = ""; let vt = ""; let rv = NONE_ID; let cx = 0.0f32; let cy = 0.0f32
+    match sys.nodes[slot].kind {
+        NodeKind.Picture { texture, var_texture, rotate_var, center_x, center_y, .. } => {
+            ok = true; t = texture.clone(); vt = var_texture.clone(); rv = rotate_var; cx = center_x; cy = center_y
+        },
+        _ => {},
+    }
+    if !ok { return false }
+    sys.nodes[slot].kind = NodeKind.Picture { texture: t, var_texture: vt, rotation_deg: deg, rotate_var: rv, center_x: cx, center_y: cy }
+    true
+}
+
+pub fn HudBuilder.set_picture_center(b: HudBuilder, mut sys: System, cx: f32, cy: f32) -> bool {
+    if !sys.node_valid(b.active_data) { return false }
+    let slot = b.active_data.idx.to_u64() - 1
+    let ok = false; let t = ""; let vt = ""; let rot = 0.0f32; let rv = NONE_ID
+    match sys.nodes[slot].kind {
+        NodeKind.Picture { texture, var_texture, rotation_deg, rotate_var, .. } => {
+            ok = true; t = texture.clone(); vt = var_texture.clone(); rot = rotation_deg; rv = rotate_var
+        },
+        _ => {},
+    }
+    if !ok { return false }
+    sys.nodes[slot].kind = NodeKind.Picture { texture: t, var_texture: vt, rotation_deg: rot, rotate_var: rv, center_x: cx, center_y: cy }
+    true
+}
+
+pub fn HudBuilder.set_text_string(b: HudBuilder, mut sys: System, text: str) -> bool {
+    if !sys.node_valid(b.active_data) { return false }
+    let slot = b.active_data.idx.to_u64() - 1
+    let ok = false; let st = NONE_ID; let dd = NONE_ID; let vn = ""; let ox = 0.0f32; let oy = 0.0f32; let ib = false; let td = NONE_ID
+    match sys.nodes[slot].kind {
+        NodeKind.Text { style, data, var_name, outline_x, outline_y, is_bf_text, type_data, .. } => {
+            ok = true; st = style; dd = data; vn = var_name.clone(); ox = outline_x; oy = outline_y; ib = is_bf_text; td = type_data
+        },
+        _ => {},
+    }
+    if !ok { return false }
+    sys.nodes[slot].kind = NodeKind.Text { style: st, data: dd, literal: text.clone(), var_name: vn, outline_x: ox, outline_y: oy, is_bf_text: ib, type_data: td }
+    true
+}
+
+pub fn HudBuilder.set_text_string_var(b: HudBuilder, mut sys: System, var_name: str) -> bool {
+    if !sys.node_valid(b.active_data) { return false }
+    let slot = b.active_data.idx.to_u64() - 1
+    let ok = false; let st = NONE_ID; let dd = NONE_ID; let lit = ""; let ox = 0.0f32; let oy = 0.0f32; let ib = false; let td = NONE_ID
+    match sys.nodes[slot].kind {
+        NodeKind.Text { style, data, literal, outline_x, outline_y, is_bf_text, type_data, .. } => {
+            ok = true; st = style; dd = data; lit = literal.clone(); ox = outline_x; oy = outline_y; ib = is_bf_text; td = type_data
+        },
+        _ => {},
+    }
+    if !ok { return false }
+    sys.nodes[slot].kind = NodeKind.Text { style: st, data: dd, literal: lit, var_name: var_name.clone(), outline_x: ox, outline_y: oy, is_bf_text: ib, type_data: td }
+    true
+}
+
+pub fn HudBuilder.set_text_style(b: HudBuilder, mut sys: System, font_name: str, align: i32) -> bool {
+    if !sys.node_valid(b.active_data) { return false }
+    let skind = if align == 1 { StyleKind.Center } else if align == 2 { StyleKind.Right } else { StyleKind.Left }
+    let st = sys.alloc_style("", font_name, skind)
+    let slot = b.active_data.idx.to_u64() - 1
+    let ok = false; let dd = NONE_ID; let lit = ""; let vn = ""; let ox = 0.0f32; let oy = 0.0f32; let ib = false; let td = NONE_ID
+    match sys.nodes[slot].kind {
+        NodeKind.Text { data, literal, var_name, outline_x, outline_y, is_bf_text, type_data, .. } => {
+            ok = true; dd = data; lit = literal.clone(); vn = var_name.clone(); ox = outline_x; oy = outline_y; ib = is_bf_text; td = type_data
+        },
+        _ => {},
+    }
+    if !ok { return false }
+    sys.nodes[slot].kind = NodeKind.Text { style: st, data: dd, literal: lit, var_name: vn, outline_x: ox, outline_y: oy, is_bf_text: ib, type_data: td }
+    true
+}
+
+pub fn HudBuilder.add_transform_list_node(b: HudBuilder, mut sys: System, child_name: str) -> bool {
+    if !sys.node_valid(b.active_data) { return false }
+    let ch = sys.find_node(child_name)
+    if ch.is_none() { return false }
+    let slot = b.active_data.idx.to_u64() - 1
+    let ok = false; let cnt = 0i32; let kids: Vec<Id> = []; let ox = 0.0f32; let oy = 0.0f32; let pvx = NONE_ID; let pvy = NONE_ID
+    match sys.nodes[slot].kind {
+        NodeKind.TransformList { count, children, offset_x, offset_y, pos_var_x, pos_var_y } => {
+            ok = true; cnt = count; ox = offset_x; oy = offset_y; pvx = pos_var_x; pvy = pos_var_y
+            let k = 0u64
+            while k < children.len() { kids.push(children[k]); k += 1 }
+        },
+        _ => {},
+    }
+    if !ok { return false }
+    kids.push(ch)
+    sys.nodes[slot].kind = NodeKind.TransformList { count: cnt, children: kids, offset_x: ox, offset_y: oy, pos_var_x: pvx, pos_var_y: pvy }
+    true
+}
+
+/// Tokenizes one `.con` script line, respecting quoted strings.
+pub fn tokenize_con_line(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = line.len()
+    let i = 0u64
+    while i < n {
+        while i < n && (line.byte(i) == 32 || line.byte(i) == 9 || line.byte(i) == 13 || line.byte(i) == 10) { i += 1 }
+        if i >= n { break }
+        if line.byte(i) == 34 {
+            i += 1
+            let start = i
+            while i < n && line.byte(i) != 34 { i += 1 }
+            out.push(line[start..i].clone())
+            if i < n && line.byte(i) == 34 { i += 1 }
+        } else {
+            let start = i
+            while i < n && line.byte(i) != 32 && line.byte(i) != 9 && line.byte(i) != 13 && line.byte(i) != 10 { i += 1 }
+            out.push(line[start..i].clone())
+        }
+    }
+    out
+}
+
+/// True when `cmd` is the builder command `name` in the `hudbuilder.` namespace. The two parts are
+/// checked separately because these are plain command names the engine defines, not quoted script text.
+priv fn is_builder_command(cmd: str, name: str) -> bool {
+    let prefix = "hudbuilder."
+    cmd.len() == prefix.len() + name.len() && cmd.starts_with(prefix) && cmd.ends_with(name)
+}
+
+/// Executes a single tokenized display script command against `HudBuilder` and `System`.
+pub fn HudBuilder.exec_tokens(mut b: HudBuilder, mut sys: System, toks: Vec<str>) {
+    if toks.len() == 0 { return }
+    let cmd = ascii_lower(toks[0].clone())
+    if cmd == "rem" { return }
+    b.commands_run += 1
+
+    if cmd == "hudbuilder.createsplitnode" && toks.len() >= 3 {
+        let _ = b.create_split_node(mut sys, toks[1].clone(), toks[2].clone()); return
+    }
+    if cmd == "hudbuilder.createtransformnode" && toks.len() >= 7 {
+        let _ = b.create_transform_node(mut sys, toks[1].clone(), toks[2].clone(),
+            parse_i32_simple(toks[3].clone()), parse_i32_simple(toks[4].clone()),
+            parse_i32_simple(toks[5].clone()), parse_i32_simple(toks[6].clone())); return
+    }
+    if cmd == "hudbuilder.createpicturenode" && toks.len() >= 7 {
+        let _ = b.create_picture_node(mut sys, toks[1].clone(), toks[2].clone(),
+            parse_i32_simple(toks[3].clone()), parse_i32_simple(toks[4].clone()),
+            parse_i32_simple(toks[5].clone()), parse_i32_simple(toks[6].clone())); return
+    }
+    if cmd == "hudbuilder.createtextnode" && toks.len() >= 7 {
+        let _ = b.create_text_node(mut sys, toks[1].clone(), toks[2].clone(),
+            parse_i32_simple(toks[3].clone()), parse_i32_simple(toks[4].clone()),
+            parse_i32_simple(toks[5].clone()), parse_i32_simple(toks[6].clone())); return
+    }
+    if cmd == "hudbuilder.createbuttonnode" && toks.len() >= 7 {
+        let _ = b.create_widget_node(mut sys, toks[1].clone(), toks[2].clone(), "ButtonNode", "button",
+            parse_i32_simple(toks[3].clone()), parse_i32_simple(toks[4].clone()),
+            parse_i32_simple(toks[5].clone()), parse_i32_simple(toks[6].clone()), false); return
+    }
+    if cmd == "hudbuilder.createbarnode" && toks.len() >= 8 {
+        let _ = b.create_widget_node(mut sys, toks[1].clone(), toks[2].clone(), "BarNode", "bar",
+            parse_i32_simple(toks[4].clone()), parse_i32_simple(toks[5].clone()),
+            parse_i32_simple(toks[6].clone()), parse_i32_simple(toks[7].clone()), false); return
+    }
+    if cmd == "hudbuilder.createcompassnode" && toks.len() >= 8 {
+        let _ = b.create_widget_node(mut sys, toks[1].clone(), toks[2].clone(), "CompassNode", "compass",
+            parse_i32_simple(toks[4].clone()), parse_i32_simple(toks[5].clone()),
+            parse_i32_simple(toks[6].clone()), parse_i32_simple(toks[7].clone()), false); return
+    }
+    if cmd == "hudbuilder.createlistnode" && toks.len() >= 9 {
+        let _ = b.create_list_node(mut sys, toks[1].clone(), toks[2].clone(),
+            parse_i32_simple(toks[3].clone()), parse_i32_simple(toks[4].clone()),
+            parse_i32_simple(toks[5].clone()), parse_i32_simple(toks[6].clone()),
+            parse_i32_simple(toks[7].clone()), parse_i32_simple(toks[8].clone()) != 0); return
+    }
+    if cmd == "hudbuilder.createeditnode" && toks.len() >= 7 {
+        let _ = b.create_edit_node(mut sys, toks[1].clone(), toks[2].clone(),
+            parse_i32_simple(toks[3].clone()), parse_i32_simple(toks[4].clone()),
+            parse_i32_simple(toks[5].clone()), parse_i32_simple(toks[6].clone())); return
+    }
+    if cmd == "hudbuilder.createslidernode" && toks.len() >= 7 {
+        let _ = b.create_slider_node(mut sys, toks[1].clone(), toks[2].clone(),
+            parse_f32_simple(toks[3].clone()), parse_f32_simple(toks[4].clone()),
+            parse_f32_simple(toks[5].clone()), parse_f32_simple(toks[6].clone())); return
+    }
+    if cmd == "hudbuilder.createtransformlistnode" && toks.len() >= 8 {
+        let _ = b.create_transform_list_node(mut sys, toks[1].clone(), toks[2].clone(),
+            parse_i32_simple(toks[3].clone()), parse_i32_simple(toks[4].clone()),
+            parse_i32_simple(toks[5].clone()), parse_i32_simple(toks[6].clone()),
+            parse_i32_simple(toks[7].clone())); return
+    }
+    if cmd == "hudbuilder.createmapnode" && toks.len() >= 3 {
+        let _ = b.create_widget_node(mut sys, toks[1].clone(), toks[2].clone(), "", "map", 0, 0, 800, 600, true); return
+    }
+    if cmd == "hudbuilder.createminimapnode" && toks.len() >= 7 {
+        let _ = b.create_widget_node(mut sys, toks[1].clone(), toks[2].clone(), "", "minimap",
+            parse_i32_simple(toks[3].clone()), parse_i32_simple(toks[4].clone()),
+            parse_i32_simple(toks[5].clone()), parse_i32_simple(toks[6].clone()), true); return
+    }
+    if cmd == "hudbuilder.createobjectmarkernode" && toks.len() >= 7 {
+        let _ = b.create_widget_node(mut sys, toks[1].clone(), toks[2].clone(), "MarkerNode", "marker",
+            parse_i32_simple(toks[3].clone()), parse_i32_simple(toks[4].clone()),
+            parse_i32_simple(toks[5].clone()), parse_i32_simple(toks[6].clone()), false); return
+    }
+    if cmd == "hudbuilder.createobjectselectionnode" && toks.len() >= 7 {
+        let _ = b.create_widget_node(mut sys, toks[1].clone(), toks[2].clone(), "SelectionNode", "selection",
+            parse_i32_simple(toks[3].clone()), parse_i32_simple(toks[4].clone()),
+            parse_i32_simple(toks[5].clone()), parse_i32_simple(toks[6].clone()), false); return
+    }
+    if cmd == "hudbuilder.createhovernode" && toks.len() >= 7 {
+        let _ = b.create_widget_node(mut sys, toks[1].clone(), toks[2].clone(), "HoverNode", "hover",
+            parse_i32_simple(toks[3].clone()), parse_i32_simple(toks[4].clone()),
+            parse_i32_simple(toks[5].clone()), parse_i32_simple(toks[6].clone()), false); return
+    }
+    if cmd == "hudbuilder.createtilenode" && toks.len() >= 7 {
+        let _ = b.create_widget_node(mut sys, toks[1].clone(), toks[2].clone(), "TileNode", "tile",
+            parse_i32_simple(toks[3].clone()), parse_i32_simple(toks[4].clone()),
+            parse_i32_simple(toks[5].clone()), parse_i32_simple(toks[6].clone()), false); return
+    }
+    if cmd == "hudbuilder.createoccupiednode" && toks.len() >= 8 {
+        let _ = b.create_widget_node(mut sys, toks[1].clone(), toks[2].clone(), "OccupiedNode", "occupied",
+            parse_i32_simple(toks[4].clone()), parse_i32_simple(toks[5].clone()),
+            parse_i32_simple(toks[6].clone()), parse_i32_simple(toks[7].clone()), false); return
+    }
+    if is_builder_command(cmd.clone(), "newlayer") {
+        b.new_layer(); return
+    }
+    if cmd == "hudbuilder.setactiveobject" && toks.len() >= 3 {
+        let _ = b.set_active_object(sys, toks[1].clone(), toks[2].clone()); return
+    }
+    if cmd == "hudbuilder.setnodepos" && toks.len() >= 3 {
+        let _ = b.set_node_pos(mut sys, parse_i32_simple(toks[1].clone()), parse_i32_simple(toks[2].clone())); return
+    }
+    if cmd == "hudbuilder.setnodeoffset" && toks.len() >= 3 {
+        let _ = b.set_node_offset(mut sys, parse_i32_simple(toks[1].clone()), parse_i32_simple(toks[2].clone())); return
+    }
+    if cmd == "hudbuilder.setnodesize" && toks.len() >= 3 {
+        let _ = b.set_node_size(mut sys, parse_i32_simple(toks[1].clone()), parse_i32_simple(toks[2].clone())); return
+    }
+    if cmd == "hudbuilder.setnodecolor" && toks.len() >= 5 {
+        let _ = b.set_node_color(mut sys, parse_f32_simple(toks[1].clone()), parse_f32_simple(toks[2].clone()),
+            parse_f32_simple(toks[3].clone()), parse_f32_simple(toks[4].clone())); return
+    }
+    if cmd == "hudbuilder.setnodeshowvariable" && toks.len() >= 2 {
+        let _ = b.set_node_show_variable(mut sys, toks[1].clone()); return
+    }
+    if cmd == "hudbuilder.setnodelogicshowvariable" && toks.len() >= 4 {
+        let _ = b.set_node_logic_show_variable(mut sys, toks[1].clone(), toks[2].clone(), parse_i32_simple(toks[3].clone())); return
+    }
+    if cmd == "hudbuilder.setnodeintime" && toks.len() >= 2 {
+        let _ = b.set_node_in_time(mut sys, parse_f32_simple(toks[1].clone())); return
+    }
+    if cmd == "hudbuilder.setnodeouttime" && toks.len() >= 2 {
+        let _ = b.set_node_out_time(mut sys, parse_f32_simple(toks[1].clone())); return
+    }
+    if is_builder_command(cmd.clone(), "addnodealphashoweffect") {
+        let _ = b.add_node_alpha_show_effect(mut sys); return
+    }
+    if cmd == "hudbuilder.addnodeblendeffect" && toks.len() >= 3 {
+        let _ = b.add_node_blend_effect(mut sys, parse_i32_simple(toks[1].clone()), parse_i32_simple(toks[2].clone())); return
+    }
+    if cmd == "hudbuilder.addnodemoveshoweffect" && toks.len() >= 3 {
+        let _ = b.add_node_move_show_effect(mut sys, parse_f32_simple(toks[1].clone()), parse_i32_simple(toks[2].clone())); return
+    }
+    if cmd == "hudbuilder.setpicturenodetexture" && toks.len() >= 2 {
+        let _ = b.set_picture_texture(mut sys, toks[1].clone()); return
+    }
+    if cmd == "hudbuilder.setpicturenoderotation" && toks.len() >= 2 {
+        let _ = b.set_picture_rotation(mut sys, parse_f32_simple(toks[1].clone())); return
+    }
+    if cmd == "hudbuilder.setpicturenodecenterpoint" && toks.len() >= 3 {
+        let _ = b.set_picture_center(mut sys, parse_f32_simple(toks[1].clone()), parse_f32_simple(toks[2].clone())); return
+    }
+    if cmd == "hudbuilder.settextnodestring" && toks.len() >= 2 {
+        let _ = b.set_text_string(mut sys, toks[1].clone()); return
+    }
+    if cmd == "hudbuilder.settextnodestringvariable" && toks.len() >= 2 {
+        let _ = b.set_text_string_var(mut sys, toks[1].clone()); return
+    }
+    if cmd == "hudbuilder.settextnodestyle" && toks.len() >= 3 {
+        let _ = b.set_text_style(mut sys, toks[1].clone(), parse_i32_simple(toks[2].clone())); return
+    }
+    if cmd == "hudbuilder.addtransformlistnode" && toks.len() >= 2 {
+        let _ = b.add_transform_list_node(mut sys, toks[1].clone()); return
+    }
+    if cmd == "huditems.setbool" && toks.len() >= 3 {
+        sys.set_var_bool(toks[1].clone(), parse_i32_simple(toks[2].clone()) != 0); return
+    }
+    if cmd == "huditems.setfloat" && toks.len() >= 3 {
+        sys.set_var_float(toks[1].clone(), parse_f32_simple(toks[2].clone())); return
+    }
+    if cmd == "huditems.setstring" && toks.len() >= 3 {
+        sys.set_var_string(toks[1].clone(), toks[2].clone()); return
+    }
+}
+
+/// Executes a multi-line `.con` display script text, skipping `beginrem`..`endrem` blocks.
+pub fn HudBuilder.exec_script(mut b: HudBuilder, mut sys: System, script: str) {
+    let in_rem = 0i32
+    let lines = split_lines(script)
+    let i = 0u64
+    while i < lines.len() {
+        let toks = tokenize_con_line(lines[i].clone())
+        if toks.len() > 0 {
+            let head = ascii_lower(toks[0].clone())
+            if head == "beginrem" {
+                in_rem += 1
+            } else if head == "endrem" {
+                if in_rem > 0 { in_rem -= 1 }
+            } else if in_rem == 0 {
+                b.exec_tokens(mut sys, toks)
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn split_lines(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = s.len()
+    let start = 0u64
+    let i = 0u64
+    while i < n {
+        if s.byte(i) == 10 {
+            let end = if i > start && s.byte(i - 1) == 13 { i - 1 } else { i }
+            out.push(s[start..end].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < n {
+        let end = if s.byte(n - 1) == 13 { n - 1 } else { n }
+        out.push(s[start..end].clone())
+    }
+    out
+}
