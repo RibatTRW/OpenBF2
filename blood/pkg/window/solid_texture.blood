@@ -1,0 +1,110 @@
+/// Textures that are looked up in a direction or in a block: the cube of a sky and the volume of the water's waves.
+namespace window
+
+/// The call only a block needs, so a program without water does not ask for it.
+pub extern service Blocks {
+    fn block_image(target: u32, level: i32, internal: i32, w: i32, h: i32, d: i32, border: i32, format: u32, kind: u32, @ptr data: [u8]) = "glTexImage3D"
+}
+
+@derive(Copy)
+pub struct SolidTexture {
+    priv id: u32
+    priv target: u32
+}
+
+priv struct DdsHeader { width: u32, height: u32, depth: u32, mips: u32, cube: bool, code: u32, green: u32 }
+
+priv fn dds_header(dds: [u8], call: str) -> DdsHeader fails { Error } {
+    if dds.len() < 128 || dds_word(dds, 0) != 0x20534444 { fail Error { call, detail: "this is not a DDS file" } }
+    let mips = dds_word(dds, 28)
+    let h = DdsHeader {
+        height: dds_word(dds, 12), width: dds_word(dds, 16), depth: dds_word(dds, 24), mips: if mips == 0 { 1 } else { mips },
+        cube: (dds_word(dds, 112) & 0xFE00) == 0xFE00, code: dds_word(dds, 84), green: dds_word(dds, 96),
+    }
+    if h.width == 0 || h.height == 0 || h.width > 2048 || h.height > 2048 || h.depth > 2048 || h.mips > 12 {
+        fail Error { call, detail: "${h.width} x ${h.height} x ${h.depth} with ${h.mips} mips is not a size it takes" }
+    }
+    h
+}
+
+priv fn dds_word(d: [u8], at: u64) -> u32 {
+    d[at].to_u32() | (d[at + 1].to_u32() << 8) | (d[at + 2].to_u32() << 16) | (d[at + 3].to_u32() << 24)
+}
+
+priv fn new_solid(target: u32, mips: u32) -> SolidTexture needs { Gl } fails { Error } {
+    let id: u32 = 0
+    errdefer { drop_texture(id) }
+    Gl.active_texture(0x84C0)
+    Gl.gen_texture(1, mut id)
+    Gl.bind_texture(target, id)
+    gl_check("glBindTexture(solid)")?
+    Gl.tex_parameter(target, 0x2801, 0x2703)
+    Gl.tex_parameter(target, 0x2800, 0x2601)
+    for side in [0x2802, 0x2803, 0x8072] { Gl.tex_parameter(target, side, 0x2901) }
+    Gl.tex_parameter(target, 0x813D, (mips - 1).to_i32())
+    gl_check("glTexParameteri(solid)")?
+    SolidTexture { id, target }
+}
+
+/// Uploads a DDS cube of DXT1 faces. A `samplerCube` looks into it with Direct3D's directions unchanged.
+pub fn cube_texture(dds: [u8]) -> SolidTexture needs { Gl } fails { Error } {
+    let h = dds_header(dds, "window.cube_texture")?
+    if !h.cube || h.code != 0x31545844 { fail Error { call: "window.cube_texture", detail: "it takes a cube of DXT1 faces" } }
+    let t = new_solid(0x8513, h.mips)?
+    errdefer { drop_texture(t.id) }
+    let at: u64 = 128
+    for face in 0..6 {
+        for level in 0..h.mips.to_u64() {
+            let w = halved(h.width, level)
+            let tall = halved(h.height, level)
+            let size = PixelFormat.Bc1.level_bytes(w, tall)
+            if at + size > dds.len() { fail Error { call: "window.cube_texture", detail: "the file ends within face $face" } }
+            Gl.compressed_image(0x8515 + face.to_u32(), level.to_i32(), 0x83F1, w.to_i32(), tall.to_i32(), 0, size.to_i32(), dds[at..at + size])
+            at += size
+        }
+    }
+    gl_check("glCompressedTexImage2D(cube)")?
+    t
+}
+
+/// Uploads a DDS block of 16-bit R5G6B5 texels, which repeats in all three directions.
+pub fn block_texture(dds: [u8]) -> SolidTexture needs { Gl, Blocks } fails { Error } {
+    let h = dds_header(dds, "window.block_texture")?
+    if h.depth == 0 || h.code != 0 || h.green != 0x07E0 {
+        fail Error { call: "window.block_texture", detail: "it takes a block of R5G6B5 texels" }
+    }
+    let t = new_solid(0x806F, h.mips)?
+    errdefer { drop_texture(t.id) }
+    let at: u64 = 128
+    for level in 0..h.mips.to_u64() {
+        let w = halved(h.width, level)
+        let tall = halved(h.height, level)
+        let deep = halved(h.depth, level)
+        let size = w.to_u64() * tall.to_u64() * deep.to_u64() * 2
+        if at + size > dds.len() { fail Error { call: "window.block_texture", detail: "the file ends within mip $level" } }
+        // The rows lie without gaps, and OpenGL takes them at multiples of four bytes unless it is told.
+        Gl.pixel_store(0x0CF5, 2)
+        Blocks.block_image(0x806F, level.to_i32(), 0x8D62, w.to_i32(), tall.to_i32(), deep.to_i32(), 0, 0x1907, 0x8363, dds[at..at + size])
+        Gl.pixel_store(0x0CF5, 4)
+        at += size
+    }
+    gl_check("glTexImage3D(R5G6B5)")?
+    t
+}
+
+/// Makes the texture the one the `samplerCube` or `sampler3D` with this unit reads.
+pub fn SolidTexture.bind(t: SolidTexture, unit: u32) needs { Gl } {
+    Gl.active_texture(0x84C0 + unit)
+    Gl.bind_texture(t.target, t.id)
+}
+
+pub fn free_solid_texture(t: SolidTexture) needs { Gl } fails { Error } {
+    drop_texture(t.id)
+    gl_check("glDeleteTextures(solid)")?
+}
+
+/// `bind_texture` without asking OpenGL for errors, for passes that draw many things each frame.
+pub fn Texture.bind_now(t: Texture, unit: u32) needs { Gl } {
+    Gl.active_texture(0x84C0 + unit)
+    Gl.bind_texture(0x0DE1, t.id)
+}

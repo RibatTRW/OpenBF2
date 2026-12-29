@@ -171,3 +171,188 @@ fn Volume.reaches(v: Volume, low: V3, high: V3) -> bool {
 
 /// The sign bit, which -0 has too.
 priv fn back(x: f32) -> bool { std.f32.to_bits(x) >> 31 == 1 }
+
+const SHEET_VERTEX: str = """
+    #version 330 core
+    layout(location = 0) in vec2 position;
+    uniform mat4 view_projection;
+    uniform vec4 cell;
+    uniform float level;
+    out vec3 at;
+    out vec2 patch_uv;
+    void main() {
+        at = vec3(cell.x + position.x * cell.z, level, cell.y + position.y * cell.w);
+        patch_uv = position;
+        gl_Position = view_projection * vec4(at, 1.0);
+    }
+    """
+
+/// What the pixel shader of Project Reality's water works out, in its plain sRGB arithmetic. The game compiles neither its
+/// clearness by angle nor its turned normals for any of the seven shaders, so they are left out here too.
+const SHEET_FRAGMENT: str = """
+    in vec3 at;
+    in vec2 patch_uv;
+    uniform samplerCube sky_cube;
+    uniform sampler2D patch_light;
+    uniform float has_patch;
+    uniform vec4 water_color;
+    uniform vec4 shine;
+    uniform float shine_power;
+    uniform vec3 to_sun;
+    out vec4 color;
+    void main() {
+        vec3 to_eye = eye - at;
+        vec3 light = texture(patch_light, patch_uv).rgb * has_patch;
+        float lit = light.g;
+        if (shadows_fall > 0.0) lit *= moving_shadow(at);
+        vec3 normal = normalize(wave_normal(at.xz) * 2.0 - 1.0);
+        vec3 mirrored = texture(sky_cube, reflect(-to_eye, normal)).rgb;
+        vec3 rgb = mix(water_color.rgb, mirrored, 0.4 - (1.0 - clamp(lit + 0.75, 0.0, 1.0)));
+        float glint = clamp(dot(normal, normalize(to_sun + normalize(to_eye))), 0.0, 1.0);
+        rgb += pow(glint, shine_power) * clamp(dot(normal, to_sun), 0.0, 1.0) * shine.rgb * (shine.a * lit);
+        color = vec4(fogged(rgb, at), clamp(light.r + water_color.a, 0.0, 1.0));
+    }
+    """
+
+const WAVES_IN_BLOCK: str = """
+    uniform sampler3D wave_block;
+    uniform vec3 wave_place;
+    vec3 wave_normal(vec2 world) {
+        vec2 uv = world / vec2(29.13, 31.81) + wave_place.xy;
+        return texture(wave_block, vec3(uv, wave_place.z + dot(uv, vec2(0.7, 1.13)))).xyz;
+    }
+    """
+
+const WAVES_IN_PICTURES: str = """
+    uniform sampler2D wave_now;
+    uniform sampler2D wave_next;
+    uniform float wave_share;
+    vec3 wave_normal(vec2 world) {
+        vec2 uv = world / vec2(99.13, 71.81);
+        return mix(texture(wave_now, uv).xyz, texture(wave_next, uv).xyz, wave_share);
+    }
+    """
+
+/// The pictures of the waves: for quality 0 and 1 those common/textures/watervolume.txt lists, else the block
+/// common/textures/watervolume.dds.
+pub enum WavePictures { Flat(Vec<window.Texture>), Block(window.SolidTexture) }
+
+/// What the level's scripts give the sheet's glints: Renderer.waterSpecularColor and waterSpecularPower.
+@derive(Copy)
+pub struct Shine { color: [f32; 4], power: f32 }
+
+/// What changes from frame to frame.
+@derive(Copy)
+pub struct WaterView {
+    view_projection: [f32; 16]
+    eye: V3
+    /// The seconds of play.
+    clock: f64
+    /// The direction the sun shines in, which the sky light has too.
+    sun: V3
+    fog_range: [f32; 4]
+    fog_color: [f32; 4]
+}
+
+priv struct SheetAt {
+    view: i32
+    cell: i32
+    eye: i32
+    fog_range: i32
+    fog_color: i32
+    water_color: i32
+    to_sun: i32
+    has_patch: i32
+    waves: i32
+}
+
+/// Draws the sheet. It owns its shader and corners; the wave pictures and the sky's cube stay their owner's.
+pub struct WaterSheet {
+    priv program: window.Program
+    priv corners: window.Mesh
+    priv at: SheetAt
+    priv shadows: ShadowUniforms
+    waves: WavePictures
+    sky: window.SolidTexture
+}
+
+const LIGHT_UNIT: u32 = 0
+const SKY_UNIT: u32 = 1
+const WAVE_UNIT: u32 = 2
+const NEXT_WAVE_UNIT: u32 = 3
+const SHADOW_UNIT: u32 = 4
+
+pub fn WaterSheet.new(w: Water, waves: WavePictures, sky: window.SolidTexture, shine: Shine) -> WaterSheet
+    needs { window.Gl } fails { window.Error } {
+    let how = match waves { .Flat(_) => WAVES_IN_PICTURES, .Block(_) => WAVES_IN_BLOCK }
+    let program = window.program(SHEET_VERTEX, fragment("$RECEIVE_SHADOWS$how$SHEET_FRAGMENT"))?
+    errdefer { let _ = try window.free_program(program) }
+    program.bind()?
+    program.set_i32(program.location("patch_light")?, LIGHT_UNIT.to_i32())?
+    program.set_i32(program.location("sky_cube")?, SKY_UNIT.to_i32())?
+    match waves {
+        .Flat(_) => {
+            program.set_i32(program.location("wave_now")?, WAVE_UNIT.to_i32())?
+            program.set_i32(program.location("wave_next")?, NEXT_WAVE_UNIT.to_i32())?
+        },
+        .Block(_) => program.set_i32(program.location("wave_block")?, WAVE_UNIT.to_i32())?,
+    }
+    program.set_f32(program.location("level")?, w.level)?
+    program.set_vec4(program.location("shine")?, shine.color[0], shine.color[1], shine.color[2], shine.color[3])?
+    program.set_f32(program.location("shine_power")?, shine.power)?
+    let at = SheetAt {
+        view: program.location("view_projection")?, cell: program.location("cell")?, eye: program.location("eye")?,
+        fog_range: program.location("fog_range")?, fog_color: program.location("fog_color")?,
+        water_color: program.location("water_color")?, to_sun: program.location("to_sun")?,
+        has_patch: program.location("has_patch")?,
+        waves: program.location(match waves { .Flat(_) => "wave_share", .Block(_) => "wave_place" })?,
+    }
+    let shadows = shadow_uniforms(program, SHADOW_UNIT.to_i32())?
+    let corners = window.mesh([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0], [2], [0, 1, 2, 0, 2, 3])?
+    WaterSheet { program, corners, at, shadows, waves, sky }
+}
+
+pub fn WaterSheet.free(s: WaterSheet) needs { window.Gl } fails { window.Error } {
+    window.free_program(s.program)?
+    window.free_mesh(s.corners)?
+}
+
+/// Draws the cells behind everything that is not see-through, blended, tested against the depth and drawn from both
+/// sides; the caller sets those three. `lights` holds each patch's lightmap, in the order of `Water.lowest`.
+pub fn WaterSheet.draw(
+    s: WaterSheet, w: Water, cells: Vec<WaterCell>, lights: Vec<window.Texture>, map: ShadowMap, shadows: ShadowPass, v: WaterView,
+) needs { window.Gl } {
+    let waves = w.waves(v.clock)
+    map.receive(shadows, s.shadows, SHADOW_UNIT)
+    s.sky.bind(SKY_UNIT)
+    match s.waves {
+        .Flat(pictures) => {
+            pictures[waves.frame].bind_now(WAVE_UNIT)
+            pictures[waves.next].bind_now(NEXT_WAVE_UNIT)
+            window.Gl.uniform_1f(s.at.waves, waves.time)
+        },
+        .Block(block) => {
+            block.bind(WAVE_UNIT)
+            window.Gl.uniform_3f(s.at.waves, w.scroll_x * waves.time, w.scroll_z * waves.time, waves.time * 10.0)
+        },
+    }
+    window.Gl.uniform_matrices(s.at.view, 1, 0, v.view_projection)
+    window.Gl.uniform_3f(s.at.eye, v.eye.x, v.eye.y, v.eye.z)
+    window.Gl.uniform_4f(s.at.fog_range, v.fog_range[0], v.fog_range[1], v.fog_range[2], v.fog_range[3])
+    window.Gl.uniform_4f(s.at.fog_color, v.fog_color[0], v.fog_color[1], v.fog_color[2], v.fog_color[3])
+    window.Gl.uniform_4f(s.at.water_color, w.color.x, w.color.y, w.color.z, w.shore_alpha(v.eye.y))
+    let sun = unit(v.sun)
+    window.Gl.uniform_3f(s.at.to_sun, 0.0 - sun.x, 0.0 - sun.y, 0.0 - sun.z)
+    for c in cells {
+        s.shadows.fall_now(c.kind == .Shaded && shadows.chosen.len() > 0)
+        match c.patch {
+            .Some(p) => {
+                lights[p].bind_now(LIGHT_UNIT)
+                window.Gl.uniform_1f(s.at.has_patch, 1.0)
+            },
+            .None => window.Gl.uniform_1f(s.at.has_patch, 0.0),
+        }
+        window.Gl.uniform_4f(s.at.cell, c.x, c.z, c.width, c.depth)
+        window.draw_now(s.corners, 0, 6)
+    }
+}
