@@ -3,12 +3,13 @@
 Reading and state assembly come from Code/ClientRecord/read.py: complete_record imports its states()
 and differences(), and keeps only a writer for made-up recordings used by the check's own tests.
 Objects and weapons are matched by network id, or by template and parent when there is no network id;
-every row sharing a key is kept, so duplicate rows are compared by count and value. Unrecorded local
-references have their own marker instead of equalling no reference; effect objects and unrecorded drawn
-objects compare by template and place rather than internal ids. Display values keep their recorded
-type. A recording without its end mark is read up to its last whole tick and its missing mark is
-reported. The C++ session needs ten minutes of summed steps and non-empty values before it can say
-same; Blood replay recordings have no clock length requirement. make_recording() writes
+every row sharing a key is kept, so duplicate rows are compared by count and value. References to a
+parent the recording does not list, and effect and drawn local references, use one id-free unlisted
+marker distinct from no reference; effect and drawn rows compare template and place rather than internal
+ids. Display values keep their recorded type. A recording without its end mark is read up to its last
+whole tick and its missing mark is reported. The C++ session needs ten minutes of summed steps and
+non-empty values before it can say same; Blood replay recordings have no clock length requirement.
+make_recording() writes
 made-up recordings for tests; no recording of a real game session is kept here.
 """
 import importlib.util
@@ -33,6 +34,7 @@ KINDS = read.KINDS
 Damaged = read.Damaged
 MIN_TICKS = 2
 MIN_SESSION_STEPS = 600 * 30
+UNLISTED = ("unlisted",)
 
 
 def _typed_display_value(cursor):
@@ -135,16 +137,17 @@ def _canonical_state(state):
             network = row.get("network", NO_NAME)
             if network != NO_NAME:
                 ref_by_id[oid] = ("network", int(network))
+
+    def parent_ref(value):
+        if value in (NOBODY, None):
+            return None
+        return ref_by_id.get(value, UNLISTED)
+
     for group in (objects, weapons):
         for oid, row in group.items():
             if oid in ref_by_id:
                 continue
-            parent = row.get("parent", NOBODY)
-            if parent in (NOBODY, None):
-                parent_ref = None
-            else:
-                parent_ref = ref_by_id.get(parent, ("unrecorded", int(parent)))
-            ref_by_id[oid] = ("template_parent", row.get("template"), parent_ref)
+            ref_by_id[oid] = ("template_parent", row.get("template"), parent_ref(row.get("parent", NOBODY)))
 
     def ref(value):
         if value in (NOBODY, None):
@@ -156,12 +159,12 @@ def _canonical_state(state):
     def local_ref(value):
         if value in (NOBODY, None):
             return None
-        return ref_by_id.get(value)
+        return ref_by_id.get(value, UNLISTED)
 
     def buckets(rows):
         by_key = {}
         for oid, row in rows.items():
-            by_key.setdefault(ref_by_id[oid], []).append({**row, "parent": ref(row.get("parent"))})
+            by_key.setdefault(ref_by_id[oid], []).append({**row, "parent": parent_ref(row.get("parent"))})
         for items in by_key.values():
             items.sort(key=repr)
         return by_key
@@ -345,7 +348,7 @@ def sent_differences(cpp_path, blood_path, limit=20):
 
 
 def drawn_differences(cpp_path, blood_path, limit=20):
-    """Compares what drew at every listed frame. Returns (comparison, listed frames on each side)."""
+    """Compares what drew at every listed frame. Returns (comparison, frames with drawn rows on each side)."""
     found = Comparison(limit)
     seen = 0
     drawn_frames = [0, 0]
@@ -368,6 +371,10 @@ def drawn_differences(cpp_path, blood_path, limit=20):
                 lists.append(chosen)
             found.add_all(a["tick"], "drawn", lists[0], lists[1])
         _check_session(found, seen, cpp_steps)
+        for index, label in enumerate(("the C++ recording", "the Blood recording")):
+            if drawn_frames[index] == 0:
+                found.add(0, "drawn rows", f"{label} has no frames with drawn rows",
+                          "at least one frame with drawn rows")
         if found.cases == 0:
             found.add(0, "cases", 0, "something compared")
     return found, drawn_frames[0], drawn_frames[1]

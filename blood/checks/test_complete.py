@@ -265,7 +265,7 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual(found.count, 1)
         self.assertEqual(found.samples[0][1], "steps")
 
-    def test_empty_short_or_unordered_recordings_never_pass(self):
+    def test_empty_or_short_recordings_never_pass(self):
         empty = self.write("empty.record", [])
         one = self.write("one.record", base_ticks()[:1])
         for left, right, name in ((empty, empty, "header only"), (one, one, "one tick")):
@@ -316,7 +316,7 @@ class RecordingTests(unittest.TestCase):
         other = copy.deepcopy(base_ticks())
         other[0]["frames"][0]["drawn"] = None
         found, listed_one, listed_two = rec.drawn_differences(self.whole, self.write("unlisted.record", other))
-        self.assertEqual((found.count, listed_one, listed_two), (1, 1, 0))
+        self.assertEqual((found.count, listed_one, listed_two), (2, 1, 0))
         frames = []
         for _ in range(20):
             frames.append({"microseconds": 16667, "place": [0] * 12, "opening_angle": 1.25, "aspect": 1.5,
@@ -326,7 +326,9 @@ class RecordingTests(unittest.TestCase):
         empty_lists[1]["frames"] = copy.deepcopy(frames)
         path = self.write("empty-drawn.record", empty_lists)
         found, listed_one, listed_two = rec.drawn_differences(path, path)
-        self.assertEqual((found.count, listed_one, listed_two), (0, 0, 0))
+        self.assertEqual((listed_one, listed_two), (0, 0))
+        self.assertGreater(found.count, 0)
+        self.assertTrue(any("drawn rows" in sample[1] for sample in found.samples))
 
     def test_missing_end_mark_uses_whole_ticks_and_cut_file_does_not_crash(self):
         whole = self.whole.read_bytes()
@@ -418,7 +420,24 @@ class RecordingTests(unittest.TestCase):
                                        self.write("ref-d.record", other))
         self.assertGreater(found.count, 0)
 
-    def test_short_empty_or_partly_empty_sessions_never_pass(self):
+    def test_unlisted_parent_ids_compare_by_marker_and_differ_from_none(self):
+        first = copy.deepcopy(base_ticks())
+        second = copy.deepcopy(base_ticks())
+        first[0]["weapons"][0][72]["parent"] = 999
+        second[0]["weapons"][0][72]["parent"] = 1999
+        found = rec.replay_differences(self.write("parent-one.record", first),
+                                       self.write("parent-two.record", second))
+        self.assertEqual(found.count, 0)
+        first = copy.deepcopy(base_ticks())
+        second = copy.deepcopy(base_ticks())
+        first[0]["effects"][0]["parent"] = 999
+        second[0]["effects"][0]["parent"] = rec.NOBODY
+        found = rec.replay_differences(self.write("effect-parent-one.record", first),
+                                       self.write("effect-parent-two.record", second))
+        self.assertEqual(found.count, 1)
+        self.assertTrue(found.samples[0][1].startswith("effects"))
+
+    def test_short_empty_and_sparse_drawn_sessions_fail(self):
         short = base_ticks()[:2]
         empty_ticks = [{"tick": 3200, "steps": 1}, {"tick": 3201, "steps": 1}]
         cases = [("short", short), ("two empty ticks", empty_ticks)]
@@ -428,7 +447,7 @@ class RecordingTests(unittest.TestCase):
                 self.assertGreater(rec.replay_differences(path, path).count, 0)
                 self.assertGreater(rec.sent_differences(path, path).count, 0)
                 self.assertGreater(rec.drawn_differences(path, path)[0].count, 0)
-        # Equal empty drawn lists pass, but only frames with drawn rows count towards the 40.
+        # A single empty drawn list is allowed, but only frames with drawn rows count towards the 40.
         frames = [{"microseconds": 16667, "place": [0] * 12, "opening_angle": 1.25, "aspect": 1.5,
                    "near": 0.0625, "far": 800, "drawn": []} for _ in range(20)]
         frames[0]["drawn"] = [{"object": 71, "network": 512, "template": "made_up_jeep",
@@ -805,6 +824,27 @@ class RowsTests(unittest.TestCase):
         row = complete.drawn_row(self.ctx)
         self.assertEqual(row.result, "different")
         self.assertIn("only 2 frames with drawn rows", row.note)
+
+    def test_values_drawn_requires_drawn_rows_in_each_session(self):
+        full = self.session_ticks()
+        frame = copy.deepcopy(full[0]["frames"][0])
+        full[0]["frames"] = [copy.deepcopy(frame) for _ in range(40)]
+        empty = copy.deepcopy(full)
+        for frame in empty[0]["frames"]:
+            frame["drawn"] = []
+        for name, ticks in (("gaza_2.record", full), ("Gulf_of_Oman.record", empty)):
+            rec.make_recording(self.recordings / name, ticks)
+            blood = copy.deepcopy(ticks)
+            for state in blood:
+                for frame in state.get("frames", []):
+                    frame["microseconds"] += 1
+            blood_path = self.recordings / f"blood-{name}"
+            rec.make_recording(blood_path, blood)
+            os.utime(blood_path, (4_000_000_000, 4_000_000_000))
+        row = complete.drawn_row(self.ctx)
+        self.assertEqual(row.result, "different")
+        self.assertIn("no frames with drawn rows", row.note)
+        self.assertEqual(row.cases, 40)
 
     def test_empty_recordings_do_not_pass(self):
         def empty_ticks(microseconds):
