@@ -8,12 +8,16 @@ struct Kid { name: str, clip: ObjectId }
 pub struct Watch {
     out: Vec<str>,
     lively: bool,
+    /// The C++ side of this case drops what is unused as the game does; elsewhere it keeps everything.
+    drops: bool,
     method: Value,
     answers: i32,
     clips: Vec<ObjectId>,
     kids: Vec<Vec<Kid>>,
     parents: Vec<ObjectId>,
     games: Vec<bool>,
+    /// The classes the root's exported names were given.
+    exports: Vec<(str, FunctionId)>,
 }
 
 const HEX: str = "0123456789abcdef"
@@ -163,11 +167,14 @@ fn clip_answers(mut m: Machine<Watch>, clip: ObjectId, call: ClipCall, mut answe
                 answer = .Some(.Object(k))
                 return
             }
-            if !m.host.lively { return }
-            let h = name_number(name)
             let first: u8 = if name.len() > 0 { name.byte(0) } else { 0 }
+            let outside = (first >= 65 && first <= 90) || same_name(name, "dice") || same_name(name, "math")
+            if !m.host.lively || (outside && !m.host.games[at]) { return }
+            let h = name_number(name)
             if m.host.games[at] {
-                answer = .Some(if first >= 97 && first <= 122 { host_method(m) } else { .Object(kid(mut m, clip, name, true)) })
+                let capital = false
+                for c in to_bytes(name) { if c >= 65 && c <= 90 { capital = true } }
+                answer = .Some(if first >= 97 && first <= 122 && capital { host_method(m) } else { .Object(kid(mut m, clip, name, true)) })
                 return
             }
             if first == 95 {
@@ -234,7 +241,17 @@ fn clip_answers(mut m: Machine<Watch>, clip: ObjectId, call: ClipCall, mut answe
         },
         .Command { command, argument } => say_line(mut m, "command '${spell(command)}' '${spell(argument)}'"),
         .Tint { rgb } => say_line(mut m, "M$place tint ${number_bits((rgb >> 16 & 255).to_f64())} ${number_bits((rgb >> 8 & 255).to_f64())} ${number_bits((rgb & 255).to_f64())}"),
-        .Class { name, class: _ } => say_line(mut m, "class '${spell(name)}'"),
+        .Class { name, class } => {
+            say_line(mut m, "export '${spell(name)}'")
+            hold(mut m, .Function(class))
+            for i in 0..m.host.exports.len() {
+                if m.host.exports[i].0 == name {
+                    m.host.exports[i].1 = class
+                    return
+                }
+            }
+            m.host.exports.push((name.clone(), class))
+        },
     }
 }
 
@@ -291,6 +308,12 @@ fn test_say(mut m: Machine<Watch>, call: Call, mut result: Value) {
     if call.args.len() > 0 { result = call.args[0].clone() }
 }
 
+fn test_told(mut m: Machine<Watch>, call: Call, mut result: Value) {
+    let id = get_member(mut m, call.this, "id") ?? .Undefined
+    let shown = brief(m, id)
+    say_line(mut m, "told $shown")
+}
+
 fn test_call(mut m: Machine<Watch>, call: Call, mut result: Value) {
     if call.args.len() < 2 { return }
     let on = if call.args[1] is .Object(id) { id } else { no_object() }
@@ -302,8 +325,8 @@ fn watch_answer(mut m: Machine<Watch>, what: str, args: Vec<Data>, mut answer: D
     answer = .Whole(0x8001)
 }
 
-pub fn start_watch(lively: bool) -> Machine<Watch> {
-    let host = Watch { out: [], lively, method: .Undefined, answers: 0, clips: [], kids: [], parents: [], games: [] }
+pub fn start_watch(lively: bool, drops: bool) -> Machine<Watch> {
+    let host = Watch { out: [], lively, drops, method: .Undefined, answers: 0, clips: [], kids: [], parents: [], games: [], exports: [] }
     let m = new_machine(move host, watch_answer)
     set_clip_side(mut m, clip_answers)
     m.host.method = native_value(mut m, "method", game_method)
@@ -313,6 +336,7 @@ pub fn start_watch(lively: bool) -> Machine<Watch> {
     let e = environment_of(m, root)
     set_variable(mut m, e, "say", native_value(mut m, "say", test_say))
     set_variable(mut m, e, "invoke", native_value(mut m, "invoke", test_call))
+    set_variable(mut m, e, "told", native_value(mut m, "told", test_told))
     set_variable(mut m, e, "setInterval", native_value(mut m, "setInterval", set_interval))
     set_variable(mut m, e, "clearInterval", native_value(mut m, "clearInterval", clear_interval))
     if lively {
@@ -459,6 +483,9 @@ fn list_all(m: Machine<Watch>, mut l: Listing, mut out: Vec<str>) {
         if v.next != EMPTY { if v.value is .Some(x) { s.push(" ${spell(v.name)}=${l_value(m, mut l, x)}") } }
     }
     out.push(s)
+    s = "exports"
+    for x in m.host.exports { s.push(" ${spell(x.0)}=${l_function(mut l, x.1)}") }
+    out.push(s)
     let i: u64 = 0
     while i < l.waiting.len() {
         let next = l.waiting[i].clone()
@@ -518,6 +545,19 @@ fn nibble(b: u8) -> u8 { if b <= 57 { b - 48 } else { b - 87 } }
 
 pub fn take_shown(mut m: Machine<Watch>) -> Vec<str> { std.mem.replace(mut m.host.out, []) }
 
+/// Drops what is unused after every step, so a thing dropped too early shows in the next ones. Only in
+/// the mode "drops" does the C++ side drop too; elsewhere what it merely borrows stays there.
+fn drop_now(mut m: Machine<Watch>) {
+    let told: Vec<ObjectId> = []
+    if !m.host.drops {
+        for x in m.keys.listeners { told.push(x) }
+        for e in 0..m.envs.len() { told.push(m.envs[e].this) }
+    }
+    for x in told { hold(mut m, .Object(x)) }
+    drop_unused(mut m)
+    for x in told { release(mut m, .Object(x)) }
+}
+
 /// One line of a case file. "calls" is followed by the calls the C++ cannot finish.
 pub fn watch_step(mut m: Machine<Watch>, what: str) {
     let word = what.split(" ")
@@ -543,4 +583,5 @@ pub fn watch_step(mut m: Machine<Watch>, what: str) {
         call_all(mut m, skipped)
     }
     flush_log(mut m)
+    drop_now(mut m)
 }

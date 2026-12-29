@@ -32,16 +32,28 @@ static int text_with_order(char* out, size_t size, const char* format, ...)
 // do somewhere. The port answers 0; so does this, so that the rest of such a script is compared too.
 static double number_or_nothing(const char* text) { return text ? atof(text) : 0.0; }
 // A place outside a list ends the script: the engine would read or write beyond the list's memory.
+#include "base/tu_config.h"
+#include "base/utility.h"
+#include "base/hash_capacity.h"
 #undef assert
 #define assert(x) ((x) ? (void) 0 : _exit(9))
 #include "base/container.h"
 #undef assert
 #include <cassert>
+// The same for a search that starts outside the text; both searches of a member function have the text
+// at hand as `text`.
+static const char* find_inside(const char* text, const char* from, const char* what)
+{
+	if (from < text || from > text + strlen(text)) _exit(9);
+	return strstr(from, what);
+}
 #undef _snprintf
 #define _snprintf text_with_order
 #define atof number_or_nothing
 #include "gameswf/gameswf_action.cpp"
+#define strstr(from, what) find_inside(text, from, what)
 #include "gameswf/gameswf_string.cpp"
+#undef strstr
 #include "gameswf/gameswf_timers.cpp"
 #undef _snprintf
 #undef atof
@@ -55,6 +67,7 @@ static double number_or_nothing(const char* text) { return text ? atof(text) : 0
 #include <string>
 #include <vector>
 #include <sys/resource.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 
 // A value the engine never set reads as zero, the port's choice, and freed memory is never used
@@ -83,6 +96,13 @@ extern "C" void __real__ZNK7gameswf11ref_counted8drop_refEv(const gameswf::ref_c
 extern "C" void __wrap__ZNK7gameswf11ref_counted8drop_refEv(const gameswf::ref_counted* o)
 {
 	if (frees) __real__ZNK7gameswf11ref_counted8drop_refEv(o);
+}
+// Cutting a text to a length below -1 writes in front of the text's own memory; -1 only ends it.
+extern "C" void __real__ZN9tu_string6resizeEi(tu_string*, int);
+extern "C" void __wrap__ZN9tu_string6resizeEi(tu_string* t, int size)
+{
+	if (size < -1) _exit(9);
+	__real__ZN9tu_string6resizeEi(t, size);
 }
 namespace tu_timer { uint64 get_profile_ticks() { return 0; } }
 namespace gameswf {
@@ -186,6 +206,66 @@ static unsigned name_number(const char* t)
 
 static void game_method(const fn_call& fn);
 
+// The root's movie: it has every exported name a script asks for, and shows which class each got.
+struct test_symbol : public character_def
+{
+	character_def* cast_to_character_def() override { return this; }
+	rect get_bound_copy() const override { return rect(); }
+};
+struct test_movie : public movie_definition_sub
+{
+	std::vector<std::pair<std::string, test_symbol*>> symbols;
+	array<execute_tag*> none;
+	smart_ptr<resource> get_exported_resource(const tu_string& name) override
+	{
+		line("export '" + spell(name.c_str()) + "'");
+		for (auto& x : symbols) if (x.first == name.c_str()) return smart_ptr<resource>(x.second);
+		symbols.push_back({ name.c_str(), new test_symbol });
+		return smart_ptr<resource>(symbols.back().second);
+	}
+	int get_version() const override { return 7; }
+	float get_width_pixels() const override { return 0; }
+	float get_height_pixels() const override { return 0; }
+	int get_frame_count() const override { return 0; }
+	float get_frame_rate() const override { return 0; }
+	movie_interface* create_instance() override { return NULL; }
+	void output_cached_data(tu_file*, const cache_options&) override {}
+	void input_cached_data(tu_file*) override {}
+	void generate_font_bitmaps() override {}
+	void resolve_import(const char*, movie_definition*) override {}
+	void visit_imported_movies(import_visitor*) override {}
+	const array<execute_tag*>& get_playlist(int) override { return none; }
+	const array<execute_tag*>* get_init_actions(int) override { return NULL; }
+	bool get_export_name(int, tu_string*) override { return false; }
+	character_def* get_character_def(int) override { return NULL; }
+	bool get_labeled_frame(const char*, int*) override { return false; }
+	int get_loading_frame() const override { return 0; }
+	void add_character(int, character_def*) override {}
+	void add_font(int, font*) override {}
+	font* get_font(int) override { return NULL; }
+	void add_execute_tag(execute_tag*) override {}
+	void add_init_action(execute_tag*) override {}
+	void add_frame_name(const char*) override {}
+	void set_jpeg_loader(jpeg::input*) override {}
+	jpeg::input* get_jpeg_loader() override { return NULL; }
+	bitmap_character_def* get_bitmap_character(int) override { return NULL; }
+	void add_bitmap_character(int, bitmap_character_def*) override {}
+	sound_sample* get_sound_sample(int) override { return NULL; }
+	void add_sound_sample(int, sound_sample*) override {}
+	void export_resource(int, const tu_string&, resource*) override {}
+	void add_import(const char*, int, const char*) override {}
+	void add_bitmap_info(bitmap_info*) override {}
+	int get_bitmap_info_count() const override { return 0; }
+	bitmap_info* get_bitmap_info(int) const override { return NULL; }
+	create_bitmaps_flag get_create_bitmaps() const override { return DO_NOT_LOAD_BITMAPS; }
+	create_font_shapes_flag get_create_font_shapes() const override { return DO_NOT_LOAD_FONT_SHAPES; }
+};
+static test_movie* the_movie()
+{
+	static test_movie* one = new test_movie;
+	return one;
+}
+
 struct test_clip : public character
 {
 	as_environment env;
@@ -212,6 +292,7 @@ struct test_clip : public character
 	rect get_bound_copy() const override { return rect(); }
 	as_environment* get_action_environment() override { return &env; }
 	movie* get_root_movie() override { return clips[0]; }
+	movie_definition* get_movie_definition() override { return the_movie(); }
 	movie_interface* get_root_interface() override { return NULL; }
 	matrix get_world_matrix() const override { return matrix::identity; }
 
@@ -220,12 +301,16 @@ struct test_clip : public character
 		say("get '" + spell(name.c_str()) + "'");
 		if (env.get_member(name, v)) return true;
 		if (test_clip* k = kid(name.c_str(), false)) { v->set_as_object_interface(k); return true; }
-		if (!lively) return false;
 		const char* t = name.c_str();
+		// Classes and the game's functions are found further out than any clip.
+		if (!lively || (!game && ((t[0] >= 'A' && t[0] <= 'Z') || !strcasecmp(t, "dice") || !strcasecmp(t, "math")))) return false;
 		const unsigned h = name_number(t);
 		if (game)
 		{
-			if (t[0] >= 'a' && t[0] <= 'z') v->set_as_c_function_ptr(game_method);
+			// The game's packages are in small letters, its functions have a capital in the middle.
+			bool capital = false;
+			for (const char* c = t; *c; ++c) if (*c >= 'A' && *c <= 'Z') capital = true;
+			if (t[0] >= 'a' && t[0] <= 'z' && capital) v->set_as_c_function_ptr(game_method);
 			else v->set_as_object_interface(kid(t, true));
 			return true;
 		}
@@ -349,6 +434,14 @@ static void test_call(const fn_call& fn)
 	fn.env->drop(2);
 }
 
+// Names the object it is called on by the "id" the script gave it.
+static void test_told(const fn_call& fn)
+{
+	as_value id;
+	if (fn.this_ptr) fn.this_ptr->get_member("id", &id);
+	line("told " + brief(id));
+}
+
 static unsigned short key_state(int code) { line("key " + whole_text(code)); return 0x8001; }
 
 static void command(movie_interface*, const char* what, const char* argument)
@@ -449,6 +542,9 @@ struct listing
 		for (stringi_hash<as_value>::const_iterator it = s_modules.begin(); it != s_modules.end(); ++it)
 			s += " " + spell(it.get_key().c_str()) + "=" + value(it.get_value());
 		line(s);
+		s = "exports";
+		for (auto& x : the_movie()->symbols) s += " " + spell(x.first.c_str()) + "=" + function(x.second->m_registered_class);
+		line(s);
 		for (size_t i = 0; i < waiting.size(); ++i)
 		{
 			const as_value v = waiting[i];
@@ -516,14 +612,16 @@ static void call_one(const std::pair<as_value, as_object_interface*>& f, int n)
 
 // Tries a step in a copy of this process first: a step the engine crashes on, or that never ends,
 // is left out on both sides and counted.
-template<class F> static bool survives(F step, int seconds)
+// Its time counts only while it runs, so a busy computer leaves out the same steps.
+template<class F> static bool survives(F step, int milliseconds)
 {
 	fflush(stdout);
 	const pid_t child = fork();
 	if (child == 0)
 	{
 		if (!freopen("/dev/null", "w", stderr)) _exit(8);
-		alarm(seconds);
+		const itimerval most = { {}, { milliseconds / 1000, milliseconds % 1000 * 1000 } };
+		setitimer(ITIMER_PROF, &most, NULL);
 		step();
 		_exit(out.size() > (64u << 20) ? 7 : 0);
 	}
@@ -545,6 +643,7 @@ static void start(bool with_answers)
 	as_environment& e = root->env;
 	e.set_member("say", as_value(test_say));
 	e.set_member("invoke", as_value(test_call));
+	e.set_member("told", as_value(test_told));
 	e.set_member("setInterval", as_value(timer_setinterval));
 	e.set_member("clearInterval", as_value(timer_clearinterval));
 	if (lively)
@@ -584,7 +683,8 @@ int main(int, char** argv)
 		{
 			const rlimit most = { 1ul << 30, 1ul << 30 };
 			setrlimit(RLIMIT_AS, &most);
-			start(mode != "bare");
+			start(mode != "bare" && mode != "drops");
+			frees = mode == "drops";
 			if (mode == "movie")
 			{
 				for (size_t i = 0; i < steps.size(); ++i)
@@ -595,11 +695,11 @@ int main(int, char** argv)
 						collect(found);
 						for (size_t k = 0; k < found.size(); ++k)
 						{
-							if (survives([&] { call_one(found[k], (int) k); }, 1)) call_one(found[k], (int) k);
+							if (survives([&] { call_one(found[k], (int) k); }, 200)) call_one(found[k], (int) k);
 							else printf("skip call %zu\n", k);
 						}
 					}
-					else if (survives([&] { step(steps[i]); }, 2)) step(steps[i]);
+					else if (survives([&] { step(steps[i]); }, 1000)) step(steps[i]);
 					else printf("skip step %zu\n", i);
 				}
 			}

@@ -36,17 +36,17 @@ FLAGS = ["-std=gnu++14", "-O1", "-w", "-fno-strict-aliasing", "-fwrapv", "-fno-d
          f"-include{CODE}/Core/PlatformCompat.h", f"-include{CODE}/Core/BuildConfig.h", "-DNDEBUG",
          "-DDEDICATED=0", "-DBF2_PLATFORM_POSIX", "-D_LINUX", "-D_ITERATOR_DEBUG_LEVEL=0",
          "-DBF2_LINUX_CLIENT=1", "-DBF2_STATIC_PLUGINS=1", "-DBF2_NATIVE_X87=1", "-DBF2_IMAGE_SWIFFPLAYER"]
-LINK = ["-Wl,--gc-sections", "-Wl,--wrap=_ZNK7gameswf11ref_counted8drop_refEv"]
+LINK = ["-Wl,--gc-sections", "-Wl,--wrap=_ZN9tu_string6resizeEi", "-Wl,--wrap=_ZNK7gameswf11ref_counted8drop_refEv"]
 ENGINE = ["gameswf/gameswf_stream.cpp", "gameswf/gameswf_types.cpp", "gameswf/gameswf_log.cpp", "gameswf/gameswf_impl.cpp",
           "base/tu_file.cpp", "base/container.cpp", "base/tu_random.cpp", "base/utf8.cpp", "base/tu_types.cpp",
           "base/config.cpp"]
 # In the C++ an object's text holds its address. The scratch copy numbers objects by the order they
 # first became text, as the C++ side of the check does.
 ORDER = [
-    ("machine.blood", "    more: i32,\n    made: u32,\n}",
-     "    more: i32,\n    made: u32,\n    shown: std.cell.Cell<u32>,\n    shown_function: std.cell.Cell<u32>,\n}"),
-    ("machine.blood", "env: 0, more: 0,\n        made,\n",
-     "env: 0, more: 0,\n        made, shown: std.cell.Cell.new(0), shown_function: std.cell.Cell.new(0),\n"),
+    ("machine.blood", "    held: u32,\n    made: u32,\n}",
+     "    held: u32,\n    made: u32,\n    shown: std.cell.Cell<u32>,\n    shown_function: std.cell.Cell<u32>,\n}"),
+    ("machine.blood", "held: 0, made,\n",
+     "held: 0, made, shown: std.cell.Cell.new(0), shown_function: std.cell.Cell.new(0),\n"),
     ("machine.blood", "    objects: Vec<Object>,\n",
      "    objects: Vec<Object>,\n    shown: std.cell.Cell<u32>,\n    shown_functions: std.cell.Cell<u32>,\n"),
     ("machine.blood", "objects: [], functions: []",
@@ -175,6 +175,9 @@ class Writer:
         if k == 7:
             return self.arguments(depth) + self.text(r.choice(["f", "g", "say", "invoke", "Cls", "setInterval", "clearInterval", "ASSetPropFlags", "missing",
                                                        "_root.f", "k1.f", "obj.m"])) + act(0x3D)
+        if k == 8 and r.random() < 0.15:
+            given = self.function(depth, "") if r.random() < 0.7 else self.value(depth - 1)
+            return given + self.text(self.name()) + push(2) + self.text("Object") + act(0x1C) + self.text("registerClass") + act(0x52)
         if k == 8:
             return self.arguments(depth) + self.object(depth) + self.text(r.choice(["m", "n", "toString", "valueOf", "setRGB", "getRGB", "f", "addProperty",
                                                                             "", "undefined", "gotoAndStop"])) + act(0x52)
@@ -378,11 +381,56 @@ class Writer:
         return head + b"".join(self.statement(r.randrange(1, 4)) for _ in range(r.randrange(2, 8))) + b"\0"
 
 
+def listener_case(r):
+    """Scripts that hand objects to each other and to the key presses. An object nobody refers to any
+    more hears nothing, so each key press shows which ones are left."""
+    w = Writer(r)
+    names = ["a", "b", "c", "d"]
+    get = lambda name: push(name) + act(0x1C)
+    call = lambda n, on, name: push(n) + get(on) + push(name) + act(0x52)
+    nothing = lambda: push(r.choice([0, (2, b""), "gone"]))
+
+    def one():
+        x, y = r.choice(names), r.choice(names)
+        k = r.randrange(16)
+        if k < 4:
+            made = push("id") + push(r.randrange(100)) + push("onKeyDown") + get("told") + push(2) + act(0x43)
+            return push(x) + made + act(0x1D) + (get(x) + call(1, "Key", "addListener") + act(0x17) if r.random() < 0.8 else b"")
+        if k < 6:
+            return get(x) + push("link") + get(y) + act(0x4F)
+        if k < 9:
+            return push(x) + nothing() + act(0x1D)
+        if k == 9:
+            return get(x) + push("link") + nothing() + act(0x4F)
+        if k == 10:
+            return push("list") + (get(x) + get(y) + push(2) + act(0x42) if r.random() < 0.6 else nothing()) + act(0x1D)
+        if k == 11:
+            return get(x) + call(1, "Key", "removeListener") + act(0x17)
+        if k == 12:
+            return push("Cls") + w.function(0, "") + act(0x1D) + get("Cls") + push("prototype") + get(x) + act(0x4F)
+        if k == 13:
+            return push("Cls") + nothing() + act(0x1D)
+        if k == 14:
+            return (get(x) if r.random() < 0.6 else nothing()) + act(0x87, bytes([r.randrange(3)])) + act(0x17)
+        if r.random() < 0.6:
+            timer = get(x) + push(1000) + push("missing") + get("k1") + push(4) + push("setInterval") + act(0x3D)
+            return push("timer") + timer + act(0x1D)
+        return get("timer") + push(1) + push("clearInterval") + act(0x3D) + act(0x17)
+
+    steps = []
+    for _ in range(r.randrange(2, 7)):
+        steps += [f"run 0 {(b''.join(one() for _ in range(r.randrange(2, 9))) + act(0)).hex()}", "key 65 1"]
+    return steps + ["dump"]
+
+
 def random_cases(first, last):
     """Cases `first` up to `last`: each depends only on its own number."""
     out = []
     for n in range(first, last):
         r = random.Random(SEED * 1000003 + n)
+        if n % 8 == 7:
+            out.append((f"r{n}", "drops", listener_case(r)))
+            continue
         w = Writer(r)
         steps = [f"run {r.choice([0, 0, 0, 1, 2]) if i else 0} {w.script().hex()}" for i in range(r.randrange(1, 4))]
         steps += ["dump", "tick 0.5", "tick 1", "tick 1.05", "key 13 1", "key 65 0", "tick 3", "dump"]
@@ -531,20 +579,29 @@ def compare(oracle, program, cases, folder, seconds):
     return len(kept), scripts, calls, different
 
 
-def random_row(ctx, oracle, program, tag, count=CASES):
-    size = 500
-    chunks = [(a, min(a + size, count)) for a in range(0, count, size)]
-
-    def one(chunk):
-        folder = ctx.work / f"flash-script{tag}" / f"r{chunk[0]}"
-        return compare(oracle, program, random_cases(*chunk), folder, 60)
-
+def compare_many(oracle, program, parts, seconds):
+    """`compare` for several (folder, cases) at a time, added up."""
     with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
-        results = list(pool.map(one, chunks))
-    compared, out = sum(r[0] for r in results), sum(r[1] for r in results)
-    different = [d for r in results for d in r[3]]
+        results = list(pool.map(lambda part: compare(oracle, program, part[1], part[0], seconds), parts))
+    return *(sum(r[i] for r in results) for i in range(3)), [d for r in results for d in r[3]]
+
+
+def random_row(ctx, oracle, program, tag, count=CASES):
+    folder = ctx.work / f"flash-script{tag}"
+    parts = [(folder / f"r{a}", random_cases(a, min(a + 500, count))) for a in range(0, count, 500)]
+    compared, out, _, different = compare_many(oracle, program, parts, 60)
     note = f"seed {SEED}; {out:,} more that the C++ crashes on or never ends are left out"
     return compared, different, note
+
+
+def movie_row(ctx, oracle, program, tag):
+    cases = movie_cases(ctx.data)
+    scripts = sum(len(c[2]) - 3 for c in cases)
+    parts = [(ctx.work / f"flash-script{tag}" / f"m{i}", [c]) for i, c in enumerate(cases)]
+    _, out, calls, different = compare_many(oracle, program, parts, 600)
+    note = (f"{len(cases)} movies; {out} scripts and {calls} function calls that the C++ crashes on or never ends without "
+            f"the real game are left out")
+    return scripts, different, note
 
 
 def report(ctx, tag, kind, different):
@@ -563,10 +620,6 @@ def check(ctx, damaged):
                        note=note + report(ctx, tag, "random", different))]
     if not all((ctx.data / m).is_file() for m in MOVIES):
         return rows + [common.Row(NAME, "menu movies", note=f"no menu movies under {ctx.data}")]
-    cases = movie_cases(ctx.data)
-    scripts = sum(len(c[2]) - 3 for c in cases)
-    _, out, calls, different = compare(oracle, program, cases, ctx.work / f"flash-script{tag}" / "movies", 600)
-    note = (f"{len(cases)} movies; {out} scripts and {calls} function calls that the C++ crashes on or never ends without "
-            f"the real game are left out")
+    scripts, different, note = movie_row(ctx, oracle, program, tag)
     return rows + [common.Row(NAME, "menu movies", cases=scripts, differences=len(different),
                               note=note + report(ctx, tag, "movies", different))]

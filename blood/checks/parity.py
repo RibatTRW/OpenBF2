@@ -22,7 +22,7 @@ import common  # noqa: E402
 from live import record  # noqa: E402
 
 PARTS = ["terrain", "archives", "scripts", "meshes", "soldiers", "walk", "bridge", "game", "pictures",
-         "network", "hud", "sound", "window", "grass", "overgrowth"]
+         "network", "hud", "sound", "window", "grass", "overgrowth", "flash_script"]
 
 
 def speed(ns):
