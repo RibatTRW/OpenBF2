@@ -10,6 +10,7 @@ others in the order the C++ client does. It follows the client build only; what 
 | `events.blood` | what happened, who hears it and when |
 | `objects/` | templates, objects, parents and children, ticks, deleting, the pool |
 | `network/` | the look-up from the server's id to the object |
+| `network/ghosts/`, `network/soldier/`, `network/simple/` | what the server says of objects between events, and the guess between two messages; see `network/ghosts/README.md` |
 | `rules/`, `rules/players/` | the round; players, what a player does, the server's updates (`update.blood`) and events (`events.blood`) |
 | `rules/players/squads/` | the teams' squads, their orders and commanders |
 | `rules/players/teams/` | each team's tickets and rounds won, and who won the round |
