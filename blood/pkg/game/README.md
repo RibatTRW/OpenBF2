@@ -12,6 +12,7 @@ others in the order the C++ client does. It follows the client build only; what 
 | `network/` | the look-up from the server's id to the object |
 | `rules/`, `rules/players/` | the round; players, what a player does, the server's updates (`update.blood`) and events (`events.blood`) |
 | `rules/players/squads/` | the teams' squads, their orders and commanders |
+| `rules/players/teams/` | each team's tickets and rounds won, and who won the round |
 | `weapons/` | ammunition: the example of a class with virtual functions |
 | `movement/`, `damage/`, `vehicles/`, `camera/`, `recordings/` | to be filled |
 | `rules/{voices,rounds,commander}/`, `network/*/`, `weapons/*/`, `objects/templates/` | to be filled; the first lines of each `state.blood` say with what |
@@ -63,6 +64,7 @@ Settled:
 - Players: `Player`, `Score`, `make`, `create`, `add`, `remove`, `delete`, `rename`, `from_number`, `from_name`, `in_team`, `in_squad`.
   `alive` means that the place in the list is used; whether the soldier lives is `living`.
 - From the server to players: `FromServer` and `hear` for events, `Bits`, `Update`, `read_update` and `follow` for each tick's update.
+  `teams.follow` for the update of the scores, `teams.score` to read them, `teams.set_result` when a round ends.
   To the server: `ToServer` values in `players.outbox`, which whoever sends them empties.
 - `players.time`, `players.clock`, `Player.vehicle` and `Player.soldier` are set from outside, before `update_all`;
   `players.night_vision_works` when a map is loaded, as the renderer is told; `players.playing_demo` by the recordings.

@@ -1,10 +1,11 @@
 """Players, squads and scores: what the server's updates and events change, and what the client asks of the server.
 
-The same random scripts are played by the game's own Player, PlayerManager, squad classes and events about players
+The same random scripts are played by the game's own Player, PlayerManager, ScoreManager, squad classes and events about players
 (cpp/players.cpp) and by pkg/game (programs/check_players). After every step both print the calls that were made and
 each player and squad that changed, with every field; a case is one printed line. The scripts, names and values are made
 up here; no game file is read.
 """
+import dataclasses
 import random
 
 import common
@@ -14,7 +15,7 @@ NAME = "players"
 ENGINE = objects.ENGINE
 SOURCES = [
     "Game/GameLogic/Player.cpp", "Game/GameLogic/ActionBuffer.cpp", "Game/Common/PlayerAction.cpp", "IO/Input/PlayerInput.cpp", "Game/Common/GameEvent.cpp", "Game/Objects/IPlayer.cpp",
-    "Scene/Object/PlayerManager.cpp", "Scene/Object/PlayerScoreData.cpp", "IO/Network/NetworkableBase.cpp",
+    "Scene/Object/PlayerManager.cpp", "Scene/Object/PlayerScoreData.cpp", "Game/GameLogic/ScoreSystem/ScoreManager.cpp", "Game/GameLogic/ScoreSystem/TeamScore.cpp", "IO/Network/NetworkableBase.cpp",
     *(f"Game/GameLogic/SquadManager/{f}.cpp" for f in ("ClientSquadManager", "SquadManager", "Squad", "Team", "CommanderManager")),
     *(f"Game/GameEvents/{f}Event.cpp" for f in (
         "ChangePlayerName", "ChangeSquadName", "Commander", "CreatePlayer", "DestroyPlayer", "FixPlayerTeam", "Invite", "IssueSquadOrder",
@@ -26,6 +27,8 @@ LINK = ["-Wl,--gc-sections", "-Wl,--unresolved-symbols=ignore-all", "-Wl,--allow
 
 # A new leader does not join the squad.
 DAMAGE = ("pkg/game/rules/players/squads/state.blood", "game.rules.players.set_squad(mut w, id, squad & 255)", "")
+# Tickets have no upper limit.
+TEAM_DAMAGE = ("pkg/game/rules/players/teams/state.blood", "else if tickets > 9999 { 9999 }", "")
 # The points for team work are the kills.
 TEST_DAMAGE = ("pkg/game/rules/players/update.blood", "score.team_work = u.team_work", "score.team_work = u.kills")
 
@@ -235,11 +238,56 @@ def script(seed, scenarios, steps):
     return "\n".join(s.lines) + "\n"
 
 
+def team_update(r):
+    """An update of the teams' scores, with the values in the order in which ScoreManager reads them."""
+    mask = r.choice([0, 1 << r.randrange(32), 1 << r.randrange(32) | 0x400400, r.getrandbits(32) & r.getrandbits(32), r.getrandbits(32), 0xFFFFFFFF])
+    m = Message()
+    m.put(mask, 32)
+
+    def number(values=(0, 1, 2, 9999, 10000, 131071)):
+        m.put(int(r.random() < 0.2), 1)
+        m.put(r.choice([*values, r.randint(0, 12000)]), 17)
+
+    for team in range(2):
+        low, high = mask >> 12 * team, mask >> 24 + team
+        for bit, times in ((low & 1, 1), (low & 2, 1), (high & 1, 2), (high & 4, 1), (high & 16, 1), (low & 4, 1), (low & 8, 1), (low & 16, 2),
+                           *((low & 1 << i, 1) for i in range(5, 10))):
+            for _ in range(times if bit else 0):
+                number()
+        if low & 0x400:
+            number()
+            m.put(r.randint(0, 1), 1)
+            number((0, 0, 0, 1, 2))
+        if low & 0x800:
+            number()
+    if mask & 1 << 30:
+        m.put(r.randint(0, 7), 3)
+    if mask & 1 << 31:
+        m.put(r.randint(0, 7), 3)
+        number()
+        number()
+    return m.hex(r.randint(1, 30) if r.random() < 0.1 else None)
+
+
+def team_script(seed, scenarios, steps):
+    r = random.Random(seed)
+    lines = []
+    for _ in range(scenarios):
+        lines.append("new")
+        for _ in range(steps):
+            lines.append(f"result {r.randint(-1, 300)} {r.randint(-1, 300)}" if r.random() < 0.1 else f"scores {int(r.random() < 0.1)} {team_update(r)}")
+    return "\n".join(lines) + "\n"
+
+
 def check(ctx, damaged):
+    damage = [DAMAGE, TEAM_DAMAGE] if damaged else []
     engine = ctx.work / NAME / "players"
     if not engine.exists():
         engine.parent.mkdir(parents=True, exist_ok=True)
         ctx.cxx_compile([common.CHECKS / "cpp/players.cpp", *(ENGINE / s for s in SOURCES)], objects.FLAGS, engine, includes=objects.INCLUDES, link=LINK)
-    return [objects.compare(ctx, NAME, "players", SOURCES, "check_players", [DAMAGE] if damaged else [], [()], script(5903, 400, 120),
+    teams = objects.compare(ctx, NAME, "players", SOURCES, "check_players", damage, [()], team_script(5903, 200, 60),
+                            "tickets, bleeding, rounds won and who won, from the server's updates")
+    return [objects.compare(ctx, NAME, "players", SOURCES, "check_players", damage, [()], script(5903, 400, 120),
                             "updates and events of the server, squads and orders, what the client asks, voice, score, unlocks and spam"),
+            dataclasses.replace(teams, kind="team scores"),
             tests.run(ctx, NAME, "pkg/game", TEST_DAMAGE if damaged else None, "the tests of players and squads")]

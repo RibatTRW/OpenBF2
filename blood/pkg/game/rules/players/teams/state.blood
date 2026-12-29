@@ -1,0 +1,101 @@
+/// What each team has: its tickets, the rounds it won and the counts behind them, and who won the round. After
+/// Game/GameLogic/ScoreSystem in the client: TeamScore and what ScoreManager reads from the server.
+///
+/// Left out, because only the server uses it: what a kill or a flag is worth, counting the rounds won, starting a round
+/// again. The client keeps the last values until the server sends others.
+namespace game.rules.players.teams
+
+// What the display hears, with the team's number.
+const BLEEDING: u32 = 70
+const TICKET_STATE: u32 = 71
+
+@derive(Copy, Eq)
+pub struct TeamScore {
+    /// 0 to 9999.
+    tickets: i32 = 0
+    rounds_won: i32 = 0
+    /// What the server's rules say of the tickets.
+    ticket_state: i32 = 0
+    /// The team loses tickets by itself.
+    bleeds: bool = false
+    /// Sixteen counts in the order of the C++, which has no names for them.
+    counts: [i32; 16] = [0; 16]
+}
+
+pub struct State {
+    scores: [TeamScore; 2]
+    /// The team that won, 0 for none.
+    winner: i32
+    /// How it won, by the number of the C++; 4 until a round has ended.
+    victory: i32
+}
+
+pub fn State.new() -> State { State { scores: [TeamScore {}; 2], winner: 0, victory: 4 } }
+
+/// The score of team 1 or 2. The C++ stops the game for any other team.
+pub fn score(w: game.World, team: i32) -> TeamScore {
+    if team < 1 || team > 2 { game.stop("there is no team $team") }
+    w.players.teams.scores[(team - 1).to_u64()]
+}
+
+/// How the round ended, as the server's event tells. Only the low 8 bits count.
+pub fn set_result(mut w: game.World, winner: i32, victory: i32) {
+    w.players.teams.winner = winner & 255
+    w.players.teams.victory = victory & 255
+}
+
+/// Reads and follows one update of the scores. Leaves `b` behind it. A 32-bit mask says which values follow.
+pub fn follow(mut w: game.World, mut b: game.rules.players.Bits) {
+    let mask = b.take(32)
+    for team in 0..2 {
+        // The first twelve bits of team 2 come after those of team 1; three more of each team take turns from bit 24 on.
+        let low = mask >> (team * 12).to_u32()
+        let high = mask >> (24 + team).to_u32()
+        if low & 0x1 != 0 { count(mut w, mut b, team, 0) }
+        if low & 0x2 != 0 { count(mut w, mut b, team, 1) }
+        if high & 0x1 != 0 {
+            count(mut w, mut b, team, 2)
+            count(mut w, mut b, team, 15)
+        }
+        if high & 0x4 != 0 { count(mut w, mut b, team, 3) }
+        if high & 0x10 != 0 { count(mut w, mut b, team, 4) }
+        if low & 0x4 != 0 { count(mut w, mut b, team, 5) }
+        // As shipped: count 6 overwrites count 5 and is itself never set.
+        if low & 0x8 != 0 { count(mut w, mut b, team, 5) }
+        if low & 0x10 != 0 {
+            count(mut w, mut b, team, 7)
+            count(mut w, mut b, team, 14)
+        }
+        if low & 0x20 != 0 { count(mut w, mut b, team, 8) }
+        if low & 0x40 != 0 { count(mut w, mut b, team, 9) }
+        if low & 0x80 != 0 { count(mut w, mut b, team, 10) }
+        if low & 0x100 != 0 { count(mut w, mut b, team, 11) }
+        if low & 0x200 != 0 { count(mut w, mut b, team, 12) }
+        if low & 0x400 != 0 {
+            let tickets = b.signed(17)
+            let bleeds = b.bit()
+            let state = b.signed(17)
+            set_tickets(mut w, team, tickets, bleeds, state)
+        }
+        if low & 0x800 != 0 { w.players.teams.scores[team].rounds_won = b.signed(17) }
+    }
+    if mask & 0x4000_0000 != 0 { w.players.teams.winner = b.signed(2) & 255 }
+    if mask & 0x8000_0000 != 0 {
+        w.players.teams.victory = b.signed(2) & 255
+        for team in 0..2 { count(mut w, mut b, team, 13) }
+    }
+}
+
+priv fn count(mut w: game.World, mut b: game.rules.players.Bits, team: u64, place: u64) {
+    w.players.teams.scores[team].counts[place] = b.signed(17)
+}
+
+priv fn set_tickets(mut w: game.World, team: u64, tickets: i32, bleeds: bool, state: i32) {
+    let old = w.players.teams.scores[team]
+    let number = team.to_i32() + 1
+    w.players.teams.scores[team].tickets = if tickets < 0 { 0 } else if tickets > 9999 { 9999 } else { tickets }
+    w.players.teams.scores[team].bleeds = bleeds
+    if bleeds != old.bleeds { let _ = game.events.post(mut w, .Hud, BLEEDING, .Number(number), 0.0) }
+    w.players.teams.scores[team].ticket_state = state
+    if state != old.ticket_state { let _ = game.events.post(mut w, .Hud, TICKET_STATE, .Number(number), 0.0) }
+}

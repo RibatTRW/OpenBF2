@@ -1,4 +1,4 @@
-// Plays a script of steps against the game's own Player, PlayerManager, PlayerScoreData, squad classes and the server's
+// Plays a script of steps against the game's own Player, PlayerManager, ScoreManager, squad classes and the server's
 // events about players, as the client runs them, and prints what they called and every field that changed.
 // checks/programs/check_players plays the same script in Blood and must print the same.
 //
@@ -46,6 +46,7 @@
 #include "Game/GameEvents/VoipPlayerMuteEvent.h"
 #include "Game/GameLogic/Player.h"
 #include "Game/GameLogic/PlayerVOHelp.h"
+#include "Game/GameLogic/ScoreSystem/ScoreManager.h"
 #include "Game/GameLogic/SquadManager/ClientSquadManager.h"
 #include "Game/GameLogic/SquadManager/Squad.h"
 #include "Game/GameLogic/SquadManager/Team.h"
@@ -83,6 +84,7 @@ using std::vector;
 typedef dice::hfe::Player Person;
 
 static vector<string> out, sent, later;
+static ScoreManager* scores;
 static int line_number;
 
 static string text(const char* format, ...)
@@ -294,6 +296,7 @@ static unsigned post(void*, EventCategory category, unsigned id, void* data, flo
         about = text("number %d", n[1]);
         later.push_back(text("medal %d %d %d", n[0], n[1], n[2]));
     }
+    else if (category == ECHud && (id == 70 || id == 71)) about = text("number %d", static_cast<TeamScore*>(data)->m_teamId);
     else if (category == ECHud && id == 59) about = text("number %d", n[1]);
     else if (data) abort();
     note(text("event %u ", id) + about + " to ", int(category));
@@ -342,6 +345,14 @@ static void print_all()
     for (world::IPlayer* p : m->m_players) s += text(" %d", p->getId());
     print("all", s);
     for (world::IPlayer* p : m->m_players) print(text("p%d", p->getId()), player_line(static_cast<Person*>(p)));
+    for (int team = 1; team <= 2; ++team)
+    {
+        const TeamScore& t = *scores->getTeamScore(team);
+        s = text("t %d %d %d %d %d ", team, t.m_tickets, t.m_roundsWon, t.m_ticketState, t.m_ticketBleed);
+        for (int i = 0; i < 16; ++i) s += text(i ? ",%d" : "%d", t.m_block[i]);
+        print(text("t%d", team), s);
+    }
+    print("result", text("result %d %d", scores->getWinner(), scores->getVictoryType()));
     ClientSquadManager* const squads = static_cast<ClientSquadManager*>(static_cast<ISquadManager*>(squadManager));
     s = text("posts %d %d", squads->m_commanderPlayerId[0], squads->m_commanderPlayerId[1]);
     for (OrderMarker* mark : {squads->m_orderMarker2, squads->m_orderMarker1}) s += mark ? " mark " + show(marked[mark]) : string(" -");
@@ -382,10 +393,18 @@ static SquadOrder order_at(const Words& w, size_t i)
     }
     return o;
 }
+static vector<unsigned char> bytes_of(const string& digits)
+{
+    vector<unsigned char> bytes;
+    for (size_t i = 0; i + 1 < digits.size(); i += 2) bytes.push_back(strtoul(digits.substr(i, 2).c_str(), 0, 16));
+    return bytes;
+}
 static void start_again()
 {
     shown.clear();
     playerManager = new PlayerManager;
+    scores = new ScoreManager;
+    scores->init(0);
     io::networkManager = new io::NetworkManager;
     ClientSquadManager* const squads = new ClientSquadManager;
     squadManager = static_cast<ISquadManager*>(squads);
@@ -471,8 +490,7 @@ static void run(const Words& w)
     {
         Person* const p = who(n(1));
         SKIP_IF(!p);
-        vector<unsigned char> bytes;
-        for (size_t i = 0; i + 1 < w[3].size(); i += 2) bytes.push_back(strtoul(w[3].substr(i, 2).c_str(), 0, 16));
+        vector<unsigned char> bytes = bytes_of(w[3]);
         io::BitStream stream(bytes.data(), bytes.size());
         stream.m_highWaterBits = 8 * bytes.size();
         p->setNetUpdate(stream, 0, n(2), 0, 0);
@@ -489,6 +507,17 @@ static void run(const Words& w)
         return;
     }
     if (op == "squads-reset") return squads->reset();
+    if (op == "scores")
+    {
+        vector<unsigned char> bytes = bytes_of(w[2]);
+        io::BitStream stream(bytes.data(), bytes.size());
+        stream.m_highWaterBits = 8 * bytes.size();
+        scores->setNetUpdate(stream, 0, n(1), 0, 0);
+        note("= read ", stream.m_readBitPos);
+        return;
+    }
+    // As EndOfRoundEvent::executeClient does.
+    if (op == "result") { scores->forceSetWinner(n(1)); scores->setVictoryType(n(2)); return; }
     // What the player wants.
     if (op == "ask-join") { squads->addToSquad(n(1), n(2), n(3)); return; }
     if (op == "ask-leave") return squads->removeFromSquad(n(1), n(2), n(3), n(4));
