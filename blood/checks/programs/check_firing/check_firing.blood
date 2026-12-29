@@ -1,0 +1,450 @@
+/// Plays a script of triggers, reloads and changes of weapon against game.weapons and prints every call and every field
+/// after every step. checks/cpp/firing.cpp plays the same script with the C++ classes and must print the same.
+///
+/// Usage: check_firing <script>
+namespace check_firing
+
+priv fn number(s: str) -> i32 { (std.num.parse_i64(s) ?? 0).to_i32() }
+priv fn word(s: str) -> u32 { (std.num.parse_i64(s) ?? 0).to_u32() }
+priv fn real(s: str) -> f32 { std.f32.from_bits(word(s)) }
+priv fn bits(f: f32) -> u32 { std.f32.to_bits(f) }
+priv fn vec_at(v: Vec<str>, i: u64) -> game.Vec3 { game.Vec3 { x: real(v[i]), y: real(v[i + 1]), z: real(v[i + 2]) } }
+priv fn mat_at(v: Vec<str>, i: u64) -> game.Mat4 {
+    let t = game.IDENTITY
+    for k in 0..12 { t.m[k / 3 * 4 + k % 3] = real(v[i + k]) }
+    t
+}
+priv fn spaced(v: game.Vec3) -> str { "${bits(v.x)} ${bits(v.y)} ${bits(v.z)}" }
+priv fn show(t: game.Mat4) -> str {
+    let plain = true
+    for i in 0..16 { if bits(t.m[i]) != bits(game.IDENTITY.m[i]) { plain = false } }
+    if plain { return "I" }
+    let cells: Vec<str> = []
+    for row in 0..4 { for col in 0..3 { cells.push("${bits(t.m[row * 4 + col])}") } }
+    std.text.join(cells, ",")
+}
+priv fn yes(b: bool) -> i32 { if b { 1i32 } else { 0i32 } }
+priv fn known(w: game.World, id: Option<game.objects.ObjectId>) -> u32 { if id is .Some(o) { game.objects.number_of(w, o) } else { 0 } }
+priv fn known_weak(w: game.World, id: game.objects.WeakId) -> u32 { known(w, game.objects.find_weak(w, id)) }
+
+/// Beside the world: what the script made, by the order in which it did, and the parts of each template of a weapon.
+struct Script {
+    made: Vec<u32>
+    people: Vec<game.rules.players.PlayerId>
+    parts: Vec<game.weapons.gun.Parts>
+    /// Whose input turns each part of a vehicle: the C++ keeps that in the part, and game.weapons only says it.
+    inputs: Vec<Input>
+}
+struct Input { part: i32, player: i32 }
+
+/// `input 3 for 5`: from now on player 3 turns the object 5.
+priv fn keep_input(mut s: Script, note: str) {
+    let v = std.text.split(note, " ")
+    let input = Input { part: number(v[3]), player: number(v[1]) }
+    for i in 0..s.inputs.len() {
+        if s.inputs[i].part == input.part {
+            s.inputs[i].player = input.player
+            return
+        }
+    }
+    s.inputs.push(input)
+}
+priv fn input_of(s: Script, part: u32) -> i32 {
+    for i in s.inputs { if i.part == part.to_i32() { return i.player } }
+    -1
+}
+
+priv fn say(mut w: game.World, text: str) { w.check.notes.push(text.clone()) }
+priv fn ask(mut w: game.World, what: str, n: i64) { w.check.notes.push("= $what $n") }
+
+priv fn object_at(w: game.World, s: Script, k: str) -> Option<game.objects.ObjectId> {
+    let i = number(k)
+    if k == "-" || i.to_u64() >= s.made.len() { return .None }
+    game.objects.find(w, s.made[i.to_u64()])
+}
+priv fn objects_at(w: game.World, s: Script, list: str) -> Vec<game.objects.ObjectId> {
+    let found: Vec<game.objects.ObjectId> = []
+    if list == "-" { return found }
+    for k in std.text.split(list, ",") { if object_at(w, s, k) is .Some(o) { found.push(o) } }
+    found
+}
+priv fn player_at(s: Script, k: str) -> Option<game.rules.players.PlayerId> {
+    let i = number(k)
+    if k == "-" || i < 0 || i.to_u64() >= s.people.len() { .None } else { .Some(s.people[i.to_u64()]) }
+}
+priv fn gun_at(w: game.World, s: Script, k: str) -> Option<game.weapons.GunId> {
+    if object_at(w, s, k) is .Some(o) { game.weapons.gun.gun_of(w, o) } else { .None }
+}
+
+// Templates.
+
+priv fn spread_of(s: str) -> game.weapons.fire.Spread {
+    let p = std.text.split(s, "/")
+    let value: f32 = (std.num.parse_f64(p[0]) ?? 0.0).to_f32()
+    if p.len() < 2 { return game.weapons.fire.Spread { value } }
+    let draw: game.weapons.fire.Draw = match p[0] { "CRD_UNIFORM" => .Uniform, "CRD_NORMAL" => .Normal, "CRD_EXPONENTIAL" => .Exponential, _ => .Fixed }
+    game.weapons.fire.Spread { draw, value: (std.num.parse_f64(p[1]) ?? 0.0).to_f32(), variation: (std.num.parse_f64(p[2]) ?? 0.0).to_f32(), relative: p[3] == "1" }
+}
+
+priv fn declare(mut w: game.World, mut s: Script, v: Vec<str>) {
+    let count = w.objects.templates.len()
+    match v[0] {
+        "set" => {
+            let words: Vec<str> = []
+            for i in 2..v.len() { words.push(v[i].clone()) }
+            if !game.weapons.gun.set(mut w, count - 1, v[1], words) { say(mut w, "unknown property ${v[1]}") }
+        }
+        "part" => set_part(mut s.parts[count - 1], v[1], word(v[2]), 0)
+        "other" => set_part(mut s.parts[count - 1], v[2], word(v[3]), 1)
+        "child" => {
+            let i = game.objects.add_entry(mut w.objects.templates[count - 1], v[1])
+            w.objects.templates[count - 1].entries[i].place = mat_at(v, 2)
+        }
+        _ => {
+            let class: game.objects.Class = match v[2] {
+                "Soldier" => .Soldier
+                "Seat" => .PlayerControlObject
+                "Gun" => .GenericFireArm
+                "Shell" => .GenericProjectile
+                "Hook" => .GrapplingHookRope
+                "Rope" => .Zipline
+                "Target" => .TriggerableTarget
+                "Turning" => .RotationalBundle
+                "Other" => .AnimatedBundle
+                _ => .Bundle
+            }
+            let t = game.objects.Template { name: v[1].clone(), number: count.to_u32() + 1, class, kind: if v[2] == "Rope" { .Simple } else { .Bundle }, has_node: v[3] == "1" }
+            if v[2] == "Gun" {
+                match v[5] {
+                    "Single" => t.components.push(.SingleFireComp)
+                    "Spawner" => t.components.push(.SpawnObjectFireComp)
+                    "Thrown" => t.components.push(.ThrownFireComp)
+                    "Explosives" => t.components.push(.ExplosivesFireComp)
+                    "Multi" => t.components.push(.MultiFireComp)
+                    "Laser" => t.components.push(.LPFireComp)
+                    _ => ()
+                }
+                if v[6] == "Default" { t.components.push(.DefaultAmmoComp) }
+            }
+            let at = game.objects.add_template(mut w, move t)
+            s.parts.push(game.weapons.gun.Parts {})
+            if v[4] == "1" { let _ = w.weapons.fire.networked.row(at, true) }
+            if v[2] == "Shell" {
+                let _ = w.weapons.fire.shells.row(at, game.weapons.fire.Shell {
+                    guessed: v[5] == "1", time_to_live: spread_of(v[6]), tracer: v[7] != "-", tracer_every: number(v[8])
+                    water_slows: (std.num.parse_f64(v[9]) ?? 0.0).to_f32()
+                })
+            }
+        }
+    }
+}
+priv fn set_part(mut p: game.weapons.gun.Parts, what: str, answers: u32, which: u64) {
+    match what {
+        "zoom" => p.zoom = .Check(answers)
+        "recoil" => p.recoil = .Check
+        "spread" => p.spread = .Check
+        "target" => p.target = .Check(answers)
+        "moves" => p.moves[which] = .Check(answers)
+        "sound" => p.sound[which] = .Check(answers)
+        _ => p.radio = .Check
+    }
+}
+
+// Playing.
+
+/// `game.objects.create`, with the parts put on the weapon before it is made ready.
+priv fn make(mut w: game.World, mut s: Script, template: u64) {
+    let id = game.objects.construct(mut w, template)
+    if game.weapons.gun.gun_of(w, id) is .Some(g) { w.weapons.guns[game.weapons.at(w, g)].parts = s.parts[template].clone() }
+    let class = game.objects.class_of(w, id)
+    if class == .Soldier || class == .PlayerControlObject { let _ = game.weapons.gun.carrier_row(mut w, id) }
+    if w.objects.templates[template].name.starts_with("Eye") { let _ = w.weapons.gun.cameras.row(id.at, id) }
+    game.objects.init(mut w, id)
+    s.made.push(game.objects.number_of(w, id))
+}
+
+priv fn may_hang(w: game.World, parent: game.objects.ObjectId, child: game.objects.ObjectId) -> bool {
+    if parent == child || game.objects.get(w, child).parent.is_some() { return false }
+    if game.objects.get(w, parent).template == game.objects.get(w, child).template { return false }
+    let above: Option<game.objects.ObjectId> = .Some(parent)
+    while above is .Some(o) {
+        if o == child { return false }
+        above = game.objects.get(w, o).parent
+    }
+    true
+}
+
+priv fn play(mut w: game.World, mut s: Script, v: Vec<str>) {
+    match v[0] {
+        "new" => return
+        "tick" => { w.tick = word(v[1]); return }
+        "make" => return make(mut w, mut s, word(v[1]).to_u64())
+        "hang" => {
+            let .Some(parent) = object_at(w, s, v[1]) else { return say(mut w, "skip") }
+            let .Some(child) = object_at(w, s, v[2]) else { return say(mut w, "skip") }
+            if !may_hang(w, parent, child) { return say(mut w, "skip") }
+            game.objects.add_child(mut w, parent, child)
+            if v.len() > 3 { game.objects.set_placement_within(mut w, child, mat_at(v, 3)) }
+            return
+        }
+        "place" => {
+            let .Some(id) = object_at(w, s, v[1]) else { return say(mut w, "skip") }
+            return game.objects.set_placement(mut w, id, mat_at(v, 2))
+        }
+        "person" => {
+            let id = game.rules.players.make(mut w, number(v[1]), v[2])
+            w.players.list[id.at].team = number(v[3])
+            game.rules.players.add(mut w, id)
+            s.people.push(id)
+            return
+        }
+        "local" => { w.players.local = player_at(s, v[1]); return }
+        "who" => return set_who(mut w, s, v)
+        "button" => {
+            let .Some(p) = player_at(s, v[1]) else { return say(mut w, "skip") }
+            let row = game.weapons.gun.shooter_row(mut w, p)
+            w.weapons.gun.shooters.rows[row].button = number(v[2])
+            return
+        }
+        "seat" => return set_seat(mut w, s, v)
+        "around" => {
+            w.weapons.fire.around.ground = real(v[1])
+            w.weapons.fire.around.water = real(v[2])
+            w.weapons.fire.around.below = object_at(w, s, v[3])
+            w.weapons.fire.around.near = objects_at(w, s, v[4])
+            w.weapons.fire.around.rope_fits = v[5] == "1"
+            w.weapons.fire.around.rope_blocked = v[6] == "1"
+            w.weapons.fire.around.rope_radius = real(v[7])
+            w.weapons.fire.around.mesh = v[8] == "1"
+            w.weapons.fire.around.touched = objects_at(w, s, v[9])
+            return
+        }
+        "speed" => {
+            let .Some(id) = object_at(w, s, v[1]) else { return say(mut w, "skip") }
+            let node = 1000 + game.objects.number_of(w, id).to_u64()
+            let row = w.weapons.fire.around.speeds.row(node, game.NOWHERE)
+            w.weapons.fire.around.speeds.rows[row] = vec_at(v, 2)
+            return
+        }
+        "flush" => return game.objects.delete_leaving(mut w)
+        "events" => return game.events.update(mut w, real(v[1]))
+        "all" => return game.objects.update_objects(mut w, real(v[1]), number(v[2]))
+        _ => ()
+    }
+    let .Some(g) = gun_at(w, s, v[1]) else { return say(mut w, "skip") }
+    if v[0] == "kill" { return kill(mut w, g) }
+    gun_step(mut w, s, v, g)
+}
+
+priv fn kill(mut w: game.World, g: game.weapons.GunId) {
+    for i in 0..w.weapons.guns.len() {
+        if i == g.at || w.weapons.guns[i].object.is_none() { continue }
+        if w.weapons.guns[i].arm.next == .Some(g) || w.weapons.guns[i].ammo.linked == .Some(g) { return say(mut w, "skip") }
+    }
+    for i in 0..w.weapons.gun.carriers.rows.len() {
+        for n in 0..2 { if w.weapons.gun.carriers.rows[i].weapons[n] == .Some(g) { w.weapons.gun.carriers.rows[i].weapons[n] = .None } }
+    }
+    game.objects.destroy(mut w, game.weapons.gun.object_of(w, g), true)
+}
+
+priv fn set_who(mut w: game.World, s: Script, v: Vec<str>) {
+    let .Some(p) = player_at(s, v[1]) else { return say(mut w, "skip") }
+    let row = game.weapons.gun.shooter_row(mut w, p)
+    let button = w.weapons.gun.shooters.rows[row].button
+    w.weapons.gun.shooters.rows[row] = game.weapons.gun.Shooter {
+        id: p, button, vehicle: object_at(w, s, v[2]), soldier: object_at(w, s, v[3]), camera: object_at(w, s, v[4]), living: v[5] == "1", man_down: v[6] == "1"
+        first_person: v[7] == "1", ping: number(v[8]), sprinting: v[9] == "1", sprinting_before: v[10] == "1"
+        outside_place: if v[11] == "-" { .None } else { .Some(mat_at(v, 11)) }
+    }
+}
+
+priv fn set_seat(mut w: game.World, s: Script, v: Vec<str>) {
+    let .Some(id) = object_at(w, s, v[1]) else { return say(mut w, "skip") }
+    let class = game.objects.class_of(w, id)
+    if class != .Soldier && class != .PlayerControlObject { return say(mut w, "skip") }
+    let row = game.weapons.gun.carrier_row(mut w, id)
+    let toggled: Vec<i32> = []
+    if v[14] != "-" { for b in std.text.split(v[14], ",") { toggled.push(number(b)) } }
+    w.weapons.gun.carriers.rows[row] = game.weapons.gun.Carrier {
+        id, player: player_at(s, v[2]), team: number(v[3]), weapons: [gun_at(w, s, v[4]), gun_at(w, s, v[5])], camera: object_at(w, s, v[6])
+        soldier_active: v[7] == "1", occupant: object_at(w, s, v[8]), can_fire: v[9] == "1", pose: if v[10] == "2" { .Prone } else if v[10] == "1" { .Crouch } else { .Stand }
+        on_ground: v[11] == "1", was_on_ground: v[12] == "1", on_object: v[13] == "1", toggled, seats: objects_at(w, s, v[15])
+    }
+}
+
+priv fn gun_step(mut w: game.World, s: Script, v: Vec<str>, g: game.weapons.GunId) {
+    let i = game.weapons.at(w, g)
+    match v[0] {
+        "on" => {
+            let done = game.weapons.gun.enable(mut w, g)
+            ask(mut w, "on", yes(done).to_i64())
+        }
+        "off" => game.weapons.gun.disable(mut w, g)
+        "tell" => game.weapons.gun.handle_message(mut w, g, number(v[2]), v[3] == "1")
+        "update" => game.weapons.gun.update(mut w, g, real(v[2]), word(v[3]))
+        "take" => game.weapons.gun.pick_up(mut w, g, player_at(s, v[2]))
+        "drop" => game.weapons.gun.drop(mut w, g)
+        "sit" => game.weapons.gun.set_player(mut w, g, player_at(s, v[2]))
+        "heat" => game.weapons.gun.set_heat(mut w, g, real(v[2]))
+        "alone" => w.weapons.guns[i].arm.fires_alone = v[2] == "1"
+        "seed" => w.weapons.guns[i].arm.seed = number(v[2])
+        "bits" => game.weapons.gun.set_flags(mut w, g, word(v[2]))
+        "camera" => game.weapons.gun.set_camera(mut w, g, number(v[2]))
+        "sync" => game.weapons.gun.set_sync(mut w, g, game.weapons.gun.Sync {
+            loaded: number(v[2]), rate: number(v[3]), mags: number(v[4]), camera: number(v[5]), flags: word(v[6]), heat: real(v[7])
+        })
+        "steer" => game.weapons.gun.set_projectile(mut w, g, object_at(w, s, v[2]))
+        "lost" | "adopt" | "release" => {
+            let fired = w.weapons.guns[i].fire.fired
+            if fired.is_empty() { return say(mut w, "skip") }
+            let .Some(o) = fired[word(v[2]).to_u64() % fired.len()] else { return say(mut w, "skip") }
+            if !game.objects.is_there(w, o) || game.objects.class_of(w, o) != .GenericProjectile { return say(mut w, "skip") }
+            match v[0] {
+                "lost" => game.weapons.gun.projectile_reset(mut w, g, o)
+                "adopt" => game.weapons.fire.add_reference(mut w, g, o)
+                _ => { let _ = game.weapons.fire.release(mut w, g, o) }
+            }
+        }
+        "asks" => {
+            let a = game.weapons.gun.is_selectable(mut w, g)
+            ask(mut w, "selectable", yes(a).to_i64())
+            ask(mut w, "left", yes(game.weapons.gun.can_be_left(w, g)).to_i64())
+            ask(mut w, "heat", bits(game.weapons.gun.heat(w, g)).to_i64())
+            let total = game.weapons.gun.total_ammo(mut w, g)
+            ask(mut w, "total", total.to_i64())
+            ask(mut w, "mags", game.weapons.gun.mags(w, g).to_i64())
+            ask(mut w, "most", game.weapons.gun.most_mags(w, g).to_i64())
+            ask(mut w, "size", game.weapons.gun.mag_size(w, g).to_i64())
+            let first = game.weapons.gun.loaded(mut w, g, 0)
+            ask(mut w, "loaded", first.to_i64())
+            let second = game.weapons.gun.loaded(mut w, g, 1)
+            ask(mut w, "second", second.to_i64())
+            let f = game.weapons.gun.flags(mut w, g)
+            ask(mut w, "flags", f.to_i64())
+            let speed = game.weapons.gun.velocity(mut w, g)
+            ask(mut w, "velocity", bits(speed).to_i64())
+            ask(mut w, "index", game.weapons.gun.network_index(w, g).to_i64())
+            let busy = game.weapons.gun.busy(mut w, g, false)
+            ask(mut w, "busy", yes(busy).to_i64())
+            let busy = game.weapons.gun.busy(mut w, g, true)
+            ask(mut w, "busy", yes(busy).to_i64())
+        }
+        _ => say(mut w, "unknown step ${v[0]}")
+    }
+}
+
+// Printing.
+
+priv fn print_gun(w: game.World, s: Script, i: u64, mut out: Vec<str>) {
+    let g = w.weapons.guns[i]
+    let a = g.arm
+    let .Some(object) = g.object else { return }
+    let next: i64 = -1
+    if a.next is .Some(n) { next = n.at.to_i64() }
+    let r = a.sync
+    let line = "gun $i ${game.objects.number_of(w, object)} held=${yes(a.held)} blocked=${known(w, a.blocked)}:${input_of(s, known(w, a.blocked))} other=${known(w, a.other)}:${yes(a.other_shown)} at=${a.sound_at}${a.moves_at}"
+    line = "$line heat=${bits(g.heat)},${bits(a.heat_set)},${a.heat_tick} type=${a.item_type},${a.network_index} on=${yes(a.enabled)} deploy=${g.deploy_done} cool=${a.cooled_tick}"
+    line = "$line strength=${yes(a.strength_shown)} seed=${a.seed} rest=${bits(a.rest)} player=${game.weapons.gun.player_number(w, game.weapons.gun.still_there(w, a.player))}"
+    line = "$line sync=${yes(r.waiting)},${r.after},${r.loaded},${r.rate},${r.mags},${r.camera},${r.flags},${bits(r.heat)} next=$next"
+    line = "$line buttons=${a.buttons[0]}${a.buttons[1]}${a.buttons[2]} alone=${yes(a.fires_alone)} enabled=${a.enable_tick} rope=${yes(a.rope_shown)} guesses="
+    for o in a.guesses { line = "$line${known_weak(w, o)}," }
+    out.push(line)
+
+    let f = g.fire
+    if f.template.kind != .None {
+        let t = "fire ${f.state},${f.rate},${yes(f.effects)} ticks=${f.fired_tick},${f.reload_tick},${f.done_tick},${f.held_tick},${f.second_held_tick},${f.guess_tick}"
+        t = "$t count=${f.sequence},${f.loaded},${f.mags},${f.until_tracer},${f.extra_shots} flags=${yes(f.starting)}${yes(f.first)}${yes(f.again)}${yes(f.done)}"
+        t = "$t start=${f.start_ticks} seed=${f.seed} origin=${show(f.origin)} within=${show(f.camera_within)} launched="
+        for o in f.launched { t = "$t${known_weak(w, o)}," }
+        t = "$t fired="
+        for o in f.fired {
+            let n: u32 = 0
+            if o is .Some(p) && game.objects.is_there(w, p) { n = game.objects.number_of(w, p) }
+            t = "$t$n,"
+        }
+        out.push(t)
+    }
+    match f.template.kind {
+        .None => ()
+        .Single | .Spawner => {
+            let t = "single ${f.complete_tick} ${yes(f.launching)} ${f.launch_tick} ${yes(f.actions[0])}${yes(f.actions[1])}${yes(f.actions[2])} ${yes(f.released)} ${yes(f.dropping)} ${spaced(f.drop_place)} ${f.drop_tick}"
+            if f.template.kind == .Spawner { t = "$t ${yes(f.try_mesh)}${yes(f.mesh_ready)}" }
+            out.push(t)
+        }
+        .Thrown => out.push("thrown ${f.complete_tick} ${bits(f.strength)} ${f.pull_tick} ${f.throw_tick} ${yes(f.holding)}${yes(f.stop_later)}${yes(f.showing)} ${f.show_tick}")
+        .Explosives => {
+            let t = "charge ${f.complete_tick} ${yes(f.launching)} ${f.launch_tick} ${f.weapon} ${f.next} ${f.toggle_tick} ${yes(f.then_detonator)} ${f.busy_tick} ${f.trigger_tick} ${yes(f.triggering)} ${known(w, f.other)} ${yes(f.showing)} ${f.show_tick} planted="
+            for o in f.planted {
+                let n: u32 = if game.objects.is_there(w, o) { game.objects.number_of(w, o) } else { 0 }
+                t = "$t$n,"
+            }
+            out.push(t)
+        }
+        .Multi => {
+            let t = "multi ${f.complete_tick} ${f.barrel} ${f.turn} barrels="
+            for k in 0..f.barrels.len() { t = "$t${game.objects.number_of(w, f.barrels[k])}:${yes(f.waits[k])}:${f.wait_ticks[k]}," }
+            out.push(t)
+        }
+        .Laser => out.push("laser ${f.radio_tick} ${yes(f.radio_waits)} ${spaced(f.from)} ${spaced(f.to)}")
+    }
+    if g.has_ammo {
+        let m = g.ammo
+        let t = "ammo"
+        for rounds in m.magazines { t = "$t $rounds" }
+        t = "$t ; ${m.accept_fire} ${m.change_mag} ${m.reload_done} ${m.last_fire} ${m.auto_start} ${m.last_refill} ${bits(m.carry)} ${m.left} ${m.total}"
+        out.push("$t ${game.weapons.state_number(m.state)} ${yes(m.swapped)}${yes(m.ran_dry)}${yes(m.signal_done)}${yes(m.signal)}${yes(m.auto_pending)}")
+    }
+}
+
+priv fn print_all(mut w: game.World, s: Script, mut out: Vec<str>) {
+    for n in 0..w.objects.registered.len() {
+        let id = w.objects.registered[n].id
+        let place = game.objects.placement(mut w, id).place()
+        let o = game.objects.get(w, id)
+        out.push("o ${o.number} ${w.objects.templates[o.template].name} ${o.flags} ${known(w, o.parent)} ${spaced(place)}")
+    }
+    for i in 0..w.weapons.guns.len() { print_gun(w, s, i, mut out) }
+    let line = "buttons"
+    for p in s.people { line = "$line ${game.weapons.gun.shooter(w, p).button}" }
+    out.push(line)
+}
+
+priv fn write(out: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.text.join(out, "\n")
+    std.sys.Stdio.write_out(std.bytes.of_str("$text\n"))?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let script = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
+    let w = game.World.new()
+    let s = Script { made: [], people: [], parts: [], inputs: [] }
+    let out: Vec<str> = []
+    for line in std.text.split(script, "\n") {
+        if line.is_empty() { continue }
+        if line == "new" {
+            w = game.World.new()
+            w.objects.use_pool = false
+            w.check.on = true
+            s = Script { made: [], people: [], parts: [], inputs: [] }
+        }
+        let v = std.text.split(line, " ")
+        if v[0] == "kind" || v[0] == "set" || v[0] == "part" || v[0] == "other" || v[0] == "child" {
+            declare(mut w, mut s, v)
+            continue
+        }
+        say(mut w, "> $line")
+        play(mut w, mut s, v)
+        for n in w.check.notes { if n.starts_with("input ") { keep_input(mut s, n) } else { out.push(n.clone()) } }
+        w.check.notes.clear()
+        print_all(mut w, s, mut out)
+        if out.len() > 4000 {
+            write(out) catch { _ => return 2 }
+            out.clear()
+        }
+    }
+    if !out.is_empty() {
+        write(out) catch { _ => return 2 }
+    }
+    0
+}
