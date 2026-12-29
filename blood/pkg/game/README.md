@@ -15,7 +15,7 @@ others in the order the C++ client does. It follows the client build only; what 
 | `rules/players/teams/` | each team's tickets and rounds won, and who won the round |
 | `weapons/` | ammunition: the example of a class with virtual functions |
 | `movement/`, `damage/`, `vehicles/`, `camera/`, `recordings/` | to be filled |
-| `rules/{voices,rounds,commander}/`, `network/*/`, `weapons/*/`, `objects/templates/` | to be filled; the first lines of each `state.blood` say with what |
+| `rules/{voices,rounds}/`, `network/*/`, `weapons/*/`, `objects/templates/` | to be filled; the first lines of each `state.blood` say with what |
 | `check.blood` | what the comparison with the C++ looks at; off in play |
 
 ## Shapes

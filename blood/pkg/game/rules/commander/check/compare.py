@@ -24,6 +24,7 @@ CPP_SOURCES = [
     "Game/Objects/Game/TriggerManager.cpp",
     "Game/Objects/Game/AmbientEffectArea.cpp",
     "Game/Objects/Game/CommanderToolsManager.cpp",
+    "Game/GameLogic/Player.cpp",
     "Core/Random.cpp",
     "Game/Objects/Fx/ParticleTemplate.cpp",
 ]
@@ -58,8 +59,17 @@ MUTATIONS = [
      "s.triggers[at].last_test_tick = s.clock.tick.to_i32()\n}",
      "s.triggers[at].last_test_tick = s.clock.tick.to_i32() - 1\n}"),
     ("update-on-event-gate", "pkg/game/rules/commander/trigger.blood",
-     "pub fn update_on_event(mut s: State, at: u64, source: Source, position: game.Vec3) {\n    if s.triggers[at].template.minimum_time_between_triggering > since_triggered(s, at) { return }",
-     "pub fn update_on_event(mut s: State, at: u64, source: Source, position: game.Vec3) {\n    if s.triggers[at].template.minimum_time_between_triggering < since_triggered(s, at) { return }"),
+     "pub fn update_on_event(mut s: State, at: u64, kind: TriggerEvent, source: Source, position: game.Vec3) {\n    if s.triggers[at].template.minimum_time_between_triggering > since_triggered(s, at) { return }",
+     "pub fn update_on_event(mut s: State, at: u64, kind: TriggerEvent, source: Source, position: game.Vec3) {\n    if s.triggers[at].template.minimum_time_between_triggering < since_triggered(s, at) { return }"),
+    ("event-null-gate", "pkg/game/rules/commander/trigger.blood",
+     "    if source is .Nobody { return }\n    match kind {",
+     "    match kind {"),
+    ("scan-cursor-after-add", "pkg/game/rules/commander/trigger.blood",
+     "    let at_end = s.next >= s.triggers.len()",
+     "    let at_end = false"),
+    ("commander-camera-visible", "pkg/game/rules/commander/camera.blood",
+     "    if !top_down_view(s, is_commander) { return false }",
+     "    if !top_down_view(s, is_commander) { return true }"),
     ("remove-trigger", "pkg/game/rules/commander/trigger.blood",
      "if s.triggers[i].id != id { kept.push(copy_trigger(s.triggers[i])) }",
      "if s.triggers[i].id != id && i != 2 { kept.push(copy_trigger(s.triggers[i])) }"),
@@ -123,6 +133,8 @@ def compile_oracle(out_dir: pathlib.Path) -> pathlib.Path:
     lines = [".text"]
     for sym in sorted(undef - defined):
         if any(sym.startswith(p) for p in SKIP_PREFIX):
+            continue
+        if sym.startswith(("_ZTVNSt", "_ZTINSt", "_ZTSNSt", "_ZTTNSt", "_ZTVSt", "_ZTISt", "_ZTSSt", "_ZTTSt")):
             continue
         if "vtable" in sym or "typeinfo" in sym or sym.startswith("_ZTIN") or sym.startswith("_ZTVN4dice"):
             lines.append(f".comm {sym},64")

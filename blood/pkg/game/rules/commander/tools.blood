@@ -116,10 +116,11 @@ pub fn percent_of_drop_vehicles(s: State, team: i32) -> f32 {
 /// The next drop vehicle call is allowed after 59.900002 seconds.
 pub const DROP_DELAY: f64 = 59.900002
 
-/// `handleDropVehicleEvent`'s gate and bookkeeping: a call too soon is dropped. `landing` and `object` are what
-/// the world's dropVehicle produced; -1 means no vehicle. The mark goes to this computer when its player is on
-/// the team, and a remote event goes to every other player on the team, which the network carries.
-pub fn handle_drop_vehicle(mut s: State, now: f64, team: i32, landing: game.Vec3, object: i32) -> bool {
+/// `handleDropVehicleEvent`'s gate and bookkeeping: a call too soon is dropped. `requested` is the place
+/// the commander asked for, which the HUD 74 mark carries; `object` is what the world's dropVehicle
+/// produced, -1 for none. The mark goes to this computer when its player is on the team, and a remote
+/// event goes to every other player on the team, which the network carries.
+pub fn handle_drop_vehicle(mut s: State, now: f64, team: i32, requested: game.Vec3, object: i32) -> bool {
     if team < 0 || team > 2 { return false }
     if now - s.tools.last_drop_times[team.to_u64()] < DROP_DELAY { return false }
     s.tools.last_drop_times[team.to_u64()] = now
@@ -128,7 +129,7 @@ pub fn handle_drop_vehicle(mut s: State, now: f64, team: i32, landing: game.Vec3
     s.tools.teams[t].drop_vehicle_count += 1
     let remaining = percent_of_drop_vehicles(s, team)
     if local_on_team(s, team) {
-        s.marks.push(.VehicleDrop { position: landing, object, remaining })
+        s.marks.push(.VehicleDrop { position: requested, object, remaining })
     }
     true
 }
@@ -152,12 +153,12 @@ pub fn handle_uav_event(mut s: State, team: i32, position: game.Vec3, active_tim
 }
 
 /// `handleSatelliteEvent`'s client part. `player` is -1 for the local human player's own request, which also
-/// shows the scan here; any other player's request only goes out to that player. A non-commander is refused.
-pub fn handle_satellite_event(mut s: State, player: i32, local: bool, commander: bool, team: i32, active_time: f32, reload_time: f32) -> bool {
+/// shows the scan here; any other player's number only goes out to that player. A non-commander is refused.
+pub fn handle_satellite_event(mut s: State, player: i32, commander: bool, team: i32, active_time: f32, reload_time: f32) -> bool {
     if !commander { return false }
     if team <= 0 { return false }
     if !start_scan(mut s, team, active_time, reload_time) { return false }
-    if local { s.marks.push(.Scan { team }) }
+    if player == -1 { s.marks.push(.Scan { team }) }
     true
 }
 

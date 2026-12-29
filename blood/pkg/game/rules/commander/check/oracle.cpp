@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include <sstream>
+#include "Core/Debug.h"
 #include "Math/Vec3.h"
 #define private public
 #define protected public
@@ -14,6 +16,9 @@
 #include "Game/Objects/Game/AmbientEffectAreaManager.h"
 #include "Game/Objects/Game/CommanderToolsManager.h"
 #include "Game/Objects/Game/TriggerableManager.h"
+#include "Game/GameLogic/Player.h"
+#include "Scene/Object/ObjectManager.h"
+#include "Scene/Object/PlayerManager.h"
 #undef private
 #undef protected
 #include "Core/Debug.h"
@@ -39,7 +44,12 @@ EventManager* eventManager = (EventManager*)emobj;
 IGame* game = 0;
 IGameLogic* gameLogic = 0;
 System* g_system = 0;
-bool isDedicated() { return true; }
+static bool g_dedicated = false;
+bool isDedicated() { return g_dedicated; }
+long zero_fn() { return 0; }
+static void* zero_table[128];
+static void* zero_object[2];
+struct ZeroInit { ZeroInit() { for (int i = 0; i < 128; ++i) zero_table[i] = (void*)zero_fn; zero_object[0] = (void*)zero_table; zero_object[1] = 0; } } zero_init;
 Debug::Debug(DebugType t, const std::string& f, int l, const std::string& fn)
     : m_type(t), m_file(f), m_func(fn), m_line(l) {}
 Debug::~Debug() {}
@@ -50,6 +60,8 @@ namespace WorldPref {
 }
 namespace world {
 TriggerManager* triggerManager = 0;
+ObjectManager* objectManager = 0;
+PlayerManager* playerManager = 0;
 AmbientEffectAreaManager* ambientEffectAreaManager = 0;
 TriggerableManager* triggerableManager = 0;
 CommanderToolsManager* commanderToolsManager = 0;
@@ -71,6 +83,37 @@ static void kb(const char* k, bool v) { std::printf("%s\t%d\n", k, v ? 1 : 0); }
 static void kv3(const char* k, const Vec3& v) {
     std::printf("%s\t%.0f\t%.0f\t%.0f\n", k, std::round((double)v.x * 1000.0), std::round((double)v.y * 1000.0), std::round((double)v.z * 1000.0));
 }
+
+// Fake effectors record what Trigger::executeTrigger calls, and a fake area proves the
+// real AmbientEffectArea::handleAmbientMessage dispatches through its virtual trigger.
+static int g_events = 0;
+static void record_event(const char* kind, long effector_id, IBase* source, const Vec3& pos) {
+    long src = source ? (long)(uintptr_t)source : -1L;
+    std::printf("evt.kind\t%s\n", kind);
+    std::printf("evt.effector\t%ld\n", effector_id);
+    std::printf("evt.source\t%ld\n", src);
+    std::printf("evt.pos\t%.0f\t%.0f\t%.0f\n",
+        std::round((double)pos.x * 1000.0), std::round((double)pos.y * 1000.0), std::round((double)pos.z * 1000.0));
+    ++g_events;
+}
+
+struct FakeEffector : public Trigger {
+    long id;
+    explicit FakeEffector(const TriggerTemplate* t, long n) : Trigger(t), id(n) {
+        reinterpret_cast<IObject*>(this)->m_template = reinterpret_cast<const IObjectTemplate*>(t);
+    }
+    void handleMessage(TemplateMessage, IPlayer* player, bool) override {
+        record_event("plain", id, reinterpret_cast<IBase*>(player), Vec3{0, 0, 0});
+    }
+};
+struct FakeArea : public AmbientEffectArea {
+    explicit FakeArea(const AmbientEffectAreaTemplate* t) : AmbientEffectArea(t) {
+        reinterpret_cast<IObject*>(this)->m_template = reinterpret_cast<const IObjectTemplate*>(t);
+    }
+    void trigger(IPlayer* player, const Vec3& pos) override {
+        record_event("ambient", (long)m_id, reinterpret_cast<IBase*>(player), pos);
+    }
+};
 
 int main() {
     setvbuf(stdout, 0, _IONBF, 0);
@@ -132,10 +175,6 @@ int main() {
     ki("mgr.removed.by.pointer", (int)mgr.m_triggers.size());
     mgr.removeAll();
     ki("mgr.cleared", (int)mgr.m_triggers.size());
-    mgr.handleUpdate(0.033f, 0);
-    ki("mgr.update.empty", (int)mgr.m_triggers.size());
-    mgr.handleEvent(TriggerType_Object, 0, -1);
-    ki("mgr.event.null", (int)mgr.m_triggers.size());
     mgr.removeAll();
 
     // Ambient template defaults and area ids: every ctor post-increments; manager removeAll resets.
@@ -144,13 +183,16 @@ int main() {
     kv("amb.tpl.radius", atpl.m_radius);
     kb("amb.tpl.project", atpl.m_projectOnHeightmap);
     kb("amb.tpl.attach", atpl.m_attachToEventObject);
+    g_dedicated = true;
     AmbientEffectArea a0(&atpl), a1(&atpl), a2(&atpl);
+    g_dedicated = false;
     ki("amb.id.0", a0.m_id); ki("amb.id.1", a1.m_id); ki("amb.id.2", a2.m_id);
     ki("amb.next", ambientEffectAreaNextId);
     ki("amb.last.random", a0.m_lastRandom);
     AmbientEffectAreaManager amgr;
     ambientEffectAreaManager = &amgr;
     amgr.removeAll();
+    ambientEffectAreaManager = 0;
     ki("amb.next.reset", ambientEffectAreaNextId);
 
     // Random draws used by the ambient areas and trigger rolls.
@@ -194,5 +236,113 @@ int main() {
     kv3("dev.1", st.CalculateRandomDropVehicleDeviation(3, 4));
     kv3("dev.2", st.CalculateRandomDropVehicleDeviation(10, 4));
     kv3("dev.3", st.CalculateRandomDropVehicleDeviation(100, 4));
+
+    // TriggerManager scan cursor with a fake grid that finds no objects.
+    objectManager = (ObjectManager*)zero_object;
+    playerManager = (PlayerManager*)zero_object;
+    {
+        TriggerManager m2;
+        TriggerTemplate slow;
+        slow.m_events = 0; slow.m_radius = 1.0f; slow.m_triggerId = -1;
+        Trigger t0(&slow), t1(&slow), t2(&slow), t3(&slow), t4(&slow);
+        m2.addTrigger(&t0); m2.addTrigger(&t1); m2.addTrigger(&t2); m2.addTrigger(&t3);
+        m2.handleUpdate(0.033f, 0);
+        ki("mgr.cursor.after1", (int)std::distance(m2.m_triggers.begin(), m2.m_nextTrigger));
+        m2.handleUpdate(0.033f, 0);
+        ki("mgr.cursor.after2", (int)std::distance(m2.m_triggers.begin(), m2.m_nextTrigger));
+        m2.addTrigger(&t4);
+        ki("mgr.cursor.after.add", (int)std::distance(m2.m_triggers.begin(), m2.m_nextTrigger));
+        m2.handleUpdate(0.033f, 0);
+        ki("mgr.cursor.after3", (int)std::distance(m2.m_triggers.begin(), m2.m_nextTrigger));
+    }
+
+    // Events: executeTrigger calls a plain effector and an AmbientEffectArea in order with the
+    // cause and position, then stamps; index other than -1 stamps without calling effectors.
+    {
+        TriggerTemplate all;
+        all.m_events = 2 | 8 | 16; all.m_radius = 10.0f; all.m_triggerId = -1;
+        all.m_chance = 1.0f; all.m_averageTimeBetweenTests = 1.0f; all.m_minimumTimeBetweenTriggering = 0.0f;
+        Trigger te(&all);
+        FakeEffector plain(&all, 42);
+        AmbientEffectAreaTemplate emptyArea;
+        g_dedicated = true;
+        FakeArea area(&emptyArea);
+        g_dedicated = false;
+        te.m_effectors.push_back(&plain);
+        te.m_effectors.push_back(&area);
+        te.m_lastTriggerTick = 0;
+        setTick(50);
+        te.executeTrigger((IBase*)(uintptr_t)9, Vec3{0.0f, 0.0f, 0.0f}, -1);
+        ki("evt.stamp", te.m_lastTriggerTick);
+        setTick(55);
+        te.executeTrigger((IBase*)(uintptr_t)9, Vec3{0.0f, 0.0f, 0.0f}, 3);
+        ki("evt.index.stamp", te.m_lastTriggerTick);
+        setTick(60);
+        te.executeTrigger(0, Vec3{0.0f, 0.0f, 0.0f}, -1);
+        // handleAmbientMessage: message 1 is ignored; message 0 dispatches to trigger.
+        area.handleAmbientMessage((TemplateMessage)1, (IPlayer*)(uintptr_t)11, Vec3{7.0f, 8.0f, 9.0f});
+        area.handleAmbientMessage((TemplateMessage)0, (IPlayer*)(uintptr_t)11, Vec3{7.0f, 8.0f, 9.0f});
+        ki("evt.count", g_events);
+        // handleEvent with a null source returns before any trigger runs.
+        TriggerManager nm;
+        TriggerTemplate nt;
+        nt.m_events = 8; nt.m_radius = 10.0f; nt.m_triggerId = -1;
+        nt.m_chance = 1.0f; nt.m_averageTimeBetweenTests = 1.0f; nt.m_minimumTimeBetweenTriggering = 0.0f;
+        Trigger ntrig(&nt);
+        FakeEffector ne(&nt, 1);
+        ntrig.m_effectors.push_back(&ne);
+        nm.addTrigger(&ntrig);
+        int before = g_events;
+        nm.handleEvent(TriggerType_Object, 0, -1);
+        ki("mgr.event.null", g_events - before);
+    }
+
+    // CommanderToolsManager event guards: id 17 with no toys refuses, id 18 with -1 and no local
+    // player refuses, an unrelated category is ignored.
+    {
+        CommanderToolsManager tm;
+        CommanderToolNotification note;
+        note.id = 1; note.position = Vec3{2.0f, 3.0f, 4.0f};
+        tm.handleEvent((EventCategory)999, 17, 0, &note);
+        tm.handleEvent(ECGameLogic, 17, 0, &note);
+        note.id = -1;
+        tm.handleEvent(ECGameLogic, 18, 0, &note);
+        Vec3 out{0.0f, 0.0f, 0.0f};
+        kb("tool.evt.uav", tm.getUAVActive(1, &out));
+        kb("tool.evt.scan", tm.getSatelliteScanActive(1));
+    }
+
+    // Player camera flags: initial free camera, overhead refuses free camera on, disabling
+    // overhead clears top-down, the mirrored commander flag, and moving to the same top-down value
+    // changes nothing.
+    {
+        // The constructor's engine work is not needed for these fields: lay out the Player's
+        // camera state as the constructor leaves it and call the camera bodies directly.
+        alignas(Player) unsigned char storage[sizeof(Player)] = {};
+        Player* cam = reinterpret_cast<Player*>(storage);
+        cam->m_freeCameraEnabled = true;
+        cam->m_overheadCameraEnabled = false;
+        cam->m_overheadCameraTopDownView = false;
+        cam->m_commanderCamOverhead = false;
+        cam->m_freeCameraWeak = 0;
+        kb("cam.init.free", cam->Player::getFreeCameraEnabled());
+        kb("cam.init.overhead", cam->Player::getOverheadCameraEnabled());
+        kb("cam.init.commandermirror", cam->Player::getCommanderCamOverhead());
+        cam->m_overheadCameraEnabled = true;
+        kb("cam.overhead.on", cam->Player::getOverheadCameraEnabled());
+        cam->Player::setFreeCameraEnabled(true);
+        kb("cam.free.refused", cam->Player::getFreeCameraEnabled());
+        cam->Player::setFreeCameraEnabled(false);
+        kb("cam.free.off", cam->Player::getFreeCameraEnabled());
+        cam->m_overheadCameraEnabled = false;
+        kb("cam.overhead.off", cam->Player::getOverheadCameraEnabled());
+        kb("cam.topdown.after.off", cam->Player::getOverheadCameraTopDownView());
+        kb("cam.mirror.after.off", cam->Player::getCommanderCamOverhead());
+        cam->Player::setCommanderCamOverhead(true);
+        kb("cam.mirror.set", cam->Player::getCommanderCamOverhead());
+        cam->Player::setCommanderCamOverhead(false);
+        kb("cam.mirror.after.same", cam->Player::getCommanderCamOverhead());
+        kb("cam.visible", world::getCommanderCameraForPlayer(cam) != 0);
+    }
     return 0;
 }

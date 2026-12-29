@@ -18,7 +18,7 @@ pub fn in_area(position: game.Vec3, radius: f32, point: game.Vec3) -> bool {
     radius > std.f32.sqrt(dz * dz + dy * dy + dx * dx)
 }
 
-/// The index of a trigger in `State.triggers`, or none.
+/// A trigger with its two lists copied, for the manager's remove and setup passes.
 pub fn copy_trigger(t: Trigger) -> Trigger {
     Trigger {
         id: t.id, template: t.template, position: t.position, last_test_tick: t.last_test_tick,
@@ -27,6 +27,7 @@ pub fn copy_trigger(t: Trigger) -> Trigger {
     }
 }
 
+/// The index of a trigger in `State.triggers`, or none.
 pub fn index_of(s: State, id: u64) -> Option<u64> {
     for i in 0..s.triggers.len() { if s.triggers[i].id == id { return .Some(i) } }
     .None
@@ -34,11 +35,14 @@ pub fn index_of(s: State, id: u64) -> Option<u64> {
 
 // The manager's life.
 
-/// Appends a trigger. Deliberately no duplicate check and no cursor reset.
+/// Appends a trigger. Deliberately no duplicate check and no cursor reset: a cursor that was at the end
+/// stays at the end (the C++ iterator is list::end), so the next scan starts again from the first trigger.
 pub fn add_trigger(mut s: State, template: TriggerTemplate, position: game.Vec3) -> u64 {
     let id = s.next_trigger
     s.next_trigger += 1
+    let at_end = s.next >= s.triggers.len()
     s.triggers.push(Trigger { id, template, position, effectors: [], objects_in_area: [] })
+    if at_end { s.next = s.triggers.len() }
     id
 }
 
@@ -133,6 +137,7 @@ priv fn since_triggered(s: State, at: u64) -> f32 {
 
 /// A weapon, object or control point event. Weapons visit the active set only; control points have no area test.
 pub fn handle_event(mut s: State, kind: TriggerEvent, source: Source, position: game.Vec3, trigger_id: i32) {
+    if source is .Nobody { return }
     match kind {
         .Weapon => {
             let list = copy_u64s(s.active)
@@ -143,7 +148,7 @@ pub fn handle_event(mut s: State, kind: TriggerEvent, source: Source, position: 
                     && tt.events & 2 != 0
                     && in_area(s.triggers[at].position, tt.radius, position)
                 {
-                    update_on_event(mut s, at, source, position)
+                    update_on_event(mut s, at, kind, source, position)
                 }
             }
         }
@@ -151,7 +156,7 @@ pub fn handle_event(mut s: State, kind: TriggerEvent, source: Source, position: 
             for at in 0..s.triggers.len() {
                 let tt = s.triggers[at].template
                 if (trigger_id == -1 || tt.trigger_id == trigger_id) && tt.events & 16 != 0 {
-                    update_on_event(mut s, at, source, position)
+                    update_on_event(mut s, at, kind, source, position)
                 }
             }
         }
@@ -162,17 +167,21 @@ pub fn handle_event(mut s: State, kind: TriggerEvent, source: Source, position: 
                     && tt.events & 8 != 0
                     && in_area(s.triggers[at].position, tt.radius, position)
                 {
-                    update_on_event(mut s, at, source, position)
+                    update_on_event(mut s, at, kind, source, position)
                 }
             }
         }
     }
 }
 
-pub fn update_on_event(mut s: State, at: u64, source: Source, position: game.Vec3) {
+/// `Trigger::updateOnEvent`: a weapon event carries its firing player as cause and a zero position; an
+/// object event has no cause; a control point carries its own object and position.
+pub fn update_on_event(mut s: State, at: u64, kind: TriggerEvent, source: Source, position: game.Vec3) {
     if s.triggers[at].template.minimum_time_between_triggering > since_triggered(s, at) { return }
+    let cause: Source = match kind { .Object => .Nobody, .Weapon => source, .ControlPoint => source }
+    let place = match kind { .Weapon => game.NOWHERE, .ControlPoint => position, .Object => position }
     let chance = s.triggers[at].template.chance
-    if try_random_trigger(mut s, at, chance) { execute_trigger(mut s, at, source, position, -1) }
+    if try_random_trigger(mut s, at, chance) { execute_trigger(mut s, at, cause, place, -1) }
 }
 
 pub fn update_on_time(mut s: State, at: u64) {

@@ -70,6 +70,23 @@ test "the manager scans at most three list entries a tick, without wrapping mid-
     assert s.next == 3
 }
 
+test "adding a trigger after the scan cursor reached the end keeps it at the end and restarts at the first" {
+    let s = State.new()
+    for i in 0..4 {
+        let _ = add_trigger(mut s, TriggerTemplate { radius: 1.0 }, game.NOWHERE)
+        let _ = i
+    }
+    // Two passes over four: 3 + 1 entries scanned, cursor now at the end.
+    handle_update(mut s, 0.033)
+    handle_update(mut s, 0.033)
+    assert s.next == 4
+    let _ = add_trigger(mut s, TriggerTemplate { radius: 1.0 }, game.NOWHERE)
+    // list::end stays at the end after push_back; the next update resets to the first entry.
+    assert s.next == 5
+    handle_update(mut s, 0.033)
+    assert s.next == 3
+}
+
 test "a crossed trigger activates, runs its time check on the next tick, and calls plain and ambient effectors in order" {
     let s = State.new()
     s.clock.tick = 30
@@ -134,21 +151,49 @@ test "a weapon event visits the active set only; an object event needs the spher
     let inside = game.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
     handle_event(mut s, .Weapon, .Player(9), inside, -1)
     assert s.events.len() == 1
+    match s.events[0] {
+        .EffectorMessage { source, position, .. } => {
+            match source { .Player(9) => {}, _ => assert false }
+            assert position.x == 0.0 && position.y == 0.0 && position.z == 0.0
+        }
+        _ => assert false
+    }
     assert s.triggers[0].last_trigger_tick == 5
     assert s.triggers[1].last_trigger_tick == 0
     s.events.clear()
     s.clock.tick = 6
+    // A null source is ignored before any list or area test.
+    handle_event(mut s, .Weapon, .Nobody, inside, -1)
+    handle_event(mut s, .Object, .Nobody, inside, -1)
+    handle_event(mut s, .ControlPoint, .Nobody, inside, -1)
+    assert s.events.is_empty()
     // Object event outside: not in the sphere, no trigger runs.
     handle_event(mut s, .Object, .Object(3), outside, -1)
     assert s.events.is_empty()
-    // The same object inside reaches both triggers in list order.
+    // The same object inside reaches both triggers in list order; an object event has no cause
+    // and carries the source's position.
     handle_event(mut s, .Object, .Object(3), inside, -1)
     assert s.events.len() == 2
-    // Control point outside still runs, and an id filter keeps only the matching trigger.
+    match s.events[0] {
+        .EffectorMessage { source, position, .. } => {
+            assert source is .Nobody
+            assert position.x == 1.0 && position.y == 0.0 && position.z == 0.0
+        }
+        _ => assert false
+    }
+    // Control point outside still runs with its object as cause and its position; an id filter keeps
+    // only the matching trigger.
     s.events.clear()
     s.clock.tick = 7
     handle_event(mut s, .ControlPoint, .Object(4), outside, -1)
     assert s.events.len() == 2
+    match s.events[0] {
+        .EffectorMessage { source, position, .. } => {
+            match source { .Object(o) => assert o == 4, _ => assert false }
+            assert position.x == 50.0 && position.y == 0.0 && position.z == 0.0
+        }
+        _ => assert false
+    }
     s.events.clear()
     s.clock.tick = 8
     handle_event(mut s, .ControlPoint, .Object(4), outside, 7)
@@ -227,18 +272,24 @@ test "an area without a linked effect registers and draws no lifetime; one with 
     assert s.sampled.is_empty()
     s.clock.tick = 100
     let area = create_area(mut s, 0, .Some(linked), game.Vec3 { x: 5.0, y: 2.0, z: 0.0 })
-    // The constructor samples every child of the container, in order: three 1.0 draws.
+    // getChilds lists the container itself first, then its three children: count 4.
+    let tr = area_index(s, area).unwrap_or(99)
+    assert s.areas[tr].children.len() == 4
+    assert s.areas[tr].children[0] == linked
+    assert s.areas[tr].children[1] == 1 && s.areas[tr].children[2] == 2 && s.areas[tr].children[3] == 3
+    // The constructor samples every effect-bundle child, in order: three 1.0 draws.
     assert s.sampled.len() == 3
     assert s.sampled[0] == 1.0
     ambient_trigger(mut s, area, .Nobody, game.NOWHERE)
-    // WorldPref tick 100: last seed 93093. Draw 16518088 gives chosen 2.9691, index 2 (the third child).
+    // WorldPref tick 100: last seed 93093. Draw 16518088 gives chosen 1 + 3*0.9845 = 3.9535, index 3
+    // (the third direct child, where the full child list has index 0 = container).
     // The placement then draws from the updated seed 2114315213: x -0.23717, chord 0.97147, the next
     // draw gives z -0.45018; times radius 20: x -4.74345, z -9.00369.
     let e = s.events[0]
     match e {
         .PlayEffect { area: a, index, position, .. } => {
             assert a == area
-            assert index == 2
+            assert index == 3
             assert near(position.x, -4.7434521)
             assert near(position.z, -9.003689)
             assert position.y == 0.0
@@ -291,7 +342,7 @@ test "an area plays from the event place when asked, and attaches to the vehicle
     }
 }
 
-test "a networked ambient area plays nothing on the client, and a one-child container plays nothing either" {
+test "a networked ambient area plays nothing on the client; a one-child container plays its child" {
     let s = State.new()
     let bundle = Lifetime { distribution: 0, value: 1.0, variation: 0.0, relative: false }
     s.effect_templates.push(EffectTemplate { kind: 3, lifetime: bundle, children: [] })
@@ -307,8 +358,14 @@ test "a networked ambient area plays nothing on the client, and a one-child cont
     let net = create_area(mut s, 0, .Some(0), game.NOWHERE)
     let one = create_area(mut s, 1, .Some(1), game.NOWHERE)
     ambient_trigger(mut s, net, .Nobody, game.NOWHERE)
-    ambient_trigger(mut s, one, .Nobody, game.NOWHERE)
     assert s.events.is_empty()
+    // The one-child container's child list is [container, child], so an effect index of 1 is valid.
+    ambient_trigger(mut s, one, .Nobody, game.NOWHERE)
+    assert s.events.len() == 1
+    match s.events[0] {
+        .PlayEffect { area, index, .. } => { assert area == one && index == 1 }
+        _ => assert false
+    }
 }
 
 test "the area id counts every constructor and starts again only on removeAll" {
@@ -377,10 +434,64 @@ test "an effect whose lifetime draws -1 or 30 ends at once and still counts as a
     assert s.sampled.len() == 2
     assert s.sampled[0] == 30.0 && s.sampled[1] == 1.0
     s.clock.tick = 100
-    // Container of two: tick 100 chooses the C++ index 2.969 truncated to 2, clamped here to the last
-    // child (the C++ reads past its vector). The selected child's 1.0 draw keeps it alive.
+    // Container of two: its full child list is [container, 30-effect, 1-effect], count 3. Tick 100
+    // chooses 1 + 2*0.9845 = 2.969, index 2 (the 1-second child), whose draw keeps it alive.
     ambient_trigger(mut s, area, .Nobody, game.NOWHERE)
     assert s.sampled.len() == 3 && s.sampled[2] == 1.0
+    assert s.events.len() == 1
+    // A direct effect whose lifetime is 30 or -1 is destroyed at once: its draw counts, no play event
+    // is posted, and the dead link is pruned on the next play.
+    let dead_lifetimes: [f32; 2] = [-1.0, 30.0]
+    for i in 0..2 {
+        let lifetime = dead_lifetimes[i]
+        let z = State.new()
+        z.effect_templates.push(EffectTemplate { kind: 3, lifetime: Lifetime { distribution: 0, value: lifetime }, children: [] })
+        z.ambient_templates.push(AmbientTemplate {
+            name: "dead".clone(), radius: 1.0, trigger_id: 0, linked_effect_container: "fx".clone(),
+            project_on_heightmap: false
+        })
+        let dead = create_area(mut z, 0, .Some(0), game.NOWHERE)
+        assert z.sampled.len() == 1 && z.sampled[0] == lifetime
+        ambient_trigger(mut z, dead, .Nobody, game.NOWHERE)
+        assert z.events.is_empty()
+        assert z.sampled.len() == 2 && z.sampled[1] == lifetime
+        let ai = area_index(z, dead).unwrap_or(99)
+        assert z.areas[ai].effects.len() == 1 && !z.areas[ai].alive_effects[0]
+        ambient_trigger(mut z, dead, .Nobody, game.NOWHERE)
+        let ai2 = area_index(z, dead).unwrap_or(99)
+        assert z.events.is_empty()
+        assert z.areas[ai2].effects.len() == 1 && z.areas[ai2].effects[0] == 2
+    }
+}
+
+test "eleven live effects fit, a twelfth is refused, and expired effects free the list with new ids" {
+    let s = State.new()
+    s.clock.tick = 100
+    s.clock.time = TICK_TIME
+    s.effect_templates.push(EffectTemplate { kind: 3, lifetime: Lifetime { distribution: 0, value: 1.0 }, children: [] })
+    s.ambient_templates.push(AmbientTemplate {
+        name: "many".clone(), radius: 1.0, trigger_id: 0, linked_effect_container: "fx".clone(),
+        project_on_heightmap: false
+    })
+    let area = create_area(mut s, 0, .Some(0), game.NOWHERE)
+    assert s.sampled.len() == 1
+    for i in 0..12 {
+        ambient_trigger(mut s, area, .Nobody, game.NOWHERE)
+        let _ = i
+    }
+    // Eleven started; the twelfth returned before sampling or posting.
+    assert s.events.len() == 11
+    assert s.sampled.len() == 12
+    let ai = area_index(s, area).unwrap_or(99)
+    assert s.areas[ai].effects.len() == 11
+    assert s.areas[ai].effects[0] == 1 && s.areas[ai].effects[10] == 11
+    // A 1.0 s effect at 30 Hz is destroyed after 31 updates: at tick 132 the eleven links are dead.
+    s.clock.tick = 132
+    ambient_trigger(mut s, area, .Nobody, game.NOWHERE)
+    assert s.events.len() == 12
+    assert s.sampled.len() == 13
+    let ai2 = area_index(s, area).unwrap_or(99)
+    assert s.areas[ai2].effects.len() == 1 && s.areas[ai2].effects[0] == 12
 }
 
 test "tools: timers tick down in C++ order, readiness needs a live toy and no reload" {
@@ -481,15 +592,15 @@ test "tools: marks reach this computer only for its own team; a scan needs a com
     assert s.marks.len() == 1
     match s.marks[0] { .Uav { team, position } => { assert team == 2 && position.x == 4.0 }, _ => assert false }
     // A non-commander's scan is refused; a local commander's scan shows.
-    assert !handle_satellite_event(mut s, 3, true, false, 2, 10.0, 5.0)
-    assert !handle_satellite_event(mut s, 3, true, true, 0, 10.0, 5.0)
+    assert !handle_satellite_event(mut s, 3, false, 2, 10.0, 5.0)
+    assert !handle_satellite_event(mut s, 3, true, 0, 10.0, 5.0)
     update_toys(mut s, [RemoteToy { kind: 2, team: 2, hit_points: 10.0, max_hit_points: 10.0 }])
-    assert handle_satellite_event(mut s, -1, true, true, 2, 10.0, 5.0)
+    assert handle_satellite_event(mut s, -1, true, 2, 10.0, 5.0)
     match s.marks[1] { .Scan { team } => assert team == 2, _ => assert false }
     // A remote player's scan does not show here.
     update_toys(mut s, [RemoteToy { kind: 2, team: 2, hit_points: 10.0, max_hit_points: 10.0 }])
     s.tools.teams[1].scan_reload_time = 0.0
-    assert handle_satellite_event(mut s, 7, false, true, 2, 10.0, 5.0)
+    assert handle_satellite_event(mut s, 7, true, 2, 10.0, 5.0)
     assert s.marks.len() == 2
     // Artillery and supply marks are for the local team only.
     report_artillery(mut s, 1, p, true)
@@ -515,8 +626,15 @@ test "the drop deviation uses the C++ runtime rand and the radii (3, 4) make the
 
 test "the commander's camera: free camera waits for the overhead camera; top-down saves and restores the view" {
     let s = State.new()
-    // Overhead on, then free camera on: refused.
+    // The C++ constructor starts with the free camera flag on.
+    assert s.camera.free_camera
+    // Overhead on refuses a request to turn the free camera on and leaves the flag as it was.
     set_overhead(mut s, true, true, true, 55.0, 500)
+    assert !set_free_camera(mut s, true, true)
+    assert s.camera.free_camera && s.camera.requests.is_empty()
+    // Turning it off is always allowed, and then turning it on is refused while overhead is on.
+    assert set_free_camera(mut s, false, true)
+    assert !s.camera.free_camera
     assert !set_free_camera(mut s, true, true)
     assert !s.camera.free_camera
     // Overhead off turns top-down off; free camera may come on and asks the free camera for mode 1.
@@ -568,23 +686,35 @@ test "the commander's camera: free camera waits for the overhead camera; top-dow
     assert s.camera.dynamic_shadows
     assert !s.camera.terrain_flag
     assert s.camera.view_distance == 900
-    // Without a camera the flag still stores.
+    // Without a camera the flag still stores, but no save happens; turning off restores the old save.
+    s.camera.view_distance = 123
     assert set_top_down(mut s, true, false, 0.0, 900)
     assert s.camera.top_down
+    assert s.camera.view_distance == 123
+    assert s.camera.saved_view_distance == 900
+    assert set_top_down(mut s, false, false, 0.0, 900)
+    assert s.camera.view_distance == 900
 }
 
-test "the commander camera is visible only to the local commander; top-down also needs the mirrored flag" {
+test "the commander camera needs the local commander, top-down on and the mirrored flag" {
     let s = State.new()
-    assert commander_camera_visible(s, true, true)
+    assert !commander_camera_visible(s, true, true)
     assert !commander_camera_visible(s, false, true)
     assert !commander_camera_visible(s, true, false)
-    set_overhead(mut s, true, true, true, 55.0, 500)
+    set_overhead(mut s, true, true, false, 55.0, 500)
+    assert !commander_camera_visible(s, true, true)
     set_top_down(mut s, true, false, 55.0, 500)
     assert top_down_view(s, true)
     assert !top_down_view(s, false)
     assert commander_camera_visible(s, true, true)
-    // The mirrored flag is what the top-down camera path checks; set_top_down sets it on.
     assert s.camera.commander_overhead
+    // Without the mirrored flag the top-down view still hides the commander camera.
+    s.camera.commander_overhead = false
+    assert !commander_camera_visible(s, true, true)
+    // Top-down off hides it again.
+    s.camera.commander_overhead = true
+    assert set_top_down(mut s, false, false, 55.0, 500)
+    assert !commander_camera_visible(s, true, true)
 }
 
 test "the raw random and its draws match the engine's seed values" {
@@ -605,16 +735,27 @@ test "a player's view calls reach the commander camera through the world" {
     let w = game.World.new()
     let id = game.rules.players.make(mut w, 1, "Ann")
     game.rules.players.add(mut w, id)
+    game.rules.players.set_team(mut w, id, 1, false)
     w.players.local = .Some(id)
     game.rules.players.set_commander(mut w, id, true)
     game.rules.players.set_overhead(mut w, id, true)
-    game.rules.players.look_top_down(mut w, true)
+    w.rules.commander.camera.view_distance = 777
+    game.rules.players.set_top_down(mut w, id, true)
     assert game.rules.commander.is_top_down(w.rules.commander)
     assert game.rules.commander.view_distance_of(w.rules.commander) == 500
-    game.rules.players.look_top_down(mut w, false)
+    // set_overhead(false) clears overhead before set_top_down(false); the restore still runs.
+    game.rules.players.set_overhead(mut w, id, false)
     assert !game.rules.commander.is_top_down(w.rules.commander)
+    assert game.rules.commander.view_distance_of(w.rules.commander) == 777
     game.rules.players.look_from_free_camera(mut w, id)
     game.rules.players.set_view(mut w, id, 2)
+    // A remote player's free camera flag changes that player only, never the local camera request.
+    let other = game.rules.players.make(mut w, 1, "Bob")
+    game.rules.players.add(mut w, other)
+    game.rules.players.set_free_camera(mut w, other, true)
+    assert game.rules.players.get(w, other).free_camera
+    // A remote player's free camera look also leaves the local camera's requests alone.
+    game.rules.players.look_from_free_camera(mut w, other)
     let requests = game.rules.commander.requests_of(w.rules.commander)
     assert requests.len() == 2
     assert requests[0].mode == 1 && requests[0].interpolated

@@ -84,7 +84,7 @@ pub fn set_free_camera(mut w: game.World, id: PlayerId, on: bool) {
     let i = at(w, id)
     if on && w.players.list[i].overhead { return }
     w.players.list[i].free_camera = on
-    if on { look_from_free_camera(mut w, id) }
+    if on && w.players.local == .Some(id) { look_from_free_camera(mut w, id) }
 }
 
 pub fn set_overhead(mut w: game.World, id: PlayerId, on: bool) {
@@ -297,15 +297,16 @@ pub fn ask_for_votes(mut w: game.World, id: PlayerId) { note(mut w, "votes ", id
 pub fn set_view(mut w: game.World, id: PlayerId, view: i32) {
     let p = get(w, id)
     let commands = is_top_down(p) && p.from_above && w.players.local == .Some(id)
+    let free = p.free_camera
+    let in_vehicle = p.vehicle.is_some()
     if w.players.local == .Some(id) { game.rules.commander.set_view(mut w.rules.commander, view) }
-    if w.check.on && (commands || p.free_camera || p.vehicle.is_some()) { note(mut w, "view $view ", id) }
+    if w.check.on && (commands || free || in_vehicle) { note(mut w, "view $view ", id) }
 }
-/// The free camera comes on and asks its camera for view mode 1, interpolated. A player with no free camera
-/// object has no mode to select, which `set_free_camera` skips.
+/// The free camera comes on and asks its camera for view mode 1, interpolated. Only the local player's
+/// camera belongs to this model; a remote player's flag changes nothing here.
 pub fn look_from_free_camera(mut w: game.World, id: PlayerId) {
-    if w.players.local == .Some(id) {
-        let _ = game.rules.commander.set_free_camera(mut w.rules.commander, true, true)
-    }
+    let has_camera = w.players.local == .Some(id)
+    if has_camera { let _ = game.rules.commander.set_free_camera(mut w.rules.commander, true, has_camera) }
     note(mut w, "free camera ", id)
 }
 /// The local commander looks straight down, or no longer: angle of view, fog and distances change. The

@@ -34,6 +34,38 @@ priv fn show_v3(x: f32, y: f32, z: f32) -> str {
     s.push(show_f(z))
     s
 }
+priv fn source_number(src: Source) -> str {
+    match src {
+        .Nobody => "-1"
+        .Player(n) => show_i(n)
+        .Object(id) => show_u(id)
+    }
+}
+priv fn emit_events(mut out: std.bytes.Bytes, events: Vec<Event>, seen: i32) -> i32 {
+    let count = seen
+    for e in events {
+        match e {
+            .EffectorMessage { effector, source, position, .. } => {
+                put(mut out, "evt.kind", "plain")
+                let eid = match effector { .Object(o) => o, .Area(a) => a }
+                put(mut out, "evt.effector", show_u(eid))
+                put(mut out, "evt.source", source_number(source))
+                put(mut out, "evt.pos", show_v3(position.x, position.y, position.z))
+                count += 1
+            }
+            .AmbientMessage { effector, source, position, .. } => {
+                put(mut out, "evt.kind", "ambient")
+                let eid = match effector { .Object(o) => o, .Area(a) => a }
+                put(mut out, "evt.effector", show_u(eid))
+                put(mut out, "evt.source", source_number(source))
+                put(mut out, "evt.pos", show_v3(position.x, position.y, position.z))
+                count += 1
+            }
+            .PlayEffect { .. } => {}
+        }
+    }
+    count
+}
 
 pub fn main() needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let args = std.os.args()
@@ -107,7 +139,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     s.triggers[i].last_trigger_tick = 60
     s.clock.tick = 61
     s.clock.time = TICK_TIME
-    update_on_event(mut s, id, Source.Nobody, game.Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+    update_on_event(mut s, id, .Object, Source.Nobody, game.Vec3 { x: 0.0, y: 0.0, z: 0.0 })
     let eg = s.triggers[i].last_trigger_tick
     put(mut out, "event.gated.stamp", show_i(eg))
 
@@ -126,12 +158,6 @@ pub fn main() needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     remove_all(mut m)
     let cl = m.triggers.len() - base
     put(mut out, "mgr.cleared", show_u(cl))
-    handle_update(mut m, 0.033)
-    let up = m.triggers.len() - base
-    put(mut out, "mgr.update.empty", show_u(up))
-    handle_event(mut m, .Object, Source.Nobody, game.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, -1)
-    let ev = m.triggers.len() - base
-    put(mut out, "mgr.event.null", show_u(ev))
 
     let at = AmbientTemplate {}
     put(mut out, "amb.tpl.trigger", show_i(at.trigger_id))
@@ -194,7 +220,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     t.tools.teams[0].scan_active_time = 3.0
     t.tools.teams[0].uav_position = game.Vec3 { x: 5.0, y: 20.0, z: -7.0 }
     let upos = uav_active(t, 1).unwrap_or(game.Vec3 { x: 0.0, y: 0.0, z: 0.0 })
-    put(mut out, "state.uav.active", "1")
+    put(mut out, "state.uav.active", bit(uav_active(t, 1).is_some()))
     put(mut out, "state.uav.pos", show_v3(upos.x, upos.y, upos.z))
     put(mut out, "state.scan.active", bit(scan_active(t, 1)))
     let toys: Vec<RemoteToy> = [
@@ -221,6 +247,94 @@ pub fn main() needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     put(mut out, "dev.2", show_v3(d2.x, d2.y, d2.z))
     let d3 = drop_deviation(mut t, 100, 4)
     put(mut out, "dev.3", show_v3(d3.x, d3.y, d3.z))
+
+    // Scan cursor across two passes, an append at the end, and the restart.
+    let cur = State.new()
+    for i in 0..4 {
+        let _ = add_trigger(mut cur, TriggerTemplate { radius: 1.0 }, game.NOWHERE)
+        let _ = i
+    }
+    handle_update(mut cur, 0.033)
+    put(mut out, "mgr.cursor.after1", show_u(cur.next))
+    handle_update(mut cur, 0.033)
+    put(mut out, "mgr.cursor.after2", show_u(cur.next))
+    let _ = add_trigger(mut cur, TriggerTemplate { radius: 1.0 }, game.NOWHERE)
+    put(mut out, "mgr.cursor.after.add", show_u(cur.next))
+    handle_update(mut cur, 0.033)
+    put(mut out, "mgr.cursor.after3", show_u(cur.next))
+
+    // Events: plain effector then ambient area, cause and place, index rule, null source and
+    // handleAmbientMessage delivery.
+    let evs = State.new()
+    evs.clock.time = TICK_TIME
+    let etpl = TriggerTemplate {
+        events: 30, radius: 10.0, trigger_id: -1, chance: 1.0,
+        average_time_between_tests: 1.0, minimum_time_between_triggering: 0.0
+    }
+    let _ = add_trigger(mut evs, etpl, game.NOWHERE)
+    evs.clock.tick = 50
+    evs.ambient_templates.push(AmbientTemplate { name: "zone".clone(), trigger_id: -1, linked_effect_container: "".clone() })
+    let ev_area = create_area(mut evs, 0, .None, game.NOWHERE)
+    evs.triggerables.push(Triggerable { trigger_id: -1, effector: .Object(42) })
+    setup_trigger_links(mut evs)
+    let seen = 0
+    execute_trigger(mut evs, 0, .Player(9), game.NOWHERE, -1)
+    seen = emit_events(mut out, evs.events, seen)
+    evs.events.clear()
+    put(mut out, "evt.stamp", show_i(evs.triggers[0].last_trigger_tick))
+    evs.clock.tick = 55
+    execute_trigger(mut evs, 0, .Player(9), game.NOWHERE, 3)
+    seen = emit_events(mut out, evs.events, seen)
+    evs.events.clear()
+    put(mut out, "evt.index.stamp", show_i(evs.triggers[0].last_trigger_tick))
+    evs.clock.tick = 60
+    execute_trigger(mut evs, 0, .Nobody, game.NOWHERE, -1)
+    seen = emit_events(mut out, evs.events, seen)
+    evs.events.clear()
+    evs.triggers[0].effectors = [.Area(ev_area)]
+    execute_trigger(mut evs, 0, .Player(11), game.Vec3 { x: 7.0, y: 8.0, z: 9.0 }, -1)
+    seen = emit_events(mut out, evs.events, seen)
+    evs.events.clear()
+    put(mut out, "evt.count", show_i(seen))
+
+    let ns = State.new()
+    ns.clock.tick = 60
+    ns.clock.time = TICK_TIME
+    let _ = add_trigger(mut ns, TriggerTemplate {
+        events: 8, radius: 10.0, trigger_id: -1, chance: 1.0,
+        average_time_between_tests: 1.0, minimum_time_between_triggering: 0.0
+    }, game.NOWHERE)
+    ns.triggerables.push(Triggerable { trigger_id: -1, effector: .Object(1) })
+    setup_trigger_links(mut ns)
+    ns.active.push(0)
+    handle_event(mut ns, .Object, .Nobody, game.NOWHERE, -1)
+    put(mut out, "mgr.event.null", show_i(ns.events.len().to_i32()))
+
+    let ts = State.new()
+    handle_uav_event(mut ts, 1, game.Vec3 { x: 2.0, y: 3.0, z: 4.0 }, 10.0, 20.0)
+    let _ = handle_satellite_event(mut ts, -1, false, 1, 10.0, 20.0)
+    put(mut out, "tool.evt.uav", bit(uav_active(ts, 1).is_some()))
+    put(mut out, "tool.evt.scan", bit(scan_active(ts, 1)))
+
+    let cs = State.new()
+    put(mut out, "cam.init.free", bit(cs.camera.free_camera))
+    put(mut out, "cam.init.overhead", bit(cs.camera.overhead))
+    put(mut out, "cam.init.commandermirror", bit(cs.camera.commander_overhead))
+    set_overhead(mut cs, true, true, false, 0.0, 500)
+    put(mut out, "cam.overhead.on", bit(cs.camera.overhead))
+    let _ = set_free_camera(mut cs, true, true)
+    put(mut out, "cam.free.refused", bit(cs.camera.free_camera))
+    let _ = set_free_camera(mut cs, false, true)
+    put(mut out, "cam.free.off", bit(cs.camera.free_camera))
+    set_overhead(mut cs, false, true, false, 0.0, 500)
+    put(mut out, "cam.overhead.off", bit(cs.camera.overhead))
+    put(mut out, "cam.topdown.after.off", bit(cs.camera.top_down))
+    put(mut out, "cam.mirror.after.off", bit(cs.camera.commander_overhead))
+    cs.camera.commander_overhead = true
+    put(mut out, "cam.mirror.set", bit(cs.camera.commander_overhead))
+    let _ = set_top_down(mut cs, false, false, 0.0, 500)
+    put(mut out, "cam.mirror.after.same", bit(cs.camera.commander_overhead))
+    put(mut out, "cam.visible", bit(commander_camera_visible(cs, true, true)))
 
     let _ = a0
     let _ = a1

@@ -77,7 +77,7 @@ pub fn create_area(mut s: State, template_id: u64, linked: Option<u64>, position
     }
     let area = AmbientArea {
         id, template, position, template_id, linked: NONE_TEMPLATE, children: [], last_random: SEED.to_i32(),
-        effects: [], alive_effects: [], last_index: 0
+        effects: [], alive_effects: [], effect_ends: [], next_effect: 0, last_index: 0
     }
     s.areas.push(area)
     let at = s.areas.len() - 1
@@ -94,7 +94,22 @@ pub fn create_area(mut s: State, template_id: u64, linked: Option<u64>, position
     }
     if kind != 2 { return id.to_u64() }
     s.areas[at].linked = tid
-    let children = copy_u64s(s.effect_templates[tid].children)
+    // getChilds pushes the object itself, then each child's subtree in pre-order.
+    let children: Vec<u64> = []
+    let stack: Vec<u64> = []
+    stack.push(tid)
+    while stack.len() > 0 {
+        let node = stack.remove(stack.len() - 1) catch { _ => 0 }
+        children.push(node)
+        if node < s.effect_templates.len() {
+            let direct = copy_u64s(s.effect_templates[node].children)
+            let j = direct.len()
+            while j > 0 {
+                j -= 1
+                stack.push(direct[j])
+            }
+        }
+    }
     s.areas[at].children = children.clone()
     for child in children {
         if child < s.effect_templates.len() && s.effect_templates[child].kind == 3 {
@@ -131,6 +146,7 @@ priv fn take_area(mut s: State, at: u64) -> AmbientArea {
         template_id: s.areas[at].template_id, linked: s.areas[at].linked,
         children: copy_u64s(s.areas[at].children), last_random: s.areas[at].last_random,
         effects: copy_u64s(s.areas[at].effects), alive_effects: [b for b in s.areas[at].alive_effects],
+        effect_ends: [e for e in s.areas[at].effect_ends], next_effect: s.areas[at].next_effect,
         last_index: s.areas[at].last_index
     }
 }
@@ -227,26 +243,42 @@ pub fn play_effect(mut s: State, area_id: u64, index: i32, relative: game.Vec3, 
         return
     }
     if !has_selected { return }
-    s.events.push(.PlayEffect { area: area_id, index, position: relative, on: event_object })
-    s.areas[ai].last_index = index
-    // Prune links whose effect is gone. No effect is ever killed by another, so only dead ones go.
+    // Prune links whose effect is gone: ended at once or past its lifetime.
+    let now = s.clock.tick.to_i32()
     let kept_e: Vec<u64> = []
     let kept_a: Vec<bool> = []
+    let kept_end: Vec<i32> = []
     for i in 0..s.areas[ai].effects.len() {
-        if s.areas[ai].alive_effects[i] {
+        let alive = s.areas[ai].alive_effects[i]
+        let end = s.areas[ai].effect_ends[i]
+        if alive && !(end >= 0 && now >= end) {
             kept_e.push(s.areas[ai].effects[i])
             kept_a.push(true)
+            kept_end.push(end)
         }
     }
     s.areas[ai].effects = kept_e
     s.areas[ai].alive_effects = kept_a
+    s.areas[ai].effect_ends = kept_end
+    // The C++ checks before pushing: eleven live effects fit, a twelfth is refused and draws nothing.
     if s.areas[ai].effects.len() > 10 { return }
-    let effect_id = s.areas[ai].effects.len() + 1
+    let effect_id = s.areas[ai].next_effect + 1
+    s.areas[ai].next_effect = effect_id
     s.areas[ai].effects.push(effect_id)
     s.areas[ai].alive_effects.push(true)
+    s.areas[ai].effect_ends.push(-1)
     let last = s.areas[ai].effects.len() - 1
     let dist = s.effect_templates[selected].lifetime
     let lifetime = sample_lifetime(mut s, dist)
     s.sampled.push(lifetime)
-    if lifetime == -1.0 || lifetime == 30.0 { s.areas[ai].alive_effects[last] = false }
+    if lifetime == -1.0 || lifetime == 30.0 {
+        s.areas[ai].alive_effects[last] = false
+        return
+    }
+    // EffectBundle::handleUpdate subtracts deltaTime each tick and dies once the rest is below zero.
+    let tick_time = if s.clock.time > 0.0 { s.clock.time } else { TICK_TIME }
+    let ticks = (lifetime.to_f64() / tick_time).to_i32() + 1
+    s.areas[ai].effect_ends[last] = now + ticks
+    s.areas[ai].last_index = index
+    s.events.push(.PlayEffect { area: area_id, index, position: relative, on: event_object })
 }
