@@ -76,6 +76,14 @@ class Script:
                     break
         return value.to_bytes(size + 1, "little").hex()
 
+    def sent(self):
+        """Any event that goes into the queue. A chat text shorter than its own tail is left out: C++ reads in front of it."""
+        number = self.r.choice(SENT)
+        e = bytearray.fromhex(self.event(number, 0))
+        if number == 15 and e[0] & 128 and e[1] < 12:
+            e[1] += 12
+        return e.hex()
+
     def events(self, each):
         r = self.r
         for number in [*NUMBERS, 0, 18, 33, 44, 52, 53, 67, 70, 127]:
@@ -92,7 +100,7 @@ class Script:
             e = r.choice("aaab")
             what = r.random()
             if what < 0.25:
-                self.lines += [f"push {e} {self.event(r.choice(SENT), 0)}" for _ in range(r.choice([1, 1, 3, 40]))]
+                self.lines += [f"push {e} {self.sent()}" for _ in range(r.choice([1, 1, 3, 40]))]
             elif what < 0.33:
                 size = r.choice([1, 62, 63, 64, 189, 190, r.randint(1, 900)])
                 self.lines.append(f"block {e} {r.choice([0, 2, 5, 7, r.getrandbits(32)])} {r.randbytes(size).hex()}")

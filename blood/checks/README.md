@@ -21,6 +21,9 @@ and under a memory limit; windows open on workspace 4 under Hyprland without tak
 It needs the installed C++ server and client next to the game folder (`blood-client/server`,
 `cpp-client`), gdb, and a desktop session. Rounds use a network of their own, so no port is taken.
 
+`live/joining.py SERVER PROGRAM WORK` is not part of the table: the built `programs/check_joining` joins the C++ server ten times in a
+row, plays a moment and leaves, and stays through a change of the map.
+
 ## What a row means
 
 | Result | Meaning |
@@ -56,4 +59,5 @@ the same place. Never raise it to make a check pass.
 | network | soldier positions the Blood client receives against the server's log; there is no Blood server yet |
 | objects | made-up scripts of creating, linking, moving, ticking and deleting, with events, network ids and players: every call and field against `ObjectManager.cpp`, `Object.cpp`, `Bundle.cpp`, `EventManager.cpp`, `NetworkManager.cpp` and `PlayerManager.cpp`; the part's own tests |
 | ammunition | made-up weapons, every field after every call, against `AmmoComp.cpp` and its two kinds |
+| events | the bytes of all 60 network events, damaged ones too; event blocks, data and chat over connections that lose packets; server and map descriptions; content sums and key answers, against `Game/GameEvents` and `Game/Common`; loading, changing maps and leaving by the part's own tests |
 | hud, sound, window | their own checks: they have no C++ counterpart |
