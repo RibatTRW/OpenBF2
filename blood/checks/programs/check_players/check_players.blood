@@ -1,0 +1,363 @@
+/// Plays a script of steps against the players and squads of game.World and prints every call and every change.
+/// checks/cpp/players.cpp plays the same script with the C++ classes and must print the same.
+///
+/// Usage: check_players <script>
+namespace check_players
+
+priv fn number(s: str) -> i32 { (std.num.parse_i64(s) ?? 0).to_i32() }
+priv fn word(s: str) -> u32 { (std.num.parse_i64(s) ?? 0).to_u32() }
+priv fn yes(b: bool) -> u32 { if b { 1 } else { 0 } }
+priv fn bits(f: f32) -> u32 { std.f32.to_bits(f) }
+priv fn long(f: f64) -> u64 { std.f64.to_bits(f) }
+/// The bytes that go over the network hold no more of a number.
+priv fn byte(n: i32) -> i32 { n & 255 }
+
+priv fn say(mut w: game.World, text: str) { w.check.notes.push(text.clone()) }
+priv fn who(w: game.World, s: str) -> Option<game.rules.players.PlayerId> { game.rules.players.from_number(w, number(s)) }
+priv fn number_of(w: game.World, id: Option<game.rules.players.PlayerId>) -> i32 { if id is .Some(p) { game.rules.players.number_of(w, p) } else { -1 } }
+
+// Printing.
+
+priv fn show(o: game.rules.players.squads.Order) -> str {
+    let s = "${byte(o.kind)} ${o.target} ${yes(o.accepted)}"
+    for p in o.points { s = "$s ${bits(p.x)},${bits(p.y)},${bits(p.z)}" }
+    s
+}
+priv fn show_if(what: str, o: Option<game.rules.players.squads.Order>) -> str { if o is .Some(order) { " $what ${show(order)}" } else { " -" } }
+
+priv fn player_line(p: game.rules.players.Player) -> str {
+    let invited: i32 = 0
+    for squad in p.invited { invited |= 1i32 << squad }
+    let out: Vec<str> = []
+    out.push("p ${p.number} ${p.name} team=${p.team},${p.squad},${yes(p.commander)},${yes(p.squad_leader)},$invited bot=${yes(p.is_bot)} net=${p.net}")
+    out.push(" in=${yes(p.vehicle.is_some())}${yes(p.soldier.is_some())} con=${yes(p.connected)},${long(p.time_connected)}")
+    let s = p.score
+    out.push(" score=${s.score},${s.kills},${s.deaths},${s.rank},${s.skill},${s.team_work},${s.command},${s.team_kills},${s.firsts},${s.seconds},${s.thirds}")
+    out.push(" life=${yes(p.living)},${yes(p.man_down)},${p.man_down_at},${p.spawn_at},${p.spawn_group},${p.kit} unlocks=")
+    for i in 0..4 {
+        let levels = ["$level" for level in p.unlocks[i]]
+        out.push(";${std.text.join(levels, ",")}")
+    }
+    out.push(" ping=${p.ping} out=${bits(p.outside)} flag=${yes(p.in_flag_area)}${yes(p.has_flag)} watch=${p.watches}")
+    out.push(" fire=${yes(p.firing[0])}${yes(p.firing[1])}${yes(p.firing[2])},${yes(p.fired)},${p.presses},${yes(p.reload)} run=${yes(p.sprinting)}${yes(p.sprinting_before)}")
+    out.push(" gave=${p.healed_at},${p.ammo_given_at} medic=${yes(p.calls_medic)},${long(p.medic_time)} mask=${yes(p.gas_mask)}${yes(p.night_vision)}")
+    out.push(" post=${assets(p.assets)},${long(p.commander_until)},${long(p.reapply_wait)} see=${yes(p.free_camera)}${yes(p.overhead)}${yes(p.top_down)}${yes(p.from_above)}")
+    out.push(" voice=${yes(p.voice_on)}${yes(p.ask_voice)}${yes(p.muted)},${long(p.last_talk)} said=${p.said},${p.held_back},${bits(p.said_since)}")
+    out.push(" check=${yes(p.check_team)},${p.team_checks} kept=${yes(p.fresh)},${p.newest}")
+    for k in p.kept { out.push(" ${k.presses},${yes(k.commander)},${assets(k.assets)}") }
+    std.text.join(out, "")
+}
+priv fn assets(a: game.rules.players.Assets) -> str {
+    let ready = "${yes(a.drone_ready)}${yes(a.scan_ready)}${yes(a.scan_on)}${yes(a.artillery_on)}${yes(a.drone_on)}"
+    "$ready,${bits(a.scan)},${bits(a.artillery)},${bits(a.drone)}"
+}
+
+/// A line is printed when it is not the one printed last under this name.
+struct Shown { what: str, line: str }
+priv fn print(mut shown: Vec<Shown>, mut out: Vec<str>, what: str, line: str) {
+    for i in 0..shown.len() {
+        if shown[i].what == what {
+            if shown[i].line == line { return }
+            shown[i].line = line.clone()
+            out.push(line.clone())
+            return
+        }
+    }
+    shown.push(Shown { what: what.clone(), line: line.clone() })
+    out.push(line.clone())
+}
+
+priv fn message(m: game.rules.players.ToServer) -> str {
+    match m {
+        .CheckTeam { player, team, local, local_team } => "team ${byte(player)} ${byte(team)} ${byte(local)} ${byte(local_team)}"
+        .Voice { player, on } => "voice ${byte(player)} ${yes(on)}"
+        .JoinSquad { team, squad, player } => "join ${byte(team)} ${byte(squad)} ${byte(player)}"
+        .LeaveSquad { team, squad, player, forget_invitation } => "leave ${byte(team)} ${byte(squad)} ${byte(player)} ${yes(forget_invitation)}"
+        .Invite { team, squad, player, invited } => "invite ${byte(team)} ${byte(squad)} ${byte(player)} ${yes(invited)}"
+        .SquadLeader { team, squad, player } => "leader ${byte(team)} ${byte(squad)} ${byte(player)}"
+        .SquadName { team, squad, player, name } => "name ${byte(team)} ${byte(squad)} ${byte(player)} $name"
+        .PrivateSquad { team, squad, private } => "private ${byte(team)} ${byte(squad)} ${yes(private)}"
+        .AcceptOrder { team, squad, accepted, from, request } => "accept ${byte(team)} ${byte(squad)} ${yes(accepted)} $from ${byte(request)}"
+        .GiveOrder { team, squad, from, order } => "order ${byte(team)} ${byte(squad)} $from ${show(order)}"
+        .Commander { what, team, player } => "commander $what ${byte(team)} $player"
+    }
+}
+
+priv fn print_all(mut w: game.World, mut shown: Vec<Shown>, mut out: Vec<str>) {
+    for n in w.check.notes { out.push(n.clone()) }
+    w.check.notes.clear()
+    for m in w.players.outbox { out.push("say ${message(m)}") }
+    w.players.outbox.clear()
+    for e in w.events.waiting {
+        let category: i32 = if e.category == .Hud { 2 } else { 0 }
+        out.push("later $category ${e.id} ${bits(e.due.to_f32())}")
+    }
+    w.events.waiting.clear()
+    for m in w.players.medals { out.push("medal ${m.player} ${m.medal} ${m.grade}") }
+    w.players.medals.clear()
+
+    let s = "all ${number_of(w, w.players.active)} ${number_of(w, w.players.local)}:"
+    for id in w.players.playing { s = "$s ${game.rules.players.number_of(w, id)}" }
+    print(mut shown, mut out, "all", s)
+    for id in w.players.playing {
+        let p = game.rules.players.get(w, id)
+        print(mut shown, mut out, "p${p.number}", player_line(p))
+    }
+    for i in 0..2 {
+        let t = w.players.teams.scores[i]
+        let counts = ["$n" for n in t.counts]
+        print(mut shown, mut out, "t$i", "t ${i + 1} ${t.tickets} ${t.rounds_won} ${t.ticket_state} ${yes(t.bleeds)} ${std.text.join(counts, ",")}")
+    }
+    print(mut shown, mut out, "result", "result ${w.players.teams.winner} ${w.players.teams.victory}")
+    let q = w.players.squads
+    print(mut shown, mut out, "posts", "posts ${q.commanders[0]} ${q.commanders[1]}${show_if("mark", q.marks[0])}${show_if("mark", q.marks[1])}")
+    for i in 0..20 {
+        let squad = w.players.squads.list[i]
+        let line = "s ${i / 10 + 1} ${i % 10} ${squad.name} ${squad.founder} ${yes(squad.private)}"
+        line = "$line${show_if("order", squad.order)}${show_if("order", squad.commander_order)}"
+        for r in squad.requests { line = "$line${show_if("asks", r)}" }
+        print(mut shown, mut out, "s$i", line)
+    }
+}
+
+// Playing one step.
+
+priv fn order_at(v: Vec<str>, i: u64) -> game.rules.players.squads.Order {
+    let points: [game.Vec3; 3] = [game.NOWHERE; 3]
+    for k in 0..3 {
+        let at = i + 3 + k * 3
+        points[k] = game.Vec3 { x: std.f32.from_bits(word(v[at])), y: std.f32.from_bits(word(v[at + 1])), z: std.f32.from_bits(word(v[at + 2])) }
+    }
+    game.rules.players.squads.Order { kind: number(v[i]), target: word(v[i + 1]), points, accepted: v[i + 2] == "1" }
+}
+priv fn giver(s: str) -> game.rules.players.squads.From { game.rules.players.squads.from_number(number(s)) ?? .Leader }
+priv fn hex(b: u8) -> u8 { if b >= 97 { b - 87 } else { b - 48 } }
+priv fn message_of(s: str) -> game.rules.players.Bits {
+    let digits = std.bytes.of_str(s)
+    let bytes: Vec<u8> = []
+    for k in 0..digits.len() / 2 { bytes.push(hex(digits[2 * k]) * 16 + hex(digits[2 * k + 1])) }
+    let end = bytes.len() * 8
+    game.rules.players.Bits { bytes, at: 0, end }
+}
+
+priv fn start() -> game.World {
+    let w = game.World.new()
+    w.check.on = true
+    game.events.listen(mut w, .Logic, .Check(0), 0)
+    game.events.listen(mut w, .Hud, .Check(2), 0)
+    w
+}
+/// In a vehicle of the player's own, which has a camera and three weapons.
+priv fn sit(mut w: game.World, id: game.rules.players.PlayerId) {
+    let i = game.rules.players.at(w, id)
+    w.players.list[i].vehicle = .Some(game.objects.ObjectId { at: 0, generation: 1 })
+    w.players.list[i].soldier = .Some(game.objects.ObjectId { at: 0, generation: 1 })
+}
+
+/// The server's events. False when the step is none of them.
+priv fn hear(mut w: game.World, v: Vec<str>) -> bool {
+    match v[0] {
+        "created" => {
+            if who(w, v[1]).is_some() || game.rules.players.from_name(w, v[2]).is_some() {
+                say(mut w, "skip")
+                return true
+            }
+            let event: game.rules.players.FromServer = .Created { player: number(v[1]), name: v[2].clone(), team: number(v[3]), is_bot: v[4] == "1", remote: v[5] == "1", net: word(v[6]) }
+            game.rules.players.hear(mut w, event)
+            if who(w, v[1]) is .Some(id) { sit(mut w, id) }
+        }
+        "gone" => game.rules.players.hear(mut w, .Gone { player: number(v[1]) })
+        "renamed" => game.rules.players.hear(mut w, .Renamed { player: number(v[1]), name: v[2].clone() })
+        "teamfix" => game.rules.players.hear(mut w, .TeamFixed { player: number(v[1]), team: number(v[2]), local: number(v[3]), local_team: number(v[4]) })
+        "named" => game.rules.players.hear(mut w, .SquadNamed { team: number(v[1]), squad: number(v[2]), name: v[3].clone() })
+        "private" => game.rules.players.hear(mut w, .SquadPrivate { team: number(v[1]), squad: number(v[2]), private: v[3] == "1" })
+        "leader" => game.rules.players.hear(mut w, .SquadLeader { team: number(v[1]), squad: number(v[2]), player: number(v[3]) })
+        "accepted" => game.rules.players.hear(mut w, .OrderAccepted { team: number(v[1]), squad: number(v[2]), accepted: v[3] == "1", from: number(v[4]), request: number(v[5]) })
+        "order" => game.rules.players.hear(mut w, .OrderGiven { team: number(v[1]), squad: number(v[2]), from: number(v[3]), order: order_at(v, 4) })
+        "commander" => game.rules.players.hear(mut w, .Commander { team: number(v[1]), player: number(v[2]) })
+        "rank" => game.rules.players.hear(mut w, .Rank { player: number(v[1]), rank: number(v[2]) })
+        "unlocks" => {
+            if who(w, v[1]).is_none() {
+                say(mut w, "skip")
+                return true
+            }
+            let levels: [[i32; 7]; 2] = [[0; 7]; 2]
+            for i in 0..14 { levels[i / 7][i % 7] = number(v[2 + i]) }
+            game.rules.players.hear(mut w, .Unlocks { player: number(v[1]), levels })
+        }
+        "medal" => game.rules.players.hear(mut w, .Medal { player: number(v[1]), medal: number(v[2]), grade: number(v[3]) })
+        "muted" => game.rules.players.hear(mut w, .Muted { player: number(v[1]), by: number(v[2]), muted: v[3] == "1" })
+        "voice" => game.rules.players.hear(mut w, .Voice { player: number(v[1]), on: v[2] == "1" })
+        _ => return false
+    }
+    true
+}
+
+/// What the player wants, and questions. False when the step is none of them.
+priv fn ask(mut w: game.World, v: Vec<str>) -> bool {
+    let needs_local = v[0] == "ask-resign" || v[0] == "ask-soldier" || v[0] == "ask-above" || v[0] == "ask-close"
+    if needs_local && w.players.local.is_none() {
+        say(mut w, "skip")
+        return true
+    }
+    let n = [number(s) for s in v]
+    match v[0] {
+        "ask-join" => game.rules.players.squads.ask_join(mut w, n[1], n[2], n[3])
+        "ask-leave" => game.rules.players.squads.ask_leave(mut w, n[1], n[2], n[3], n[4] == 1)
+        "ask-invite" => game.rules.players.squads.ask_invite(mut w, n[1], n[2], n[3], n[4] == 1)
+        "ask-leader" => game.rules.players.squads.ask_leader(mut w, n[1], n[2], n[3])
+        "ask-private" => game.rules.players.squads.ask_private(mut w, n[1], n[2], n[3] == 1)
+        "ask-name" => {
+            let asked = game.rules.players.squads.ask_name(mut w, n[1], n[2], n[3], v[4])
+            say(mut w, "= named ${yes(asked)}")
+        }
+        "ask-accept" => game.rules.players.squads.ask_accept(mut w, n[1], n[2], n[3] == 1, giver(v[4]), n[5])
+        "ask-order" => game.rules.players.squads.ask_order(mut w, n[1], n[2], giver(v[3]), order_at(v, 4))
+        "ask-post" => game.rules.players.squads.ask_accept_post(mut w, n[1], n[2])
+        "ask-nopost" => game.rules.players.squads.ask_decline_post(mut w, n[1], n[2])
+        "ask-apply" => game.rules.players.squads.ask_apply(mut w, n[1], n[2])
+        "ask-resign" => game.rules.players.squads.ask_resign(mut w, n[1])
+        "ask-soldier" => game.rules.players.squads.view_as_soldier(mut w, n[1])
+        "ask-above" => game.rules.players.squads.view_from_above(mut w, n[1])
+        "ask-close" => game.rules.players.squads.view_close(mut w, n[1], n[2] == 1)
+        "who-leads" => {
+            let leader = game.rules.players.squads.leader(w, n[1], n[2])
+            say(mut w, "= leads $leader")
+        }
+        "who-commands" => {
+            let commander = game.rules.players.squads.commander(w, n[1])
+            say(mut w, "= commands $commander")
+        }
+        "has-accepted" => {
+            let accepted = game.rules.players.squads.has_accepted(w, n[1], n[2], giver(v[3]), n[4])
+            say(mut w, "= accepted ${yes(accepted)}")
+        }
+        "request" => {
+            let found = game.rules.players.squads.request(w, n[1], n[2], n[3])
+            say(mut w, if found is .Some(o) { "= request ${show(o)}" } else { "= request -" })
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn run(mut w: game.World, mut shown: Vec<Shown>, v: Vec<str>) {
+    match v[0] {
+        "new" => {
+            w = start()
+            shown.clear()
+            return
+        }
+        "time" => {
+            w.tick = word(v[1])
+            w.players.time = number(v[2]).to_f64() / 1000.0
+            w.players.clock = number(v[3]).to_f64() / 1000.0
+            return
+        }
+        "level" => { w.rules.level_loaded = v[1] == "1"; return }
+        "night" => { w.players.night_vision_works = v[1] == "1"; return }
+        "demo" => { w.players.playing_demo = v[1] == "1"; return }
+        "radio" => { w.players.radio = game.rules.players.RadioLimit { most: number(v[1]), interval: number(v[2]), blocked: number(v[3]) }; return }
+        "tick" => return game.rules.players.update_all(mut w, std.f32.from_bits(word(v[1])), v[2] == "1")
+        "scores" => {
+            let b = message_of(v[2])
+            game.rules.players.teams.follow(mut w, mut b)
+            return say(mut w, "= read ${b.at}")
+        }
+        "result" => return game.rules.players.teams.set_result(mut w, number(v[1]), number(v[2]))
+        "squads-reset" => return game.rules.players.squads.reset_all(mut w)
+        _ => ()
+    }
+    if hear(mut w, v) || ask(mut w, v) { return }
+    let .Some(id) = who(w, v[1]) else { return say(mut w, "skip") }
+    let i = id.at
+    match v[0] {
+        "update" => {
+            let b = message_of(v[3])
+            let u = game.rules.players.read_update(mut b)
+            game.rules.players.follow(mut w, id, u, v[2] == "1")
+            say(mut w, "= read ${b.at}")
+        }
+        "sit" => sit(mut w, id)
+        "score" => {
+            w.players.list[i].score.skill = number(v[2])
+            w.players.list[i].score.command = number(v[3])
+        }
+        "round" => game.rules.players.reset(mut w, id)
+        "ask" => {
+            let p = game.rules.players.get(w, id)
+            let times = "${bits(game.rules.players.time_to_spawn(w, id))} ${bits(game.rules.players.down_time_left(w, id))}"
+            let line = "= is $times ${yes(game.rules.players.is_firing(p))} ${yes(game.rules.players.is_talking(w, id))} ${game.rules.players.mask_of(p)} ${yes(game.rules.players.is_top_down(p))}"
+            say(mut w, line)
+        }
+        "unlocked" => {
+            let p = game.rules.players.get(w, id)
+            let chosen = game.rules.players.chosen_unlock(p, number(v[2]), number(v[3]))
+            let owned = game.rules.players.owned_unlock(p, number(v[2]), number(v[3]))
+            say(mut w, "= chosen $chosen")
+            if number(v[3]) > 0 { say(mut w, "= owned $owned") }
+        }
+        "spam" => {
+            let many = game.rules.players.is_too_many(mut w, id, v[2] == "1")
+            say(mut w, "= too many ${yes(many)}")
+        }
+        "fires" => {
+            let on = game.rules.players.take_firing(mut w, id)
+            say(mut w, "= fires ${yes(on)}")
+        }
+        "reloads" => {
+            let said = game.rules.players.take_reload(mut w, id)
+            say(mut w, "= reloads ${yes(said)}")
+        }
+        "choose" => game.rules.players.choose_unlock(mut w, id, number(v[2]), number(v[3]), number(v[4]))
+        _ => set(mut w, id, v[2], number(v[3]), v.len() > 4 && v[4] == "1")
+    }
+}
+priv fn set(mut w: game.World, id: game.rules.players.PlayerId, what: str, n: i32, check: bool) {
+    match what {
+        "team" => game.rules.players.set_team(mut w, id, n, check)
+        "squad" => game.rules.players.set_squad(mut w, id, n)
+        "leader" => game.rules.players.set_squad_leader(mut w, id, n == 1)
+        "commander" => game.rules.players.set_commander(mut w, id, n == 1)
+        "living" => game.rules.players.set_living(mut w, id, n == 1)
+        "down" => game.rules.players.set_man_down(mut w, id, n == 1)
+        "medic" => game.rules.players.set_calls_medic(mut w, id, n == 1)
+        "connected" => game.rules.players.set_connected(mut w, id, n == 1)
+        "flagarea" => w.players.list[id.at].in_flag_area = n == 1
+        "free" => game.rules.players.set_free_camera(mut w, id, n == 1)
+        "over" => game.rules.players.set_overhead(mut w, id, n == 1)
+        "down-view" => game.rules.players.set_top_down(mut w, id, n == 1)
+        "above" => w.players.list[id.at].from_above = n == 1
+        "fire" => game.rules.players.set_firing(mut w, id, n == 1)
+        "mask" => game.rules.players.set_mask(mut w, id, n)
+        "talk" => game.rules.players.set_talking(mut w, id, n == 1)
+        "mute" => game.rules.players.set_muted(mut w, id, n == 1)
+        "voice" => game.rules.players.set_voice(mut w, id, n == 1)
+        _ => game.rules.players.forget_messages(mut w, id)
+    }
+}
+
+priv fn write(out: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.text.join(out, "\n")
+    std.sys.Stdio.write_out(std.bytes.of_str("$text\n"))?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let script = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
+    let w = start()
+    let shown: Vec<Shown> = []
+    let out: Vec<str> = []
+    for line in std.text.split(script, "\n") {
+        if line.is_empty() { continue }
+        out.push("> $line")
+        run(mut w, mut shown, std.text.split(line, " "))
+        print_all(mut w, mut shown, mut out)
+        if out.len() > 4000 {
+            write(out) catch { _ => return 2 }
+            out.clear()
+        }
+    }
+    write(out) catch { _ => return 2 }
+    0
+}

@@ -1,0 +1,54 @@
+// A made-up session of events, until a recorded one can be played, and what the comparison with the C++
+// (checks/parts/players.py) does not ask: a player by the network id. The rules come from the plan for the client's
+// parts: players, squads and scores are filled by the server's events.
+namespace game.rules.players
+
+priv fn join(mut w: game.World, player: i32, name: str, team: i32, remote: bool, net: u32) {
+    hear(mut w, .Created { player, name: name.clone(), team, is_bot: false, remote, net })
+}
+priv fn session() -> game.World {
+    let w = game.World.new()
+    join(mut w, 1, "Anna", 2, false, 40)
+    join(mut w, 2, "Bo", 2, true, 41)
+    join(mut w, 3, "Cleo", 1, true, 42)
+    w
+}
+
+test "a commander's order to a squad is marked for the local player only while leading it" {
+    let w = session()
+    hear(mut w, .SquadNamed { team: 2, squad: 4, name: "Heron" })
+    hear(mut w, .SquadLeader { team: 2, squad: 4, player: 1 })
+    let order = game.rules.players.squads.Order { kind: 5, target: 77 }
+    hear(mut w, .OrderGiven { team: 2, squad: 4, from: 1, order })
+    assert w.players.squads.list[14].name == "Heron"
+    assert game.rules.players.squads.leader(w, 2, 4) == 1
+    assert w.players.squads.marks[1] == .Some(order)
+
+    hear(mut w, .SquadLeader { team: 2, squad: 4, player: 2 })
+    hear(mut w, .OrderGiven { team: 2, squad: 4, from: 1, order })
+    set_squad(mut w, from_number(w, 1) ?? PlayerId { at: 9, generation: 0 }, 4)
+    assert game.rules.players.squads.leader(w, 2, 4) == 2
+    assert w.players.squads.marks[1] == .None
+}
+
+test "an update changes what its mask names and leaves the rest" {
+    let w = session()
+    hear(mut w, .Rank { player: 2, rank: 7 })
+    let bo = from_number(w, 2) ?? PlayerId { at: 9, generation: 0 }
+    // Living; score 37 with 5 kills, 2 deaths and 12 for team work; team 2; squad 4 as its leader; connected.
+    let bytes: Vec<u8> = [9, 34, 0, 80, 9, 4, 160, 0, 48, 0, 0, 70, 6]
+    let b = Bits { bytes, at: 0, end: 104 }
+    follow(mut w, bo, read_update(mut b), true)
+    let p = get(w, bo)
+    assert p.living && p.connected && p.squad_leader
+    assert p.team == 2
+    assert p.squad == 4
+    assert p.score == Score { score: 37, kills: 5, deaths: 2, team_work: 12, rank: 7 }
+}
+
+test "the server's network id finds a player until the player leaves" {
+    let w = session()
+    assert from_net(w, 42) == from_number(w, 3)
+    hear(mut w, .Gone { player: 3 })
+    assert from_net(w, 42) == .None
+}

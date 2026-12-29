@@ -1,4 +1,8 @@
 /// The players of the round and the lists the client shows of them. After Scene/Object/PlayerManager.cpp.
+///
+/// What a player does and what the server says of them is in player.blood, update.blood and events.blood; squads/ has the
+/// squads and commanders, teams/ the tickets and who won. The server's word changes all of it, but for what this computer
+/// knows first: the views, the trigger, talking and radio messages.
 namespace game.rules.players
 
 /// Names a player. Once the player is deleted the id finds nobody, also after somebody else has the place.
@@ -42,6 +46,7 @@ pub struct Assets {
 
 pub struct Player {
     generation: u32
+    /// The place in the list is in use. Whether the soldier lives is `living`.
     alive: bool = true
     /// The number the server gave the player.
     number: i32
@@ -53,11 +58,83 @@ pub struct Player {
     /// The squads that asked the player to join.
     invited: Vec<i32> = []
     is_bot: bool = false
+    /// The network id of the player itself, 0 for none. The soldier has its own.
+    net: u32 = 0
+    /// What the player sits in, or the soldier itself while on foot, and the soldier. Whoever puts the player into
+    /// one sets them.
+    vehicle: Option<game.objects.ObjectId> = .None
+    soldier: Option<game.objects.ObjectId> = .None
     /// Plays on another computer.
     remote: bool = false
     connected: bool = false
     time_connected: f64 = -1.0
     score: Score = Score {}
+
+    /// In the round and not dead. A player who is down and waits for a medic still lives.
+    living: bool = false
+    man_down: bool = false
+    man_down_at: u32 = 0
+    /// The tick of the next spawn, and also of the death of a player who is down.
+    spawn_at: i32 = 0
+    spawn_group: i32 = 0
+    kit: i32 = 0
+    /// Unlocked weapons by kit: what team 1 and team 2 own, then what the player chose for each.
+    unlocks: [[i32; 16]; 4] = [[0; 16]; 4]
+    ping: i32 = 0
+    /// Seconds spent outside the combat area.
+    outside: f32 = 0.0
+    /// Inside the area of a flag.
+    in_flag_area: bool = false
+    has_flag: bool = false
+    /// The player that a dead player watches, by number; -1 for none.
+    watches: i32 = -1
+
+    /// The three triggers: fire, second fire and flares.
+    firing: [bool; 3] = [false; 3]
+    /// Fired since the weapons last looked, however short.
+    fired: bool = false
+    presses: i32 = 0
+    /// The server says that this player reloads. `take_reload` clears it.
+    reload: bool = false
+    sprinting: bool = false
+    sprinting_before: bool = false
+    healed_at: u32 = 0
+    ammo_given_at: u32 = 0
+    calls_medic: bool = false
+    /// The world time of the call, 0 for none, -1 before the first.
+    medic_time: f64 = -1.0
+    gas_mask: bool = false
+    night_vision: bool = false
+
+    assets: Assets = Assets {}
+    /// When the player last stopped being commander.
+    commander_until: f64 = -99999.0
+    /// How long the player waits before applying again.
+    reapply_wait: f64 = 0.0
+    free_camera: bool = true
+    overhead: bool = false
+    top_down: bool = false
+    /// The picture comes from the commander's camera. The map takes it away for a while without ending `top_down`.
+    from_above: bool = false
+
+    voice_on: bool = false
+    /// Not asked yet whether the voice program runs.
+    ask_voice: bool = true
+    muted: bool = false
+    last_talk: f64 = 0.0
+    /// Radio messages sent, messages held back, and when counting began (-1: not counting).
+    said: i32 = 0
+    held_back: i32 = 0
+    said_since: f32 = -1.0
+
+    /// The team is to be checked with the server again.
+    check_team: bool = false
+    team_checks: i32 = 0
+    /// The last four updates, of which the client keeps the values that a later one may leave out.
+    kept: [Kept; 4] = [Kept {}; 4]
+    newest: u64 = 0
+    /// The next update starts the list again.
+    fresh: bool = true
 }
 
 @derive(Copy, Eq)
@@ -77,10 +154,53 @@ pub struct State {
     active: Option<PlayerId>
     /// The one at this computer.
     local: Option<PlayerId>
+    /// Seconds of the round and of the program. Whoever runs the ticks sets both before each tick.
+    time: f64
+    clock: f64
+    radio: RadioLimit
+    /// The renderer's setting for maps at night (`isExpansionPack` in C++). Without it night vision neither starts nor ends.
+    night_vision_works: bool
+    /// A recorded round is playing. The server's events about voice then change nothing.
+    playing_demo: bool
+    /// What the client wants to tell the server, the oldest first. Whoever sends it empties the list.
+    outbox: Vec<ToServer>
+    /// Medals given that the display has not shown yet, the oldest first. The display empties the list.
+    medals: Vec<Medal>
+    squads: game.rules.players.squads.State
+    teams: game.rules.players.teams.State
+}
+
+@derive(Copy, Eq)
+pub struct Medal { player: i32, medal: i32, grade: i32 }
+
+/// The server's rule against too many radio messages: how many in how many seconds, and how long it holds them back.
+@derive(Copy, Eq)
+pub struct RadioLimit { most: i32 = 6, interval: i32 = 6, blocked: i32 = 30 }
+
+/// What the client tells the server about players and squads. The numbers are players' numbers.
+pub enum ToServer {
+    CheckTeam { player: i32, team: i32, local: i32, local_team: i32 }
+    Voice { player: i32, on: bool }
+    JoinSquad { team: i32, squad: i32, player: i32 }
+    LeaveSquad { team: i32, squad: i32, player: i32, forget_invitation: bool }
+    /// Sent only while connected.
+    Invite { team: i32, squad: i32, player: i32, invited: bool }
+    SquadLeader { team: i32, squad: i32, player: i32 }
+    SquadName { team: i32, squad: i32, player: i32, name: str }
+    PrivateSquad { team: i32, squad: i32, private: bool }
+    AcceptOrder { team: i32, squad: i32, accepted: bool, from: i32, request: i32 }
+    GiveOrder { team: i32, squad: i32, from: i32, order: game.rules.players.squads.Order }
+    /// `what` is the number of the C++ CommanderEvent.
+    Commander { what: i32, team: i32, player: i32 }
 }
 
 pub fn State.new() -> State {
-    State { list: [], free: [], playing: [], names: [], numbers: [], away: [], active: .None, local: .None }
+    State {
+        list: [], free: [], playing: [], names: [], numbers: [], away: [], active: .None, local: .None
+        time: 0.0, clock: 0.0, radio: RadioLimit {}, night_vision_works: false, playing_demo: false, outbox: [], medals: []
+        squads: game.rules.players.squads.State.new()
+        teams: game.rules.players.teams.State.new()
+    }
 }
 
 pub fn is_there(w: game.World, id: PlayerId) -> bool {
@@ -260,8 +380,7 @@ pub fn count_connected_people(w: game.World) -> u64 {
     count
 }
 
-/// The best first. Of players alike in everything the one longest connected is first; when nobody left has been
-/// connected longer than the start value below, the list ends early, as shipped.
+/// The best first. Of players alike in everything the one who connected last is first, as shipped.
 pub fn by_score(w: game.World, players: Vec<PlayerId>) -> Vec<PlayerId> { sorted(w, players, false) }
 
 /// The highest rank first, then by score. Among equals the one with less skill is first, unlike in `by_score`.

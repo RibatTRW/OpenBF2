@@ -1,0 +1,330 @@
+/// What happens to one player: the server's word on life, team, squad and post, and what follows from it for the others.
+/// After Game/GameLogic/Player.cpp, in the client.
+namespace game.rules.players
+
+/// The number of the event in the C++ game logic.
+const CHANGED_TEAM: u32 = 8
+
+/// The server moves the player to another team. `check` asks the server once more whether that is right.
+pub fn set_team(mut w: game.World, id: PlayerId, team: i32, check: bool) {
+    let i = at(w, id)
+    if w.players.list[i].team == team { return }
+    let _ = game.events.post(mut w, .Logic, CHANGED_TEAM, .Player(id), 0.0)
+    w.players.list[i].team = team
+    w.players.list[i].spawn_group = 0
+    refresh_name_tag(mut w, id)
+    w.players.list[i].check_team = check
+    if !check { w.players.list[i].team_checks = 0 }
+    if !w.players.list[i].is_bot && w.players.local == .Some(id) { ask_for_votes(mut w, id) }
+}
+
+pub fn set_squad(mut w: game.World, id: PlayerId, squad: i32) {
+    w.players.list[at(w, id)].squad = squad & 65535
+    if w.players.local == .Some(id) { game.rules.players.squads.update_marks(mut w) }
+    if squad & 65535 != 0 { keep_voice_alive(mut w) }
+}
+
+pub fn set_squad_leader(mut w: game.World, id: PlayerId, leader: bool) {
+    w.players.list[at(w, id)].squad_leader = leader
+    if w.players.local == .Some(id) { game.rules.players.squads.update_marks(mut w) }
+    if leader { keep_voice_alive(mut w) }
+}
+
+pub fn set_commander(mut w: game.World, id: PlayerId, commander: bool) {
+    let i = at(w, id)
+    if commander { w.players.list[i].reapply_wait = 0.0 }
+    if w.players.list[i].commander && !commander { w.players.list[i].commander_until = w.players.clock }
+    w.players.list[i].commander = commander
+    if commander && w.players.local == .Some(id) { keep_voice_alive(mut w) }
+}
+
+pub fn set_living(mut w: game.World, id: PlayerId, living: bool) {
+    let i = at(w, id)
+    if !living { w.players.list[i].man_down = false }
+    w.players.list[i].living = living
+    w.players.list[i].watches = -1
+}
+
+pub fn set_man_down(mut w: game.World, id: PlayerId, down: bool) {
+    let i = at(w, id)
+    if w.players.list[i].man_down == down { return }
+    refresh_name_tag(mut w, id)
+    w.players.list[i].man_down = down
+    if down { w.players.list[i].man_down_at = w.tick }
+}
+
+/// A call for a medic is only heard on the caller's own team.
+pub fn set_calls_medic(mut w: game.World, id: PlayerId, calls: bool) {
+    let i = at(w, id)
+    if !calls {
+        w.players.list[i].calls_medic = false
+        w.players.list[i].medic_time = 0.0
+        return
+    }
+    let .Some(local) = w.players.local else { return }
+    if get(w, local).team != w.players.list[i].team { return }
+    w.players.list[i].medic_time = w.players.time
+    w.players.list[i].calls_medic = true
+}
+
+pub fn set_rank(mut w: game.World, id: PlayerId, rank: u32) {
+    w.players.list[at(w, id)].score.rank = rank
+    refresh_name_tag(mut w, id)
+}
+
+pub fn set_connected(mut w: game.World, id: PlayerId, connected: bool) {
+    let i = at(w, id)
+    w.players.list[i].connected = connected
+    if connected { w.players.list[i].time_connected = w.players.clock }
+}
+
+// Seen from above, by the commander.
+
+pub fn set_free_camera(mut w: game.World, id: PlayerId, on: bool) {
+    let i = at(w, id)
+    if on && w.players.list[i].overhead { return }
+    w.players.list[i].free_camera = on
+    if on { look_from_free_camera(mut w, id) }
+}
+
+pub fn set_overhead(mut w: game.World, id: PlayerId, on: bool) {
+    w.players.list[at(w, id)].overhead = on
+    if !on { set_top_down(mut w, id, false) }
+    if w.players.local == .Some(id) { let _ = game.events.post(mut w, .Hud, SCREEN_CHANGED, .Nothing, 1.0) }
+}
+
+pub fn set_top_down(mut w: game.World, id: PlayerId, on: bool) {
+    let i = at(w, id)
+    w.players.list[i].from_above = on
+    if w.players.list[i].top_down == on { return }
+    // Looking down begins only on a side that has a commander's camera; the C++ ends it on any.
+    let has_camera = game.rules.players.squads.at(w.players.list[i].team, 0).is_some()
+    if w.players.local == .Some(id) && (has_camera || !on) { look_top_down(mut w, on) }
+    w.players.list[i].top_down = on
+}
+/// Whether the player looks straight down now.
+pub fn is_top_down(p: Player) -> bool { p.commander && p.overhead && p.top_down }
+
+// Time.
+
+/// Seconds until the next spawn, and never less than 0.
+@overflow(wrap)
+pub fn time_to_spawn(w: game.World, id: PlayerId) -> f32 {
+    let left = (get(w, id).spawn_at - w.tick.to_i32()).to_f32() / 30.0
+    if left < 0.0 { 0.0 } else { left }
+}
+/// Seconds that a player who is down can still be helped.
+pub fn down_time_left(w: game.World, id: PlayerId) -> f32 { if get(w, id).man_down { time_to_spawn(w, id) } else { 0.0 } }
+
+// Fire, reloading and the mask.
+
+pub fn set_firing(mut w: game.World, id: PlayerId, on: bool) {
+    let i = at(w, id)
+    if on && !w.players.list[i].firing[0] { w.players.list[i].presses += 1 }
+    w.players.list[i].firing[0] = on
+}
+pub fn is_firing(p: Player) -> bool { p.firing[0] || p.fired }
+/// The same, asked once a tick by whoever fires for the other players. A tap between two updates then fires once.
+pub fn take_firing(mut w: game.World, id: PlayerId) -> bool {
+    let on = is_firing(get(w, id))
+    w.players.list[at(w, id)].fired = false
+    on
+}
+
+/// Whether the server said that the player reloads, once.
+pub fn take_reload(mut w: game.World, id: PlayerId) -> bool {
+    let i = at(w, id)
+    let said = w.players.list[i].reload
+    w.players.list[i].reload = false
+    said
+}
+
+/// What the player wears on the head, as the server counts it: 0 night vision, 1 gas mask, 2 neither.
+pub fn mask_of(p: Player) -> i32 { if p.gas_mask { 1 } else if p.night_vision { 0 } else { 2 } }
+pub fn set_mask(mut w: game.World, id: PlayerId, mask: i32) {
+    if mask < 0 || mask > 2 { return }
+    let i = at(w, id)
+    w.players.list[i].gas_mask = mask == 1
+    set_night_vision(mut w, id, mask == 0)
+    change_mask(mut w, id)
+}
+priv fn set_night_vision(mut w: game.World, id: PlayerId, on: bool) {
+    if w.players.night_vision_works { w.players.list[at(w, id)].night_vision = on }
+}
+
+// Unlocked weapons.
+
+/// The unlocked weapons of a player's kits, for the kits of team 1 and of team 2.
+pub fn set_unlocks(mut w: game.World, id: PlayerId, unlocks: [[i32; 7]; 2]) {
+    let i = at(w, id)
+    for team in 0..2 {
+        w.players.list[i].unlocks[team] = [0; 16]
+        for kit in 0..7 { w.players.list[i].unlocks[team][kit] = unlocks[team][kit] }
+    }
+}
+/// The weapon that the player chose for a kit. A player without a team overwrites what team 1 owns, as in C++.
+pub fn choose_unlock(mut w: game.World, id: PlayerId, kit: i32, team: i32, level: i32) {
+    if team < -1 || team > 2 || kit < 0 || kit > 15 { return }
+    w.players.list[at(w, id)].unlocks[(team + 1).to_u64()][kit.to_u64()] = level
+}
+pub fn chosen_unlock(p: Player, kit: i32, team: i32) -> i32 {
+    if team < -1 || team > 2 || kit < 0 || kit > 15 { return 0 }
+    p.unlocks[(team + 1).to_u64()][kit.to_u64()]
+}
+/// The highest weapon that a team's player owns for the kit with this number among all kits.
+pub fn owned_unlock(p: Player, kit: i32, team: i32) -> i32 {
+    if team < 1 || team > 2 || kit < 0 || kit > 15 { return 0 }
+    p.unlocks[(team - 1).to_u64()][kit.to_u64()]
+}
+
+// Talking.
+
+pub fn set_talking(mut w: game.World, id: PlayerId, talking: bool) {
+    w.players.list[at(w, id)].last_talk = if talking { w.players.clock } else { 0.0 }
+}
+/// Half a second after the last sound the player counts as silent.
+pub fn is_talking(w: game.World, id: PlayerId) -> bool { w.players.clock - get(w, id).last_talk <= 0.5 }
+
+pub fn set_muted(mut w: game.World, id: PlayerId, muted: bool) {
+    w.players.list[at(w, id)].muted = muted
+    if muted { set_talking(mut w, id, false) }
+}
+
+pub fn set_voice(mut w: game.World, id: PlayerId, on: bool) {
+    let i = at(w, id)
+    w.players.list[i].voice_on = on
+    let player = w.players.list[i].number
+    if w.players.local == .Some(id) { w.players.outbox.push(.Voice { player, on }) }
+}
+
+/// Whether the player has sent too many radio messages. `count` counts this one.
+pub fn is_too_many(mut w: game.World, id: PlayerId, count: bool) -> bool {
+    let i = at(w, id)
+    let too_many = w.players.list[i].said >= most_messages(w, w.players.list[i])
+    if too_many {
+        if w.players.list[i].held_back == 0 { w.players.list[i].said_since = w.players.time.to_f32() }
+        w.players.list[i].held_back += 1
+    } else if count {
+        if w.players.list[i].said_since < 0.0 { w.players.list[i].said_since = w.players.time.to_f32() }
+        w.players.list[i].said += 1
+    }
+    too_many
+}
+@overflow(wrap)
+priv fn most_messages(w: game.World, p: Player) -> i32 { if p.commander { w.players.radio.most * 2 } else { w.players.radio.most } }
+
+pub fn forget_messages(mut w: game.World, id: PlayerId) {
+    let i = at(w, id)
+    w.players.list[i].said = 0
+    w.players.list[i].held_back = 0
+    w.players.list[i].said_since = -1.0
+}
+
+// Each tick and each round.
+
+/// One tick of every player. `in_play` while a round runs; before and after it nobody is checked.
+pub fn update_all(mut w: game.World, dt: f32, in_play: bool) {
+    let i: u64 = 0
+    while i < w.players.playing.len() {
+        let id = w.players.playing[i]
+        update(mut w, id, dt, in_play)
+        i += 1
+    }
+}
+
+pub fn update(mut w: game.World, id: PlayerId, dt: f32, in_play: bool) {
+    let i = at(w, id)
+    let is_local = w.players.local == .Some(id)
+    if is_local && !w.players.list[i].remote { tick_help(mut w, dt, in_play) }
+    if !w.players.list[i].living { w.players.list[i].in_flag_area = false }
+    if w.players.list[i].ask_voice && is_local {
+        w.players.list[i].voice_on = is_voice_running(mut w)
+        w.players.list[i].ask_voice = false
+    }
+
+    let most = most_messages(w, w.players.list[i])
+    let blocked = if w.players.list[i].commander { w.players.radio.blocked / 2 } else { w.players.radio.blocked }
+    let since = w.players.list[i].said_since.to_f64()
+    let passed = w.players.time - since
+    let over = w.players.list[i].said >= most
+    if over && passed >= blocked.to_f64() || !over && since != w.players.time && passed >= w.players.radio.interval.to_f64() {
+        forget_messages(mut w, id)
+    }
+
+    if w.players.list[i].team_checks <= 2 && w.players.list[i].check_team {
+        w.players.list[i].check_team = false
+        w.players.list[i].team_checks += 1
+        if in_play && w.players.local is .Some(local) {
+            let own = get(w, local)
+            let message: ToServer = .CheckTeam { player: w.players.list[i].number, team: w.players.list[i].team, local: own.number, local_team: own.team }
+            w.players.outbox.push(move message)
+        }
+    }
+}
+
+/// A new round: the score is gone, the rank and the places of earlier rounds stay.
+pub fn reset(mut w: game.World, id: PlayerId) {
+    let i = at(w, id)
+    let old = w.players.list[i].score
+    w.players.list[i].score = Score { rank: old.rank, firsts: old.firsts, seconds: old.seconds, thirds: old.thirds }
+    w.players.list[i].outside = 0.0
+    w.players.list[i].presses = 0
+    w.players.list[i].spawn_group = 0
+    w.players.list[i].invited = []
+    w.players.list[i].in_flag_area = false
+    w.players.list[i].commander = false
+    leave_vehicle(mut w, id)
+    if w.rules.level_loaded { set_night_vision(mut w, id, false) }
+    w.players.list[i].gas_mask = false
+    change_mask(mut w, id)
+}
+
+// What other systems do about it. Each is to be filled by its system and keeps its note, which the comparison reads.
+
+/// The name over the player's head has to be drawn anew.
+pub fn refresh_name_tag(mut w: game.World, id: PlayerId) { note(mut w, "tag ", id) }
+/// The server ends a voice connection that is silent for long.
+pub fn keep_voice_alive(mut w: game.World) { game.check.note(mut w, "voice kept ", 0) }
+pub fn is_voice_running(mut w: game.World) -> bool {
+    game.check.note(mut w, "voice asked ", 0)
+    false
+}
+/// The help for new players, which goes on with the local player.
+pub fn tick_help(mut w: game.World, _dt: f32, _in_play: bool) { game.check.note(mut w, "help ", 0) }
+/// The votes of the player's new team are to be asked from the server.
+pub fn ask_for_votes(mut w: game.World, id: PlayerId) { note(mut w, "votes ", id) }
+/// The camera that the player looks through shows this view. A player without a vehicle has one only when flying free or
+/// as the commander here.
+pub fn set_view(mut w: game.World, id: PlayerId, view: i32) {
+    let p = get(w, id)
+    let commands = is_top_down(p) && p.from_above && w.players.local == .Some(id)
+    if w.check.on && (commands || p.free_camera || p.vehicle.is_some()) { note(mut w, "view $view ", id) }
+}
+pub fn look_from_free_camera(mut w: game.World, id: PlayerId) { note(mut w, "free camera ", id) }
+/// The local commander looks straight down, or no longer: angle of view, fog and distances change.
+pub fn look_top_down(mut w: game.World, on: bool) { game.check.note(mut w, "top down ", if on { 1 } else { 0 }) }
+/// The gas mask is on or off now. With it the local player breathes aloud and any soldier tires faster.
+pub fn change_mask(mut w: game.World, id: PlayerId) {
+    let on: u64 = if get(w, id).gas_mask { 1 } else { 0 }
+    if w.players.local == .Some(id) { game.check.note(mut w, "breathing ", on) }
+    if get(w, id).soldier.is_some() { game.check.note(mut w, "mask ", on) }
+}
+/// The player's weapons get what the server says of them, for the triggers in the list.
+pub fn set_weapons(mut w: game.World, id: PlayerId, shots: [Shot; 3], which: [bool; 3]) {
+    if !w.check.on { return }
+    for t in 0..3 {
+        let s = shots[t]
+        let magazines: i32 = if s.more_magazines { 2 } else { 1 }
+        if which[t] { note(mut w, "weapon $t ${s.rounds} ${s.rate} ${std.f32.to_bits(s.heat)} $magazines ${s.flags} ", id) }
+    }
+}
+/// The player is in no vehicle and has no soldier any more. Emptying the seat is the work of the vehicles.
+pub fn leave_vehicle(mut w: game.World, id: PlayerId) {
+    let i = at(w, id)
+    w.players.list[i].vehicle = .None
+    w.players.list[i].soldier = .None
+}
+
+priv fn note(mut w: game.World, what: str, id: PlayerId) {
+    if w.check.on { game.check.note(mut w, "$what", number_of(w, id).to_i64().to_u64()) }
+}

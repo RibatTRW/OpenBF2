@@ -1,0 +1,120 @@
+/// What the server says about players and squads once, as opposed to every tick (update.blood). After Game/GameEvents:
+/// what `executeClient` of each does. Reading the bytes is the network's work: it makes one of these values and calls
+/// `hear`.
+///
+/// Joining, leaving and inviting are only ever told to the server; the client learns the outcome from the next update.
+/// Radio messages and the table at the end of a round have a part of their own.
+namespace game.rules.players
+
+// What the display is told, in the C++ numbers.
+/// The spawn screen is out of date: other kits, or the commander's view changed.
+const SCREEN_CHANGED: u32 = 31
+const PROMOTED: u32 = 38
+const MEDAL: u32 = 39
+const MUTED: u32 = 59
+
+pub enum FromServer {
+    /// `net` is the network id of the player itself.
+    Created { player: i32, name: str, team: i32, is_bot: bool, remote: bool, net: u32 }
+    Gone { player: i32 }
+    Renamed { player: i32, name: str }
+    /// The answer to `ToServer.CheckTeam`, only for this computer's player `local`.
+    TeamFixed { player: i32, team: i32, local: i32, local_team: i32 }
+    SquadNamed { team: i32, squad: i32, name: str }
+    SquadPrivate { team: i32, squad: i32, private: bool }
+    SquadLeader { team: i32, squad: i32, player: i32 }
+    /// `from` is the C++ OrderType, `request` the kind of request.
+    OrderAccepted { team: i32, squad: i32, accepted: bool, from: i32, request: i32 }
+    OrderGiven { team: i32, squad: i32, from: i32, order: game.rules.players.squads.Order }
+    Commander { team: i32, player: i32 }
+    Rank { player: i32, rank: i32 }
+    /// By team and kit.
+    Unlocks { player: i32, levels: [[i32; 7]; 2] }
+    Medal { player: i32, medal: i32, grade: i32 }
+    /// `by` is told who muted `player`.
+    Muted { player: i32, by: i32, muted: bool }
+    /// Whether another player has voice.
+    Voice { player: i32, on: bool }
+}
+
+pub fn hear(mut w: game.World, event: FromServer) {
+    match event {
+        .Created { player, name, team, is_bot, remote, net } => {
+            let _ = arrive(mut w, player, name, team, is_bot, remote, net)
+        }
+        .Gone { player } => if from_number(w, player) is .Some(id) { leave(mut w, id) }
+        .Renamed { player, name } => if from_number(w, player) is .Some(id) && rename(mut w, id, name) { refresh_name_tag(mut w, id) }
+        .TeamFixed { player, team, local, local_team } => fix_team(mut w, player, team, local, local_team)
+        .SquadNamed { team, squad, name } => { let _ = game.rules.players.squads.set_name(mut w, team, squad, name) }
+        .SquadPrivate { team, squad, private } => game.rules.players.squads.set_private(mut w, team, squad, private)
+        .SquadLeader { team, squad, player } => { let _ = game.rules.players.squads.set_leader(mut w, team, squad, player) }
+        .OrderAccepted { team, squad, accepted, from, request } => {
+            let by = game.rules.players.squads.from_number(from)
+            let _ = game.rules.players.squads.set_accepted(mut w, team, squad, accepted, by, request)
+        }
+        .OrderGiven { team, squad, from, order } => if game.rules.players.squads.from_number(from) is .Some(by) {
+            game.rules.players.squads.give_order(mut w, team, squad, by, order)
+        }
+        .Commander { team, player } => game.rules.players.squads.set_commander(mut w, team, player)
+        .Rank { player, rank } => if from_number(w, player) is .Some(id) {
+            set_rank(mut w, id, unsigned_of(rank))
+            let _ = game.events.post(mut w, .Hud, PROMOTED, .Player(id), 0.0)
+        }
+        .Unlocks { player, levels } => if from_number(w, player) is .Some(id) {
+            set_unlocks(mut w, id, levels)
+            let _ = game.events.post(mut w, .Hud, SCREEN_CHANGED, .Nothing, 0.0)
+        }
+        .Medal { player, medal, grade } => {
+            w.players.medals.push(Medal { player, medal, grade })
+            let _ = game.events.post(mut w, .Hud, MEDAL, .Number(medal), 0.0)
+        }
+        .Muted { player, by, muted } => mute(mut w, player, by, muted)
+        .Voice { player, on } => if !w.players.playing_demo && from_number(w, player) is .Some(id) && w.players.local is .Some(local) && local != id {
+            w.players.list[at(w, id)].voice_on = on
+        }
+    }
+}
+
+/// Somebody joined. None when the number or the name is taken: the C++ client stops then.
+pub fn arrive(mut w: game.World, number: i32, name: str, team: i32, is_bot: bool, remote: bool, net: u32) -> Option<PlayerId> {
+    let .Some(id) = create(mut w, number, name) else { return .None }
+    refresh_name_tag(mut w, id)
+    let i = at(w, id)
+    w.players.list[i].net = net
+    if remote {
+        w.players.list[i].remote = true
+        w.players.list[i].is_bot = is_bot
+    } else {
+        w.players.local = .Some(id)
+        w.players.list[i].remote = false
+    }
+    set_team(mut w, id, team, false)
+    w.players.list[i].spawn_group = 0
+    .Some(id)
+}
+
+pub fn leave(mut w: game.World, id: PlayerId) {
+    leave_vehicle(mut w, id)
+    remove(mut w, id)
+    delete(mut w, id)
+}
+
+/// The player that the server knows by this network id.
+pub fn from_net(w: game.World, net: u32) -> Option<PlayerId> {
+    for id in w.players.playing { if get(w, id).net == net { return .Some(id) } }
+    .None
+}
+
+priv fn fix_team(mut w: game.World, player: i32, team: i32, local: i32, local_team: i32) {
+    let .Some(id) = from_number(w, player) else { return }
+    let .Some(own) = from_number(w, local) else { return }
+    if w.players.local != .Some(own) || team == local_team { return }
+    set_team(mut w, id, team, true)
+}
+
+priv fn mute(mut w: game.World, player: i32, by: i32, muted: bool) {
+    let .Some(own) = w.players.local else { return }
+    if get(w, own).number != by || w.players.playing_demo { return }
+    let _ = game.events.post(mut w, .Hud, MUTED, .Number(player), 0.0)
+    if from_number(w, player) is .Some(id) { set_muted(mut w, id, muted) }
+}
