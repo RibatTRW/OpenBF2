@@ -90,8 +90,31 @@ pub fn format_bool(value: bool) -> str {
 }
 
 pub fn parse_i32(token: str) -> i32 {
-    let v = std.num.parse_i64(token.trim()) ?? 0
-    if v > 2147483647 { 2147483647 } else if v < -2147483648 { -2147483648 } else { v.to_i32() }
+    match parse_i32_opt(token) {
+        .Some(v) => v,
+        .None => 0,
+    }
+}
+
+fn parse_i64_opt(token: str) -> Option<i64> {
+    let v = try { std.num.parse_i64(token.trim())? } catch { _ => return .None }
+    .Some(v)
+}
+
+fn parse_f64_opt(token: str) -> Option<f64> {
+    let v = try { std.num.parse_f64(token.trim())? } catch { _ => return .None }
+    .Some(v)
+}
+
+pub fn parse_i32_opt(token: str) -> Option<i32> {
+    match parse_i64_opt(token) {
+        .Some(v) => {
+            if v > 2147483647 { .Some(2147483647) }
+            else if v < -2147483648 { .Some(-2147483648) }
+            else { .Some(v.to_i32()) }
+        },
+        .None => .None,
+    }
 }
 
 pub fn parse_u16(token: str) -> u16 {
@@ -100,14 +123,92 @@ pub fn parse_u16(token: str) -> u16 {
 }
 
 pub fn parse_f32_opt(token: str) -> Option<f32> {
-    match std.num.parse_f64(token.trim()) {
+    match parse_f64_opt(token) {
         .Some(v) => .Some(v.to_f32()),
         .None => .None,
     }
 }
 
 pub fn parse_f32(token: str) -> f32 {
-    (std.num.parse_f64(token.trim()) ?? 0.0).to_f32()
+    match parse_f32_opt(token) {
+        .Some(v) => v,
+        .None => 0.0,
+    }
+}
+
+pub fn parse_bool_opt(token: str) -> Option<bool> {
+    let t = lower_ascii(token.trim())
+    if t == "true" { return .Some(true) }
+    if t == "false" { return .Some(false) }
+    match parse_i64_opt(t) {
+        .Some(v) => .Some(v != 0),
+        .None => .None,
+    }
+}
+
+/// Expands a console `c_...` constant the way OldConsole::exchangeVarsAndConsts does before a
+/// command converts its arguments. Registered input constants keep their own GI/PI spelling;
+/// undeclared constants and variables make the line fail.
+pub fn resolve_constant(token: str) -> Option<str> {
+    if token == "c_CMMinFallTime" { return .Some("0.001") }
+    if token == "c_CMNonRepetive" { return .Some("10000") }
+    if token == "c_CMPushAndHold" { return .Some("0") }
+    if token == "c_CMDoubleTap" { return .Some("1000") }
+    if token == "c_NIGhostAlways" { return .Some("-1") }
+    if token == "c_noAccess" { return .Some("0") }
+    if token == "c_endUserAccess" { return .Some("1") }
+    if token == "c_fullAccess" { return .Some("2") }
+    if token == "c_totalAccess" { return .Some("7") }
+    if token.starts_with("c_GI") {
+        let v = game_input_value(token.clone())
+        let name = game_input_name(v)
+        if name.len() > 0 && token == "c_${name}" { return .Some(format_i32(v)) }
+        return .None
+    }
+    if token.starts_with("c_PI") {
+        let v = player_input_value(token.clone())
+        let name = player_input_name(v)
+        if (name.len() > 0 && token == "c_${name}") || token == "c_PINumInput" {
+            return .Some(format_i32(v))
+        }
+        return .None
+    }
+    .None
+}
+
+/// Resolves one command token before typed conversion: constants expand, variables and unknown
+/// constants fail, and every other token stays verbatim as the console leaves it.
+pub fn resolve_arg(token: str) -> Option<str> {
+    let t = token.clone()
+    if t.starts_with("c_") || t.starts_with("C_") {
+        return resolve_constant(t)
+    }
+    if t.starts_with("v_") || t.starts_with("V_") { return .None }
+    .Some(t)
+}
+
+pub fn parse_i32_arg(token: str) -> Option<i32> {
+    let t = match resolve_arg(token) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    parse_i32_opt(t)
+}
+
+pub fn parse_f32_arg(token: str) -> Option<f32> {
+    let t = match resolve_arg(token) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    parse_f32_opt(t)
+}
+
+pub fn parse_bool_arg(token: str) -> Option<bool> {
+    let t = match resolve_arg(token) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    parse_bool_opt(t)
 }
 
 /// Decimal text for an integer with no sign decoration beyond a leading minus.
@@ -140,46 +241,65 @@ pub fn format_u64(value: u64) -> str {
 /// zeros dropped, fixed notation for exponents from -4 through 5).
 pub fn format_float(x: f32) -> str {
     if x != x { return "nan" }
-    if !std.f32.is_finite(x) { if x < 0.0 { return "-inf" } else { return "inf" } }
-    let neg = x < 0.0
-    let ax = if neg { -x } else { x }
-    let whole = std.f32.trunc(ax)
-    if whole == ax && ax < 1000000.0 {
+    if !std.f32.is_finite(x) { if std.f32.to_bits(x) >> 31 != 0 { return "-inf" } else { return "inf" } }
+    let bits = std.f32.to_bits(x)
+    let neg = (bits >> 31) != 0
+    if x == 0.0 { return if neg { "-0" } else { "0" } }
+    let d = std.f32.abs(x).to_f64()
+    let whole = std.f64.trunc(d)
+    if whole == d && d < 1000000.0 {
         let body = format_u64(whole.to_u64())
-        if neg && whole != 0.0 {
+        if neg {
             let out = "-"
             out.push(body)
             return out
         }
         return body
     }
-    // Six significant digits: scale ax to 100000..999999 and round to nearest, ties to even,
-    // as the client's stream does. A carry to 1000000 advances the exponent first.
-    let v = ax
+    // Widen the f32 to f64 before scaling and rounding, so the decimal value is the exact
+    // binary value the client stream formats. Six significant digits, nearest even on ties.
     let ex = 0i32
-    while v >= 10.0 { v = v / 10.0; ex = ex + 1 }
-    while v > 0.0 && v < 1.0 { v = v * 10.0; ex = ex - 1 }
-    let scaled = v * 100000.0
-    let base = std.f32.trunc(scaled).to_u64()
-    let frac = scaled - std.f32.trunc(scaled)
+    let mag = d
+    let e_hi = 0i32
+    let e_lo = 0i32
+    let m = mag.clone()
+    while m >= 10.0 { m = m / 10.0; e_hi = e_hi + 1 }
+    let m2 = mag.clone()
+    while m2 > 0.0 && m2 < 1.0 { m2 = m2 * 10.0; e_lo = e_lo - 1 }
+    ex = if e_hi > 0 { e_hi } else { e_lo }
+    let scale = pow10(5 - ex)
+    let scaled = d * scale
+    let base = std.f64.trunc(scaled).to_u64()
+    let frac = scaled - std.f64.trunc(scaled)
     let rounded = base
     if frac > 0.5 || (frac == 0.5 && base % 2 == 1) { rounded = rounded + 1 }
+    let mut_ex = ex
     if rounded >= 1000000 {
         rounded = 100000
-        ex = ex + 1
+        mut_ex = mut_ex + 1
     }
     let digits = format_u64(rounded)
-    if ex >= 6 || ex < -4 {
-        let body = scientific(digits, ex, neg)
+    if mut_ex >= 6 || mut_ex < -4 {
+        let body = scientific(digits, mut_ex, neg)
         return body
     }
-    let body = fixed_from_digits(digits, ex)
+    let body = fixed_from_digits(digits, mut_ex)
     if neg {
         let out = "-"
         out.push(body)
         return out
     }
     body
+}
+
+priv fn pow10(n: i32) -> f64 {
+    let v: f64 = 1.0
+    if n >= 0 {
+        for _ in 0..n.to_u64() { v = v * 10.0 }
+    } else {
+        for _ in 0..(-n).to_u64() { v = v / 10.0 }
+    }
+    v
 }
 
 priv fn scientific(digits: str, ex: i32, neg: bool) -> str {

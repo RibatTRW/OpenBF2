@@ -15,12 +15,15 @@ SRC := \
 	Platform/macOS/ClientPaths.cpp \
 	Game/AudioSettings.cpp Game/ControlSettings.cpp Game/GameServerSettings.cpp \
 	Game/GeneralSettings.cpp Game/GlobalSettings.cpp Game/HapticSettings.cpp Game/MapList.cpp \
+	Game/ModInfo.cpp Game/Utility/XMLDocument.cpp \
 	Game/VideoSettings.cpp Game/Module.cpp Game/PasswordCodec.cpp \
 	Game/GameServer/ServerSettings.cpp \
 	Game/LocalProfileManager.cpp Game/LocalProfileManagerDiscovery.cpp Game/LocalProfileManagerFields.cpp \
 	Game/LocalProfileManagerInit.cpp Game/LocalProfileManagerOperations.cpp \
 	Game/LocalProfileManagerSelection.cpp Game/LocalProfileManagerSuffix.cpp \
-	IO/Input/ControlMap.cpp IO/Input/ControlMapManager.cpp IO/Input/InputEnums.cpp IO/Input/InputMapStream.cpp
+	IO/Input/ControlMap.cpp IO/Input/ControlMapManager.cpp IO/Input/InputEnums.cpp IO/Input/InputMapStream.cpp \
+	External/TinyXML/tinystr.cpp External/TinyXML/tinyxml.cpp External/TinyXML/tinyxmlerror.cpp \
+	External/TinyXML/tinyxmlparser.cpp
 OBJECTS := $(addprefix $(WORK)/o/,$(SRC:.cpp=.o))
 CXXFLAGS := -std=gnu++14 -O1 -g -w -fno-devirtualize -fno-devirtualize-speculatively -fno-strict-aliasing \
 	-fwrapv -fno-delete-null-pointer-checks -ffp-contract=off -fno-omit-frame-pointer -fms-extensions \

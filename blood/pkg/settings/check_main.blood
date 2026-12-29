@@ -1,5 +1,73 @@
 namespace settings
 
+fn bits_text(x: f32) -> str {
+    "${std.f32.to_bits(x)}"
+}
+
+fn field_map(s: ControlSettings, name: str) -> ControlMap {
+    for i in 0..s.maps.len() {
+        if s.maps[i].name == name { return s.maps[i].clone() }
+    }
+    control_map_new("")
+}
+
+fn field_axis(m: ControlMap, id: i32) -> AxisRemap {
+    for i in 0..m.axes.len() {
+        if m.axes[i].0 == id { return m.axes[i].1 }
+    }
+    AxisRemap { primary: empty_axis_bind(), alternate: empty_axis_bind() }
+}
+
+fn field_trigger(m: ControlMap, id: i32) -> TriggerRemap {
+    for i in 0..m.triggers.len() {
+        if m.triggers[i].0 == id { return m.triggers[i].1 }
+    }
+    TriggerRemap { primary: empty_trigger_bind(), alternate: empty_trigger_bind() }
+}
+
+/// Independent binding and tuning fields, including values the writer drops (mixed mappings
+/// and timing fields), for the C++ oracle comparison.
+pub fn controls_fields_text(s: ControlSettings) -> str {
+    let out = ""
+    let names = Vec.new()
+    for i in 0..s.maps.len() { names.push(s.maps[i].name.clone()) }
+    names.sort()
+    for ni in 0..names.len() {
+        let m = field_map(s, names[ni].clone())
+        out.push("map ${m.name}\n")
+        out.push("tune rise=${bits_text(m.button_rise_time)} fall=${bits_text(m.button_fall_time)} double=${bits_text(m.double_tap_time)}\n")
+        out.push("feel invert=${format_bool(m.invert_mouse)} mouse=${bits_text(m.mouse_sensitivity)} keyboard=${bits_text(m.keyboard_sensitivity)} yaw=${bits_text(m.yaw_factor)} pitch=${bits_text(m.pitch_factor)} scale=${bits_text(m.axis_scale[0])},${bits_text(m.axis_scale[1])},${bits_text(m.axis_scale[2])},${bits_text(m.axis_scale[3])}\n")
+        let axis_ids = Vec.new()
+        for i in 0..m.axes.len() { axis_ids.push(m.axes[i].0) }
+        axis_ids.sort()
+        for ai in 0..axis_ids.len() {
+            let id = axis_ids[ai]
+            let remap = field_axis(m, id)
+            for slot in 0..2u64 {
+                let b = if slot == 0 { remap.primary } else { remap.alternate }
+                out.push("axis ${id} ${slot} dev=${b.device} kind=${b.kind} opt=${b.axis_options} axis=${b.axis} pb=${b.pos_button} nb=${b.neg_button} pk=${b.pos_key} nk=${b.neg_key} f28=${b.field28} f2c=${b.field2c} f30=${b.field30} f34=${b.field34} f38=${b.field38} f3c=${b.field3c} inv=${format_bool(b.invert)}\n")
+            }
+        }
+        let trig_ids = Vec.new()
+        for i in 0..m.triggers.len() { trig_ids.push(m.triggers[i].0) }
+        trig_ids.sort()
+        for ti in 0..trig_ids.len() {
+            let id = trig_ids[ti]
+            let remap = field_trigger(m, id)
+            for slot in 0..2u64 {
+                let b = if slot == 0 { remap.primary } else { remap.alternate }
+                out.push("trigger ${id} ${slot} dev=${b.device} kind=${b.kind} button=${b.button} key=${b.key} opt=${b.axis_options} axis=${b.axis} threshold=${bits_text(b.threshold)}\n")
+            }
+        }
+        for ui in 0..m.unassigned.len() {
+            let b = m.unassigned[ui]
+            out.push("unassigned ${ui} dev=${b.device} kind=${b.kind} button=${b.button} key=${b.key} opt=${b.axis_options} axis=${b.axis} threshold=${bits_text(b.threshold)}\n")
+        }
+    }
+    out.push("active ${controls_active_name(s)}\n")
+    out
+}
+
 fn dump_text(b: Bundle) -> str {
     let out = ""
     out.push("loaded=1\n")
@@ -14,6 +82,9 @@ fn dump_text(b: Bundle) -> str {
     out.push("== end\n")
     out.push("== Controls\n")
     out.push(controls_save(b.controls.clone()))
+    out.push("== end\n")
+    out.push("== ControlFields\n")
+    out.push(controls_fields_text(b.controls.clone()))
     out.push("== end\n")
     out.push("== Global\n")
     out.push(global_save(b.global.clone()))
@@ -33,6 +104,70 @@ fn dump_text(b: Bundle) -> str {
     }
     out.push("== end\n")
     out.push("saved=1\n")
+    out
+}
+
+fn bit_i32(flag: bool) -> i32 {
+    if flag { 1 } else { 0 }
+}
+
+fn clean_field(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let out = Vec.with_capacity(b.len())
+    for i in 0..b.len() {
+        let c = b[i]
+        if c == '\n' || c == '\r' || c == '\t' { out.push(' ') } else { out.push(c) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn inventory_text(root: str) -> str needs { std.sys.Fs } {
+    let mi = match modinfo_init(root) {
+        .Some(v) => v,
+        .None => return "none\n",
+    }
+    let lines = Vec.new()
+    for m in mi.mods {
+        lines.push("mod|${clean_field(m.path.clone())}|${clean_field(m.name.clone())}|${clean_field(m.title.clone())}|${clean_field(m.desc.clone())}|${clean_field(m.url.clone())}|${clean_field(m.music.clone())}|${clean_field(m.logo.clone())}|${clean_field(m.icon.clone())}|${clean_field(m.version.clone())}|${clean_field(m.import_levels.clone())}|${clean_field(m.sp_startup_map.clone())}")
+        for gm in m.game_modes { lines.push("modmode|${clean_field(m.path.clone())}|${clean_field(gm.clone())}") }
+        for map in m.maps {
+            lines.push("map|${clean_field(m.path.clone())}|${clean_field(map.path.clone())}|${clean_field(map.name.clone())}|${clean_field(map.briefing.clone())}|${clean_field(map.briefing_loc_id.clone())}|${clean_field(map.music.clone())}|${bit_i32(map.is_night_map)}|${format_i32(map.game_spy_id)}|${bit_i32(map.plasma)}")
+            for gm in map.game_modes {
+                lines.push("mapmode|${clean_field(m.path.clone())}|${clean_field(map.path.clone())}|${clean_field(gm.name.clone())}")
+                for mt in gm.map_types {
+                    lines.push("maptype|${clean_field(m.path.clone())}|${clean_field(map.path.clone())}|${clean_field(gm.name.clone())}|${format_i32(mt.players)}|${clean_field(mt.type_name.clone())}|${clean_field(mt.loc_id.clone())}|${clean_field(mt.description.clone())}|${bit_i32(mt.ai)}")
+                }
+            }
+        }
+    }
+    lines.sort()
+    let out = ""
+    for line in lines {
+        out.push(line)
+        out.push("\n")
+    }
+    out
+}
+
+fn maplist_text(root: str, mod_path: str, file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(file.clone())?
+    let mi = match modinfo_init(root) {
+        .Some(v) => v,
+        .None => return "none\n",
+    }
+    let descs = Vec.new()
+    for m in mi.mods {
+        if same_ignore_case(m.path.clone(), mod_path.clone()) {
+            for map in m.maps {
+                let modes = Vec.new()
+                for gm in map.game_modes { modes.push(gm.name.clone()) }
+                descs.push(MapDesc { path: map.path.clone(), name: map.name.clone(), modes: modes })
+            }
+        }
+    }
+    let m = maplist_parse(text, mod_path, descs)
+    let out = "count=${m.entries.len()}\ncurrent=${format_i32(m.current_map)}\n"
+    out.push(maplist_format_console(m, true))
     out
 }
 
@@ -72,10 +207,21 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
     } else if mode == "controls" && args.len() == 3 {
         let text = std.sys.Fs.read_text(args[1].clone())?
         let s = controls_parse(text)
-        std.sys.write_text(args[2].clone(), controls_save(s))?
+        let out = controls_save(s.clone())
+        out.push("== ControlFields\n")
+        out.push(controls_fields_text(s))
+        out.push("== end\n")
+        std.sys.write_text(args[2].clone(), out)?
+        0
+    } else if mode == "inventory" && args.len() == 3 {
+        std.sys.write_text(args[2].clone(), inventory_text(args[1].clone()))?
+        0
+    } else if mode == "maplist" && args.len() == 5 {
+        let out = maplist_text(args[1].clone(), args[2].clone(), args[3].clone())?
+        std.sys.write_text(args[4].clone(), out)?
         0
     } else {
-        std.sys.Stdio.eprintln("usage: settings dump ROOT NAME OUT_DIR [NOW] | settings controls FILE OUT\n")
+        std.sys.Stdio.eprintln("usage: settings dump ROOT NAME OUT_DIR [NOW] | settings controls FILE OUT | settings inventory ROOT OUT | settings maplist ROOT MOD FILE OUT\n")
         2
     }
 }

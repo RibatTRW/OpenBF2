@@ -129,7 +129,7 @@ pub fn general_apply(mut g: GeneralSettings, line: Line) -> () {
         else if method == "setcrosshaircolor" { 4 }
         else if method == "setbuddytagcolor" || method == "setsquadtagcolor" { 3 }
         else { 1 }
-    if a.len() < need { return }
+    if a.len() != need { return }
     if method == "setplayedvohelp" {
         let name = arg(a, 0)
         let found = false
@@ -137,22 +137,25 @@ pub fn general_apply(mut g: GeneralSettings, line: Line) -> () {
             if compare_ignore_case(g.played_vo_help[i].clone(), name.clone()) { found = true }
         }
         if !found { g.played_vo_help.push(name) }
-    } else if method == "setsortorder" { g.sort_order = parse_i32(arg(a, 0)) }
-    else if method == "setsortkey" { g.sort_key = arg(a, 0) }
-    else if method == "setnumroundsplayed" { g.num_rounds_played = parse_i32(arg(a, 0)) }
-    else if method == "setserverfilter" { g.server_filter = arg(a, 0) }
+    } else if method == "setsortorder" {
+        match parse_i32_arg(arg(a, 0)) { .Some(v) => g.sort_order = v, .None => () }
+    } else if method == "setsortkey" { g.sort_key = arg(a, 0) }
+    else if method == "setnumroundsplayed" {
+        match parse_i32_arg(arg(a, 0)) { .Some(v) => g.num_rounds_played = v, .None => () }
+    } else if method == "setserverfilter" { g.server_filter = arg(a, 0) }
     else if method == "addfavouriteserver" {
+        let port = match parse_i32_arg(arg(a, 1)) { .Some(v) => v, .None => return }
         let exists = false
         for i in 0..g.favourite_servers.len() {
-            if g.favourite_servers[i].address == arg(a, 0) && g.favourite_servers[i].query_port == parse_i32(arg(a, 1)) { exists = true }
+            if g.favourite_servers[i].address == arg(a, 0) && g.favourite_servers[i].query_port == port { exists = true }
         }
         if !exists {
             g.favourite_servers.push(ServerEntry {
-                address: arg(a, 0), query_port: parse_i32(arg(a, 1)), name: arg(a, 2), last_played: 0,
+                address: arg(a, 0), query_port: port, name: arg(a, 2), last_played: 0,
             })
             let at = g.server_history.len()
             for i in 0..g.server_history.len() {
-                if g.server_history[i].address == arg(a, 0) && g.server_history[i].query_port == parse_i32(arg(a, 1)) {
+                if g.server_history[i].address == arg(a, 0) && g.server_history[i].query_port == port {
                     at = i
                     break
                 }
@@ -167,12 +170,13 @@ pub fn general_apply(mut g: GeneralSettings, line: Line) -> () {
             }
         }
     } else if method == "addserverhistory" {
-        if !general_is_favourite(g, arg(a, 0), parse_i32(arg(a, 1))) {
-            let count = parse_i32(arg(a, 3))
+        let port = match parse_i32_arg(arg(a, 1)) { .Some(v) => v, .None => return }
+        let count = match parse_i32_arg(arg(a, 3)) { .Some(v) => v, .None => return }
+        if !general_is_favourite(g, arg(a, 0), port) {
             if count == -1 {
                 let hit = g.server_history.len()
                 for i in 0..g.server_history.len() {
-                    if g.server_history[i].query_port == parse_i32(arg(a, 1))
+                    if g.server_history[i].query_port == port
                         && compare_ignore_case(g.server_history[i].address.clone(), arg(a, 0)) {
                         hit = i
                         break
@@ -186,11 +190,11 @@ pub fn general_apply(mut g: GeneralSettings, line: Line) -> () {
                     return
                 }
                 g.server_history.push(ServerEntry {
-                    address: arg(a, 0), query_port: parse_i32(arg(a, 1)), name: arg(a, 2), last_played: 1,
+                    address: arg(a, 0), query_port: port, name: arg(a, 2), last_played: 1,
                 })
             } else {
                 g.server_history.push(ServerEntry {
-                    address: arg(a, 0), query_port: parse_i32(arg(a, 1)), name: arg(a, 2), last_played: count,
+                    address: arg(a, 0), query_port: port, name: arg(a, 2), last_played: count,
                 })
             }
             if g.server_history.len() >= 50 {
@@ -200,33 +204,64 @@ pub fn general_apply(mut g: GeneralSettings, line: Line) -> () {
                 for i in 0..kept.len() { g.server_history.push(kept[i].clone()) }
             }
         }
-    } else if method == "sethudtransparency" { g.hud_transparency = parse_f32(arg(a, 0)) }
-    else if method == "setcrosshaircolor" {
-        g.crosshair_color = [parse_i32(arg(a, 0)), parse_i32(arg(a, 1)), parse_i32(arg(a, 2)), parse_i32(arg(a, 3))]
+    } else if method == "sethudtransparency" {
+        match parse_f32_arg(arg(a, 0)) { .Some(v) => g.hud_transparency = v, .None => () }
+    } else if method == "setcrosshaircolor" {
+        let r = match parse_i32_arg(arg(a, 0)) { .Some(v) => v, .None => return }
+        let gr = match parse_i32_arg(arg(a, 1)) { .Some(v) => v, .None => return }
+        let b = match parse_i32_arg(arg(a, 2)) { .Some(v) => v, .None => return }
+        let al = match parse_i32_arg(arg(a, 3)) { .Some(v) => v, .None => return }
+        g.crosshair_color = [r, gr, b, al]
     } else if method == "setbuddytagcolor" {
-        g.buddytag_color = [parse_i32(arg(a, 0)), parse_i32(arg(a, 1)), parse_i32(arg(a, 2))]
+        let r = match parse_i32_arg(arg(a, 0)) { .Some(v) => v, .None => return }
+        let gr = match parse_i32_arg(arg(a, 1)) { .Some(v) => v, .None => return }
+        let b = match parse_i32_arg(arg(a, 2)) { .Some(v) => v, .None => return }
+        g.buddytag_color = [r, gr, b]
     } else if method == "setsquadtagcolor" {
-        g.squadtag_color = [parse_i32(arg(a, 0)), parse_i32(arg(a, 1)), parse_i32(arg(a, 2))]
-    } else if method == "setminimaprotate" { g.minimap_rotate = parse_bool(arg(a, 0)) }
-    else if method == "setminimaptransparency" { g.minimap_transparency = parse_f32(arg(a, 0)) }
-    else if method == "setviewintromovie" { g.view_intro_movie = parse_bool(arg(a, 0)) }
-    else if method == "setoutofvoting" { g.out_of_voting = parse_bool(arg(a, 0)) }
-    else if method == "setbftvsavedirectory" { g.bftv_save_directory = arg(a, 0) }
-    else if method == "setconfirmquit" { g.confirm_quit = parse_bool(arg(a, 0)) }
-    else if method == "setmapiconalphatransparency" { g.map_icon_alpha_transparency = parse_f32(arg(a, 0)) }
-    else if method == "setuseadvancedserverbrowser" { g.use_advanced_server_browser = parse_bool(arg(a, 0)) }
-    else if method == "setusebots" { g.use_bots = parse_bool(arg(a, 0)) }
-    else if method == "setmaxbots" { g.max_bots = parse_i32(arg(a, 0)) }
-    else if method == "setmaxbotsincludehumans" { g.max_bots_include_humans = parse_bool(arg(a, 0)) }
-    else if method == "setbotskill" { g.bot_skill = parse_f32(arg(a, 0)) }
-    else if method == "setallowpunkbuster" { g.allow_punkbuster = parse_bool(arg(a, 0)) }
-    else if method == "setitemselectionreverseitems" { g.item_selection_reverse_items = parse_bool(arg(a, 0)) }
-    else if method == "settogglefilters" { g.toggle_filters = parse_i32(arg(a, 0)) }
-    else if method == "setautoreload" { g.auto_reload = parse_bool(arg(a, 0)) }
-    else if method == "setautoready" { g.auto_ready = parse_bool(arg(a, 0)) }
-    else if method == "setconnectiontype" { g.connection_type = parse_i32(arg(a, 0)) }
-    else if method == "setlcddisplaymodes" { g.lcd_display_modes = parse_bool(arg(a, 0)) }
-    else if method == "setshowtutorialmessages" { g.show_tutorial_messages = parse_bool(arg(a, 0)) }
+        let r = match parse_i32_arg(arg(a, 0)) { .Some(v) => v, .None => return }
+        let gr = match parse_i32_arg(arg(a, 1)) { .Some(v) => v, .None => return }
+        let b = match parse_i32_arg(arg(a, 2)) { .Some(v) => v, .None => return }
+        g.squadtag_color = [r, gr, b]
+    } else if method == "setminimaprotate" {
+        match parse_bool_arg(arg(a, 0)) { .Some(v) => g.minimap_rotate = v, .None => () }
+    } else if method == "setminimaptransparency" {
+        match parse_f32_arg(arg(a, 0)) { .Some(v) => g.minimap_transparency = v, .None => () }
+    } else if method == "setviewintromovie" {
+        match parse_bool_arg(arg(a, 0)) { .Some(v) => g.view_intro_movie = v, .None => () }
+    } else if method == "setoutofvoting" {
+        match parse_bool_arg(arg(a, 0)) { .Some(v) => g.out_of_voting = v, .None => () }
+    } else if method == "setbftvsavedirectory" { g.bftv_save_directory = arg(a, 0) }
+    else if method == "setconfirmquit" {
+        match parse_bool_arg(arg(a, 0)) { .Some(v) => g.confirm_quit = v, .None => () }
+    } else if method == "setmapiconalphatransparency" {
+        match parse_f32_arg(arg(a, 0)) { .Some(v) => g.map_icon_alpha_transparency = v, .None => () }
+    } else if method == "setuseadvancedserverbrowser" {
+        match parse_bool_arg(arg(a, 0)) { .Some(v) => g.use_advanced_server_browser = v, .None => () }
+    } else if method == "setusebots" {
+        match parse_bool_arg(arg(a, 0)) { .Some(v) => g.use_bots = v, .None => () }
+    } else if method == "setmaxbots" {
+        match parse_i32_arg(arg(a, 0)) { .Some(v) => g.max_bots = v, .None => () }
+    } else if method == "setmaxbotsincludehumans" {
+        match parse_bool_arg(arg(a, 0)) { .Some(v) => g.max_bots_include_humans = v, .None => () }
+    } else if method == "setbotskill" {
+        match parse_f32_arg(arg(a, 0)) { .Some(v) => g.bot_skill = v, .None => () }
+    } else if method == "setallowpunkbuster" {
+        match parse_bool_arg(arg(a, 0)) { .Some(v) => g.allow_punkbuster = v, .None => () }
+    } else if method == "setitemselectionreverseitems" {
+        match parse_bool_arg(arg(a, 0)) { .Some(v) => g.item_selection_reverse_items = v, .None => () }
+    } else if method == "settogglefilters" {
+        match parse_i32_arg(arg(a, 0)) { .Some(v) => g.toggle_filters = v, .None => () }
+    } else if method == "setautoreload" {
+        match parse_bool_arg(arg(a, 0)) { .Some(v) => g.auto_reload = v, .None => () }
+    } else if method == "setautoready" {
+        match parse_bool_arg(arg(a, 0)) { .Some(v) => g.auto_ready = v, .None => () }
+    } else if method == "setconnectiontype" {
+        match parse_i32_arg(arg(a, 0)) { .Some(v) => g.connection_type = v, .None => () }
+    } else if method == "setlcddisplaymodes" {
+        match parse_bool_arg(arg(a, 0)) { .Some(v) => g.lcd_display_modes = v, .None => () }
+    } else if method == "setshowtutorialmessages" {
+        match parse_bool_arg(arg(a, 0)) { .Some(v) => g.show_tutorial_messages = v, .None => () }
+    }
 }
 
 fn general_is_favourite(g: GeneralSettings, address: str, query_port: i32) -> bool {
