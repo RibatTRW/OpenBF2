@@ -842,6 +842,8 @@ fn hash_call(mut m: flash.script.Machine<Probe>, path: str, name: str) -> u32 {
         fixed.push([.Text("lboardcat"), .Number(1.0), .Number(1.0)])
         fixed.push([.Text("lboardcat"), .Number(-1.0), .Number(10.0)])
         fixed.push([.Text("lboardcat"), .Number(0.0), .Number(0.0)])
+        fixed.push([.Text("weaponselect"), .Number(0.0), .Number(10.0)])
+        fixed.push([.Text("thresholdselect"), .Number(0.0), .Number(10.0)])
     }
     for args in fixed {
         if name == "voipStopTest" { m.player.voip_test_running = true }
@@ -1016,7 +1018,38 @@ test "General.getListRevision" {
 test "General.getListEntries" {
     let m = flash.script.new_machine(Probe { asked: [], mode: 0, tick: 0 }, probe_answer)
     let h = hash_call(mut m, "General", "getListEntries")
-    assert h == 605099955u32
+    assert h == 3368725532u32
+}
+
+test "General.getListEntries haptic and equipment state" {
+    let m = flash.script.new_machine(Probe { asked: [], mode: 0, tick: 0 }, probe_answer)
+    let func = find_native(mut m, "General", "getListEntries")
+    let h: u32 = 2166136261
+    for page in [-1i32, 0, 1, 2, 3, 4, 5] {
+        m.player.haptic_page = page
+        for id in ["weaponselect", "thresholdselect"] {
+            let id_name = id.clone()
+            m.host.asked = []
+            let args: Vec<flash.script.Value> = [.Text(id_name.clone()), .Number(0.0), .Number(10.0)]
+            let result = flash.script.call_function(mut m, func, flash.script.no_object(), args)
+            let shown = value_show(mut m, result)
+            let line = "page:$page:$id_name:$shown:"
+            for a in m.host.asked { line.push(a); line.push(";") }
+            h = hash_text(h, line)
+        }
+    }
+    m.player.haptic_page = 0
+    for idx in [0i32, 1, 2, 9] {
+        m.player.equipment_index = idx
+        m.host.asked = []
+        let args: Vec<flash.script.Value> = [.Text("equipslots 1 0"), .Number(0.0), .Number(10.0)]
+        let result = flash.script.call_function(mut m, func, flash.script.no_object(), args)
+        let shown = value_show(mut m, result)
+        let line = "eq:$idx:$shown:"
+        for a in m.host.asked { line.push(a); line.push(";") }
+        h = hash_text(h, line)
+    }
+    assert h == 1666351080u32
 }
 
 test "bf2.Logic.isGameRunning" {
