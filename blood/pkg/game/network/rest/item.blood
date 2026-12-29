@@ -18,7 +18,7 @@ priv fn item_at(w: game.World, id: game.objects.ObjectId) -> u64 {
 /// ItemNetworkable::init: seeds slot zero from the object, with the live rotation carried as the record's.
 pub fn item_init(mut w: game.World, id: game.objects.ObjectId) {
     let i = item_at(w, id)
-    let it = w.network.rest.items[i]
+    let it = w.network.rest.items[i].clone()
     it.force_full = true
     it.count = 0
     it.head = 0
@@ -29,22 +29,34 @@ pub fn item_init(mut w: game.World, id: game.objects.ObjectId) {
     let r = it.records[0]
     let place = placement_of(mut w, id)
     r.position = game.Vec3 { x: place.m[12], y: place.m[13], z: place.m[14] }
+    it.position = r.position
+    it.rotation = [place.m[0], place.m[1], place.m[2], place.m[4], place.m[5], place.m[6]]
     r.owner_id = it.owner_id
     r.item_type = it.item_type
     r.enabled = it.enabled
     r.team = it.team
     it.records[0] = r
+    w.network.rest.items[i] = it
 }
 
 priv fn placement_of(mut w: game.World, id: game.objects.ObjectId) -> game.Mat4 {
-    if game.objects.get(w, id).parent.is_some() { game.objects.placement_within(w, id) }
-    else { game.objects.placement(mut w, id) }
+    if game.objects.is_there(w, id) {
+        if game.objects.get(w, id).parent.is_some() { return game.objects.placement_within(w, id) }
+        return game.objects.placement(mut w, id)
+    }
+    let place = game.IDENTITY
+    let it = item_at(w, id)
+    let entry = w.network.rest.items[it]
+    place.m[12] = entry.position.x
+    place.m[13] = entry.position.y
+    place.m[14] = entry.position.z
+    place
 }
 
 /// ItemNetworkable::setNetUpdate.
 pub fn item_read(mut w: game.World, id: game.objects.ObjectId, mut bits: net.BitStream, update_time: f32, ghost_active: bool, origin: game.Vec3) {
     let i = item_at(w, id)
-    let it = w.network.rest.items[i]
+    let it = w.network.rest.items[i].clone()
     let full = ghost_active
     if it.force_full { it.force_full = false; full = true }
     if full { it.count = 0 }
@@ -79,11 +91,16 @@ pub fn item_read(mut w: game.World, id: game.objects.ObjectId, mut bits: net.Bit
             next.m[12] = r.position.x
             next.m[13] = r.position.y
             next.m[14] = r.position.z
-            if game.objects.get(w, id).parent.is_some() { game.objects.set_placement_within(mut w, id, next) }
-            else { game.objects.set_placement(mut w, id, next) }
+            it.position = r.position
+            it.rotation = [next.m[0], next.m[1], next.m[2], next.m[4], next.m[5], next.m[6]]
+            if game.objects.is_there(w, id) {
+                if game.objects.get(w, id).parent.is_some() { game.objects.set_placement_within(mut w, id, next) }
+                else { game.objects.set_placement(mut w, id, next) }
+            }
         }
         if mask & 0x02 != 0 { it.owner_id = r.owner_id }
         if mask & 0x08 != 0 { it.enabled = r.enabled }
         if mask & 0x10 != 0 { it.team = r.team }
     }
+    w.network.rest.items[i] = it
 }

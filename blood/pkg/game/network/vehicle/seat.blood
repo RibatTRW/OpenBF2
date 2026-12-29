@@ -2,14 +2,14 @@
 namespace game.network.vehicle
 
 pub fn seat_new(mut w: game.World, id: game.objects.ObjectId) {
-    w.network.vehicle.seats.push(SeatEntry {
+    w.network.vehicles.seats.push(SeatEntry {
         id, records: Vec.filled(4, SeatRecord {})
     })
 }
 
 priv fn seat_at(w: game.World, id: game.objects.ObjectId) -> u64 {
-    for i in 0..w.network.vehicle.seats.len() {
-        if w.network.vehicle.seats[i].id == id { return i }
+    for i in 0..w.network.vehicles.seats.len() {
+        if w.network.vehicles.seats[i].id == id { return i }
     }
     game.stop("a seat networkable was used before it was made")
     0
@@ -18,7 +18,7 @@ priv fn seat_at(w: game.World, id: game.objects.ObjectId) -> u64 {
 /// PlayerControlObjectNetworkable::init: zeroed records, only the headers written in retail.
 pub fn seat_init(mut w: game.World, id: game.objects.ObjectId) {
     let i = seat_at(w, id)
-    let s = w.network.vehicle.seats[i]
+    let s = w.network.vehicles.seats[i].clone()
     s.force_full = true
     s.count = 0
     s.head = 0
@@ -26,12 +26,13 @@ pub fn seat_init(mut w: game.World, id: game.objects.ObjectId) {
     s.prev = 0
     s.next = 0
     for k in 0..4 { s.records[k] = SeatRecord {} }
+    w.network.vehicles.seats[i] = s
 }
 
 /// PlayerControlObjectNetworkable::setNetUpdate.
 pub fn seat_read(mut w: game.World, id: game.objects.ObjectId, mut bits: net.BitStream, update_time: f32, ghost_active: bool, precision: i32, origin: game.Vec3) {
     let i = seat_at(w, id)
-    let s = w.network.vehicle.seats[i]
+    let s = w.network.vehicles.seats[i].clone()
     if s.has_cameras {
         let full = ghost_active
         if s.force_full { s.force_full = false; full = true }
@@ -73,7 +74,7 @@ pub fn seat_read(mut w: game.World, id: game.objects.ObjectId, mut bits: net.Bit
             }
             if mask & 0x08 != 0 { s.is_ducking = r.is_ducking }
         }
-        return
+        w.network.vehicles.seats[i] = s; return
     }
     let length = bits.take(11)
     if length != 0 {
@@ -86,4 +87,5 @@ pub fn seat_read(mut w: game.World, id: game.objects.ObjectId, mut bits: net.Bit
             let _ = bits.skip(length)
         }
     }
+    w.network.vehicles.seats[i] = s
 }

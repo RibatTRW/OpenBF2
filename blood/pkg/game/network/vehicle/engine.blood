@@ -2,14 +2,14 @@
 namespace game.network.vehicle
 
 pub fn engine_new(mut w: game.World, id: game.objects.ObjectId) {
-    w.network.vehicle.engines.push(EngineEntry {
+    w.network.vehicles.engines.push(EngineEntry {
         id, records: Vec.filled(4, EngineRecord {})
     })
 }
 
 priv fn engine_at(w: game.World, id: game.objects.ObjectId) -> u64 {
-    for i in 0..w.network.vehicle.engines.len() {
-        if w.network.vehicle.engines[i].id == id { return i }
+    for i in 0..w.network.vehicles.engines.len() {
+        if w.network.vehicles.engines[i].id == id { return i }
     }
     game.stop("an engine networkable was used before it was made")
     0
@@ -18,7 +18,7 @@ priv fn engine_at(w: game.World, id: game.objects.ObjectId) -> u64 {
 /// EngineNetworkable::init: binds the engine and clears its four records.
 pub fn engine_init(mut w: game.World, id: game.objects.ObjectId) {
     let i = engine_at(w, id)
-    let e = w.network.vehicle.engines[i]
+    let e = w.network.vehicles.engines[i].clone()
     e.force_full = true
     e.count = 0
     e.head = 0
@@ -26,12 +26,13 @@ pub fn engine_init(mut w: game.World, id: game.objects.ObjectId) {
     e.prev = 0
     e.next = 0
     for k in 0..4 { e.records[k] = EngineRecord {} }
+    w.network.vehicles.engines[i] = e
 }
 
 /// EngineNetworkable::setNetUpdate.
 pub fn engine_read(mut w: game.World, id: game.objects.ObjectId, mut bits: net.BitStream, update_time: f32, ghost_active: bool, precision: i32) {
     let i = engine_at(w, id)
-    let e = w.network.vehicle.engines[i]
+    let e = w.network.vehicles.engines[i].clone()
     let full = ghost_active
     if e.force_full { e.force_full = false; full = true }
     if full { e.count = 0 }
@@ -109,14 +110,15 @@ pub fn engine_read(mut w: game.World, id: game.objects.ObjectId, mut bits: net.B
         let bits_out: u32 = if r.above_threshold != 0 { 0x3F800000 } else { 0 }
         e.dword204 = if r.is_negative != 0 { bits_out ^ 0x80000000 } else { bits_out }
     }
+    w.network.vehicles.engines[i] = e
 }
 
 /// EngineNetworkable::predict.
 pub fn engine_predict(mut w: game.World, id: game.objects.ObjectId) {
     let i = engine_at(w, id)
-    let e = w.network.vehicle.engines[i]
-    if e.force_full { return }
-    if !e.engine_running { return }
+    let e = w.network.vehicles.engines[i].clone()
+    if e.force_full { w.network.vehicles.engines[i] = e; return }
+    if !e.engine_running { w.network.vehicles.engines[i] = e; return }
     let r = e.records[e.next.to_u64()]
     e.wrecked = r.byte06 != 0
     e.gear = r.current_gear
@@ -125,4 +127,5 @@ pub fn engine_predict(mut w: game.World, id: game.objects.ObjectId) {
     e.input = r.field1c4
     e.float1d4 = r.field1d4
     e.current_angle = r.field1d8
+    w.network.vehicles.engines[i] = e
 }

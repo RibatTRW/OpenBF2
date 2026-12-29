@@ -1,3 +1,335 @@
+/// Plays a script against the Blood readers and predictors for vehicles, projectiles and the rest.
+/// checks/cpp/networkables.cpp plays the same script with the game's own classes and prints the same.
 namespace check_n2
 
-pub fn main() -> u8 needs { std.sys.Stdio } { 0 }
+priv fn whole(s: str) -> i32 { (std.num.parse_i64(s) catch { _ => 0 }).to_i32() }
+priv fn word(s: str) -> u32 { whole(s).to_u32() }
+priv fn real(s: str) -> f32 { std.f32.from_bits(word(s)) }
+priv fn bits(f: f32) -> u32 { std.f32.to_bits(f) }
+priv fn bit(b: bool) -> str { if b { "1" } else { "0" } }
+priv fn vb(v: game.Vec3) -> str { "${bits(v.x)} ${bits(v.y)} ${bits(v.z)}" }
+priv fn vb3(v: [f32; 3]) -> str { "${bits(v[0])} ${bits(v[1])} ${bits(v[2])}" }
+priv fn vb4(v: [f32; 4]) -> str { "${bits(v[0])} ${bits(v[1])} ${bits(v[2])} ${bits(v[3])}" }
+priv fn hx(c: u8) -> u32 { if c >= 48 && c <= 57 { (c - 48).to_u32() } else if c >= 97 && c <= 102 { (c - 97 + 10).to_u32() } else if c >= 65 && c <= 70 { (c - 65 + 10).to_u32() } else { 0u32 } }
+
+priv fn id0() -> game.objects.ObjectId { game.objects.ObjectId { at: 0, generation: 0 } }
+
+priv fn make(mut w: game.World, k: str) {
+    match k {
+        "cp" => game.network.rest.cp_new(mut w, id0())
+        "target" => game.network.rest.target_new(mut w, id0())
+        "item" => game.network.rest.item_new(mut w, id0())
+        "destroyable" => game.network.rest.destroyable_new(mut w, id0())
+        "trigger" => game.network.rest.trigger_new(mut w, id0())
+        "rot" => game.network.vehicle.rot_new(mut w, id0())
+        "engine" => game.network.vehicle.engine_new(mut w, id0())
+        "spring" => game.network.vehicle.spring_new(mut w, id0())
+        "seat" => game.network.vehicle.seat_new(mut w, id0())
+        "proj" => game.network.projectile.projectile_new(mut w, id0())
+        "kit" => game.network.rest.kit_new(mut w, id0())
+        _ => ()
+    }
+}
+
+priv fn setup(mut w: game.World, k: str, f: Vec<str>) {
+    match k {
+        "cp" => {
+            w.network.rest.control_points[0].team = whole(f[2]); w.network.rest.control_points[0].is_neutral = f[3] == "1"
+            w.network.rest.control_points[0].take_over_counter = real(f[4]); w.network.rest.control_points[0].take_over_rate = real(f[5])
+            w.network.rest.control_points[0].allow1 = f[6] == "1"; w.network.rest.control_points[0].allow2 = f[7] == "1"
+            w.network.rest.control_points[0].flag_team = whole(f[8]); w.network.rest.control_points[0].capturing_state = whole(f[9])
+        }
+        "target" => {
+            w.network.rest.targets[0].active = f[2] == "1"; w.network.rest.targets[0].player_id = whole(f[3])
+            w.network.rest.targets[0].position = game.Vec3 { x: real(f[4]), y: real(f[5]), z: real(f[6]) }
+        }
+        "item" => {
+            w.network.rest.items[0].owner_id = whole(f[2]); w.network.rest.items[0].item_type = whole(f[3])
+            w.network.rest.items[0].enabled = f[4] == "1"; w.network.rest.items[0].team = whole(f[5])
+            w.network.rest.items[0].position = game.Vec3 { x: real(f[6]), y: real(f[7]), z: real(f[8]) }
+            w.network.rest.items[0].rotation = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        }
+        "destroyable" => {
+            w.network.rest.destroyables[0].hit_points = real(f[2]); w.network.rest.destroyables[0].max_hit = real(f[3])
+            w.network.rest.destroyables[0].max_wreck_hit = real(f[4])
+            w.network.rest.destroyables[0].last_hit_direction = game.Vec3 { x: real(f[5]), y: real(f[6]), z: real(f[7]) }
+            w.network.rest.destroyables[0].has_armor = true
+        }
+        "trigger" => {
+            w.network.rest.triggers[0].state = whole(f[2]); w.network.rest.triggers[0].cycles_remaining = whole(f[3])
+            w.network.rest.triggers[0].pos = game.Vec3 { x: real(f[4]), y: real(f[5]), z: real(f[6]) }
+        }
+        "rot" => {
+            w.network.vehicles.rotationals[0].current_rotation = game.Vec3 { x: real(f[2]), y: real(f[3]), z: real(f[4]) }
+            w.network.vehicles.rotationals[0].current_rotational_speed = game.Vec3 { x: real(f[5]), y: real(f[6]), z: real(f[7]) }
+            let ix = real(f[8]); let iy = real(f[9]); let iz = real(f[11])
+            w.network.vehicles.rotationals[0].excess_input = game.Vec3 { x: ix, y: iy, z: iz }
+            w.network.vehicles.rotationals[0].rotation_input = game.Vec3 { x: 0.0, y: 0.0, z: iz }
+            w.network.vehicles.rotationals[0].max_speed = game.Vec3 { x: real(f[12]), y: real(f[13]), z: real(f[14]) }
+        }
+        "engine" => {
+            w.network.vehicles.engines[0].current_rotation = game.Vec3 { x: real(f[2]), y: real(f[3]), z: real(f[4]) }
+            w.network.vehicles.engines[0].current_rotational_speed = game.Vec3 { x: real(f[5]), y: real(f[6]), z: real(f[7]) }
+            w.network.vehicles.engines[0].gear = whole(f[8]); w.network.vehicles.engines[0].engine_running = f[9] == "1"
+            w.network.vehicles.engines[0].wrecked = f[10] == "1"
+            w.network.vehicles.engines[0].input = real(f[11]); w.network.vehicles.engines[0].float1c8 = real(f[12])
+            w.network.vehicles.engines[0].float1d4 = real(f[13]); w.network.vehicles.engines[0].current_angle = real(f[14])
+            w.network.vehicles.engines[0].sound_input = real(f[15]); w.network.vehicles.engines[0].dword1ec = real(f[16])
+            w.network.vehicles.engines[0].dword1f0 = whole(f[17]); w.network.vehicles.engines[0].dword204 = word(f[18])
+            w.network.vehicles.engines[0].byte208 = whole(f[19]) != 0
+            w.network.vehicles.engines[0].rotation_input = game.Vec3 { x: 0.0, y: 0.0, z: real(f[20]) }
+            w.network.vehicles.engines[0].engine_type = whole(f[21]); w.network.vehicles.engines[0].number_of_gears = word(f[22])
+            w.network.vehicles.engines[0].min_rotation = game.Vec3 { x: real(f[23]), y: real(f[24]), z: real(f[25]) }
+            w.network.vehicles.engines[0].max_rotation = game.Vec3 { x: real(f[26]), y: real(f[27]), z: real(f[28]) }
+            w.network.vehicles.engines[0].max_speed = game.Vec3 { x: real(f[29]), y: real(f[30]), z: real(f[31]) }
+            w.network.vehicles.engines[0].new_car2_min_rpm = real(f[32]); w.network.vehicles.engines[0].new_car2_max_rpm = real(f[33])
+            w.network.vehicles.engines[0].max_angle_of_attack = real(f[34])
+            w.network.vehicles.engines[0].template_type = whole(f[21])
+        }
+        "spring" => {
+            let p = game.Vec3 { x: real(f[2]), y: real(f[3]), z: real(f[4]) }
+            let grip = word(f[6])
+            let et = whole(f[7])
+            w.network.vehicles.springs[0].relative_position = p
+            w.network.vehicles.springs[0].deflection = game.NOWHERE
+            w.network.vehicles.springs[0].wheel_spin = 0.0
+            w.network.vehicles.springs[0].has_spring = true
+            w.network.vehicles.springs[0].has_grip = true
+            w.network.vehicles.springs[0].permanent_grip = grip
+            w.network.vehicles.springs[0].spring_fix = true
+            w.network.vehicles.springs[0].flag54 = (et & 0x80) != 0 && (grip & 8) != 0
+        }
+        "seat" => {
+            w.network.vehicles.seats[0].is_ducking = f[2] == "1"
+            let occ = whole(f[3])
+            w.network.vehicles.seats[0].occupant_kind = occ
+            w.network.vehicles.seats[0].occupant = if occ == 1 { .Some(id0()) } else { .None }
+            w.network.vehicles.seats[0].child_soldier_active = f[4] == "1"
+            w.network.vehicles.seats[0].occupying_player = f[5] == "1"
+            let lists = [0i32, 0i32, 0i32]
+            let act = [-1i32, -1i32, -1i32]
+            for s in 0..3u64 {
+                lists[s] = whole(f[6 + s * 2])
+                act[s] = whole(f[7 + s * 2])
+            }
+            w.network.vehicles.seats[0].weapon_lists = []
+            for _n in lists {
+                let list: Vec<i32> = []
+                for j in 0..16u64 { list.push(j.to_i32()) }
+                w.network.vehicles.seats[0].weapon_lists.push(list)
+            }
+            w.network.vehicles.seats[0].active_weapon = [act[0], act[1], act[2]]
+            w.network.vehicles.seats[0].has_cameras = f[12] == "1"
+        }
+        "proj" => {
+            w.network.projectiles.projectiles[0].position = game.Vec3 { x: real(f[2]), y: real(f[3]), z: real(f[4]) }
+            w.network.projectiles.projectiles[0].rotation = [0.0, 0.0, 0.0, 1.0]
+            w.network.projectiles.projectiles[0].parented = f[5] == "1"
+            w.network.projectiles.projectiles[0].detonate = f[6] == "1"
+            w.network.projectiles.projectiles[0].field1c4 = whole(f[7])
+            w.network.projectiles.projectiles[0].vector1cc = game.Vec3 { x: real(f[8]), y: real(f[9]), z: real(f[10]) }
+            w.network.projectiles.projectiles[0].tick1c8 = word(f[11])
+            w.network.projectiles.projectiles[0].has_armor = true
+            w.network.projectiles.projectiles[0].armor_hit_points = real(f[12])
+            w.network.projectiles.projectiles[0].max_hit = real(f[13]); w.network.projectiles.projectiles[0].max_wreck_hit = real(f[14])
+            w.network.projectiles.projectiles[0].has_physics = true; w.network.projectiles.projectiles[0].physics_enabled = true
+            w.network.projectiles.projectiles[0].separate_update = false
+            w.network.projectiles.projectiles[0].physics_mobile = f[15] == "1"
+        }
+        _ => ()
+    }
+}
+
+priv fn read(mut w: game.World, k: str, f: Vec<str>) {
+    let time = real(f[2])
+    let ghost = f[3] == "1"
+    let precision = whole(f[5])
+    let tick = word(f[6])
+    let comp = game.Vec3 { x: real(f[10]), y: real(f[11]), z: real(f[12]) }
+    let raw: [u8; 256] = [0u8; 256]
+    let count: u64 = 1
+    if f[4] != "-" {
+        let src = std.bytes.of_str(f[4])
+        count = src.len() / 2
+        if count > 256 { count = 256 }
+        for i in 0..count {
+            let hi = hx(src[i * 2])
+            let lo = hx(src[i * 2 + 1])
+            raw[i] = ((hi << 4) | lo).to_u8()
+        }
+    }
+    let bs = net.stream(256)
+    bs.open(raw)
+    bs.set_bit_size((count * 8).to_u32())
+    bs.set_origin(net.Vec3 { x: comp.x, y: comp.y, z: comp.z })
+    match k {
+        "cp" => game.network.rest.cp_read(mut w, id0(), mut bs, ghost)
+        "target" => game.network.rest.target_read(mut w, id0(), mut bs, ghost, comp)
+        "item" => game.network.rest.item_read(mut w, id0(), mut bs, time, ghost, comp)
+        "destroyable" => game.network.rest.destroyable_read(mut w, id0(), mut bs, time, ghost, comp)
+        "trigger" => game.network.rest.trigger_read(mut w, id0(), mut bs, time, ghost, comp)
+        "rot" => game.network.vehicle.rot_read(mut w, id0(), mut bs, time, ghost, precision)
+        "engine" => game.network.vehicle.engine_read(mut w, id0(), mut bs, time, ghost, precision)
+        "spring" => game.network.vehicle.spring_read(mut w, id0(), mut bs, time, ghost)
+        "seat" => game.network.vehicle.seat_read(mut w, id0(), mut bs, time, ghost, precision, comp)
+        "proj" => game.network.projectile.projectile_read(mut w, id0(), mut bs, time, ghost, comp, tick)
+        "kit" => game.network.rest.kit_read(w, id0())
+        _ => ()
+    }
+}
+
+priv fn predict(mut w: game.World, k: str, f: Vec<str>) {
+    let time = real(f[2])
+    let mode = whole(f[3])
+    let interp = real(f[4]).to_i32().to_u32()
+    let extrap = real(f[5]).to_i32().to_u32()
+    let tick = word(f[6])
+    match k {
+        "rot" => game.network.vehicle.rot_predict(mut w, id0(), time, mode, interp, extrap)
+        "engine" => game.network.vehicle.engine_predict(mut w, id0())
+        "proj" => {
+            w.network.projectiles.projectiles[0].prediction_mode = mode
+            w.network.projectiles.projectiles[0].interpolation_time = real(f[4]).to_i32()
+            w.network.projectiles.projectiles[0].extrapolation_time = real(f[5]).to_i32()
+            game.network.projectile.projectile_predict(mut w, id0(), time)
+        }
+        _ => ()
+    }
+}
+
+priv fn show(w: game.World, k: str) -> str {
+    let out = k.clone()
+    if k == "cp" {
+        let e = w.network.rest.control_points[0]
+        out = "${out} ${e.team} ${bit(e.is_neutral)} ${bits(e.take_over_counter)} ${bits(e.take_over_rate)} ${bit(e.allow1)} ${bit(e.allow2)} ${e.flag_team} ${e.capturing_state}"
+        out = "${out} ring ${e.count} ${e.head} ${e.tail} ${e.prev} ${e.next} ${bit(e.force_full)}"
+        for r in e.records {
+            out = "${out} rec ${bits(r.time)} ${bit(r.byte04)} ${r.team} ${bit(r.bool158)} ${bits(r.take_over_counter)} ${bits(r.take_over_rate)} ${bit(r.allow1)} ${bit(r.allow2)} ${r.flag_team} ${r.capturing_state}"
+        }
+    }
+    if k == "target" {
+        let e = w.network.rest.targets[0]
+        out = "${out} ${bit(e.active)} ${e.player_id} ${vb(e.position)}"
+        out = "${out} ring ${e.count} ${e.head} ${e.tail} ${e.prev} ${e.next} ${bit(e.force_full)}"
+        for r in e.records {
+            out = "${out} rec ${bits(r.time)} ${bit(r.byte04)} ${vb(r.position)} ${r.active} ${r.player}"
+        }
+    }
+    if k == "item" {
+        let e = w.network.rest.items[0]
+        out = "${out} ${e.owner_id} ${e.item_type} ${bit(e.enabled)} ${e.team} ${vb(e.position)}"
+        out = "${out} ${bits(e.rotation[0])} ${bits(e.rotation[1])} ${bits(e.rotation[2])} ${bits(e.rotation[3])} ${bits(e.rotation[4])} ${bits(e.rotation[5])}"
+        out = "${out} ring ${e.count} ${e.head} ${e.tail} ${e.prev} ${e.next} ${bit(e.force_full)}"
+        for r in e.records {
+            out = "${out} rec ${bits(r.time)} ${bit(r.byte04)} ${vb(r.position)} ${vb4(r.rotation)} ${r.owner_id} ${r.item_type} ${bit(r.enabled)} ${r.team}"
+        }
+    }
+    if k == "destroyable" {
+        let e = w.network.rest.destroyables[0]
+        out = "${out} ${bits(e.hit_points)} ${vb(e.last_hit_direction)}"
+        out = "${out} ring ${e.count} ${e.head} ${e.tail} ${e.prev} ${e.next} ${bit(e.force_full)}"
+        for r in e.records {
+            out = "${out} rec ${bits(r.time)} ${bit(r.byte04)} ${r.hit_points} ${vb(r.hit_direction)}"
+        }
+    }
+    if k == "trigger" {
+        let e = w.network.rest.triggers[0]
+        out = "${out} ${e.state} ${e.cycles_remaining} ${vb(e.pos)} ${vb(e.rot)}"
+        out = "${out} ring ${e.count} ${e.head} ${e.tail} ${e.prev} ${e.next} ${bit(e.force_full)}"
+        for r in e.records {
+            out = "${out} rec ${bits(r.time)} ${r.used} ${vb3(r.position)} ${vb3(r.rotation)} ${r.field14c} ${r.field154}"
+        }
+    }
+    if k == "rot" {
+        let e = w.network.vehicles.rotationals[0]
+        out = "${out} cur ${vb(e.current_rotation)} rate ${vb(e.current_rotational_speed)} ex ${vb(e.excess_input)}"
+        out = "${out} statecalls ${e.set_state_calls}"
+        out = "${out} ring ${e.count} ${e.head} ${e.tail} ${e.prev} ${e.next} ${bit(e.force_full)}"
+        for r in e.records {
+            out = "${out} rec ${bits(r.time)} ${bit(r.byte04)} ${vb3(r.speed)} ${vb3(r.rotation)} ${bits(r.excess_input)} ${vb3(r.tail)}"
+        }
+    }
+    if k == "engine" {
+        let e = w.network.vehicles.engines[0]
+        out = "${out} ${e.gear} ${bit(e.wrecked)} ${bit(e.byte208)}"
+        out = "${out} cur ${vb(e.current_rotation)} rate ${vb(e.current_rotational_speed)}"
+        out = "${out} f ${bits(e.input)} ${bits(e.float1c8)} ${bits(e.float1d4)} ${bits(e.current_angle)} ${bits(e.sound_input)} ${bits(e.dword1ec)} ${e.dword1f0} ${e.dword204} ${bit(e.engine_running)} ${e.gear_change} ${e.engine_type} ${bits(e.max_angle_of_attack)}"
+        out = "${out} ring ${e.count} ${e.head} ${e.tail} ${e.prev} ${e.next} ${bit(e.force_full)}"
+        for r in e.records {
+            out = "${out} rec ${bits(r.time)} ${bit(r.byte04)} ${r.byte06} ${r.current_gear} ${bits(r.throttle)} ${bits(r.angular_rate)} ${bits(r.forward_speed)} ${bits(r.lateral_speed)} ${bits(r.field1c4)} ${bits(r.field1d4)} ${bits(r.field1d8)} ${bits(r.excess_rpm)} ${bits(r.field1e4)} ${r.differential_negative} ${r.above_threshold} ${r.is_negative}"
+        }
+    }
+    if k == "spring" {
+        let e = w.network.vehicles.springs[0]
+        out = "${out} ${bit(e.flag54)} ${vb(e.deflection)} ${bits(e.wheel_spin)} ${vb(e.relative_position)}"
+        out = "${out} ring ${e.count} ${e.head} ${e.tail} ${e.prev} ${e.next} ${bit(e.force_full)}"
+        for r in e.records {
+            out = "${out} rec ${bits(r.time)} ${bit(r.byte04)} ${vb(r.position)} ${vb(r.spring_vector)} ${bits(r.trailing)}"
+        }
+    }
+    if k == "seat" {
+        let e = w.network.vehicles.seats[0]
+        out = "${out} ${bit(e.is_ducking)} ${e.active_weapon[0]} ${e.active_weapon[1]} ${e.active_weapon[2]}"
+        out = "${out} ring ${e.count} ${e.head} ${e.tail} ${e.prev} ${e.next} ${bit(e.force_full)}"
+        for r in e.records {
+            out = "${out} rec ${bits(r.time)} ${bit(r.byte04)} ${r.weapon_index[0]} ${r.weapon_index[1]} ${r.weapon_index[2]} ${bit(r.is_ducking)}"
+        }
+    }
+    if k == "proj" {
+        let e = w.network.projectiles.projectiles[0]
+        let m = game.network.projectile.quat_to_mat(e.rotation)
+        let rot6 = "${bits(m[0])} ${bits(m[1])} ${bits(m[2])} ${bits(m[4])} ${bits(m[5])} ${bits(m[6])}"
+        out = "${out} ${e.object_flags} ${e.field1c4} ${bit(e.detonate)} ${vb(e.vector1cc)} ${vb(e.position)} ${rot6} ${e.tick1c8} ${bit(e.target_weak_set)} ${bits(e.predict_time)} ${e.detonate_calls} ${e.physics_stops} ${e.flags_cleared}"
+        out = "${out} p ${bits(e.armor_hit_points)} ${vb(e.physics_speed)} ${e.physics_ops} ${e.physics_sets}"
+        out = "${out} ring ${e.count} ${e.head} ${e.tail} ${e.prev} ${e.next} ${bit(e.force_full)}"
+        for r in e.records {
+            out = "${out} rec ${bits(r.time)} ${bit(r.byte04)} ${vb(r.position)} ${vb4(r.rotation)} ${bit(r.detonate)} ${r.field1c4} ${vb(r.vector1cc)} ${r.hit_points} ${bit(r.has_target)} ${r.target_id}"
+        }
+    }
+    if k == "kit" { out = "${out} 1 1" }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${args[0]}"); return 2 } }
+    let w = game.World.new()
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let f = line.split(" ")
+        if f[0] == "new" {
+            w = game.World.new()
+            make(mut w, f[1])
+            out.push("ok new ${f[1]}")
+        } else if f[0] == "setup" {
+            setup(mut w, f[1], f)
+            out.push("ok setup ${f[1]}")
+        } else if f[0] == "init" {
+            match f[1] {
+                "cp" => game.network.rest.cp_init(mut w, id0())
+                "target" => game.network.rest.target_init(mut w, id0())
+                "item" => game.network.rest.item_init(mut w, id0())
+                "destroyable" => game.network.rest.destroyable_init(mut w, id0())
+                "trigger" => game.network.rest.trigger_init(mut w, id0())
+                "rot" => game.network.vehicle.rot_init(mut w, id0())
+                "engine" => game.network.vehicle.engine_init(mut w, id0())
+                "spring" => game.network.vehicle.spring_init(mut w, id0())
+                "seat" => game.network.vehicle.seat_init(mut w, id0())
+                "proj" => game.network.projectile.projectile_init(mut w, id0())
+                _ => ()
+            }
+            out.push(show(w, f[1]))
+        } else if f[0] == "read" {
+            read(mut w, f[1], f)
+            out.push(show(w, f[1]))
+        } else if f[0] == "predict" {
+            predict(mut w, f[1], f)
+            out.push(show(w, f[1]))
+        } else if f[0] == "print" {
+            out.push(show(w, f[1]))
+        }
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}

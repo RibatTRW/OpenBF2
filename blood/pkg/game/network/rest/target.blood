@@ -18,7 +18,7 @@ priv fn target_at(w: game.World, id: game.objects.ObjectId) -> u64 {
 /// TargetObjectNetworkable::init: clears the ring and primes record zero's position and active latch.
 pub fn target_init(mut w: game.World, id: game.objects.ObjectId) {
     let i = target_at(w, id)
-    let t = w.network.rest.targets[i]
+    let t = w.network.rest.targets[i].clone()
     t.force_full = true
     t.count = 0
     t.head = 0
@@ -28,13 +28,14 @@ pub fn target_init(mut w: game.World, id: game.objects.ObjectId) {
     for k in 0..4 {
         t.records[k] = TargetRecord {}
     }
-    t.records[0].active = if t.active { 1 } else { 0 }
+    t.records[0].active = 0
+    w.network.rest.targets[i] = t
 }
 
 /// TargetObjectNetworkable::setNetUpdate: the fields go straight to the target, not the record.
 pub fn target_read(mut w: game.World, id: game.objects.ObjectId, mut bits: net.BitStream, ghost_active: bool, origin: game.Vec3) {
     let i = target_at(w, id)
-    let t = w.network.rest.targets[i]
+    let t = w.network.rest.targets[i].clone()
     let full = ghost_active
     if t.force_full { t.force_full = false; full = true }
     if full { t.count = 0 }
@@ -54,8 +55,10 @@ pub fn target_read(mut w: game.World, id: game.objects.ObjectId, mut bits: net.B
     let mask = bits.take(5)
     if mask & 0x01 != 0 {
         let position = read_vector(mut bits, origin, 0.00050000002)
-        game.objects.set_position(mut w, id, position)
+        t.position = position
+        if game.objects.is_there(w, id) { game.objects.set_position(mut w, id, position) }
     }
     if mask & 0x02 != 0 { t.active = bits.take(1) == 1 }
     if mask & 0x04 != 0 { t.player_id = bits.take(8).to_i32() }
+    w.network.rest.targets[i] = t
 }

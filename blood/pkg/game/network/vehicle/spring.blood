@@ -2,14 +2,14 @@
 namespace game.network.vehicle
 
 pub fn spring_new(mut w: game.World, id: game.objects.ObjectId) {
-    w.network.vehicle.springs.push(SpringEntry {
+    w.network.vehicles.springs.push(SpringEntry {
         id, records: Vec.filled(4, SpringRecord {})
     })
 }
 
 priv fn spring_at(w: game.World, id: game.objects.ObjectId) -> u64 {
-    for i in 0..w.network.vehicle.springs.len() {
-        if w.network.vehicle.springs[i].id == id { return i }
+    for i in 0..w.network.vehicles.springs.len() {
+        if w.network.vehicles.springs[i].id == id { return i }
     }
     game.stop("a spring networkable was used before it was made")
     0
@@ -18,7 +18,7 @@ priv fn spring_at(w: game.World, id: game.objects.ObjectId) -> u64 {
 /// SpringNetworkable::init's ring: four zeroed records and the reset state.
 pub fn spring_init(mut w: game.World, id: game.objects.ObjectId) {
     let i = spring_at(w, id)
-    let s = w.network.vehicle.springs[i]
+    let s = w.network.vehicles.springs[i].clone()
     s.force_full = true
     s.count = 0
     s.head = 0
@@ -26,12 +26,20 @@ pub fn spring_init(mut w: game.World, id: game.objects.ObjectId) {
     s.prev = 0
     s.next = 0
     for k in 0..4 { s.records[k] = SpringRecord {} }
+    // init's direct updateStateMask moves the ring and snapshots the position with count still zero.
+    s.prev = 0
+    s.head = 1
+    s.next = 1
+    let r = s.records[1]
+    r.position = s.relative_position
+    s.records[1] = r
+    w.network.vehicles.springs[i] = s
 }
 
 /// SpringNetworkable::setNetUpdate.
 pub fn spring_read(mut w: game.World, id: game.objects.ObjectId, mut bits: net.BitStream, update_time: f32, ghost_active: bool) {
     let i = spring_at(w, id)
-    let s = w.network.vehicle.springs[i]
+    let s = w.network.vehicles.springs[i].clone()
     let full = ghost_active
     if s.force_full { s.force_full = false; full = true }
     if full { s.count = 0 }
@@ -71,4 +79,5 @@ pub fn spring_read(mut w: game.World, id: game.objects.ObjectId, mut bits: net.B
         s.relative_position = r.position
         s.deflection = r.spring_vector
     }
+    w.network.vehicles.springs[i] = s
 }

@@ -1,7 +1,7 @@
 /// GenericProjectileNetworkable: the five-bit projectile state, its absolute transforms and prediction.
 namespace game.network.projectile
 
-fn quat_to_mat(q: [f32; 4]) -> [f32; 16] {
+pub fn quat_to_mat(q: [f32; 4]) -> [f32; 16] {
     let x = q[0]
     let y = q[1]
     let z = q[2]
@@ -40,7 +40,8 @@ fn arc_cos(value: f32) -> f32 {
     } else if value == 1.0 {
         0.0
     } else if value == -1.0 {
-        3.14159265358979323846.to_f32()
+        let pi: f64 = 3.14159265358979323846
+        pi.to_f32()
     } else {
         std.f32.from_bits(0xFFC00000)
     }
@@ -69,7 +70,7 @@ fn quat_slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
         } else {
             let c = dot
             if dot < -1.0 { c = -1.0 } else if dot > 1.0 { c = 1.0 }
-            let w = spherical_weights(c, t)
+            let w = spherical_weights(mut c, t)
             scale0 = w.0; scale1 = w.1
         }
         out[3] = a[3] * scale0 + b[3] * scale1
@@ -86,7 +87,7 @@ fn quat_slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
         } else {
             let c = 0.0 - dot
             if c < -1.0 { c = -1.0 } else if c > 1.0 { c = 1.0 }
-            let w = spherical_weights(c, t)
+            let w = spherical_weights(mut c, t)
             scale0 = w.0; scale1 = w.1
         }
         out[3] = a[3] * scale0 - b[3] * scale1
@@ -98,12 +99,12 @@ fn quat_slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
 }
 
 pub fn projectile_new(mut w: game.World, id: game.objects.ObjectId) {
-    w.network.projectile.projectiles.push(Entry { id })
+    w.network.projectiles.projectiles.push(Entry { id })
 }
 
 priv fn projectile_at(w: game.World, id: game.objects.ObjectId) -> u64 {
-    for i in 0..w.network.projectile.projectiles.len() {
-        if w.network.projectile.projectiles[i].id == id { return i }
+    for i in 0..w.network.projectiles.projectiles.len() {
+        if w.network.projectiles.projectiles[i].id == id { return i }
     }
     game.stop("a projectile networkable was used before it was made")
     0
@@ -112,7 +113,7 @@ priv fn projectile_at(w: game.World, id: game.objects.ObjectId) -> u64 {
 /// GenericProjectileNetworkable::init.
 pub fn projectile_init(mut w: game.World, id: game.objects.ObjectId) {
     let i = projectile_at(w, id)
-    let p = w.network.projectile.projectiles[i]
+    let p = w.network.projectiles.projectiles[i].clone()
     p.force_full = true
     p.count = 0
     p.head = 0
@@ -120,13 +121,25 @@ pub fn projectile_init(mut w: game.World, id: game.objects.ObjectId) {
     p.prev = 0
     p.next = 0
     for k in 0..4 { p.records[k] = Record { rotation: [0.0, 0.0, 0.0, 1.0] } }
+    let r = p.records[0]
+    r.position = p.position
+    r.rotation = p.rotation
+    r.detonate = p.detonate
+    r.field1c4 = p.field1c4
+    r.vector1cc = p.vector1cc
+    r.has_target = false
+    r.target_id = 0
+    r.has_armor = false
+    r.hit_points = if p.has_armor { std.f64.ceil(p.armor_hit_points.to_f64()).to_i64().to_i32() } else { 0 }
+    p.records[0] = r
     p.predict_time = -1.0
+    w.network.projectiles.projectiles[i] = p
 }
 
 /// GenericProjectileNetworkable::setNetUpdate.
 pub fn projectile_read(mut w: game.World, id: game.objects.ObjectId, mut bits: net.BitStream, update_time: f32, ghost_active: bool, origin: game.Vec3, tick: u32) {
     let i = projectile_at(w, id)
-    let p = w.network.projectile.projectiles[i]
+    let p = w.network.projectiles.projectiles[i].clone()
     let full = ghost_active
     if p.force_full { p.force_full = false; full = true }
     if full { p.count = 0 }
@@ -173,45 +186,50 @@ pub fn projectile_read(mut w: game.World, id: game.objects.ObjectId, mut bits: n
         if range != -1 {
             loop {
                 bits_needed += 1
-                if range.to_u32() + 1u32 <= (1u32 << (bits_needed & 31)) - 1u32 { break }
+                if range.to_u32() + 1u32 <= (1u32 << ((bits_needed.to_u32()) & 31u32)) - 1u32 { break }
             }
         }
-        let raw = bits.take(bits_needed.to_i32()).to_i32()
+        let raw = bits.take(bits_needed.to_u32()).to_i32()
         r.has_armor = true
         r.hit_points = raw - wreck
     }
     p.records[p.next.to_u64()] = r
+    let rec = p.records[p.next.to_u64()]
     if full {
         p.predict_time = -1.0
         if !p.is_attached() {
-            p.position = r.position
-            p.rotation = r.rotation
+            p.position = rec.position
+            p.rotation = rec.rotation
             if p.has_physics {
                 p.physics_speed = game.NOWHERE
                 p.physics_other_zero = true
-                p.physics_ops += 6
+                p.physics_sets += 1
+                p.physics_ops += 5
             }
         }
     }
-    if (mask & 0x04) != 0 && r.detonate {
+    if (mask & 0x04) != 0 && rec.detonate {
         if p.has_physics {
             if !p.is_attached() {
-                p.position = r.position
-                p.rotation = r.rotation
+                p.position = rec.position
+                p.rotation = rec.rotation
             }
-            p.field1c4 = r.field1c4
-            p.vector1cc = r.vector1cc
+            p.field1c4 = rec.field1c4
+            p.vector1cc = rec.vector1cc
             p.tick1c8 = tick
-            if r.has_target && r.target_id != 0 {
-                p.target_weak_set = true
+            if rec.has_target && rec.target_id != 0 {
+                if game.network.object_of(w, rec.target_id.to_u32()).is_some() {
+                    p.target_weak_set = true
+                }
             }
         }
         p.detonate = true
         p.detonate_calls += 1
     }
     if p.has_armor && (mask & 0x10) != 0 {
-        p.armor_hit_points = r.hit_points.to_f32()
+        p.armor_hit_points = rec.hit_points.to_f32()
     }
+    w.network.projectiles.projectiles[i] = p
 }
 
 fn Entry.is_attached(e: Entry) -> bool {
@@ -220,18 +238,25 @@ fn Entry.is_attached(e: Entry) -> bool {
     e.separate_update && !e.physics_enabled
 }
 
-pub fn projectile_predict(mut w: game.World, id: game.objects.ObjectId) {
+pub fn projectile_predict(mut w: game.World, id: game.objects.ObjectId, time: f32) {
     let i = projectile_at(w, id)
-    let p = w.network.projectile.projectiles[i]
+    let p = w.network.projectiles.projectiles[i].clone()
     p.next = p.head
     if p.is_attached() {
         if p.local_projectile { p.destroy_calls += 1 }
-        p.flags_cleared += 1
-        return
+        p.object_flags = (p.object_flags & 0xFFFF_FFFD) | 2u32
+        w.network.projectiles.projectiles[i] = p; return
     }
-    if p.force_full { return }
-    if !p.local_projectile { p.flags_cleared += 1 }
-    let now = p.records[p.head.to_u64()].time
+    if p.force_full { w.network.projectiles.projectiles[i] = p; return }
+    if p.local_projectile {
+        p.object_flags = p.object_flags & 0xFFFF_FEFFu32
+        p.flags_cleared += 1
+        p.object_flags = p.object_flags & 0xFFFF_FFFD
+        p.flags_cleared += 1
+    } else {
+        p.object_flags = (p.object_flags & 0xFFFF_FFFD) | 2u32
+    }
+    let now = time
     let rec = p.records[p.head.to_u64()]
     let lerp: f32 = 1000.0 * 1.0
     if p.predict_time < 0.0 { p.predict_time = now }
@@ -243,9 +268,10 @@ pub fn projectile_predict(mut w: game.World, id: game.objects.ObjectId) {
         if p.has_physics {
             p.physics_speed = game.NOWHERE
             p.physics_other_zero = true
-            p.physics_ops += 6
+            p.physics_sets += 1
+            p.physics_ops += 5
         }
-        return
+        w.network.projectiles.projectiles[i] = p; return
     }
     if mode == 1 {
         let predict_time: f64 = now.to_f64() - p.interpolation_time.to_f64()
@@ -266,7 +292,8 @@ pub fn projectile_predict(mut w: game.World, id: game.objects.ObjectId) {
             }
             p.physics_speed = velocity
             p.physics_other_zero = true
-            p.physics_ops += 6
+            p.physics_sets += 1
+            p.physics_ops += 5
         }
         if predict_time > rec.time.to_f64() {
             let over: f64 = predict_time - rec.time.to_f64()
@@ -281,7 +308,7 @@ pub fn projectile_predict(mut w: game.World, id: game.objects.ObjectId) {
                     z: rec.position.z + velocity.z * span * fraction,
                 }
                 p.rotation = rec.rotation
-                return
+                w.network.projectiles.projectiles[i] = p; return
             }
         } else {
             let inside = p.find_embracing(predict_time.to_f32())
@@ -299,14 +326,15 @@ pub fn projectile_predict(mut w: game.World, id: game.objects.ObjectId) {
                         y: lo_r.position.y + (hi_r.position.y - lo_r.position.y) * fraction,
                         z: lo_r.position.z + (hi_r.position.z - lo_r.position.z) * fraction,
                     }
-                    return
+                    w.network.projectiles.projectiles[i] = p; return
                 }
             }
         }
         p.position = rec.position
         p.rotation = rec.rotation
-        return
+        w.network.projectiles.projectiles[i] = p; return
     }
+    w.network.projectiles.projectiles[i] = p
 }
 
 fn Entry.find_embracing(e: Entry, t: f32) -> (bool, i32, i32) {
