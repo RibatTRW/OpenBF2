@@ -44,6 +44,7 @@ x86-64 and takes about eight seconds. Results on the gaza_2 data:
 | --- | ---: | ---: | ---: |
 | 20 animations at 10 times each | 200 | 248,000 | 0 |
 | Mixes of up to six animations, fades, first bones | 400 | 512,000 | 0 |
+| The upper body bent by 101 aims, standing, crouching and lying | 303 | 387,840 | 0 |
 | 148 weapon scripts played with random moves, stances, shots and reloads | 59,200 | 70,272,000 | 0 |
 
 The allowed difference is therefore none: one unequal bit fails the check. Zero and minus zero count
@@ -90,6 +91,7 @@ code and writes that recording. `i` and `j` number the systems in the order they
 | `play i <trigger> <alone>` | start a named trigger |
 | `step i <dt>`, `apply i <late pass>` | move the clocks on, then queue what plays |
 | `out` | work out and compare all bones |
+| `aim <pitch> <stance>` | the same, with the upper body following an aim; the pitch is the bits of a 32-bit float in degrees |
 
 ## Making `small.blood` again
 
@@ -103,6 +105,6 @@ code and writes that recording. `i` and `j` number the systems in the order they
 - A dead soldier sinks into a lying pose within 0.7 seconds. The C++ client gives him to a ragdoll,
   which needs the world's collisions.
 - Speed and direction come from the last two places, because the bridge sends none.
-- The bridge does not say that a soldier aims, so others never show the aiming pose or the walk that
-  belongs to it. `Soldier.zoomed` is there for the player's own soldier.
-- Sounds, muzzle flashes, recoil, seats in vehicles and hands that reach for a wheel are not here.
+- The bridge does not say how far a soldier's body is turned away from his view, so the spine bends but
+  does not twist, and the head does not look around.
+- Sounds, muzzle flashes, seats in vehicles and hands that reach for a wheel are not here.

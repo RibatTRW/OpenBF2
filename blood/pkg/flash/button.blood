@@ -1,0 +1,67 @@
+/// SWF button definitions (DefineButton2) and state handling.
+/// Follows Code/BF2/External/gameswf/gameswf_button.h and gameswf_button.cpp.
+namespace flash
+
+@derive(Copy)
+pub struct ButtonRecord {
+    pub hit_test: bool,
+    pub down: bool,
+    pub over: bool,
+    pub up: bool,
+    pub character_id: i32,
+    pub button_layer: i32,
+    pub matrix: Matrix,
+    pub cxform: Cxform,
+}
+
+pub struct ButtonDef {
+    pub menu: bool,
+    pub records: Vec<ButtonRecord>,
+}
+
+priv fn find_record_index(records: Vec<ButtonRecord>, layer: i32) -> u64 {
+    for i in 0..records.len() {
+        if records[i].button_layer >= layer {
+            return i
+        }
+    }
+    records.len()
+}
+
+priv fn insert_record(mut records: Vec<ButtonRecord>, rec: ButtonRecord) {
+    let idx = find_record_index(records, rec.button_layer)
+    records.push(rec)
+    let i = records.len() - 1
+    loop {
+        if i <= idx { break }
+        records[i] = records[i - 1]
+        i = i - 1
+    }
+    records[idx] = rec
+}
+
+pub fn read_button2_def(mut s: SwfStream) -> ButtonDef fails { FlashError } {
+    let menu = read_u8(mut s)? != 0
+    let _action_offset = read_u16(mut s)?
+    let records: Vec<ButtonRecord> = Vec.new()
+    loop {
+        let flags = read_u8(mut s)?
+        if flags == 0 {
+            break
+        }
+        let hit_test = (flags & 8) != 0
+        let down = (flags & 4) != 0
+        let over = (flags & 2) != 0
+        let up = (flags & 1) != 0
+        let character_id = read_u16(mut s)?.to_i32()
+        let button_layer = read_u16(mut s)?.to_i32()
+        let matrix = read_matrix(mut s)?
+        let cxform = read_cxform(mut s, true)?
+        insert_record(mut records, ButtonRecord {
+            hit_test, down, over, up,
+            character_id, button_layer, matrix, cxform,
+        })
+    }
+    // Button2ActionConditions are skipped here; flash-script will parse and run them.
+    ButtonDef { menu, records }
+}

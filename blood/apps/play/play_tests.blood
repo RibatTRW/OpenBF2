@@ -25,6 +25,7 @@ priv fn bot(x: f32, z: f32, flags: u16) -> bridge.Entity {
     bridge.Entity {
         id: BOT, kind: bridge.SOLDIER, team: 2, flags, name: 0,
         position: bridge.Vec3 { x, y: 26.0, z }, rotation: bridge.Vec3 { x: 7.2, y: 0.0, z: 0.0 }, health: 100.0,
+        outfit: bridge.no_outfit(),
     }
 }
 
@@ -329,6 +330,16 @@ test "an option it does not know, or a size no window has, is refused" {
     }
 }
 
+// The owner's ask of 29 December 2026: the start command takes a map, and Gaza stays the default.
+test "the map and its round can be named, and the title shows the map as a person would write it" {
+    let plain = options([])?
+    assert plain.level == "gaza_2" && plain.players == 16
+    let named = options(["--level", "Harbour_North_2", "--players", "32"])?
+    assert named.level == "harbour_north_2" && named.players == 32
+    assert map_name("harbour_north_2") == "Harbour North"
+    assert map_name("hill_12") == "Hill 12"
+}
+
 // The form in which a weapon's script names its display name and what its shots raise. Every name and value is made up.
 const RIFLE: str = """
 ObjectTemplate.weaponHud.hudName "TOY-3 CARBINE"
@@ -362,6 +373,13 @@ test "a weapon is shown by the name its script gives the display" {
     assert shown_name("ObjectTemplate.create GenericFireArm x").is_empty()
 }
 
+/// Intent: each soldier wears his own kit, which is one part of a mesh that many kits share.
+test "a kit's script names its mesh and its own part of it" {
+    let script = "ObjectTemplate.create Kit toy_medic\nObjectTemplate.geometry toy_kits\nObjectTemplate.geometry.kit 97\nObjectTemplate.geometry.dropGeom 98"
+    assert kit_look(script) == ("toy_kits.skinnedmesh", 97)
+    assert kit_look("ObjectTemplate.create Kit toy_unarmed") == ("", 0)
+}
+
 /// Intent: shots, hits and explosions show the effects that the game's own files name.
 test "a shot flashes at the muzzle and throws a case, where the weapon's script puts them" {
     let all = flashes_of(RIFLE)
@@ -392,5 +410,88 @@ test "a grenade is heard when its pin is pulled and when it is thrown" {
         for n in 0..ticks { assert !trail.noises(bot(202.7, -88.0, bridge.FIRING), 0, 0.1, true, false, 0.033333, mut heard) }
         assert !trail.noises(bot(202.7, -88.0, 0), 0, 0.1, true, false, 0.033333, mut heard)
         assert heard.len() == 2 && heard[0].kind == "fire3p_pin" && heard[1].kind == thrown
+    }
+}
+
+priv fn spot(x: f32, y: f32, z: f32) -> bridge.Vec3 { bridge.Vec3 { x, y, z } }
+
+/// Intent: the match has to show a bot shooting the player, so the scripted player must get round walls to an enemy.
+test "the scripted player goes round a corner that others went round, and never through it" {
+    let w = Ways.new()
+    // One walks 20 m along x and then 20 m along z. Another dies and starts again far away.
+    for i in 0..41u64 { w.note(7, spot(i.to_f32() * 0.5, 2.0, 0.0)) }
+    for i in 0..41u64 { w.note(7, spot(20.0, 2.0, i.to_f32() * 0.5)) }
+    w.note(8, spot(0.0, 2.0, 1.0))
+    w.note(8, spot(20.0, 2.0, 60.0))
+    // Nobody walked to where the second one started again, so no way leads there.
+    if w.next(spot(0.0, 2.0, 0.0), spot(20.0, 2.0, 60.0)) is .Some(first) { assert first.x < 5.0 && first.z < 5.0 }
+    let me = spot(0.0, 2.0, 0.0)
+    let goal = spot(20.0, 2.0, 21.0)
+    let furthest: f32 = 0.0
+    let steps: u64 = 0
+    while w.next(me, goal) is .Some(to) {
+        let x = to.x - me.x
+        let z = to.z - me.z
+        assert std.f32.sqrt(x * x + z * z) < 5.0
+        me = to
+        // The straight line between the two ends passes 14 m from the corner.
+        furthest = std.num.max(furthest, me.x - me.z)
+        steps += 1
+        assert steps < 40
+    }
+    assert near(me.x, 20.0, 1.0) && near(me.z, 20.0, 1.5)
+    assert furthest > 17.0
+}
+
+test "a drop shows no way back up" {
+    let w = Ways.new()
+    for i in 0..5u64 { w.note(7, spot(i.to_f32() * 2.0, 5.0, 0.0)) }
+    for i in 5..10u64 { w.note(7, spot(i.to_f32() * 2.0, 2.0, 0.0)) }
+    let top = spot(0.0, 5.0, 0.0)
+    let bottom = spot(18.0, 2.0, 0.0)
+    assert w.next(top, bottom).is_some()
+    let me = bottom
+    let steps: u64 = 0
+    while w.next(me, top) is .Some(to) && steps < 40 { me = to; steps += 1 }
+    assert me.y == 2.0
+}
+
+/// Intent: a wound counts for the match only when a bot shot the player, not a fall, his own grenade or bleeding,
+/// which a match took for the shot of a bot 130 m away.
+test "a wound is a bot's only when one was firing at the player" {
+    provide { std.sys.Host } {
+        let t = bridge.no_tables()
+        let me = bridge.Entity { id: 1, team: 1, ..bot(0.0, 0.0, 0) }
+        // The enemy stands 20 m along z; 180 degrees looks back at the player, 90 past him.
+        for (yaw, flags, left, counts) in [
+            (180.0f32, bridge.FIRING, 60.0f32, true), (180.0, bridge.FIRING, 99.8, false),
+            (90.0, bridge.FIRING, 60.0, false), (180.0, 0u16, 60.0, false),
+        ] {
+            let p = Player.new()
+            let enemy = bridge.Entity { rotation: bridge.Vec3 { x: yaw, y: 0.0, z: 0.0 }, ..bot(0.0, 20.0, flags) }
+            p.health = 100.0
+            p.watch_shooters(bridge.State { entities: [me, enemy], ..zeroed() }, me, 9.0)
+            p.hurt(left, t, me, 9.2)
+            assert p.done[11] == counts
+            assert p.lowest == left
+        }
+    }
+}
+
+/// Intent: a shot that kills at once is a wound as well.
+test "a bot who kills the player with one shot has wounded him" {
+    provide { std.sys.Host } {
+        let t = bridge.no_tables()
+        let me = bridge.Entity { id: 1, team: 1, ..bot(0.0, 0.0, 0) }
+        for (flags, counts) in [(bridge.FIRING, true), (0u16, false)] {
+            let p = Player.new()
+            let enemy = bridge.Entity { rotation: bridge.Vec3 { x: 180.0, y: 0.0, z: 0.0 }, ..bot(0.0, 20.0, flags) }
+            p.was_alive = true
+            p.health = 100.0
+            p.body = .Some(me)
+            p.think(bridge.State { entities: [enemy], ..zeroed() }, t, hud.Hud.new(), 9.0)
+            assert p.deaths == 1
+            assert p.done[11] == counts
+        }
     }
 }

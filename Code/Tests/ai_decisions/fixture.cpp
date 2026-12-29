@@ -249,7 +249,7 @@ static void run(unsigned block)
 int main()
 {
 #if defined(__x86_64__)
-    const unsigned blocks=26;
+    const unsigned blocks=27;
 #else
     const unsigned blocks=9;
 #endif

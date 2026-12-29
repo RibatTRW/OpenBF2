@@ -1,0 +1,80 @@
+#!/bin/bash
+# Checks how bf2-blood picks a map and how install-bf2-blood changes versions, with a made-up game folder and
+# stand-ins that write down what they were started with. The asks it guards, both of 29 December 2026: the start
+# command takes a map's name, with Gaza as the default; and an install keeps the version before it whole.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+home=$(mktemp -d)
+trap 'rm -rf "$home"' EXIT
+server=$home/blood-client/server
+mkdir -p "$home/blood-client/bin" "$server/mods/pr/settings"
+: >"$server/mods/pr/settings/serversettings.con"
+map() { # NAME LAYERS...: a zip file keeps the names of its files as they are, which is all the command reads
+    local name=$1 side; shift
+    for side in "$server" "$home/game/pr-gaza2"; do mkdir -p "$side/mods/pr/levels/$name"; done
+    printf 'PK GameModes/gpm_cq/64/GamePlayObjects.con\0' >"$server/mods/pr/levels/$name/server.zip"
+    for size in "$@"; do printf 'PK GameModes/gpm_coop/%s/GamePlayObjects.con\0' "$size"; done >>"$server/mods/pr/levels/$name/server.zip"
+    : >"$home/game/pr-gaza2/mods/pr/levels/$name/client.zip"
+}
+map gaza_2 16 64
+map harbour_north 128 32
+map harbour_south 16
+map range
+mkdir "$server/mods/pr/levels/half_copied"
+cat >"$server/bf2" <<'TEXT'
+#!/bin/bash
+while [ $# -gt 0 ]; do [ "$1" = +mapList ] && cat "$2" >"$BF2_BLOOD_LOG_DIR/server.saw"; shift; done
+exec sleep 20
+TEXT
+cat >"$home/blood-client/bin/blood-play" <<'TEXT'
+#!/bin/bash
+echo "$*" >"$BF2_BLOOD_LOG_DIR/client.saw"
+for _ in {1..100}; do [ -s "$BF2_BLOOD_LOG_DIR/server.saw" ] && exit 0; sleep 0.05; done
+exit 1
+TEXT
+chmod +x "$server/bf2" "$home/blood-client/bin/blood-play"
+export BF2_BLOOD_HOME=$home BF2_BLOOD_LOG_DIR=$home/log
+
+failed=0
+expect() { [ "$2" = "$3" ] && echo "ok      $1" || { echo "FAILED  $1: '$2', not '$3'"; failed=1; }; }
+plays() { # WHAT MAP SIZE ARGUMENTS...
+    local what=$1 name=$2 size=$3; shift 3
+    rm -rf "$home/log"
+    "$here/bf2-blood" --window "$@" 2>&1
+    expect "$what: the server's map" "$(cat "$home/log/server.saw")" "mapList.append $name gpm_coop $size"
+    expect "$what: the client's map" "$(cat "$home/log/client.saw")" "--game $home/game/pr-gaza2 --level $name --players $size"
+}
+refuses() { # WHAT MESSAGE ARGUMENTS...
+    local what=$1 message=$2; shift 2
+    rm -rf "$home/log"
+    expect "$what" "$("$here/bf2-blood" "$@" 2>&1)" "bf2-blood: $message"
+    expect "$what: nothing was started" "$(ls "$home/log" 2>/dev/null)" ""
+}
+plays "no name" gaza_2 16
+plays "a folder's name, and its smallest round" harbour_north 32 harbour_north
+plays "the start of a name as a person writes it" harbour_south 16 "Harbour S"
+refuses "two maps start so" "harbour could be any of: harbour_north harbour_south" harbour
+refuses "an unknown map" "The map atlantis is not installed. Installed: gaza_2 harbour_north harbour_south range" atlantis
+refuses "a map without bots" "The map range has no round against bots." range
+expect "the list" "$("$here/bf2-blood" --maps | tr '\n' ' ')" "gaza_2 harbour_north harbour_south range "
+
+# Two installs over each other. The stand-ins name their version when started.
+games=$home/games
+version() { # N
+    mkdir -p "$home/v$1/server"
+    printf '#!/bin/sh\necho %s\n' "$1" | tee "$home/v$1/blood-play" >"$home/v$1/server/bf2"
+    chmod +x "$home/v$1/blood-play" "$home/v$1/server/bf2"
+    HOME=$home XDG_DATA_HOME=$home/data BF2_BLOOD_HOME=$games "$here/install-bf2-blood" "$home/v$1/blood-play" "$home/v$1/server" 2>&1
+}
+installed() { echo "client $("$1/bin/blood-play"), server $("$1/server/bf2")"; }
+version 1 >/dev/null
+echo mine >"$games/blood-client/note"
+version 2 >/dev/null
+expect "the new version is in place" "$(installed "$games/blood-client")" "client 2, server 2"
+expect "the one before it is whole" "$(installed "$games/last-good/blood-client")" "client 1, server 1"
+expect "other files stay" "$(cat "$games/blood-client/note")" "mine"
+exec 8>"$games/last-good/blood-client/lock"
+flock -n 8
+expect "no install while a match runs" "$(version 3)" "install-bf2-blood: a match is running; close it first"
+expect "the version in place stays" "$(installed "$games/blood-client")" "client 2, server 2"
+exit $failed

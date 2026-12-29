@@ -1,0 +1,240 @@
+/// Sound math, smoothing and deterministic RNG helpers following
+/// Code/BF2/Sound/SoundEngine/SoundEngineMath.h, Code/BF2/Math/Math.cpp,
+/// Code/BF2/Game/Objects/Fx/ParticleTemplate.cpp (Random::getRaw), and
+/// Code/BF2/Platform/MsvcRand.h.
+namespace sound
+
+pub const FLT_EPSILON: f32 = 0.00000011920929
+
+@derive(Copy)
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+@derive(Copy)
+pub struct Mat4 {
+    pub m: [f32; 16],
+}
+
+pub fn vec3(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3 { x: x, y: y, z: z }
+}
+
+pub fn vec3_zero() -> Vec3 {
+    Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+pub fn mat4_identity() -> Mat4 {
+    Mat4 {
+        m: [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+        ],
+    }
+}
+
+pub fn vec3_add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+pub fn vec3_sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+pub fn vec3_scale(a: Vec3, s: f32) -> Vec3 {
+    Vec3 { x: a.x * s, y: a.y * s, z: a.z * s }
+}
+
+pub fn vec3_length_sq(v: Vec3) -> f32 {
+    v.x * v.x + v.y * v.y + v.z * v.z
+}
+
+pub fn vec3_length(v: Vec3) -> f32 {
+    std.f32.sqrt(vec3_length_sq(v))
+}
+
+/// SoundEngineMath.h: out = a x b (note: C++ cross(out, a, b) computes b.z*a.y - b.y*a.z, etc.).
+pub fn vec3_cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: b.z * a.y - b.y * a.z,
+        y: b.x * a.z - a.x * b.z,
+        z: a.x * b.y - b.x * a.y,
+    }
+}
+
+pub fn fabs32(v: f32) -> f32 {
+    if v < 0.0 { -v } else { v }
+}
+
+pub fn clampf(value: f32, low: f32, high: f32) -> f32 {
+    let v = value
+    if value >= high { v = high }
+    if v < low { return low }
+    v
+}
+
+/// BfSoundEngine.cpp clamp01: unordered (NaN) passes through both tests.
+pub fn clamp01_snd(v: f32) -> f32 {
+    if v < 0.0 { return 0.0 }
+    if v > 1.0 { return 1.0 }
+    v
+}
+
+pub fn normalize_if_needed(mut v: Vec3) -> i32 {
+    let len_sq = v.x * v.x + v.y * v.y + v.z * v.z
+    if fabs32(len_sq - 1.0) >= FLT_EPSILON {
+        if fabs32(len_sq) < FLT_EPSILON {
+            v.x = 0.0
+            v.y = 0.0
+            v.z = 0.0
+            return -20001
+        }
+        let inv = 1.0 / std.f32.sqrt(len_sq)
+        v.x = v.x * inv
+        v.y = v.y * inv
+        v.z = v.z * inv
+    }
+    0
+}
+
+pub fn snap_to_zero(mut v: Vec3, eps: f32) {
+    if fabs32(v.x) < eps { v.x = 0.0 }
+    if fabs32(v.y) < eps { v.y = 0.0 }
+    if fabs32(v.z) < eps { v.z = 0.0 }
+}
+
+pub fn set_rows(r0: Vec3, r1: Vec3, r2: Vec3, t: Vec3) -> Mat4 {
+    Mat4 {
+        m: [
+            r0.x, r0.y, r0.z, 0.0,
+            r1.x, r1.y, r1.z, 0.0,
+            r2.x, r2.y, r2.z, 0.0,
+            t.x,  t.y,  t.z,  1.0,
+        ],
+    }
+}
+
+pub fn transform_point(m: Mat4, p: Vec3) -> Vec3 {
+    Vec3 {
+        x: m.m[8] * p.z + m.m[4] * p.y + p.x * m.m[0] + m.m[12],
+        y: m.m[1] * p.x + m.m[9] * p.z + m.m[5] * p.y + m.m[13],
+        z: m.m[2] * p.x + m.m[10] * p.z + m.m[6] * p.y + m.m[14],
+    }
+}
+
+pub fn transform_vector(m: Mat4, v: Vec3) -> Vec3 {
+    Vec3 {
+        x: m.m[8] * v.z + m.m[4] * v.y + v.x * m.m[0],
+        y: m.m[1] * v.x + m.m[9] * v.z + m.m[5] * v.y,
+        z: m.m[2] * v.x + m.m[10] * v.z + m.m[6] * v.y,
+    }
+}
+
+pub fn set_inverse_rigid(src: Mat4) -> Mat4 {
+    let m0 = src.m[0]
+    let m1 = src.m[4]
+    let m2 = src.m[8]
+    let m4 = src.m[1]
+    let m5 = src.m[5]
+    let m6 = src.m[9]
+    let m8 = src.m[2]
+    let m9 = src.m[6]
+    let m10 = src.m[10]
+    let m12 = -(src.m[12] * m0 + m4 * src.m[13] + src.m[14] * m8)
+    let m13 = -(src.m[14] * m9 + m5 * src.m[13] + src.m[12] * m1)
+    let m14 = -(src.m[14] * m10 + src.m[13] * m6 + src.m[12] * m2)
+    Mat4 {
+        m: [
+            m0,  m1,  m2,  0.0,
+            m4,  m5,  m6,  0.0,
+            m8,  m9,  m10, 0.0,
+            m12, m13, m14, 1.0,
+        ],
+    }
+}
+
+pub fn nearly_equal(a: Vec3, b: Vec3) -> bool {
+    fabs32(a.x - b.x) <= FLT_EPSILON
+        && fabs32(a.y - b.y) <= FLT_EPSILON
+        && fabs32(a.z - b.z) <= FLT_EPSILON
+}
+
+/// Code/BF2/Math/Math.cpp smooth_in_out (client 32-bit float path).
+pub fn smooth_in_out(current: f32, target: f32, mut velocity: f32, smooth_time: f32, dt: f32) -> f32 {
+    let omega: f32 = 2.0 / smooth_time
+    let x: f32 = omega * dt
+    let exp_val: f32 = 1.0 / (1.0 + x + 0.47999999 * x * x + 0.235 * x * x * x)
+    let change: f32 = current - target
+    if fabs32(change) < 0.000099999997 {
+        change = 0.0
+    }
+    let temp: f32 = (velocity + omega * change) * dt
+    velocity = (velocity - omega * temp) * exp_val
+    if fabs32(velocity) < 0.000099999997 {
+        velocity = 0.0
+    }
+    target + (change + temp) * exp_val
+}
+
+/// Engine Lehmer RNG (Code/BF2/Core/Random.h + ParticleTemplate.cpp).
+@derive(Copy)
+pub struct EngineRand {
+    pub seed: u32,
+}
+
+pub fn engine_rand_new() -> EngineRand {
+    EngineRand { seed: 0x759DC150 }
+}
+
+pub fn engine_rand_seeded(seed: u32) -> EngineRand {
+    EngineRand { seed: seed }
+}
+
+@overflow(wrap) pub fn wrap_add_i32(a: i32, b: i32) -> i32 { a + b }
+@overflow(wrap) pub fn wrap_sub_i32(a: i32, b: i32) -> i32 { a - b }
+@overflow(wrap) pub fn wrap_add_u32(a: u32, b: u32) -> u32 { a + b }
+@overflow(wrap) pub fn wrap_sub_u32(a: u32, b: u32) -> u32 { a - b }
+@overflow(wrap) pub fn wrap_mul_u32(a: u32, b: u32) -> u32 { a * b }
+@overflow(wrap) pub fn wrap_add_u8(a: u8, b: u8) -> u8 { a + b }
+
+@overflow(wrap)
+priv fn lehmer_step(x: u32, factor: u32) -> u32 {
+    let lo: u32 = (x & 0xFFFF) * factor
+    let hi: i32 = (x.to_i32() >> 16) * factor.to_i32()
+    let carry: i32 = (lo >> 16).to_i32() + hi
+    let c_u32: u32 = carry.to_u32()
+    let c_shr15: u32 = (carry >> 15).to_u32()
+    let r: u32 = (lo & 0xFFFF) + ((c_u32 & 0x7FFF) << 16) + c_shr15
+    let reduced: i32 = (r - 0x7FFFFFFF).to_i32()
+    if reduced < 0 { r } else { reduced.to_u32() }
+}
+
+pub fn engine_rand_raw(mut rng: EngineRand) -> u32 {
+    rng.seed = lehmer_step(rng.seed, 24112)
+    rng.seed = lehmer_step(rng.seed, 26143)
+    rng.seed
+}
+
+/// MSVCR71 LCG (Code/BF2/Platform/MsvcRand.h): yields 0..32767.
+@derive(Copy)
+pub struct MsvcRand {
+    pub state: u32,
+}
+
+pub fn msvc_rand_new() -> MsvcRand {
+    MsvcRand { state: 1 }
+}
+
+pub fn msvc_rand_seeded(seed: u32) -> MsvcRand {
+    MsvcRand { state: seed }
+}
+
+@overflow(wrap)
+pub fn msvc_rand_next(mut rng: MsvcRand) -> i32 {
+    rng.state = rng.state * 214013 + 2531011
+    ((rng.state >> 16) & 0x7FFF).to_i32()
+}

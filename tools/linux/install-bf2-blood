@@ -7,13 +7,15 @@ if [ $# -ne 2 ]; then
 usage: install-bf2-blood CLIENT SERVER_DIR
 
   CLIENT      the built client: in blood/, blood build play.main --release -o blood-play
-  SERVER_DIR  a server folder ready to run Project Reality's Gaza with bots: the Linux build's
-              bf2, libaidll.so and libdice_py.so (built with BF2_BLOOD_BRIDGE) beside the game
-              data and settings the server reads
+  SERVER_DIR  a server folder ready to run Project Reality with bots: the Linux build's bf2,
+              libaidll.so and libdice_py.so (built with BF2_BLOOD_BRIDGE) beside the game data
+              and settings the server reads. The maps in it are the ones the command offers,
+              if the client's game files hold them too.
 
 Everything goes to ~/Games/openbf2-blood/blood-client, or to blood-client in the folder
 BF2_BLOOD_HOME names. The client's game files are not installed: the command reads them from
-game/pr-gaza2 beside blood-client.
+game/pr-gaza2 beside blood-client. The version that was there before stays whole and can be
+started from last-good/blood-client; the one before that is removed.
 TEXT
     exit 2
 fi
@@ -25,16 +27,32 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}
 [ -x "$1" ] || { echo "install-bf2-blood: no client at $1" >&2; exit 1; }
 [ -x "$2/bf2" ] || { echo "install-bf2-blood: no server at $2/bf2" >&2; exit 1; }
 
-mkdir -p "$client/bin" "$HOME/.local/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
+mkdir -p "$client" "$HOME/.local/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
 exec 9>"$client/lock"
 flock -n 9 || { echo "install-bf2-blood: a match is running; close it first" >&2; exit 1; }
-# The new server is whole before it takes the old one's place.
-rm -rf "$client/server.new"
-cp -a --reflink=auto "$2" "$client/server.new"
-rm -rf "$client/server"
-mv "$client/server.new" "$client/server"
-install -m 755 "$1" "$client/bin/blood-play"
-install -m 755 "$source/bf2-blood" "$client/bf2-blood"
+# The new version is whole before it takes the old one's place, in one step: whoever starts the game
+# meanwhile gets the old one or the new one, never half of each.
+new=$client.new
+rm -rf "$new"
+cp -a --reflink=auto "$client" "$new"
+rm -rf "$new/server"
+cp -a --reflink=auto "$2" "$new/server"
+mkdir -p "$new/bin"
+install -m 755 "$1" "$new/bin/blood-play"
+install -m 755 "$source/bf2-blood" "$new/bf2-blood"
+# Before coreutils 9.5, mv cannot exchange two folders; there the switch takes two steps.
+mv --exchange --no-target-directory "$new" "$client" 2>/dev/null ||
+    { mv "$client" "$client.old" && mv "$new" "$client" && mv "$client.old" "$new"; }
+if [ -x "$new/bin/blood-play" ]; then
+    mkdir -p "$home/last-good"
+    rm -rf "$home/last-good/blood-client"
+    mv "$new" "$home/last-good/blood-client"
+    ln -sfn ../game "$home/last-good/game"
+    # The two versions share one lock, so that only one of them plays at a time.
+    ln -sf ../../blood-client/lock "$home/last-good/blood-client/lock"
+else
+    rm -rf "$new"
+fi
 install -m 644 "$source/bf2-blood.svg" "$data/icons/hicolor/scalable/apps/bf2-blood.svg"
 ln -sfn "$client/bf2-blood" "$HOME/.local/bin/bf2-blood"
 # App menus do not always have ~/.local/bin on their PATH.

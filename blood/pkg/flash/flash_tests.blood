@@ -1,0 +1,175 @@
+/// Unit tests for blood/pkg/flash.
+/// Intent: verify SWF header/bitstream parsing, transforms, trapezoid tessellation,
+/// shape/text/button/sprite playback, masking, and rejection of malformed SWF input.
+namespace flash
+
+test "unpack_swf_header rejects short and bad signatures" {
+    let tiny: Vec<u8> = [70u8, 87u8, 83u8]
+    let r1 = try { unpack_swf_header(tiny)? }
+    assert(match r1 { .Err(_) => true, .Ok(_) => false })
+
+    let bad: Vec<u8> = [88u8, 87u8, 83u8, 7u8, 8u8, 0u8, 0u8, 0u8]
+    let r2 = try { unpack_swf_header(bad)? }
+    assert(match r2 { .Err(_) => true, .Ok(_) => false })
+
+    let bad_cws: Vec<u8> = [67u8, 87u8, 83u8, 7u8, 20u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let r3 = try { unpack_swf_header(bad_cws)? }
+    assert(match r3 { .Err(_) => true, .Ok(_) => false })
+}
+
+test "bitstream reads unsigned, signed, rect and matrix" {
+    // 5-bit nbits=4, then 4 signed 4-bit ints: 0 (0000), 5 (0101), -2 (1110), 7 (0111)
+    // bits: 00100 0000 0101 1110 0111 000 (24 bits = 3 bytes)
+    // 00100000 = 0x20, 00101111 = 0x2F, 00111000 = 0x38
+    let data: Vec<u8> = [0x20u8, 0x2Fu8, 0x38u8]
+    let s = stream_new(move data)
+    let r = read_rect(mut s)?
+    assert(r.x_min == 0.0)
+    assert(r.x_max == 5.0)
+    assert(r.y_min == -2.0)
+    assert(r.y_max == 7.0)
+}
+
+test "matrix concat and inverse match affine algebra" {
+    let a = Matrix { m00: 2.0, m01: 0.0, m02: 10.0, m10: 0.0, m11: 3.0, m12: -5.0 }
+    let inv = matrix_inverse(a)
+    let prod = matrix_concat(a, inv)
+    assert(std.f32.abs(prod.m00 - 1.0) < 1e-5)
+    assert(std.f32.abs(prod.m11 - 1.0) < 1e-5)
+    assert(std.f32.abs(prod.m02) < 1e-4)
+    assert(std.f32.abs(prod.m12) < 1e-4)
+
+    let singular = Matrix { m00: 0.0, m01: 0.0, m02: 4.0, m10: 0.0, m11: 0.0, m12: -7.0 }
+    let sinv = matrix_inverse(singular)
+    assert(sinv.m00 == 1.0 && sinv.m11 == 1.0 && sinv.m02 == -4.0 && sinv.m12 == 7.0)
+}
+
+test "cxform concat and transform clamp to u8" {
+    let c1 = Cxform { r_mul: 0.5, g_mul: 1.0, b_mul: 2.0, a_mul: 1.0, r_add: 10.0, g_add: -50.0, b_add: 0.0, a_add: 0.0 }
+    let out = cxform_transform(c1, rgba(100, 20, 200, 255))
+    assert(out.r == 60)
+    assert(out.g == 0)
+    assert(out.b == 255)
+    assert(out.a == 255)
+}
+
+test "tesselator produces 4-vertex quad strip for rectangle" {
+    let t = tesselator_new(1.0)
+    tess_begin_subshape(mut t)
+    tess_begin_path(mut t, 0, -1, -1, 0.0, 0.0)
+    tess_add_line(mut t, 100.0, 0.0)
+    tess_add_line(mut t, 100.0, 50.0)
+    tess_add_line(mut t, 0.0, 50.0)
+    tess_add_line(mut t, 0.0, 0.0)
+    tess_end_path(mut t)
+    tess_end_subshape(mut t)
+    let ms = tess_finish(move t)
+    assert(ms.meshes.len() == 1)
+    assert(ms.meshes[0].triangle_strip.len() == 8)
+    assert(ms.meshes[0].triangle_strip[0] == 0 && ms.meshes[0].triangle_strip[1] == 0)
+    assert(ms.meshes[0].triangle_strip[6] == 100 && ms.meshes[0].triangle_strip[7] == 50)
+}
+
+test "tesselator subdivides quadratic bezier curve and emits line strip" {
+    let t = tesselator_new(1.0)
+    tess_begin_subshape(mut t)
+    tess_begin_path(mut t, -1, -1, 0, 0.0, 0.0)
+    tess_add_curve(mut t, 50.0, 100.0, 100.0, 0.0)
+    tess_end_path(mut t)
+    tess_end_subshape(mut t)
+    let ms = tess_finish(move t)
+    assert(ms.line_strips.len() == 1)
+    assert(ms.line_strips[0].coords.len() > 6)
+    assert(ms.line_strips[0].coords[0] == 0 && ms.line_strips[0].coords[1] == 0)
+    let n = ms.line_strips[0].coords.len()
+    assert(ms.line_strips[0].coords[n - 2] == 100 && ms.line_strips[0].coords[n - 1] == 0)
+}
+
+test "synthetic FWS movie with SetBackgroundColor and ShowFrame plays cleanly" {
+    // Minimal FWS v7: rect [0,0,0,0] (1 byte: nbits=0), fps=30.0 (0x00 0x1E), frames=2 (0x02 0x00)
+    // Tag SetBackgroundColor (9 << 6 | 3 = 0x0243): RGB (10, 20, 30)
+    // Tag ShowFrame (1 << 6 | 0 = 0x0040)
+    // Tag ShowFrame (0x0040)
+    // Tag End (0x0000)
+    let swf: Vec<u8> = [
+        70u8, 87u8, 83u8, 7u8, 24u8, 0u8, 0u8, 0u8,
+        0u8,
+        0u8, 30u8,
+        2u8, 0u8,
+        0x43u8, 0x02u8, 10u8, 20u8, 30u8,
+        0x40u8, 0x00u8,
+        0x40u8, 0x00u8,
+        0x00u8, 0x00u8,
+    ]
+    let def = load_movie_def(swf)?
+    assert(def.version == 7)
+    assert(def.frame_count == 2)
+    assert(def.frame_rate == 30.0)
+    let p = player_new(move def)
+    player_advance(mut p, 1.0 / 30.0)
+    let cmds = player_display(mut p)
+    assert(cmds.len() == 2)
+    assert(p.background_color.r == 10 && p.background_color.g == 20 && p.background_color.b == 30)
+}
+
+test "truncated tag in SWF is rejected" {
+    // Tag header claims length 60, but stream ends immediately
+    let swf: Vec<u8> = [
+        70u8, 87u8, 83u8, 7u8, 15u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 30u8, 1u8, 0u8,
+        0x7Cu8, 0x02u8,
+    ]
+    let r = try { load_movie_def(swf)? }
+    assert(match r { .Err(_) => true, .Ok(_) => false })
+}
+
+test "gradient sampling interpolates stops and clamps ends" {
+    let fs = FillStyle {
+        kind: 0x10,
+        color: rgba(0, 0, 0, 255),
+        gradient_matrix: matrix_identity(),
+        gradients: [
+            GradientRecord { ratio: 50, color: rgba(0, 0, 0, 255) },
+            GradientRecord { ratio: 150, color: rgba(200, 100, 50, 255) },
+        ],
+        gradient_bitmap_id: 1,
+        bitmap_char_id: 0,
+        bitmap_matrix: matrix_identity(),
+    }
+    let lo = sample_gradient(fs, 10)
+    assert(lo.r == 0 && lo.g == 0 && lo.b == 0)
+    let mid = sample_gradient(fs, 100)
+    assert(mid.r == 100 && mid.g == 50 && mid.b == 25)
+    let hi = sample_gradient(fs, 240)
+    assert(hi.r == 200 && hi.g == 100 && hi.b == 50)
+}
+
+test "edit text word wrap splits long lines and emits border and text commands" {
+    let def = EditTextDef {
+        rect: Rect { x_min: 0.0, x_max: 2000.0, y_min: 0.0, y_max: 2000.0 },
+        word_wrap: true,
+        multiline: true,
+        password: false,
+        readonly: true,
+        auto_size: false,
+        no_select: true,
+        border: true,
+        html: false,
+        use_outlines: false,
+        font_id: 1,
+        text_height: 400.0,
+        color: rgba(255, 255, 255, 255),
+        max_length: 1024,
+        alignment: 0,
+        left_margin: 0.0,
+        right_margin: 0.0,
+        indent: 0.0,
+        leading: 40.0,
+        variable_name: "",
+        default_text: "hello world from blood",
+    }
+    let out: Vec<DrawCmd> = Vec.new()
+    display_edit_text(def, true, "TestFont", "hello world from blood", matrix_identity(), cxform_identity(), 0, 5, mut out)
+    // Expect 1 background Mesh + 1 border Line + at least 2 wrapped Text lines
+    assert(out.len() >= 4)
+}

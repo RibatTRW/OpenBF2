@@ -1,0 +1,194 @@
+/// Parity runner: replays recorded vehicle rides, soldier walks, distance/obstruction,
+/// reverb, voice-message ducking, music transitions, and ambient triggers, printing exact
+/// IEEE-754 bit patterns and tick-exact sound events for 1:1 comparison with the C++ oracle.
+namespace sound
+
+priv fn f32_hex(v: f32) -> u32 {
+    std.f32.to_bits(v)
+}
+
+pub fn parity_main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let props = sound_properties_default()
+    let msvc = msvc_rand_seeded(12345)
+    let erng = engine_rand_seeded(0x759DC150)
+
+    // 1. SoundTemplate + SoundEvaluator (volume & pitch envelopes)
+    let vol_pts: [EnvelopePoint; 3] = [
+        EnvelopePoint { x: 0.0, y_min: 0.2, y_max: 0.3 },
+        EnvelopePoint { x: 0.5, y_min: 0.7, y_max: 0.85 },
+        EnvelopePoint { x: 1.0, y_min: 1.0, y_max: 1.0 },
+    ]
+    let pitch_pts: [EnvelopePoint; 3] = [
+        EnvelopePoint { x: 0.0, y_min: 0.7, y_max: 0.75 },
+        EnvelopePoint { x: 0.6, y_min: 1.1, y_max: 1.2 },
+        EnvelopePoint { x: 1.0, y_min: 1.6, y_max: 1.8 },
+    ]
+    let vol_ev = evaluator_new(0.0, 1.0, 0.0, 1.0, true, vol_pts, mut msvc)
+    let pitch_ev = evaluator_new(0.0, 1.0, 0.1, 3.0, false, pitch_pts, mut msvc)
+
+    let tmpl = sound_template_new(props)
+    sound_template_set_volume(mut tmpl, 0.85, props)
+    sound_template_set_pitch(mut tmpl, 1.05)
+    sound_template_set_min_distance(mut tmpl, 3.0, props)
+    sound_template_set_half_volume_distance(mut tmpl, 18.0, props)
+    sound_template_set_radius(mut tmpl, 1.5)
+    tmpl.volume_evaluator = .Some(vol_ev)
+    tmpl.pitch_evaluator = .Some(pitch_ev)
+    sound_template_tweak(mut tmpl, 0.9, 1.0, 1.2, 1.1, 0.8, 1.0, props)
+    let t_md = f32_hex(tmpl.min_distance)
+    let t_hv = f32_hex(tmpl.half_volume_distance)
+    let t_ro = f32_hex(tmpl.rolloff)
+    let t_mx = f32_hex(tmpl.max_distance)
+    std.sys.Stdio.write_out("TMPL $t_md $t_hv $t_ro $t_mx\n")?
+
+    // 2. Recorded vehicle ride: 120 ticks of engine RPM, gears, wheels, distance, obstruction, reverb, wind
+    let etmpl = engine_sound_template_default()
+    etmpl.new_style_audio = true
+    let es = engine_sound_new(etmpl, 0.0)
+    let start_ev = engine_sound_set_is_running(mut es, true, false, false)
+    let sm0 = start_ev.started_mask
+    let sf0 = es.sound_flags[0]
+    std.sys.Stdio.write_out("RIDE_START $sm0 $sf0\n")?
+
+    let wheel = wheel_sound_new(true)
+    let obs_cfg = obstruction_config_default()
+    let obs_cache = obstruction_cache_new()
+    let prev_obs: f32 = 0.0
+    let rv = reverb_new()
+    rv.preset.l_room = -800
+    let mx = sound_mixer_new()
+    sound_mixer_wind_setup(mut mx, 25.0)
+    mx.wind_on = true
+
+    for tick in 0..120 {
+        let tf: f32 = tick.to_f32()
+        let engine_on = tick < 105
+        let throttle: f32 = if tick < 40 { 1.0 } else if tick < 70 { 0.6 } else if tick < 105 { 0.25 } else { 0.0 }
+        let gear: i32 = if tick < 25 { 1 } else if tick < 55 { 2 } else if tick < 85 { 3 } else { 2 }
+        let rpm_src: f32 = if tick < 50 { 0.15 + tf * 0.015 } else if tick < 90 { 0.9 - (tf - 50.0) * 0.01 } else { 0.5 - (tf - 90.0) * 0.015 }
+        if rpm_src < 0.0 { rpm_src = 0.0 }
+        let mat: i32 = if tick >= 30 && tick < 45 { -1 } else if tick >= 45 && tick < 55 { -2 } else { 1 }
+        es.velocity = vec3(tf * 0.25, 0.0, 2.0)
+        let wall_t: f32 = tf * 0.033333335
+        let (val, eev) = engine_sound_update(mut es, engine_on, throttle, mat, rpm_src, gear, wall_t, mut erng)
+
+        let rot_speed: f32 = if tick < 10 { tf * 0.12 } else if tick < 95 { 1.2 + (tf - 10.0) * 0.15 } else { (120.0 - tf) * 0.02 }
+        let wact = wheel_sound_update(mut wheel, rot_speed)
+        let wcode: i32 = match wact { .None => 0, .Play => 1, .Stop => 2 }
+
+        // 3D position moving away from listener; ticks 40..79 obstructed by wall at x=5
+        let src_pos = vec3(2.0 + tf * 0.8, 1.5, 0.0)
+        let listener_pos = vec3(0.0, 1.5, 0.0)
+        let delay = schedule_delay_frames(true, 1, src_pos, listener_pos, props)
+        let cull: i32 = if should_cull_sound(tmpl, src_pos, listener_pos, props, tmpl.volume) { 1 } else { 0 }
+        let air = air_absorption(vec3_length(vec3_sub(src_pos, listener_pos)), 0, props)
+        let blocked = tick >= 40 && tick < 80
+        let rhit = RayHit { hit: blocked, point: vec3(5.0, 1.5, 0.0), hit_root_id: 77 }
+        let raw_obs = obstruction_evaluate(obs_cfg, mut obs_cache, listener_pos, src_pos, tmpl.radius, 1, [rhit, rhit, rhit])
+        let obs_gain = compute_obstruction_gain(true, raw_obs, mut prev_obs, false, tmpl.global_effect_level, false, true, props.values[PROP_LISTENER_3D_OBSTRUCTION], props.values[PROP_LISTENER_3D_OBSTRUCTION_FACTOR])
+
+        // Indoors during ticks 50..85
+        let indoors = tick >= 50 && tick < 85
+        let lrev = compute_listener_reverb(1.5, 15.0, 0.5, 0.98, indoors, 5.5, indoors, 6.0, indoors, 0.0)
+        reverb_set_room_level(mut rv, lrev)
+        let wind_act = sound_mixer_update_wind(mut mx, es.velocity, true)
+
+        // Volume and pitch for Rpm1 (slot 1) with ScaleEvaluator
+        let rpm1_vol = compute_sound_volume(tmpl, true, es.values[1], .Some(es.scale_evaluators[1]), 0.0, tick.to_i32(), mx.engine_group_volume[0])
+        let rpm1_pitch = compute_sound_pitch(tmpl, true, es.values[1], 0.0, tick.to_i32())
+        let final_gain = clamp01_snd(rpm1_vol * mx.gain_3d) * obs_gain
+
+        let hv = f32_hex(val)
+        let hrv = f32_hex(rpm1_vol)
+        let hrp = f32_hex(rpm1_pitch)
+        let hfg = f32_hex(final_gain)
+        let hwv = f32_hex(wheel.value)
+        let hair = f32_hex(air)
+        let hobs = f32_hex(raw_obs)
+        let hrev = f32_hex(lrev)
+        let hwp = f32_hex(mx.wind_param)
+        let lroom = rv.current.l_room
+        let gs: i32 = if eev.gear_shift_played { 1 } else { 0 }
+        std.sys.Stdio.write_out("RIDE $tick $gs $wcode $delay $cull $lroom $wind_act $hv $hrv $hrp $hfg $hwv $hair $hobs $hrev $hwp\n")?
+    }
+
+    // 3. Recorded soldier walk + swim + ladder + voice-message ducking + music + triggers: 90 ticks
+    let ss = soldier_sound_new(40, 41, 42, 43, 44)
+    let mp = music_player_new()
+    let tm = trigger_manager_new()
+    trigger_manager_add(mut tm, SoundTriggerZone { id: 10, position: vec3(0.0, 0.0, 0.0), min_distance: 50.0, radius: 0.0 })
+    trigger_manager_add(mut tm, SoundTriggerZone { id: 20, position: vec3(10.0, 0.0, 0.0), min_distance: 15.0, radius: 5.0 })
+    trigger_manager_sort(mut tm)
+    let smoother = AmbientSmoother { value: 1.0, speed: props.values[PROP_AMBIENT_INDOOR_OBSTRUCTION_SPEED] }
+    let tin = tinnitus_new()
+
+    for tick in 0..90 {
+        let tf: f32 = tick.to_f32()
+        let anim_t: f32 = ((tick % 10).to_f32()) * 0.1
+        let pose: i32 = if tick < 25 { SOLDIER_POSE_STAND } else if tick < 40 { SOLDIER_POSE_CROUCH } else if tick < 55 { SOLDIER_POSE_PRONE } else if tick < 70 { SOLDIER_POSE_STAND } else { SOLDIER_POSE_SWIM }
+        let sprinting = (tick >= 8 && tick < 25) || (tick >= 80 && tick < 90)
+        let on_ladder = tick >= 55 && tick < 70
+        let mat: i32 = if tick < 15 { 10 } else if tick < 30 { 20 } else if tick < 55 { 30 } else { 40 }
+        let slots: [i32; 4] = if on_ladder { [600, 601, 602, 603] } else if mat == 10 { [100, -1, -2, -1] } else { [mat * 10, mat * 10 + 1, mat * 10 + 2, mat * 10 + 3] }
+        let spd = if tick >= 75 && tick < 80 { vec3(0.02, 0.0, 0.0) } else { vec3(3.5, 0.0, 0.0) }
+        let sinp = SoldierTickInput {
+            has_occupying_player: true,
+            has_vehicle: tick < 5,
+            vehicle_is_pco: tick < 5,
+            vehicle_is_soldier: false,
+            listener_obstruction: if tick < 3 { 0.0 } else { 0.5 },
+            has_parent: on_ladder,
+            ladder_id: if on_ladder { 3 } else { 0 },
+            anim_length: 1.0,
+            anim_time: anim_t,
+            has_physics_node: true,
+            speed: spd,
+            has_response: true,
+            on_ground: !on_ladder && pose != SOLDIER_POSE_SWIM,
+            pose: pose,
+            is_sprinting: sprinting,
+            last_contact_material: mat,
+            material_slots: slots,
+        }
+        let sact = soldier_sound_update(mut ss, sinp)
+
+        // Voice message ducking at ticks 20..35
+        if tick >= 20 && tick < 35 {
+            sound_mixer_set_mute_state(mut mx, MUTE_STATE_HELP_VOICE, true)
+        }
+        sound_mixer_update_groups(mut mx)
+
+        // Music transitions
+        if tick == 5 {
+            music_player_set_state(mut mp, MUSIC_EVENT_START_MENU, true, .Some("menu.ogg"), .None, true, mx.engine_group_volume[1])
+        } else if tick == 30 {
+            music_player_set_state(mut mp, MUSIC_EVENT_START_MAP, true, .Some("menu.ogg"), .Some("gaza.ogg"), true, mx.engine_group_volume[1])
+        } else if tick == 60 {
+            music_player_set_state(mut mp, MUSIC_EVENT_STOP_1, true, .None, .None, true, mx.engine_group_volume[1])
+        }
+        music_engine_step_10ms(mut mp.engine)
+
+        // Trigger zone + ambient smoother + tinnitus
+        let lpos = vec3(tf * 0.5, 1.0, 0.0)
+        let (tid, tfade) = trigger_manager_update(mut tm, lpos, props)
+        ambient_smoother_update(mut smoother, if tick >= 40 && tick < 60 { 0.98 } else { 0.0 }, 1)
+        if tick == 10 {
+            tinnitus_start(mut tin, tick.to_i32(), 0.5, 1.0, 1.0, 0.8, mut msvc)
+        }
+        tinnitus_update(mut tin, tick.to_i32())
+
+        let ps = sact.played_slot
+        let om = sact.out_material
+        let sw: i32 = if sact.started_wind { 1 } else { 0 }
+        let px = f32_hex(sact.pos.x)
+        let g0 = f32_hex(mx.engine_group_volume[0])
+        let g2 = f32_hex(mx.engine_group_volume[2])
+        let mg = f32_hex(mp.engine.current_gain)
+        let ms = mp.state
+        let htf = f32_hex(tfade)
+        let hsm = f32_hex(smoother.value)
+        let hti = f32_hex(tin.level)
+        std.sys.Stdio.write_out("WALK $tick $ps $om $sw $px $g0 $g2 $ms $mg $tid $htf $hsm $hti\n")?
+    }
+    0
+}

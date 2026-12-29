@@ -10,9 +10,11 @@ level's archives in `GameLogic::load` order, and reads files by game path the wa
 
 - `mountArchive` keys archives by `getFixPath(getLowerCase(mountPath), '/')` and appends them to
   that key's vector (line 505, `push_back`); mounting an archive whose resolved path is already
-  mounted at any key is refused. Our `mount` matches both. `GameLogic::load` mounts level
+  mounted at any key is refused. An archive that is missing or cannot be opened answers null, and
+  nothing that calls it looks at the answer, so loading goes on. Our `mount` matches all of this. `GameLogic::load` mounts level
   `server.zip`, runs `ServerArchives.con`, then (client) `client.zip` and `ClientArchives.con`;
-  `mount_level` follows that order.
+  `mount_level` follows that order. A level without one of these scripts loads all the same, as
+  `OldConsole::run` answers false and `GameLogic::load` does not look.
 - Lookup derives the directory from the path and calls `findArchives(dir)`. That scans the
   sorted archive map (`std::map` with `NoCaseStringCompare`) and returns the first key that is a
   prefix of the directory. For that key, `open`/`fileExists`/`readFile`/`getFileInfo` walk the
@@ -53,7 +55,8 @@ PATH=<blood toolchain>:$PATH blood/pkg/archives/check.sh [game/pr-gaza2]
 or set `BF2_BLOOD_DATA` to the `game/pr-gaza2` folder. The check:
 
 1. runs the unit tests (`archives_tests.blood`): stored and deflated entries, mixed case, first
-   duplicate wins, first mounted archive wins and double mounts are refused, `.con` if/else,
+   duplicate wins, first mounted archive wins and double mounts are refused, missing scripts and
+   missing or damaged archives are passed over, `.con` if/else,
    DDS BC1 with mip levels and 565, TGA
    bottom-up and RLE, cut-off archives and pictures rejected as errors;
 2. builds `archives.main` outside the repository;
@@ -91,7 +94,7 @@ with `mods/pr` mounted, `Levels/gaza_2`):
   - bc3 (DXT5): 16
   - uncompressed RGBA8: 22
   - bc2 (DXT3): 0 in this set
-- unit tests: 10 passed (`archives_tests.blood`, including cut-off 65536x65536 DDS and
+- unit tests: 11 passed (`archives_tests.blood`, including cut-off 65536x65536 DDS and
   65535x65535 TGA headers that must fail without allocating, 15-bit colour-mapped TGA and
   luminance DDS)
 - damaged archives (`levels/gaza_2/objects_client.zip`): truncated and corrupted copies both

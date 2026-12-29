@@ -4,12 +4,14 @@ set -u
 
 usage() {
     cat <<'TEXT'
-bf2-blood: Project Reality in Blood, a match on Gaza against 16 bots.
+bf2-blood: Project Reality in Blood, a match against 16 bots.
 The client is in Blood. The server and its bots are in C++.
 
-usage: bf2-blood [--window] [-- client options]
+usage: bf2-blood [--window] [MAP] [-- client options]
 
+  MAP        the map to play, by its folder's name or the start of it (default: gaza_2)
   --window   play in a window; F11 changes between the two at any time
+  --maps     list the maps that are installed and end
 
 It starts the server and the client together, and closing the window ends both.
 The game files, the client and the server are read from the folder it is installed in, normally
@@ -23,12 +25,16 @@ home=$HOME/Games/openbf2-blood
 [ -x "$here/bin/blood-play" ] && home=$(dirname "$here")
 home=${BF2_BLOOD_HOME:-$home}
 options=(--fullscreen)
+map=gaza_2
+list=
 while [ $# -gt 0 ]; do
     case $1 in
         --window) options=() ;;
+        --maps) list=1 ;;
         -h|--help) usage; exit 0 ;;
         --) shift; options+=("$@"); break ;;
-        *) usage >&2; exit 2 ;;
+        -*) usage >&2; exit 2 ;;
+        *) map=$1 ;;
     esac
     shift
 done
@@ -45,6 +51,26 @@ content=$home/game/pr-gaza2
 [ -x "$client/bin/blood-play" ] || fail "The client is missing: $client/bin/blood-play"
 [ -x "$server/bf2" ] || fail "The server is missing: $server/bf2"
 [ -d "$content/mods/pr" ] || fail "The game files are missing: $content/mods/pr"
+
+# The server and the client each read their own copy of a map.
+maps=()
+for folder in "$server"/mods/pr/levels/*/; do
+    name=$(basename "$folder")
+    [ -f "$folder/server.zip" ] && [ -f "$content/mods/pr/levels/$name/client.zip" ] && maps+=("$name")
+done
+[ -z "$list" ] || { printf '%s\n' ${maps[@]+"${maps[@]}"}; exit 0; }
+wanted=$(tr 'A-Z ' 'a-z_' <<<"$map")
+found=()
+for name in ${maps[@]+"${maps[@]}"}; do
+    [ "$name" != "$wanted" ] || { found=("$name"); break; }
+    case $name in "$wanted"*) found+=("$name") ;; esac
+done
+[ ${#found[@]} -le 1 ] || fail "$map could be any of: ${found[*]}"
+[ ${#found[@]} = 1 ] || fail "The map $map is not installed. Installed: ${maps[*]-none}"
+map=${found[0]}
+# A zip file keeps its file names as plain text. The smallest round suits 16 bots best.
+size=$(LC_ALL=C grep -aoiE 'gamemodes/gpm_coop/[0-9]+/' "$server/mods/pr/levels/$map/server.zip" | grep -oE '[0-9]+' | sort -n | head -1)
+[ -n "$size" ] || fail "The map $map has no round against bots."
 log=${BF2_BLOOD_LOG_DIR:-$client/log}
 mkdir -p "$log" || fail "Cannot write to $log"
 
@@ -61,13 +87,15 @@ settings=mods/pr/settings/blood-match.con
             'numPlayersNeededToStart 0' 'startDelay 1' &&
         echo
 } >"$server/$settings" || fail "Cannot write the match's settings to $server/$settings"
+rounds=mods/pr/settings/blood-match-maps.con
+echo "mapList.append $map gpm_coop $size" >"$server/$rounds" || fail "Cannot write the match's map to $server/$rounds"
 
 # Only this user may reach the server's socket. A socket's path has at most 107 bytes, and the
 # client's own is the server's with some 16 bytes more.
 place=${XDG_RUNTIME_DIR:-/tmp}
 [ ${#place} -le 60 ] || place=/tmp
 private=$(mktemp -d "$place/bf2-blood.XXXXXX") || fail "Cannot make a private folder"
-export BF2_BLOOD_SERVER_LOG=$log/server.err BF2_BLOOD_SETTINGS=$settings
+export BF2_BLOOD_SERVER_LOG=$log/server.err BF2_BLOOD_SETTINGS=$settings BF2_BLOOD_ROUNDS=$rounds
 export BF2_BLOOD_BRIDGE=$private/server.sock
 # Sound files pass through here on their way out of the game's archives.
 export BF2_BLOOD_SOUNDS=$private/sounds
@@ -81,7 +109,7 @@ mkdir "$BF2_BLOOD_SOUNDS"
     TERM=xterm exec setpriv --pdeathsig KILL unshare -rn sh -c '
         ip link set lo up
         exec setpriv --pdeathsig KILL unshare --pid --fork --kill-child=KILL \
-            script -qec "exec ./bf2 +modPath mods/pr +ai 1 +config \"\$BF2_BLOOD_SETTINGS\" +mapList mods/pr/settings/ml.con 2>\"\$BF2_BLOOD_SERVER_LOG\"" /dev/null
+            script -qec "exec ./bf2 +modPath mods/pr +ai 1 +config \"\$BF2_BLOOD_SETTINGS\" +mapList \"\$BF2_BLOOD_ROUNDS\" 2>\"\$BF2_BLOOD_SERVER_LOG\"" /dev/null
     ' </dev/null 9>&-
 ) >"$log/server.out" 2>&1 &
 job=$!
@@ -94,7 +122,7 @@ trap finish EXIT
 trap 'exit 143' TERM INT HUP
 
 export SDL_APP_ID=bf2-blood
-setpriv --pdeathsig TERM "$client/bin/blood-play" --game "$content" ${options[@]+"${options[@]}"} \
+setpriv --pdeathsig TERM "$client/bin/blood-play" --game "$content" --level "$map" --players "$size" ${options[@]+"${options[@]}"} \
     >"$log/client.log" 2>&1 9>&- &
 play=$!
 wait -n -p ended "$job" "$play"

@@ -1,0 +1,547 @@
+/// Reads the bytes of Code/ClientRecord/Format.h into a Recording. A cut or damaged file is refused
+/// with the tick it failed at; a whole tick followed by no end mark is used and marked in the result.
+namespace recorded
+
+priv fn need(d: [u8], at: u64, n: u64, tick: u32, what: str) -> () fails { Damaged } {
+    if n > d.len() || at > d.len() - n {
+        fail Damaged { tick, after: false, at, why: "ends inside $what" }
+    }
+}
+
+priv fn take_u8(d: [u8], mut at: u64, tick: u32, what: str) -> u8 fails { Damaged } {
+    need(d, at, 1, tick, what)?
+    let v = d[at]
+    at += 1
+    v
+}
+
+priv fn take_u16(d: [u8], mut at: u64, tick: u32, what: str) -> u16 fails { Damaged } {
+    need(d, at, 2, tick, what)?
+    let v = std.bytes.load_u16_le(d, at)
+    at += 2
+    v
+}
+
+priv fn take_u32(d: [u8], mut at: u64, tick: u32, what: str) -> u32 fails { Damaged } {
+    need(d, at, 4, tick, what)?
+    let v = std.bytes.load_u32_le(d, at)
+    at += 4
+    v
+}
+
+priv fn take_i16(d: [u8], mut at: u64, tick: u32, what: str) -> i16 fails { Damaged } {
+    need(d, at, 2, tick, what)?
+    let v = std.bytes.load_i16_le(d, at)
+    at += 2
+    v
+}
+
+priv fn take_i32(d: [u8], mut at: u64, tick: u32, what: str) -> i32 fails { Damaged } {
+    need(d, at, 4, tick, what)?
+    let v = std.bytes.load_i32_le(d, at)
+    at += 4
+    v
+}
+
+priv fn take_f32(d: [u8], mut at: u64, tick: u32, what: str) -> f32 fails { Damaged } {
+    std.f32.from_bits(take_u32(d, mut at, tick, what)?)
+}
+
+priv fn take_f32s(d: [u8], mut at: u64, tick: u32, count: u64, what: str) -> [f32; 12] fails { Damaged } {
+    let out: [f32; 12] = [0.0; 12]
+    for i in 0..count { out[i] = take_f32(d, mut at, tick, what)? }
+    out
+}
+
+priv fn take_f32_3(d: [u8], mut at: u64, tick: u32, what: str) -> [f32; 3] fails { Damaged } {
+    let out: [f32; 3] = [0.0; 3]
+    for i in 0..3 { out[i] = take_f32(d, mut at, tick, what)? }
+    out
+}
+
+priv fn take_block(d: [u8], mut at: u64, tick: u32, what: str) -> Vec<u8> fails { Damaged } {
+    let n = take_u16(d, mut at, tick, what)?.to_u64()
+    need(d, at, n, tick, what)?
+    let out: Vec<u8> = []
+    for i in 0..n { out.push(d[at + i]) }
+    at += n
+    out
+}
+
+priv fn take_blocks(d: [u8], mut at: u64, tick: u32, what: str) -> Vec<Vec<u8>> fails { Damaged } {
+    let count = take_u32(d, mut at, tick, what)?.to_u64()
+    let out: Vec<Vec<u8>> = []
+    for _ in 0..count { out.push(take_block(d, mut at, tick, what)?) }
+    out
+}
+
+priv fn check_name(index: u16, name_count: u64, tick: u32, what: str) -> () fails { Damaged } {
+    if index != NO_NAME && index.to_u64() >= name_count {
+        fail Damaged { tick, after: false, at: 0, why: "$what: name index $index is not in the file's name table" }
+    }
+}
+
+pub fn read_object(d: [u8], mut at: u64, tick: u32, name_count: u64) -> ObjectRow fails { Damaged } {
+    let kind = take_u8(d, mut at, tick, "object kind")?
+    let network = take_u16(d, mut at, tick, "object network")?
+    let name = take_u16(d, mut at, tick, "object template")?
+    check_name(name, name_count, tick, "object")?
+    let parent = take_u32(d, mut at, tick, "object parent")?
+    let flags = take_u32(d, mut at, tick, "object flags")?
+    let place = take_f32s(d, mut at, tick, 12, "object place")?
+    let speed = take_f32_3(d, mut at, tick, "object speed")?
+    let turning = take_f32_3(d, mut at, tick, "object turning")?
+    let hit_points = take_f32(d, mut at, tick, "object hit points")?
+    let state = take_u8(d, mut at, tick, "object state")?
+    ObjectRow { kind, network, name, parent, flags, place, speed, turning, hit_points, state }
+}
+
+priv fn read_own(d: [u8], mut at: u64, tick: u32, name_count: u64) -> OwnRow fails { Damaged } {
+    let player = take_u32(d, mut at, tick, "own player")?
+    let soldier = take_u32(d, mut at, tick, "own soldier")?
+    let vehicle = take_u32(d, mut at, tick, "own vehicle")?
+    let seat = take_i32(d, mut at, tick, "own seat")?
+    let weapons: [u32; 3] = [0; 3]
+    for i in 0..3 { weapons[i] = take_u32(d, mut at, tick, "own weapon")? }
+    let item = take_i32(d, mut at, tick, "own item")?
+    let stamina = take_f32(d, mut at, tick, "own stamina")?
+    let first_person = take_u8(d, mut at, tick, "own first person")?
+    let opening_angle = take_f32(d, mut at, tick, "own opening angle")?
+    OwnRow { player, soldier, vehicle, seat, weapons, item, stamina, first_person, opening_angle }
+}
+
+pub fn read_weapon(d: [u8], mut at: u64, tick: u32, name_count: u64) -> WeaponRow fails { Damaged } {
+    let network = take_u16(d, mut at, tick, "weapon network")?
+    let name = take_u16(d, mut at, tick, "weapon template")?
+    check_name(name, name_count, tick, "weapon")?
+    let parent = take_u32(d, mut at, tick, "weapon parent")?
+    let rounds = take_i32(d, mut at, tick, "weapon rounds")?
+    let magazines = take_i32(d, mut at, tick, "weapon magazines")?
+    let flags = take_u8(d, mut at, tick, "weapon flags")?
+    let fire_at_tick = take_i32(d, mut at, tick, "weapon fire at tick")?
+    let heat = take_f32(d, mut at, tick, "weapon heat")?
+    let deviation = take_f32(d, mut at, tick, "weapon deviation")?
+    let zoom = take_i32(d, mut at, tick, "weapon zoom")?
+    WeaponRow { network, name, parent, rounds, magazines, flags, fire_at_tick, heat, deviation, zoom }
+}
+
+pub fn read_player(d: [u8], mut at: u64, tick: u32, name_count: u64) -> PlayerRow fails { Damaged } {
+    let name = take_u16(d, mut at, tick, "player name")?
+    check_name(name, name_count, tick, "player")?
+    let team = take_u8(d, mut at, tick, "player team")?
+    let squad = take_u8(d, mut at, tick, "player squad")?
+    let flags = take_u16(d, mut at, tick, "player flags")?
+    let kit = take_i32(d, mut at, tick, "player kit")?
+    let spawn_group = take_i32(d, mut at, tick, "player spawn group")?
+    let spawn_at_tick = take_u32(d, mut at, tick, "player spawn at tick")?
+    let ping = take_u32(d, mut at, tick, "player ping")?
+    let soldier = take_u32(d, mut at, tick, "player soldier")?
+    let vehicle = take_u32(d, mut at, tick, "player vehicle")?
+    let score = take_i32(d, mut at, tick, "player score")?
+    let counts: [i32; 6] = [0; 6]
+    for i in 0..6 { counts[i] = take_i32(d, mut at, tick, "player counts")? }
+    let rank = take_i32(d, mut at, tick, "player rank")?
+    PlayerRow { name, team, squad, flags, kit, spawn_group, spawn_at_tick, ping, soldier, vehicle, score, counts, rank }
+}
+
+pub fn read_squad(d: [u8], mut at: u64, tick: u32, name_count: u64) -> SquadRow fails { Damaged } {
+    let name = take_block(d, mut at, tick, "squad name")?
+    let locked = take_u8(d, mut at, tick, "squad locked")?
+    let leader = take_i32(d, mut at, tick, "squad leader")?
+    let spawn_group = take_i32(d, mut at, tick, "squad spawn group")?
+    SquadRow { name, locked, leader, spawn_group }
+}
+
+priv fn read_round(d: [u8], mut at: u64, tick: u32, name_count: u64) -> RoundRow fails { Damaged } {
+    let status = take_u8(d, mut at, tick, "round status")?
+    let begin = take_u8(d, mut at, tick, "round begin")?
+    let next_change = take_f32(d, mut at, tick, "round next change")?
+    let winner = take_u8(d, mut at, tick, "round winner")?
+    let victory = take_u8(d, mut at, tick, "round victory")?
+    let tickets: [u32; 2] = [0; 2]
+    for i in 0..2 { tickets[i] = take_u32(d, mut at, tick, "round tickets")? }
+    let flag_count = take_u8(d, mut at, tick, "round flag count")?.to_u64()
+    let flags: Vec<FlagRow> = []
+    for _ in 0..flag_count {
+        let id = take_u32(d, mut at, tick, "flag id")?
+        let team = take_u8(d, mut at, tick, "flag team")?
+        let state = take_u8(d, mut at, tick, "flag state")?
+        let counter = take_f32(d, mut at, tick, "flag counter")?
+        flags.push(FlagRow { id, team, state, counter })
+    }
+    RoundRow { status, begin, next_change, winner, victory, tickets, flags }
+}
+
+pub fn read_action(d: [u8], mut at: u64, tick: u32, name_count: u64) -> ActionRow fails { Damaged } {
+    let index = take_i32(d, mut at, tick, "action index")?
+    let axis: [i16; 6] = [0; 6]
+    for i in 0..6 { axis[i] = take_i16(d, mut at, tick, "action axis")? }
+    let buttons_low = take_u32(d, mut at, tick, "action buttons low")?
+    let buttons_high = take_u32(d, mut at, tick, "action buttons high")?
+    let flag = take_u8(d, mut at, tick, "action flag")?
+    ActionRow { index, axis, buttons_low, buttons_high, flag }
+}
+
+pub fn read_effect(d: [u8], mut at: u64, tick: u32, name_count: u64) -> EffectRow fails { Damaged } {
+    let object = take_u32(d, mut at, tick, "effect object")?
+    let name = take_u16(d, mut at, tick, "effect template")?
+    check_name(name, name_count, tick, "effect")?
+    let parent = take_u32(d, mut at, tick, "effect parent")?
+    let place = take_f32s(d, mut at, tick, 12, "effect place")?
+    EffectRow { object, name, parent, place }
+}
+
+pub fn read_sound(d: [u8], mut at: u64, tick: u32, name_count: u64) -> SoundRow fails { Damaged } {
+    let file = take_u16(d, mut at, tick, "sound file")?
+    check_name(file, name_count, tick, "sound")?
+    let sample = take_i32(d, mut at, tick, "sound sample")?
+    let placed = take_u8(d, mut at, tick, "sound placed")?
+    let place = take_f32_3(d, mut at, tick, "sound place")?
+    SoundRow { file, sample, placed, place }
+}
+
+pub fn read_drawn(d: [u8], mut at: u64, tick: u32, name_count: u64) -> DrawnRow fails { Damaged } {
+    let object = take_u32(d, mut at, tick, "drawn object")?
+    let network = take_u16(d, mut at, tick, "drawn network")?
+    let name = take_u16(d, mut at, tick, "drawn template")?
+    check_name(name, name_count, tick, "drawn")?
+    let place = take_f32s(d, mut at, tick, 12, "drawn place")?
+    DrawnRow { object, network, name, place }
+}
+
+priv fn read_frame(d: [u8], mut at: u64, tick: u32, name_count: u64) -> FrameRow fails { Damaged } {
+    let microseconds = take_u32(d, mut at, tick, "frame microseconds")?
+    let place = take_f32s(d, mut at, tick, 12, "frame place")?
+    let opening_angle = take_f32(d, mut at, tick, "frame opening angle")?
+    let aspect = take_f32(d, mut at, tick, "frame aspect")?
+    let near_plane = take_f32(d, mut at, tick, "frame near plane")?
+    let far_plane = take_f32(d, mut at, tick, "frame far plane")?
+    let listed = take_u8(d, mut at, tick, "frame listed")?
+    let drawn: Vec<DrawnRow> = []
+    if listed != 0 {
+        let count = take_u32(d, mut at, tick, "drawn count")?.to_u64()
+        for _ in 0..count { drawn.push(read_drawn(d, mut at, tick, name_count)?) }
+    }
+    FrameRow { microseconds, place, opening_angle, aspect, near_plane, far_plane, listed, drawn }
+}
+
+priv fn read_display(d: [u8], mut at: u64, tick: u32) -> DisplayValue fails { Damaged } {
+    let kind = take_u8(d, mut at, tick, "display type")?
+    match kind {
+        0 => .Bool(take_u8(d, mut at, tick, "display bool")?)
+        1 => .Int(take_i32(d, mut at, tick, "display int")?)
+        2 => .Float(take_f32(d, mut at, tick, "display float")?)
+        3 => .Text(take_block(d, mut at, tick, "display text")?)
+        4 => .WideText(take_block(d, mut at, tick, "display wide text")?)
+        _ => fail Damaged { tick, after: false, at, why: "a display variable of unknown type $kind" }
+    }
+}
+
+fn read_names(d: [u8], tick: u32, mut names: Vec<Vec<u8>>) -> Vec<Vec<u8>> fails { Damaged } {
+    let at: u64 = 0
+    let count = take_u16(d, mut at, tick, "names count")?.to_u64()
+    let new_names: Vec<Vec<u8>> = []
+    for _ in 0..count { new_names.push(take_block(d, mut at, tick, "a name")?) }
+    if at != d.len() { fail Damaged { tick, after: false, at, why: "names: ${d.len() - at} bytes are left over" } }
+    for n in new_names { names.push(n.clone()) }
+    new_names
+}
+
+fn read_actions_group(d: [u8], tick: u32, name_count: u64) -> Vec<ActionRow> fails { Damaged } {
+    let at: u64 = 0
+    let count = take_u32(d, mut at, tick, "actions count")?.to_u64()
+    let out: Vec<ActionRow> = []
+    for _ in 0..count { out.push(read_action(d, mut at, tick, name_count)?) }
+    if at != d.len() { fail Damaged { tick, after: false, at, why: "actions: ${d.len() - at} bytes are left over" } }
+    out
+}
+
+fn read_objects(d: [u8], tick: u32, name_count: u64) -> ObjectChanges fails { Damaged } {
+    let at: u64 = 0
+    let count = take_u32(d, mut at, tick, "objects count")?.to_u64()
+    let changed: Vec<ObjectChange> = []
+    for _ in 0..count {
+        let key = take_u32(d, mut at, tick, "object key")?
+        let row = read_object(d, mut at, tick, name_count)?
+        changed.push(ObjectChange { key, row })
+    }
+    let gone_count = take_u32(d, mut at, tick, "objects gone count")?.to_u64()
+    let gone: Vec<u32> = []
+    for _ in 0..gone_count { gone.push(take_u32(d, mut at, tick, "object gone key")?) }
+    if at != d.len() { fail Damaged { tick, after: false, at, why: "objects: ${d.len() - at} bytes are left over" } }
+    ObjectChanges { changed, gone }
+}
+
+fn read_own_group(d: [u8], tick: u32, name_count: u64) -> Option<OwnRow> fails { Damaged } {
+    if d.is_empty() { return .None }
+    let at: u64 = 0
+    let row = read_own(d, mut at, tick, name_count)?
+    if at != d.len() { fail Damaged { tick, after: false, at, why: "own: ${d.len() - at} bytes are left over" } }
+    .Some(row)
+}
+
+fn read_weapons(d: [u8], tick: u32, name_count: u64) -> WeaponChanges fails { Damaged } {
+    let at: u64 = 0
+    let count = take_u32(d, mut at, tick, "weapons count")?.to_u64()
+    let changed: Vec<WeaponChange> = []
+    for _ in 0..count {
+        let key = take_u32(d, mut at, tick, "weapon key")?
+        let row = read_weapon(d, mut at, tick, name_count)?
+        changed.push(WeaponChange { key, row })
+    }
+    let gone_count = take_u32(d, mut at, tick, "weapons gone count")?.to_u64()
+    let gone: Vec<u32> = []
+    for _ in 0..gone_count { gone.push(take_u32(d, mut at, tick, "weapon gone key")?) }
+    if at != d.len() { fail Damaged { tick, after: false, at, why: "weapons: ${d.len() - at} bytes are left over" } }
+    WeaponChanges { changed, gone }
+}
+
+fn read_players(d: [u8], tick: u32, name_count: u64) -> PlayerChanges fails { Damaged } {
+    let at: u64 = 0
+    let count = take_u32(d, mut at, tick, "players count")?.to_u64()
+    let changed: Vec<PlayerChange> = []
+    for _ in 0..count {
+        let key = take_u32(d, mut at, tick, "player key")?
+        let row = read_player(d, mut at, tick, name_count)?
+        changed.push(PlayerChange { key, row })
+    }
+    let gone_count = take_u32(d, mut at, tick, "players gone count")?.to_u64()
+    let gone: Vec<u32> = []
+    for _ in 0..gone_count { gone.push(take_u32(d, mut at, tick, "player gone key")?) }
+    if at != d.len() { fail Damaged { tick, after: false, at, why: "players: ${d.len() - at} bytes are left over" } }
+    PlayerChanges { changed, gone }
+}
+
+fn read_squads(d: [u8], tick: u32, name_count: u64) -> SquadChanges fails { Damaged } {
+    let at: u64 = 0
+    let count = take_u32(d, mut at, tick, "squads count")?.to_u64()
+    let changed: Vec<SquadChange> = []
+    for _ in 0..count {
+        let key = take_u32(d, mut at, tick, "squad key")?
+        let row = read_squad(d, mut at, tick, name_count)?
+        changed.push(SquadChange { key, row })
+    }
+    let gone_count = take_u32(d, mut at, tick, "squads gone count")?.to_u64()
+    let gone: Vec<u32> = []
+    for _ in 0..gone_count { gone.push(take_u32(d, mut at, tick, "squad gone key")?) }
+    if at != d.len() { fail Damaged { tick, after: false, at, why: "squads: ${d.len() - at} bytes are left over" } }
+    SquadChanges { changed, gone }
+}
+
+fn read_round_group(d: [u8], tick: u32, name_count: u64) -> Option<RoundRow> fails { Damaged } {
+    if d.is_empty() { return .None }
+    let at: u64 = 0
+    let row = read_round(d, mut at, tick, name_count)?
+    if at != d.len() { fail Damaged { tick, after: false, at, why: "round: ${d.len() - at} bytes are left over" } }
+    .Some(row)
+}
+
+fn read_effects(d: [u8], tick: u32, name_count: u64) -> Vec<EffectRow> fails { Damaged } {
+    let at: u64 = 0
+    let count = take_u32(d, mut at, tick, "effects count")?.to_u64()
+    let out: Vec<EffectRow> = []
+    for _ in 0..count { out.push(read_effect(d, mut at, tick, name_count)?) }
+    if at != d.len() { fail Damaged { tick, after: false, at, why: "effects: ${d.len() - at} bytes are left over" } }
+    out
+}
+
+fn read_sounds(d: [u8], tick: u32, name_count: u64) -> Vec<SoundRow> fails { Damaged } {
+    let at: u64 = 0
+    let count = take_u32(d, mut at, tick, "sounds count")?.to_u64()
+    let out: Vec<SoundRow> = []
+    for _ in 0..count { out.push(read_sound(d, mut at, tick, name_count)?) }
+    if at != d.len() { fail Damaged { tick, after: false, at, why: "sounds: ${d.len() - at} bytes are left over" } }
+    out
+}
+
+fn check_display_key(key: u32, name_count: u64, tick: u32) -> () fails { Damaged } {
+    if key.to_u64() >= name_count {
+        fail Damaged { tick, after: false, at: 0, why: "display key $key is not in the file's name table" }
+    }
+}
+
+fn read_display_group(d: [u8], tick: u32, name_count: u64) -> DisplayChanges fails { Damaged } {
+    let at: u64 = 0
+    let count = take_u32(d, mut at, tick, "display count")?.to_u64()
+    let changed: Vec<DisplayChange> = []
+    for _ in 0..count {
+        let key = take_u32(d, mut at, tick, "display key")?
+        check_display_key(key, name_count, tick)?
+        let value = read_display(d, mut at, tick)?
+        changed.push(DisplayChange { key, value })
+    }
+    let gone_count = take_u32(d, mut at, tick, "display gone count")?.to_u64()
+    let gone: Vec<u32> = []
+    for _ in 0..gone_count {
+        let key = take_u32(d, mut at, tick, "display gone key")?
+        check_display_key(key, name_count, tick)?
+        gone.push(key)
+    }
+    if at != d.len() { fail Damaged { tick, after: false, at, why: "display: ${d.len() - at} bytes are left over" } }
+    DisplayChanges { changed, gone }
+}
+
+fn read_frames(d: [u8], tick: u32, name_count: u64) -> Vec<FrameRow> fails { Damaged } {
+    let at: u64 = 0
+    let count = take_u32(d, mut at, tick, "frames count")?.to_u64()
+    let out: Vec<FrameRow> = []
+    for _ in 0..count { out.push(read_frame(d, mut at, tick, name_count)?) }
+    if at != d.len() { fail Damaged { tick, after: false, at, why: "frames: ${d.len() - at} bytes are left over" } }
+    out
+}
+
+priv fn group_parse_error(e: Damaged, tick: u32, g: u8, content_start: u64) -> Damaged {
+    Damaged { tick, after: false, at: content_start + e.at, why: "${group_name(g)}: ${e.why}" }
+}
+
+fn parse_tick(d: [u8], start: u64, size: u64, last_tick: u32, mut names: Vec<Vec<u8>>) -> Tick fails { Damaged } {
+    let end = start + size
+    if size < 9 {
+        let shown = if last_tick == NO_TICK { NO_TICK } else { last_tick }
+        fail Damaged { tick: shown, after: last_tick != NO_TICK, at: start, why: "a tick of $size bytes" }
+    }
+    let number = std.bytes.load_u32_le(d, start)
+    let steps = d[start + 4]
+    let stored = std.bytes.load_u32_le(d, start + 5)
+    let head = std.hash.crc32(d[start..start + 5])
+    if head != stored {
+        fail Damaged { tick: number, after: false, at: start + 5, why: "the checksum of the tick number is wrong" }
+    }
+    let at = start + 9
+    let new_names: Vec<Vec<u8>> = []
+    let received: Vec<Vec<u8>> = []
+    let actions: Vec<ActionRow> = []
+    let sent: Vec<Vec<u8>> = []
+    let objects = ObjectChanges { changed: [], gone: [] }
+    let own: Option<OwnRow> = .None
+    let weapons = WeaponChanges { changed: [], gone: [] }
+    let players = PlayerChanges { changed: [], gone: [] }
+    let squads = SquadChanges { changed: [], gone: [] }
+    let round: Option<RoundRow> = .None
+    let effects: Vec<EffectRow> = []
+    let sounds: Vec<SoundRow> = []
+    let display = DisplayChanges { changed: [], gone: [] }
+    let frames: Vec<FrameRow> = []
+    let tick = Tick {
+        number, steps, names: new_names, received, actions, sent, objects, own, weapons, players, squads,
+        round, effects, sounds, display, frames
+    }
+    for g in 0..GROUPS {
+        if at + 5 > end {
+            fail Damaged { tick: number, after: false, at, why: "the tick ends before ${group_name(g)}" }
+        }
+        let which = d[at]
+        if which != g {
+            fail Damaged { tick: number, after: false, at, why: "another group stands in the place of ${group_name(g)}" }
+        }
+        let length = std.bytes.load_u32_le(d, at + 1).to_u64()
+        at += 5
+        if length > end - at {
+            fail Damaged { tick: number, after: false, at, why: "${group_name(g)} ends after the tick" }
+        }
+        let content_start = at
+        let content = d[content_start..content_start + length]
+        at += length
+        if at + 4 > end {
+            fail Damaged { tick: number, after: false, at, why: "${group_name(g)} has no checksum" }
+        }
+        let sum = std.bytes.load_u32_le(d, at)
+        at += 4
+        if std.hash.crc32(content) != sum {
+            fail Damaged { tick: number, after: false, at, why: "${group_name(g)}: the checksum is wrong" }
+        }
+        let name_count = names.len()
+        match g {
+            0 => {
+                let fresh = read_names(content, number, mut names) catch { e => fail group_parse_error(e, number, g, content_start) }
+                for n in fresh { tick.names.push(n.clone()) }
+            }
+            1 => tick.received = take_blocks_all(content, number, g, content_start)?
+            2 => tick.actions = read_actions_group(content, number, name_count) catch { e => fail group_parse_error(e, number, g, content_start) }
+            3 => tick.sent = take_blocks_all(content, number, g, content_start)?
+            4 => tick.objects = read_objects(content, number, name_count) catch { e => fail group_parse_error(e, number, g, content_start) }
+            5 => tick.own = read_own_group(content, number, name_count) catch { e => fail group_parse_error(e, number, g, content_start) }
+            6 => tick.weapons = read_weapons(content, number, name_count) catch { e => fail group_parse_error(e, number, g, content_start) }
+            7 => tick.players = read_players(content, number, name_count) catch { e => fail group_parse_error(e, number, g, content_start) }
+            8 => tick.squads = read_squads(content, number, name_count) catch { e => fail group_parse_error(e, number, g, content_start) }
+            9 => tick.round = read_round_group(content, number, name_count) catch { e => fail group_parse_error(e, number, g, content_start) }
+            10 => tick.effects = read_effects(content, number, name_count) catch { e => fail group_parse_error(e, number, g, content_start) }
+            11 => tick.sounds = read_sounds(content, number, name_count) catch { e => fail group_parse_error(e, number, g, content_start) }
+            12 => tick.display = read_display_group(content, number, name_count) catch { e => fail group_parse_error(e, number, g, content_start) }
+            13 => tick.frames = read_frames(content, number, name_count) catch { e => fail group_parse_error(e, number, g, content_start) }
+            _ => ()
+        }
+    }
+    if at != end {
+        fail Damaged { tick: number, after: false, at, why: "${end - at} bytes are left over" }
+    }
+    tick
+}
+
+fn take_blocks_all(d: [u8], tick: u32, g: u8, content_start: u64) -> Vec<Vec<u8>> fails { Damaged } {
+    let at: u64 = 0
+    let out = take_blocks(d, mut at, tick, group_name(g)) catch { e => fail group_parse_error(e, tick, g, content_start) }
+    if at != d.len() {
+        fail Damaged { tick, after: false, at: content_start + at, why: "bytes are left over at the end" }
+    }
+    out
+}
+
+/// Reads the whole file. A header or file-level fault has tick NO_TICK. A fault inside or at a tick
+/// names that tick; a fault after a whole tick with `after` set names that last tick.
+pub fn read(d: [u8]) -> Recording fails { Damaged } {
+    if d.len() < 10 {
+        fail Damaged { tick: NO_TICK, after: false, at: d.len(), why: "the file is cut before its header" }
+    }
+    for i in 0..8 {
+        if d[i] != MAGIC[i] {
+            fail Damaged { tick: NO_TICK, after: false, at: i, why: "this is not a recording of the client" }
+        }
+    }
+    let version = std.bytes.load_u16_le(d, 8)
+    if version != VERSION {
+        fail Damaged { tick: NO_TICK, after: false, at: 8, why: "version $version is not $VERSION" }
+    }
+    let at: u64 = 10
+    let last = NO_TICK
+    let ticks: Vec<Tick> = []
+    let names: Vec<Vec<u8>> = []
+    let ended = false
+    while at < d.len() {
+        if d.len() - at < 4 {
+            fail Damaged { tick: last, after: last != NO_TICK, at, why: "the file ends without its end mark" }
+        }
+        let size = std.bytes.load_u32_le(d, at).to_u64()
+        at += 4
+        if size == 0 {
+            ended = true
+            if at != d.len() {
+                fail Damaged { tick: last, after: last != NO_TICK, at, why: "something follows the end mark" }
+            }
+            break
+        }
+        if d.len() - at < size {
+            let remaining = d.len() - at
+            let tick_number = last
+            let known = false
+            if size >= 4 && remaining >= 4 {
+                tick_number = std.bytes.load_u32_le(d, at)
+                known = true
+            }
+            fail Damaged {
+                tick: tick_number
+                after: !known && last != NO_TICK
+                at: d.len()
+                why: "the tick is cut: $remaining of $size bytes"
+            }
+        }
+        let tick = parse_tick(d, at, size, last, mut names) catch { e => fail e }
+        last = tick.number
+        ticks.push(tick)
+        at += size
+    }
+    if !ended && ticks.is_empty() {
+        fail Damaged { tick: NO_TICK, after: false, at: d.len(), why: "the file ends without its end mark and holds no tick" }
+    }
+    Recording { ticks, names, has_end_mark: ended }
+}

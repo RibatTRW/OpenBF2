@@ -1,0 +1,60 @@
+/// CLI driver for menu parity checks: reads a flat display-script command stream from a file,
+/// builds the BFMeme scene graph, runs update(delta) and paint(), and writes TSV records of
+/// every drawn element's order, kind, name, place (x, y, z), size (w, h), quad corners, colour and blend.
+namespace menu
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: menu-runner <commands.con> <out.tsv> [delta] [all_visible]")
+        return
+    }
+    let in_path = args[0].clone()
+    let out_path = args[1].clone()
+    let delta = if args.len() >= 3 { parse_f32_simple(args[2].clone()) } else { 1.0 }
+    let all_vis = if args.len() >= 4 { parse_i32_simple(args[3].clone()) != 0 } else { false }
+
+    let raw = std.sys.Fs.read(in_path)?
+    let content = std.text.from_utf8_lossy(std.bytes.Bytes.from_vec(raw))
+
+    let sys = System.new(800.0, 600.0)
+    sys.emit_text_boxes = true
+    let builder = HudBuilder.new()
+    builder.init_root(mut sys, "IngameHud")
+    builder.exec_script(mut sys, content)
+
+    if all_vis {
+        let i = 0u64
+        while i < sys.nodes.len() {
+            match sys.nodes[i].kind {
+                NodeKind.Cull { data, in_time, out_time, .. } => {
+                    sys.nodes[i].kind = NodeKind.Cull { data, in_time, out_time, fade: 1.0 }
+                },
+                _ => {},
+            }
+            i += 1
+        }
+    } else {
+        sys.update(delta)
+    }
+    sys.paint()
+
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < sys.draws.len() {
+        let d = sys.draws[i]
+        let k = match d.kind {
+            DrawKind.Picture => "pic",
+            DrawKind.Character => "chr",
+            DrawKind.Box => "box",
+            DrawKind.List => "lst",
+        }
+        let b = d.bounds
+        let c0 = d.quad.corners[0]
+        let c2 = d.quad.corners[2]
+        out.push_str("${d.order}\t${k}\t${d.node_name}\t${b.x}\t${b.y}\t${b.w}\t${b.h}\t${b.z}\t${c0.x}\t${c0.y}\t${c2.x}\t${c2.y}\t${c0.color.r}\t${c0.color.g}\t${c0.color.b}\t${c0.color.a}\t${d.quad.src_blend}\t${d.quad.dst_blend}\n")
+        i += 1
+    }
+
+    std.sys.Fs.write(out_path, std.bytes.Bytes.into_vec(move out))?
+}

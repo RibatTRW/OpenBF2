@@ -1,0 +1,237 @@
+/// Unit tests for blood/pkg/menu following External/BFMeme.
+/// Intent: verify boxes, pictures, text, lists, transforms, effects, expressions, styles and
+/// display-script layout/order match C++ BFMeme rules using made-up scripts.
+namespace menu
+
+priv fn assert_close(a: f32, b: f32, eps: f32) {
+    let diff = a - b
+    let ad = if diff < 0.0 { -diff } else { diff }
+    assert ad <= eps
+}
+
+test "menu transform layout and offset" {
+    let sys = System.new(800.0, 600.0)
+    sys.emit_text_boxes = true
+    let b = HudBuilder.new()
+    let _ = b.init_root(mut sys, "IngameHud")
+    b.exec_script(mut sys, "
+        hudBuilder.createTransformNode IngameHud GroupA 100 50 400 300
+        hudBuilder.setNodeOffset 10 -5
+        hudBuilder.createPictureNode GroupA Box1 20 15 80 40
+        hudBuilder.setNodePos 25 18
+        hudBuilder.setNodeSize 90 45
+    ")
+    let _ = sys.update(1.0)
+    let _ = sys.paint()
+    assert sys.draws.len() == 1u64
+    let d = sys.draws[0]
+    assert d.node_name == "Box1PictureNode"
+    // System(800, 600) origin is (-400, -300): -400 + 100 + 10 + 25 = -265, -300 + 50 - 5 + 18 = -237
+    assert_close(d.bounds.x, -265.0, 1e-4)
+    assert_close(d.bounds.y, -237.0, 1e-4)
+    assert_close(d.bounds.w, 90.0, 1e-4)
+    assert_close(d.bounds.h, 45.0, 1e-4)
+    assert_close(d.quad.corners[2].x, -175.0, 1e-4)
+    assert_close(d.quad.corners[2].y, -192.0, 1e-4)
+}
+
+test "menu layer order mode0 mode1 and newLayer" {
+    let sys = System.new(800.0, 600.0)
+    sys.emit_text_boxes = true
+    let b = HudBuilder.new()
+    let _ = b.init_root(mut sys, "IngameHud")
+    b.exec_script(mut sys, "
+        hudBuilder.createSplitNode IngameHud Panel
+        hudBuilder.createPictureNode Panel PicA 0 0 10 10
+        hudBuilder.createTextNode Panel TxtA 0 0 10 10
+        hudBuilder.createPictureNode Panel PicB 0 0 10 10
+        hudBuilder.newLayer made_up_layer
+        hudBuilder.createPictureNode Panel PicC 0 0 10 10
+    ")
+    let _ = sys.update(1.0)
+    let _ = sys.paint()
+    assert sys.draws.len() == 4u64
+    assert sys.draws[0].node_name == "PicAPictureNode"
+    assert sys.draws[1].node_name == "PicBPictureNode"
+    assert sys.draws[2].node_name == "TxtATextNode"
+    assert sys.draws[3].node_name == "PicCPictureNode"
+}
+
+test "menu cull logic and show effects" {
+    let sys = System.new(800.0, 600.0)
+    sys.emit_text_boxes = true
+    let b = HudBuilder.new()
+    let _ = b.init_root(mut sys, "IngameHud")
+    b.exec_script(mut sys, "
+        hudItems.setBool VisibleFlag 1
+        hudItems.setBool HiddenFlag 0
+        hudItems.setFloat ModeVal 3
+        hudBuilder.createSplitNode IngameHud Root
+        hudBuilder.createPictureNode Root FadingPic 10 20 50 30
+        hudBuilder.setNodeShowVariable VisibleFlag
+        hudBuilder.setNodeInTime 1.25
+        hudBuilder.addNodeAlphaShowEffect made_up_alpha
+        hudBuilder.addNodeMoveShowEffect 0.0 20
+        hudBuilder.createPictureNode Root HiddenPic 0 0 10 10
+        hudBuilder.setNodeShowVariable HiddenFlag
+        hudBuilder.createPictureNode Root LogicPic 5 5 12 12
+        hudBuilder.setNodeLogicShowVariable EQUAL ModeVal 3
+    ")
+    let _ = sys.update(0.625)
+    let _ = sys.paint()
+    assert sys.draws.len() == 2u64
+    assert sys.draws[0].node_name == "FadingPicPictureNode"
+    assert_close(sys.draws[0].quad.corners[0].color.a, 0.5, 1e-4)
+    // MoveEffect at dir=0, len=20, field18=0.5 shifts x by -cos(0)*(1-0.5)*20 = -10 from (-400 + 10 = -390) -> -400
+    assert_close(sys.draws[0].quad.corners[0].x, -400.0, 1e-4)
+    assert sys.draws[1].node_name == "LogicPicPictureNode"
+}
+
+test "menu color and blend effects" {
+    let sys = System.new(800.0, 600.0)
+    sys.emit_text_boxes = true
+    let b = HudBuilder.new()
+    let _ = b.init_root(mut sys, "IngameHud")
+    b.exec_script(mut sys, "
+        hudBuilder.createSplitNode IngameHud Root
+        hudBuilder.createPictureNode Root Tinted 10 10 20 20
+        hudBuilder.setNodeColor 0.25 0.5 0.75 0.9
+        hudBuilder.addNodeBlendEffect 2 8
+    ")
+    let _ = sys.update(1.0)
+    let _ = sys.paint()
+    assert sys.draws.len() == 1u64
+    let q = sys.draws[0].quad
+    assert_close(q.corners[0].color.r, 0.25, 1e-4)
+    assert_close(q.corners[0].color.g, 0.5, 1e-4)
+    assert_close(q.corners[0].color.b, 0.75, 1e-4)
+    assert_close(q.corners[0].color.a, 0.9, 1e-4)
+    assert q.src_blend == 2
+    assert q.dst_blend == 8
+}
+
+test "menu translate clip zoom nodes" {
+    let sys = System.new(800.0, 600.0)
+    let dx = sys.alloc_data("", move DataKind.Float { value: 15.0 })
+    let dy = sys.alloc_data("", move DataKind.Float { value: -5.0 })
+    let dz = sys.alloc_data("", move DataKind.Float { value: 2.5 })
+    let pic = sys.alloc_node("LeafPic", move NodeKind.Picture {
+        texture: "icon", var_texture: "", rotation_deg: 0.0, rotate_var: NONE_ID, center_x: 0.0, center_y: 0.0
+    })
+    let zoom = sys.alloc_node("Z", move NodeKind.Zoom { z_data: dz })
+    let clip = sys.alloc_node("C", move NodeKind.Clip)
+    let tr = sys.alloc_node("T", move NodeKind.Translate { x_data: dx, y_data: dy, state: NodeState.default_on() })
+    sys.set_child(tr, 0, clip)
+    sys.set_child(clip, 0, zoom)
+    sys.set_child(zoom, 0, pic)
+    sys.root = tr
+    let _ = sys.update(0.1)
+    let _ = sys.paint()
+    assert sys.draws.len() == 1u64
+    let d = sys.draws[0]
+    assert_close(d.bounds.x, -385.0, 1e-4)
+    assert_close(d.bounds.y, -305.0, 1e-4)
+    assert_close(d.bounds.z, 2.5, 1e-4)
+    assert d.quad.has_clip
+    assert_close(d.quad.clip.x, -385.0, 1e-4)
+}
+
+test "menu text styles left center right" {
+    let sys = System.new(800.0, 600.0)
+    let s_left = sys.alloc_style("L", "default", StyleKind.Left)
+    let s_center = sys.alloc_style("C", "default", StyleKind.Center)
+    let s_right = sys.alloc_style("R", "default", StyleKind.Right)
+    let data = sys.alloc_data("msg", move DataKind.String { value: "AB" })
+    let t1 = sys.alloc_node("T1", move NodeKind.Text {
+        style: s_left, data, literal: "", var_name: "", outline_x: 0.0, outline_y: 0.0, is_bf_text: false, type_data: NONE_ID
+    })
+    let t2 = sys.alloc_node("T2", move NodeKind.Text {
+        style: s_center, data, literal: "", var_name: "", outline_x: 0.0, outline_y: 0.0, is_bf_text: false, type_data: NONE_ID
+    })
+    let t3 = sys.alloc_node("T3", move NodeKind.Text {
+        style: s_right, data, literal: "", var_name: "", outline_x: 0.0, outline_y: 0.0, is_bf_text: false, type_data: NONE_ID
+    })
+    sys.set_child(t1, 0, t2)
+    sys.set_child(t2, 0, t3)
+    sys.root = t1
+    sys.bounds = Rect.new(0.0, 0.0, 100.0, 40.0, 0.0)
+    let _ = sys.paint()
+    assert sys.draws.len() == 6u64
+    assert_close(sys.draws[0].bounds.x, 0.0, 1e-4)
+    assert_close(sys.draws[1].bounds.x, 8.0, 1e-4)
+    assert_close(sys.draws[2].bounds.x, 42.0, 1e-4)
+    assert_close(sys.draws[3].bounds.x, 50.0, 1e-4)
+    assert sys.draws[4].character == 66
+    assert_close(sys.draws[4].bounds.x, 92.0, 1e-4)
+    assert sys.draws[5].character == 65
+    assert_close(sys.draws[5].bounds.x, 84.0, 1e-4)
+}
+
+test "menu quad and rect geometry" {
+    let r = Rect.new(10.0, 20.0, 100.0, 50.0, 0.0)
+    let clip = Rect.new(30.0, 10.0, 40.0, 40.0, 0.0)
+    assert clip_rect(mut r, clip)
+    assert_close(r.x, 30.0, 1e-4)
+    assert_close(r.y, 20.0, 1e-4)
+    assert_close(r.w, 40.0, 1e-4)
+    assert_close(r.h, 30.0, 1e-4)
+    assert point_in_rect(35.0, 25.0, r)
+    assert !point_in_rect(10.0, 25.0, r)
+
+    let q = quad_from_rect(Rect.new(0.0, 0.0, 20.0, 10.0, 0.0), false, r, Color.white())
+    let c = quad_center(q)
+    assert_close(c[0], 10.0, 1e-4)
+    assert_close(c[1], 5.0, 1e-4)
+    expand_quad(mut q, 2.0, 3.0)
+    assert_close(q.corners[0].x, -2.0, 1e-4)
+    assert_close(q.corners[2].y, 13.0, 1e-4)
+    flip_quad_horizontal(mut q)
+    assert_close(q.corners[0].x, 22.0, 1e-4)
+}
+
+test "menu object list and tree" {
+    let list = ObjectList.new()
+    let a = Id { idx: 1, gen: 1 }
+    let b = Id { idx: 2, gen: 1 }
+    let c = Id { idx: 3, gen: 1 }
+    let _ = list.append(a)
+    let _ = list.append(c)
+    let _ = list.insert_at(1, b)
+    assert list.size() == 3
+    assert list.index_of(b) == 1
+    list.remove_at(0)
+    assert list.size() == 2
+    assert list.get_at(0) == b
+
+    let t = Tree.new("MenuTree")
+    let r = t.create_node(-1, -1, -1, -1, a)
+    let c1 = t.create_node(r, -1, -1, -1, b)
+    let c2 = t.create_node(r, -1, c1, -1, c)
+    t.nodes[r.to_u64()].child = c1
+    t.nodes[c1.to_u64()].next = c2
+    let order = t.walk_order()
+    assert order.len() == 3u64
+    assert order[0] == r
+    assert order[1] == c1
+    assert order[2] == c2
+}
+
+test "menu logical and operator data" {
+    let sys = System.new(800.0, 600.0)
+    let d3 = sys.alloc_data("", move DataKind.Int { value: 3 })
+    let d5 = sys.alloc_data("", move DataKind.Int { value: 5 })
+    let eq = sys.alloc_data("", move DataKind.Equal { first: d3, second: d3 })
+    let neq = sys.alloc_data("", move DataKind.NotEqual { first: d3, second: d5 })
+    let lt = sys.alloc_data("", move DataKind.Less { first: d3, second: d5 })
+    let le = sys.alloc_data("", move DataKind.LessEqual { first: d5, second: d5 })
+    let and_d = sys.alloc_data("", move DataKind.And { first: eq, second: lt })
+    let not_d = sys.alloc_data("", move DataKind.Not { first: and_d })
+    let sum_d = sys.alloc_data("", move DataKind.Add { first: d3, second: d5 })
+    assert_close(eval_data_float(sys, eq), 1.0, 1e-6)
+    assert_close(eval_data_float(sys, neq), 1.0, 1e-6)
+    assert_close(eval_data_float(sys, lt), 1.0, 1e-6)
+    assert_close(eval_data_float(sys, le), 1.0, 1e-6)
+    assert_close(eval_data_float(sys, and_d), 1.0, 1e-6)
+    assert_close(eval_data_float(sys, not_d), 0.0, 1e-6)
+    assert_close(eval_data_float(sys, sum_d), 8.0, 1e-6)
+}

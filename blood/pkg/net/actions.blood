@@ -1,0 +1,202 @@
+/// What the player presses, as the server gets it (Code/BF2/Game/Common/PlayerAction.cpp and
+/// PlayerActionManager.cpp). Each packet repeats the last three, so one that gets lost costs nothing.
+namespace net
+
+/// Every control the game knows, by its number in C++'s PlayerInputMap: 0 to 5 are axes from -1 to 1,
+/// the rest are buttons, pressed above a half.
+pub struct Input {
+    /// One bit for each control that has a value; the others count as 0.
+    mapped: u64 = 0
+    value: [f32; 64] = [0.0; 64]
+    flag: u8 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub struct Action {
+    /// Counts up by one for each action. The packet sends it once, for the oldest.
+    index: i32 = 0
+    /// Hundredths.
+    axis: [i16; 6] = [0; 6]
+    /// Buttons 8 to 39, and those from 40 on. Only the lowest nine of `high` are sent.
+    low: u32 = 0
+    high: u32 = 0
+    flag: u8 = 0
+}
+
+/// The buttons that are sent, in the order C++ goes through them.
+const BUTTONS: [u8; 41] = [
+    32, 34, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27
+    28, 29, 30, 8, 31, 47, 9, 10, 13, 12, 37, 38, 62, 36, 35, 39
+    40, 41, 42, 11, 43, 44, 33, 45, 46
+]
+
+/// Cuts to hundredths, at most 327.67 either way. A number that is none counts as the lowest.
+pub fn rounded_axis(v: f32) -> f32 {
+    let scaled = v * 100.0
+    if scaled > 32767.0 { scaled = 32767.0 } else if !(scaled >= -32767.0) { scaled = -32767.0 }
+    truncate(scaled).to_i16().to_f32() / 100.0
+}
+
+/// The action for what is pressed now. Its index stays as it was.
+pub fn Action.set(mut a: Action, input: Input) {
+    for i in 0..6u64 {
+        let v = if (input.mapped >> i) & 1 == 1 { input.value[i] } else { 0.0f32 }
+        a.axis[i] = truncate(rounded_axis(v) * 100.0).to_i16()
+    }
+    a.low = 0
+    a.high = 0
+    for b in BUTTONS {
+        let i = b.to_u64()
+        if (input.mapped >> i) & 1 == 0 || !(input.value[i] > 0.5) { continue }
+        let bit = b.to_u32()
+        if bit > 39 { a.high |= 1u32 << (bit - 40) } else { a.low |= 1u32 << (bit - 8) }
+    }
+    a.flag = input.flag
+}
+
+/// The controls an action stands for: every axis and button is mapped, in addition to what `was`.
+pub fn Action.input(a: Action, was: u64) -> Input {
+    let to = Input { mapped: was, flag: a.flag }
+    for i in 0..6u64 {
+        to.mapped |= 1u64 << i
+        to.value[i] = a.axis[i].to_f32() / 100.0
+    }
+    for b in BUTTONS {
+        let bit = b.to_u32()
+        to.mapped |= 1u64 << b.to_u64()
+        let on = if bit > 39 { (a.high >> (bit - 40)) & 1 } else { (a.low >> (bit - 8)) & 1 }
+        to.value[b.to_u64()] = on.to_f32()
+    }
+    to
+}
+
+/// Writes all but the index. False, with the error forgotten, when it does not fit.
+@overflow(wrap)
+pub fn Action.write(a: Action, mut s: BitStream) -> bool {
+    for v in a.axis {
+        let n = v.to_i32()
+        let _ = s.put(if n < 0 { 1 } else { 0 }, 1)
+        let _ = s.put((if n < 0 { 0 - n } else { n }).to_u32(), 15)
+    }
+    let _ = s.put(a.low, 32)
+    let _ = s.put(a.high, 9)
+    let _ = s.put(if a.flag != 0 { 1 } else { 0 }, 1)
+    went_well(mut s)
+}
+
+/// Reads all but the index; `None` when the message ends first.
+@overflow(wrap)
+pub fn read_action(mut s: BitStream) -> Option<Action> {
+    let a = Action {}
+    for i in 0..6u64 {
+        let below = s.take(1) == 1
+        let n = s.take(15).to_i32()
+        a.axis[i] = (if below { 0 - n } else { n }).to_i16()
+    }
+    a.low = s.take(32)
+    a.high = s.take(9)
+    a.flag = s.take(1).to_u8()
+    if went_well(mut s) { .Some(a) } else { .None }
+}
+
+/// The actions that go out with each packet, and those the other side sent.
+pub struct Actions {
+    /// The oldest first. Until three were added the rest hold no action.
+    last: [Action; 3] = [Action {}; 3]
+    count: u64 = 0
+    /// Set while the player exists; without one nothing is sent and what comes is dropped.
+    has_player: bool = false
+    /// How far behind the server's world is shown, in milliseconds. The server aims shots by it.
+    behind_ms: u32 = 0
+    /// 1 after a packet that could not be written, 2 after one that could not be read.
+    error: i32 = 0
+    /// The highest index that came, and the actions `read` found new.
+    highest: i32 = -1
+    came: Vec<Action> = []
+}
+
+pub fn Actions.add(mut m: Actions, a: Action) {
+    if m.count < 3 { m.count += 1 }
+    m.last[0] = m.last[1]
+    m.last[1] = m.last[2]
+    m.last[m.count - 1] = a
+}
+
+/// Undoes a reservation that did not fit and writes the bit that says there is nothing.
+fn BitStream.give_up(mut s: BitStream) {
+    s.clear_error()
+    let _ = s.put(0, 1)
+}
+
+/// Writes its part of a packet and gives how many bits that took. `any` is set when there was something.
+/// A `budget` above 0 is the most bits it may use.
+@overflow(wrap)
+pub fn Actions.write(mut m: Actions, mut s: BitStream, mut any: bool, budget: u32) -> u32 {
+    if !m.has_player {
+        let _ = s.put(0, 1)
+        return 1
+    }
+    let start = s.high
+    let limit = s.limit
+    if budget != 0 { s.limit = std.num.min(limit, start + budget) }
+    let mark = s.mark()
+    if !s.skip(14) {
+        if budget != 0 { s.limit = limit }
+        s.give_up()
+        return 1
+    }
+    if m.count > 0 {
+        let first = m.last[0].index
+        let _ = s.put(if first < 0 { 1 } else { 0 }, 1)
+        let _ = s.put((if first < 0 { 0 - first } else { first }).to_u32(), 31)
+        for i in 0..m.count {
+            if !m.last[i].write(mut s) {
+                m.error = 1
+                return 0
+            }
+        }
+        any = true
+        let _ = s.set_write_position(mark)
+        let _ = s.put(1, 1)
+        let _ = s.put(m.count.to_u32(), 4)
+        let _ = s.put(m.behind_ms, 9)
+        let _ = s.reset_write_position()
+    } else {
+        let _ = s.set_position(mark)
+        s.set_bit_size(start)
+        let _ = s.put(0, 1)
+    }
+    if budget != 0 { s.limit = limit }
+    s.high - start
+}
+
+/// Reads the other side's part of a packet. False when it is damaged. A server sends none.
+@overflow(wrap)
+pub fn Actions.read(mut m: Actions, mut s: BitStream) -> bool {
+    m.came.clear()
+    if s.take(1) != 1 { return true }
+    let count = s.take(4)
+    m.behind_ms = s.take(9)
+    if count == 0 { return true }
+    let below = s.take(1) == 1
+    let first = s.take(31).to_i32()
+    if below { first = 0 - first }
+    // C++ keeps at most six and writes past them for more; here all fifteen fit.
+    let all: Vec<Action> = []
+    for i in 0..count.to_i32() {
+        let .Some(a) = read_action(mut s) else {
+            m.error = 2
+            return false
+        }
+        a.index = first + i
+        all.push(a)
+    }
+    if !m.has_player { return true }
+    for a in all {
+        if a.index > m.highest {
+            m.highest = a.index
+            m.came.push(a)
+        }
+    }
+    true
+}

@@ -22,7 +22,7 @@ OWNERS = [1, 1, 2, 0, 1, 2, 2]
 
 
 def message(kind, body):
-    return struct.pack("<BB", 1, kind) + body
+    return struct.pack("<BB", 2, kind) + body
 
 
 def names(first, texts):
@@ -54,8 +54,10 @@ def own(entity, alive, health, magazine, spares, weapon, can_spawn, seconds):
     return struct.pack("<HBfHHHBf", entity, alive, health, magazine, spares, weapon, can_spawn, seconds)
 
 
-def entity(ident, kind, team, state, name, position, rotation, health):
-    return struct.pack("<HBBHH7f", ident, kind, team, state, name, *position, *rotation, health)
+def entity(ident, kind, team, state, name, position, rotation, health, outfit=(NONE, 0, NONE, 0.0, 0)):
+    """A soldier's outfit is kit, kit number, weapon, aim and zoom; nothing else has one."""
+    body = struct.pack("<HBBHH7f", ident, kind, team, state, name, *position, *rotation, health)
+    return body + (struct.pack("<HBHfB", *outfit) if kind == 0 else b"")
 
 
 def state(tick, tickets, player, entities):
@@ -91,11 +93,16 @@ def main():
     rounds_at = player_at + 1
     tables = [names(0, FLAG_NAMES), names(len(FLAG_NAMES), KIT_NAMES)]
 
-    # Three soldiers the test looks up by id, then fourteen more of every kind, some with state bits.
+    red_scout, blue_breaker = len(FLAG_NAMES) + 2, len(FLAG_NAMES) + 13
+
+    # Three soldiers the test looks up by id, the last of them dead, then fourteen more of every kind,
+    # some with state bits.
     entities = [
-        entity(900, 0, 2, 0, soldiers_at, (64.5, 32.25, 12.75), (90.0, 0.0, 0.0), 100.0),
-        entity(701, 0, 1, 2, soldiers_at + 1, (150.125, 24.5, -40.5), (-45.0, 5.0, 0.0), 80.0),
-        entity(702, 0, 1, 33, soldiers_at + 2, (-300.75, 24.5, 210.25), (180.0, -5.0, 0.0), 62.5),
+        entity(900, 0, 2, 0, soldiers_at, (64.5, 32.25, 12.75), (90.0, 0.0, 0.0), 100.0,
+               (blue_breaker, 14, weapons_at, -12.5, 0)),
+        entity(701, 0, 1, 10, soldiers_at + 1, (150.125, 24.5, -40.5), (-45.0, 5.0, 0.0), 80.0,
+               (red_scout, 3, weapons_at + 1, 5.25, 2)),
+        entity(702, 0, 1, 32, soldiers_at + 2, (-300.75, 24.5, 210.25), (180.0, -5.0, 0.0), 0.0),
     ]
     for i in range(14):
         entities.append(entity(1000 + i, i % 3, 1 + i % 2, 1 << (i % 6), soldiers_at + i % 4,

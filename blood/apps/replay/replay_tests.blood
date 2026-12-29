@@ -1,0 +1,296 @@
+/// Checks of the replay program: made-up recordings only (no game file or real recording is used),
+/// the world gets the recorded objects, one changed world value is reported at its tick and field,
+/// an unfilled group writes empty and reports not built, and every group's writer empties its group.
+namespace replay
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() { out.push(s.byte(i)) }
+    out
+}
+
+priv fn identity_at(x: f32, y: f32, z: f32) -> [f32; 12] {
+    [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, x, y, z]
+}
+
+priv fn object_row(kind: u8, network: u16, name: u16, parent: u32, place: [f32; 12]) -> recorded.ObjectRow {
+    recorded.ObjectRow {
+        kind, network, name, parent, flags: 0, place, speed: [0.0; 3], turning: [0.0; 3],
+        hit_points: 100.0, state: 0
+    }
+}
+
+/// Two ticks with a soldier (key 10), its part (key 11) and a change and death on the second tick.
+pub fn tiny() -> recorded.Recording {
+    let t1 = recorded.empty_tick(100, 1)
+    t1.names = [bytes_of("soldier"), bytes_of("part")]
+    t1.received = [bytes_of("one"), bytes_of("two")]
+    t1.actions = [
+        recorded.ActionRow { index: 1, axis: [0, 1, -1, 0, 0, 0], buttons_low: 2, buttons_high: 0, flag: 0 }
+    ]
+    t1.objects = recorded.ObjectChanges {
+        changed: [
+            recorded.ObjectChange {
+                key: 10
+                row: object_row(0, 7, 0, recorded.NOBODY, identity_at(3.25, 4.5, 5.75))
+            }
+            recorded.ObjectChange {
+                key: 11
+                row: object_row(2, 8, 1, 10, identity_at(1.0, 2.0, 3.0))
+            }
+        ]
+        gone: []
+    }
+    let t2 = recorded.empty_tick(101, 2)
+    t2.objects = recorded.ObjectChanges {
+        changed: [
+            recorded.ObjectChange {
+                key: 10
+                row: object_row(0, 7, 0, recorded.NOBODY, identity_at(6.5, 4.5, 5.75))
+            }
+        ]
+        gone: [11]
+    }
+    recorded.Recording {
+        ticks: [t1, t2]
+        names: [bytes_of("soldier"), bytes_of("part")]
+        has_end_mark: true
+    }
+}
+
+test "replay steps both ticks, gives packets and actions, and writes empty unfilled groups" {
+    let rec = tiny()
+    let result = replay_record(rec)
+    assert result.out.ticks.len() == 2
+    assert result.out.ticks[0].number == 100 && result.out.ticks[0].steps == 1
+    assert result.out.ticks[1].number == 101 && result.out.ticks[1].steps == 2
+    assert result.packets_given == 2
+    assert result.actions_given == 1
+    assert result.diffs.len() == 0
+    for tick in result.out.ticks {
+        assert tick.names.len() == 0
+        assert tick.received.len() == 0
+        assert tick.actions.len() == 0
+        assert tick.sent.len() == 0
+        assert tick.objects.changed.len() == 0 && tick.objects.gone.len() == 0
+        assert tick.own.is_none()
+        assert tick.weapons.changed.len() == 0 && tick.weapons.gone.len() == 0
+        assert tick.players.changed.len() == 0 && tick.players.gone.len() == 0
+        assert tick.squads.changed.len() == 0 && tick.squads.gone.len() == 0
+        assert tick.round.is_none()
+        assert tick.effects.len() == 0
+        assert tick.sounds.len() == 0
+        assert tick.display.changed.len() == 0 && tick.display.gone.len() == 0
+        assert tick.frames.len() == 0
+    }
+    // The written record reads back to its end in the same layout.
+    let whole = recorded.write(result.out)
+    let back = recorded.read(whole)?
+    assert back.ticks.len() == 2
+    assert back.has_end_mark
+}
+
+test "the Blood world holds the recorded objects, their places, parents and network ids" {
+    let rec = tiny()
+    let r = Replay.new()
+    step(mut r, rec, rec.ticks[0])
+    assert r.world.tick == 100
+    let .Some(id) = r.ids.lookup(10u32) else { assert false; return }
+    let .Some(part) = r.ids.lookup(11u32) else { assert false; return }
+    assert game.objects.is_there(r.world, id)
+    assert game.objects.get(r.world, id).net == .Some(7u32)
+    assert game.objects.get(r.world, part).net == .Some(8u32)
+    assert game.objects.get(r.world, part).parent == .Some(id)
+    let p = game.objects.position(mut r.world, id)
+    assert p.x == 3.25 && p.y == 4.5 && p.z == 5.75
+    let pp = game.objects.position(mut r.world, part)
+    assert pp.x == 1.0 && pp.y == 2.0 && pp.z == 3.0
+    let t = game.objects.get(r.world, id).template
+    assert r.world.objects.templates[t].name == "soldier"
+    assert check_world(mut r, rec, rec.ticks[0]).is_none()
+    // The second tick moves key 10 and removes its part.
+    step(mut r, rec, rec.ticks[1])
+    assert r.world.tick == 101
+    assert r.ids.lookup(11u32).is_none()
+    let moved = game.objects.position(mut r.world, id)
+    assert moved.x == 6.5
+    assert check_world(mut r, rec, rec.ticks[1]).is_none()
+}
+
+test "one changed value in Blood's world is reported at its tick and field" {
+    let rec = tiny()
+    let r = Replay.new()
+    step(mut r, rec, rec.ticks[0])
+    let .Some(id) = r.ids.lookup(10u32) else { assert false; return }
+    let start = game.objects.position(mut r.world, id)
+    game.objects.set_position(mut r.world, id, game.Vec3 { x: start.x + 1.0, y: start.y, z: start.z })
+    if check_world(mut r, rec, rec.ticks[0]) is .Some(d) {
+        assert d.tick == 100
+        assert d.field == "objects 10 place[9]"
+        assert d.recorded != d.blood
+    } else {
+        assert false
+    }
+    game.objects.set_position(mut r.world, id, game.Vec3 { x: start.x, y: start.y, z: start.z })
+    assert check_world(mut r, rec, rec.ticks[0]).is_none()
+
+    game.objects.set_net(mut r.world, id, .Some(9u32))
+    if check_world(mut r, rec, rec.ticks[0]) is .Some(d) {
+        assert d.tick == 100
+        assert d.field == "objects 10 network"
+        assert d.recorded == "7" && d.blood == "9"
+    } else {
+        assert false
+    }
+    game.objects.set_net(mut r.world, id, .Some(7u32))
+    assert check_world(mut r, rec, rec.ticks[0]).is_none()
+
+    let .Some(part) = r.ids.lookup(11u32) else { assert false; return }
+    game.objects.remove_child(mut r.world, id, part)
+    if check_world(mut r, rec, rec.ticks[0]) is .Some(d) {
+        assert d.tick == 100
+        assert d.field == "objects 11 parent"
+        assert d.recorded == "10"
+    } else {
+        assert false
+    }
+}
+
+test "every group nobody fills writes empty and says not built, never same" {
+    for i in 0..14u8 {
+        let g = report_info(i)
+        assert g.index == i
+        assert g.name == recorded.group_name(i)
+        assert !g.built
+        assert !g.owner.is_empty()
+        assert report_status(i, true) == .NotBuilt
+        assert report_status(i, false) == .NotBuilt
+        assert report_status(i, true) != .Same
+    }
+    let text = report_describe()
+    assert text.contains("0 names: not built")
+    assert text.contains("4 objects: not built")
+    assert text.contains("13 frames: not built")
+    assert !text.contains(": built by")
+    assert !text.contains("same")
+}
+
+priv fn filled_tick() -> recorded.Tick {
+    let t = recorded.empty_tick(1, 1)
+    t.names = [bytes_of("a")]
+    t.received = [bytes_of("b")]
+    t.actions = [recorded.ActionRow { index: 0, axis: [0; 6], buttons_low: 0, buttons_high: 0, flag: 0 }]
+    t.sent = [bytes_of("c")]
+    t.objects = recorded.ObjectChanges {
+        changed: [recorded.ObjectChange { key: 1, row: object_row(0, 1, 0, recorded.NOBODY, [0.0; 12]) }]
+        gone: [2]
+    }
+    t.own = .Some(recorded.OwnRow {
+        player: 0, soldier: 0, vehicle: 0, seat: 0, weapons: [0; 3], item: 0,
+        stamina: 0.0, first_person: 0, opening_angle: 0.0
+    })
+    t.weapons = recorded.WeaponChanges {
+        changed: [recorded.WeaponChange {
+            key: 1
+            row: recorded.WeaponRow {
+                network: 1, name: 0, parent: 0, rounds: 0, magazines: 0, flags: 0,
+                fire_at_tick: 0, heat: 0.0, deviation: 0.0, zoom: 0
+            }
+        }]
+        gone: []
+    }
+    t.players = recorded.PlayerChanges {
+        changed: [recorded.PlayerChange {
+            key: 1
+            row: recorded.PlayerRow {
+                name: 0, team: 0, squad: 0, flags: 0, kit: 0, spawn_group: 0, spawn_at_tick: 0,
+                ping: 0, soldier: 0, vehicle: 0, score: 0, counts: [0; 6], rank: 0
+            }
+        }]
+        gone: []
+    }
+    t.squads = recorded.SquadChanges {
+        changed: [recorded.SquadChange {
+            key: 1
+            row: recorded.SquadRow { name: bytes_of("s"), locked: 0, leader: 0, spawn_group: 0 }
+        }]
+        gone: []
+    }
+    t.round = .Some(recorded.RoundRow {
+        status: 0, begin: 0, next_change: 0.0, winner: 0, victory: 0, tickets: [0; 2], flags: []
+    })
+    t.effects = [recorded.EffectRow { object: 0, name: 0, parent: 0, place: [0.0; 12] }]
+    t.sounds = [recorded.SoundRow { file: 0, sample: 0, placed: 0, place: [0.0; 3] }]
+    t.display = recorded.DisplayChanges {
+        changed: [recorded.DisplayChange { key: 1, value: .Int(3) }]
+        gone: []
+    }
+    t.frames = [recorded.FrameRow {
+        microseconds: 0, place: [0.0; 12], opening_angle: 0.0, aspect: 0.0,
+        near_plane: 0.0, far_plane: 0.0, listed: 0, drawn: []
+    }]
+
+    t
+}
+
+test "each group's writer empties only its own group" {
+    let a = filled_tick()
+    names_write(mut a)
+    assert a.names.len() == 0 && a.received.len() == 1 && a.frames.len() == 1
+    let b = filled_tick()
+    received_write(mut b)
+    assert b.received.len() == 0 && b.actions.len() == 1
+    let c = filled_tick()
+    actions_write(mut c)
+    assert c.actions.len() == 0 && c.sent.len() == 1
+    let d = filled_tick()
+    sent_write(mut d)
+    assert d.sent.len() == 0 && d.objects.changed.len() == 1
+    let e = filled_tick()
+    objects_write(mut e)
+    assert e.objects.changed.len() == 0 && e.objects.gone.len() == 0 && e.own.is_some()
+    let f = filled_tick()
+    own_write(mut f)
+    assert f.own.is_none() && f.weapons.changed.len() == 1
+    let g = filled_tick()
+    weapons_write(mut g)
+    assert g.weapons.changed.len() == 0 && g.players.changed.len() == 1
+    let h = filled_tick()
+    players_write(mut h)
+    assert h.players.changed.len() == 0 && h.squads.changed.len() == 1
+    let i = filled_tick()
+    squads_write(mut i)
+    assert i.squads.changed.len() == 0 && i.round.is_some()
+    let j = filled_tick()
+    round_write(mut j)
+    assert j.round.is_none() && j.effects.len() == 1
+    let k = filled_tick()
+    effects_write(mut k)
+    assert k.effects.len() == 0 && k.sounds.len() == 1
+    let l = filled_tick()
+    sounds_write(mut l)
+    assert l.sounds.len() == 0 && l.display.changed.len() == 1
+    let m = filled_tick()
+    display_write(mut m)
+    assert m.display.changed.len() == 0 && m.frames.len() == 1
+    let n = filled_tick()
+    frames_write(mut n)
+    assert n.frames.len() == 0 && n.names.len() == 1
+}
+
+test "the output path is blood-<name>.record beside the input" {
+    assert output_path("client.record") == "blood-client.record"
+    assert output_path("/data/sessions/gaza.record") == "/data/sessions/blood-gaza.record"
+    assert output_path("session") == "blood-session.record"
+}
+
+test "made-up recording with a missing end mark replays its whole ticks" {
+    let whole = recorded.write(tiny())
+    let cut = whole.slice(0, whole.len() - 4)
+    let rec = recorded.read(cut)?
+    assert !rec.has_end_mark
+    assert rec.ticks.len() == 2
+    let result = replay_record(rec)
+    assert result.out.ticks.len() == 2
+    assert result.diffs.len() == 0
+}

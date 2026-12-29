@@ -1,0 +1,78 @@
+/// The Blood side of parts/grass.py: builds chosen cells of a level's grass exactly as
+/// UndergrowthSystem::buildPatch does and writes the same bytes as checks/cpp/undergrowth.cpp.
+/// usage: check_undergrowth LEVEL_DIR CELLS_FILE OUT_BIN
+namespace check_undergrowth
+
+fn u32_le(mut out: Vec<u8>, v: u32) {
+    for k in 0..4u32 { out.push(((v >> (k * 8)) & 255).to_u8()) }
+}
+
+fn put_f32(mut out: Vec<u8>, v: f32) -> () { u32_le(mut out, v.to_bits()) }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 3 { return 2 }
+    try {
+        run(args[0], args[1], args[2])?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("check_undergrowth: a file is missing or damaged")
+            return 2
+        }
+    }
+    0
+}
+
+fn load_tile(dir: str, name: str, sector_x: i64, sector_z: i64) -> scene.UgTile needs { std.sys.Fs } fails { std.sys.IoError } {
+    let primary = name == "primary"
+    let file = if primary { "heightmapprimary.raw" } else { "heightmapsecondary_${name}.raw" }
+    let side: i64 = if primary { 513 } else { 257 }
+    let across: f32 = if primary { 2.0 } else { 4.0 }
+    let bits: u8 = if primary { 16 } else { 8 }
+    let across_y: f32 = if primary { 0.0025 } else { 0.64 }
+    let data = std.sys.Fs.read(std.path.join(dir, file))?
+    scene.ug_make_tile(sector_x, sector_z, (sector_x * 1024).to_f32(), (sector_z * 1024).to_f32(), side, bits, across, across_y, across, move data)
+}
+
+fn run(dir: str, cells_path: str, out_path: str) -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, scene.Error } {
+    let cfg = scene.read_undergrowth_config(std.sys.Fs.read(std.path.join(dir, "undergrowth.cfg"))?)?
+    let materials = scene.read_undergrowth_dat(std.sys.Fs.read(std.path.join(dir, "undergrowth.dat"))?)?
+    let density = std.sys.Fs.read(std.path.join(dir, "undergrowth.raw"))?
+    let model = scene.UgModel { config: cfg, materials, sway: scene.undergrowth_sway() }
+    let tiles: Vec<scene.UgTile> = []
+    let names = ["l1u1", "u1", "r1u1", "l1", "primary", "r1", "l1d1", "d1", "r1d1"]
+    let sx: i64 = 0
+    for sz in [-1i64, 0, 1] {
+        for x in [-1i64, 0, 1] {
+            let name = if sz == 0 && x == 0 { "primary" } else { names[((sz + 1) * 3 + (x + 1)).to_u64()] }
+            tiles.push(load_tile(dir, name, x, sz)?)
+        }
+    }
+    let cluster = scene.ug_make_cluster(move tiles, 3, 1024.0)
+    let grid = scene.UgGrid { patch_count: 4, patch_size: 128, world_scale_x: 2.0, world_scale_z: 2.0, subdivide: 15 }
+    let level = scene.bind_undergrowth_level(move model, move grid, move cluster, move density)?
+    let text = std.sys.Fs.read_text(cells_path)?
+    let out: Vec<u8> = []
+    let mut_total_v: u64 = 0
+    let mut_total_i: u64 = 0
+    let mut_cells: u64 = 0
+    for line in text.split("\n") {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let index = (std.num.parse_u64(trimmed) ?? 0).to_u32()
+        let patch = scene.build_undergrowth_cell(level, index)
+        let bytes = scene.undergrowth_patch_bytes(patch)
+        u32_le(mut out, index)
+        u32_le(mut out, patch.vertices.len().to_u32())
+        u32_le(mut out, patch.indices.len().to_u32())
+        for b in bytes { out.push(b) }
+        let vcount = patch.vertices.len()
+        let icount = patch.indices.len()
+        std.sys.Stdio.write_out(std.bytes.of_str("CELL $index vertices=$vcount indices=$icount\n"))?
+        mut_total_v += vcount
+        mut_total_i += icount
+        mut_cells += 1
+    }
+    std.sys.Fs.write(out_path, out)?
+    std.sys.Stdio.write_out(std.bytes.of_str("TOTAL cells=$mut_cells vertices=$mut_total_v indices=$mut_total_i\n"))?
+}

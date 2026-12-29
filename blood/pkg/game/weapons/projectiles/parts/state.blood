@@ -1,2 +1,333 @@
 /// Bounce, stick, follow, pierce and detonate: one struct for each component of a projectile.
+///
+/// A projectile holds at most one component of each kind in `Parts`, as a case of that kind's enum. The functions in
+/// calls.blood are the virtual functions of the C++ interfaces (GenericProjectile.h). They take the world and the
+/// projectile's id, and match on the case, so that a new component names every function that has to answer for it.
+///
+/// `Check` stands in for a component in the comparison with the C++. It notes each call and answers what the script says.
 namespace game.weapons.projectiles.parts
+
+/// What a `Check` component answers.
+@derive(Copy, Eq)
+pub struct Answers {
+    /// It asks to be told of every tick.
+    updates: bool = false
+    /// The answer to a hit, a bounce off a surface, a way through it.
+    yes: bool = false
+    /// Whether it bounces, for a collision; whether it has gone off, for a detonation.
+    state: bool = false
+    /// The collision type, or the ticks before it follows.
+    number: i32 = 0
+    /// Seconds until it can go off.
+    wait: f32 = 0.0
+    target: Option<game.objects.WeakId> = .None
+}
+
+pub enum Collision { Check(Answers), Default(DefaultCollision), Sticky(StickyCollision), Replenish(ReplenishCollision), Resurrect(ResurrectCollision) }
+pub enum Detonation { Check(Answers), Default(DefaultDetonation), Replenish(ReplenishDetonation) }
+pub enum Seek { Check(Answers), Closest(SeekClosestTarget), Fixed(FixedTarget) }
+pub enum Follow { Check(Answers), Default(DefaultFollow), PreDestined(PreDestinedFollow) }
+pub enum Ricochet { Check(Answers), Default(DefaultRicochet) }
+pub enum Pierce { Check(Answers), Default(DefaultPenetrate) }
+@derive(Copy, Eq)
+pub enum Sound { Check(Answers) }
+
+/// The components of one projectile, or of a template: what each new projectile of it starts with.
+pub struct Parts {
+    collision: Option<Collision> = .None
+    detonation: Option<Detonation> = .None
+    seek: Option<Seek> = .None
+    follow: Option<Follow> = .None
+    ricochet: Option<Ricochet> = .None
+    pierce: Option<Pierce> = .None
+    sound: Option<Sound> = .None
+}
+
+/// A hit as the collision response tells it: the other object, the speed of the hit, the way the surface faces, the
+/// place of the hit seen from the projectile, a number the C++ only hands on, and the material that was hit.
+@derive(Copy, Eq)
+pub struct Hit {
+    other: Option<game.objects.ObjectId>
+    speed: game.Vec3
+    normal: game.Vec3
+    offset: game.Vec3
+    number: i32
+    material: i32
+}
+
+/// What a bounce and a way through both are told about the projectile: how much of the speed is left, the damage of its
+/// template, a life drawn anew, when and where it was launched and the damage that it still does.
+@derive(Copy, Eq)
+pub struct Shot {
+    kept: f32
+    full_damage: f32
+    life: f32
+    launched: f32
+    start: game.Vec3
+    damage: f32
+}
+
+/// TargetObject ids: TargetType in Game/Objects/TargetObjectTemplate.h.
+@derive(Copy, Eq)
+pub enum TargetType { None, Laser, Heat, Unique }
+
+pub fn TargetType.number(t: TargetType) -> i32 {
+    match t { .None => 0, .Laser => 1, .Heat => 2, .Unique => 3 }
+}
+pub fn TargetType.from_number(n: i32) -> TargetType {
+    match n { 0 => .None, 1 => .Laser, 2 => .Heat, 3 => .Unique, _ => .None }
+}
+
+/// ReplenishingType in Weapons/AmmoComponents/ReplenishingAmmoComp.h.
+@derive(Copy, Eq)
+pub enum ReplenishingType { Heal, Ammo }
+
+/// RadiusTriggerType in Projectiles/ProjectileCompTemplates.h.
+@derive(Copy, Eq)
+pub enum TriggerType { None, Personnel, Vehicle, Pco }
+
+/// The material and geometry results a probe can give; a caller fills it from the physics it has.
+pub struct Probe {
+    /// CollisionFaceInfo, passed through opaque; the check compares its first word.
+    face: u32 = 0
+    hit_normal: game.Vec3 = game.NOWHERE
+    hit_position: game.Vec3 = game.NOWHERE
+    hit_distance: f32 = 0.0
+    plane_distance: f32 = 0.0
+    hit_material: i32 = -1
+    /// What ICollisionMesh::getDistance returned, when a target has a mesh.
+    found: bool = false
+    /// The target's collision-mesh bounding radius.
+    bounding_radius: f32 = 0.0
+    /// Whether the target has the requested collision lod.
+    has_lod: bool = true
+}
+
+// ---------------------------------------------------------------- collision
+
+/// CollisionComponents/DefaultCollisionComp.h. The template's two bytes are its only configuration.
+pub struct DefaultCollision {
+    has_collision_effect: bool = false
+    is_bouncing: bool = false
+    /// "The damage animation was already asked for."
+    collision_handled: bool = false
+}
+
+/// CollisionComponents/StickyCollisionComp.h. `max_stick_angle` is the stored cosine of degrees.
+pub struct StickyCollision {
+    has_collision_effect: bool = false
+    is_bouncing: bool = false
+    max_stick_angle: f32 = -1.0
+    stick_to_terrain: bool = true
+    stick_to_static_objects: bool = true
+    stick_to_vehicles: bool = true
+    host: Option<game.objects.WeakId> = .None
+    pending_stick: bool = false
+    stick_transform: game.Mat4 = game.IDENTITY
+    physics_disabled: bool = false
+}
+
+pub fn StickyCollision.set_max_stick_angle(mut c: StickyCollision, degrees: f32) {
+    let clamped = if degrees < -180.0 { -180.0 } else if degrees > 180.0 { 180.0 } else { degrees }
+    c.max_stick_angle = std.f32.cos(clamped * 0.017453292f32)
+}
+
+/// CollisionComponents/ReplenishCollisionComp.h.
+pub struct ReplenishCollision {
+    has_collision_effect: bool = false
+    is_bouncing: bool = false
+    replenishing_strength: f32 = 0.0
+    replenishing_type: ReplenishingType = .Heal
+}
+
+/// CollisionComponents/ResurrectCollisionComp.h.
+pub struct ResurrectCollision {
+    has_collision_effect: bool = false
+    is_bouncing: bool = false
+    resurrect_damage: f32 = 0.0
+    restore_hp: f32 = 0.1
+}
+
+// ---------------------------------------------------------------- detonation
+
+/// DetonationComponents/DefaultDetonationComp.h and the shared template in ProjectileCompTemplates.h.
+/// The template's fields and the component's own are in one struct; `runtime_from_template` copies
+/// the four values the component constructor takes from the template.
+pub struct DefaultDetonation {
+    // template
+    end_effect_name: str = ""
+    end_effect: Option<u64> = .None
+    water_end_effect_name: str = ""
+    water_end_effect: Option<u64> = .None
+    play_material_effect_at_surface: bool = false
+    explosion_material: i32 = -1
+    explosion_force: f32 = 150.0
+    explosion_y_mod: f32 = 1.0
+    explosion_radius: f32 = 10.0
+    explosion_inner_cone_radius: f32 = 0.0
+    flashbang_radius_with_night_vision: f32 = 0.0
+    explosion_soldier_line_of_sight: f32 = 0.0
+    explosion_soldier_line_of_sight_timer: f32 = 0.0
+    explosion_soldier_line_of_sight_heal_rate: f32 = 0.0005
+    explosion_line_of_sight_minimum_damage: f32 = 0.3
+    explosion_cone_angle: f32 = 0.0
+    explosion_damage: f32 = 500.0
+    max_depth_for_explosion: f32 = 2.0
+    trigger_radius: f32 = 0.0
+    detonate_distance_to_target: f32 = 0.0
+    min_detonation_speed: f32 = 0.0
+    detection_radius: f32 = 1.5
+    radius_detonate_with_air_vehicles: bool = false
+    show_mine_indication_icon: bool = false
+    use_mm_on_end_effect: bool = false
+    trigger_victim_min_speed: f32 = 0.0
+    radius_trigger_type: TriggerType = .None
+    detonate_on_water_collision: bool = true
+    use_collision_normal: bool = true
+    effect_rotation: [f32; 3] = [0.0, 0.0, 0.0]
+    trigger_angle: f32 = 0.0
+    trigger_time: f32 = 0.0
+    flashbang: [f32; 21] = [
+        0.5, 1.0, 0.12, 2.0, 6.0, 2.0, 6.0, 0.5, 1.0, 0.02, 1.0, 5.0, 1.0, 5.0,
+        0.96, 1.0, 0.02, 2.0, 10.0,2.0, 10.0
+    ]
+    allow_friendly_fire_detonation: bool = false
+    time_until_can_detonate: f32 = 0.0
+    // component
+    detonate: bool = false
+    target: Option<game.objects.WeakId> = .None
+    poll_timer: f32 = 0.25
+    float28: f32 = 0.0
+    byte2c: bool = false
+    time_left: f32 = 0.0
+}
+
+/// The two angle setters share this clamp: negative and 180 or more become zero.
+priv fn authored_angle(degrees: f32) -> f32 {
+    if degrees < 0.0 { 0.0 } else if degrees >= 180.0 { 0.0 } else { degrees }
+}
+pub fn DefaultDetonation.set_explosion_cone_angle(mut t: DefaultDetonation, degrees: f32) { t.explosion_cone_angle = authored_angle(degrees) }
+pub fn DefaultDetonation.set_trigger_angle(mut t: DefaultDetonation, degrees: f32) { t.trigger_angle = authored_angle(degrees) }
+pub fn DefaultDetonation.set_effect_rotation(mut t: DefaultDetonation, x: f32, y: f32, z: f32) {
+    t.effect_rotation[0] = x
+    t.effect_rotation[1] = y
+    t.effect_rotation[2] = z
+}
+
+/// The component constructor: seals the poll clock and the two countdowns from the template.
+pub fn DefaultDetonation.runtime_from_template(move t: DefaultDetonation) -> DefaultDetonation {
+    t.poll_timer = 0.25
+    t.float28 = t.trigger_time
+    t.time_left = t.time_until_can_detonate
+    t.detonate = false
+    t.target = .None
+    t.byte2c = false
+    t
+}
+
+/// DetonationComponents/ReplenishDetonationComp.h adds two template values and a five-tick target.
+pub struct ReplenishDetonation {
+    base: DefaultDetonation
+    replenishing_strength: f32 = 0.0
+    replenishing_type: ReplenishingType = .Heal
+    replenish_target: Option<game.objects.WeakId> = .None
+    replenish_tick: u32 = 0
+}
+
+// ---------------------------------------------------------------- follow
+
+/// FollowComponents/DefaultFollowComp.h.
+pub struct DefaultFollow {
+    max_yaw: f32 = 1.0
+    max_pitch: f32 = 1.0
+    change_yaw: f32 = 0.1
+    change_pitch: f32 = 0.1
+    min_dist: f32 = 50.0
+    yaw_turn: f32 = 0.0
+    pitch_turn: f32 = 0.0
+    target: Option<game.objects.WeakId> = .None
+    delay_tick: u32 = 0
+    initial_speed_magnitude: f32 = 0.0
+    first_follow: bool = true
+    previous_speed: game.Vec3 = game.NOWHERE
+    terminal: bool = false
+    kill_distance_reached: bool = false
+}
+
+/// FollowComponents/PreDestinedFollowComp.h. The template has no values.
+pub struct PreDestinedFollow {
+    target: Option<game.objects.WeakId> = .None
+    delay_tick: u32 = 0
+    first_follow: bool = true
+    launch_speed: game.Vec3 = game.NOWHERE
+    launch_world_time: f32 = 0.0
+    debug_points: Vec<game.Vec3> = []
+    debug_point_counter: i32 = 0
+}
+
+// ---------------------------------------------------------------- penetrate, ricochet
+
+/// PenetrateComponents/DefaultPenetrateComp.h. Both permission bytes start true.
+pub struct DefaultPenetrate {
+    can_penetrate_solid: bool = true
+    can_penetrate_water: bool = true
+    random_state: i32 = 0
+}
+
+/// RicochetComponents/DefaultRicochetComp.h. The template has no values.
+pub struct DefaultRicochet {
+    random_state: i32 = 0
+}
+
+// ---------------------------------------------------------------- seek
+
+/// SeekComponents/SeekClosestTargetComp.h. The template values are those of SeekClosestTargetCompTemplate.
+pub struct SeekClosestTarget {
+    max_angle_lock: f32 = 0.7853981852531433
+    max_target_distance: f32 = 9999.0
+    target_type: TargetType = .Heat
+    tracking_delay: f32 = 0.2
+    tracking_delay_tick: i32 = 6
+    re_lock_delay: f32 = 0.0
+    re_lock_delay_tick: i32 = 0
+    direction_bonus: f32 = 0.0
+    target: Option<game.objects.WeakId> = .None
+    locked_vehicle: Option<game.objects.WeakId> = .None
+    re_lock_pending: bool = false
+    forced_target: bool = false
+    pending_vehicle: Option<game.objects.WeakId> = .None
+    re_lock_start_tick: u32 = 0
+    ignore_friendly_elapsed: f32 = 0.0
+}
+
+pub fn SeekClosestTarget.set_max_angle_lock(mut t: SeekClosestTarget, degrees: f32) {
+    t.max_angle_lock = degrees * 0.01745329238474369f32
+}
+pub fn SeekClosestTarget.set_tracking_delay(mut t: SeekClosestTarget, seconds: f32) {
+    t.tracking_delay = seconds
+    t.tracking_delay_tick = (seconds * 30.0).to_i32()
+}
+pub fn SeekClosestTarget.set_re_lock_delay(mut t: SeekClosestTarget, seconds: f32) {
+    t.re_lock_delay = seconds
+    t.re_lock_delay_tick = (seconds * 30.0).to_i32()
+}
+
+/// SeekComponents/FixedTargetComp.h. The template starts with TTHeat and no delay.
+pub struct FixedTarget {
+    target_type: TargetType = .Heat
+    tracking_delay: f32 = 0.0
+    tracking_delay_tick: i32 = 0
+    target: Option<game.objects.WeakId> = .None
+}
+
+// ---------------------------------------------------------------- the seven slots
+
+/// Numbers that the C++ gets from Console variables or System, with the defaults of the shipped client.
+pub const STICK_DEFAULT_DISTANCE: f32 = 0.05
+pub const DETONATION_POLL_INTERVAL: f32 = 0.25
+pub const DETONATION_PUSH_BASE: f32 = 0.07
+pub const DETONATION_PUSH_RANGE: f32 = 0.05
+pub const DETONATION_SPEED_CAP: f32 = 500.0
+pub const TARGET_Y_OFFSET: f32 = 0.0
+pub const MAX_DIST_KILL_MISSILE: f32 = 15.0
+pub const IGNORE_FRIENDLY_TIMER: f32 = 1.0

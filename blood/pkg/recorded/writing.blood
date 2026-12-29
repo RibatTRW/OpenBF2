@@ -1,0 +1,254 @@
+/// Writes a Recording back into the bytes of Code/ClientRecord/Format.h. Every number goes out
+/// little-endian and every float as its exact bits, so reading a whole file and writing it back
+/// gives the same bytes.
+namespace recorded
+
+fn put_text(mut out: std.bytes.Bytes, s: [u8]) {
+    let n = if s.len() > 0xFFFF { 0xFFFF } else { s.len() }
+    out.push_u16_le(n.to_u16())
+    out.push_bytes(s[0..n])
+}
+
+fn put_f32(mut out: std.bytes.Bytes, v: f32) { out.push_u32_le(std.f32.to_bits(v)) }
+
+fn put_f32s(mut out: std.bytes.Bytes, xs: [f32]) {
+    for i in 0..xs.len() { put_f32(mut out, xs[i]) }
+}
+
+fn put_names(mut out: std.bytes.Bytes, names: Vec<Vec<u8>>) {
+    out.push_u16_le(names.len().to_u16())
+    for n in names { put_text(mut out, n) }
+}
+
+fn put_blocks(mut out: std.bytes.Bytes, blocks: Vec<Vec<u8>>) {
+    out.push_u32_le(blocks.len().to_u32())
+    for b in blocks { put_text(mut out, b) }
+}
+
+pub fn put_object(mut out: std.bytes.Bytes, r: ObjectRow) {
+    out.push_byte(r.kind)
+    out.push_u16_le(r.network)
+    out.push_u16_le(r.name)
+    out.push_u32_le(r.parent)
+    out.push_u32_le(r.flags)
+    put_f32s(mut out, r.place)
+    put_f32s(mut out, r.speed)
+    put_f32s(mut out, r.turning)
+    put_f32(mut out, r.hit_points)
+    out.push_byte(r.state)
+}
+
+fn put_own(mut out: std.bytes.Bytes, r: OwnRow) {
+    out.push_u32_le(r.player)
+    out.push_u32_le(r.soldier)
+    out.push_u32_le(r.vehicle)
+    out.push_u32_le(r.seat.to_u32())
+    for i in 0..3 { out.push_u32_le(r.weapons[i]) }
+    out.push_u32_le(r.item.to_u32())
+    put_f32(mut out, r.stamina)
+    out.push_byte(r.first_person)
+    put_f32(mut out, r.opening_angle)
+}
+
+pub fn put_weapon(mut out: std.bytes.Bytes, r: WeaponRow) {
+    out.push_u16_le(r.network)
+    out.push_u16_le(r.name)
+    out.push_u32_le(r.parent)
+    out.push_u32_le(r.rounds.to_u32())
+    out.push_u32_le(r.magazines.to_u32())
+    out.push_byte(r.flags)
+    out.push_u32_le(r.fire_at_tick.to_u32())
+    put_f32(mut out, r.heat)
+    put_f32(mut out, r.deviation)
+    out.push_u32_le(r.zoom.to_u32())
+}
+
+pub fn put_player(mut out: std.bytes.Bytes, r: PlayerRow) {
+    out.push_u16_le(r.name)
+    out.push_byte(r.team)
+    out.push_byte(r.squad)
+    out.push_u16_le(r.flags)
+    out.push_u32_le(r.kit.to_u32())
+    out.push_u32_le(r.spawn_group.to_u32())
+    out.push_u32_le(r.spawn_at_tick)
+    out.push_u32_le(r.ping)
+    out.push_u32_le(r.soldier)
+    out.push_u32_le(r.vehicle)
+    out.push_u32_le(r.score.to_u32())
+    for i in 0..6 { out.push_u32_le(r.counts[i].to_u32()) }
+    out.push_u32_le(r.rank.to_u32())
+}
+
+pub fn put_squad(mut out: std.bytes.Bytes, r: SquadRow) {
+    put_text(mut out, r.name)
+    out.push_byte(r.locked)
+    out.push_u32_le(r.leader.to_u32())
+    out.push_u32_le(r.spawn_group.to_u32())
+}
+
+fn put_round(mut out: std.bytes.Bytes, r: RoundRow) {
+    out.push_byte(r.status)
+    out.push_byte(r.begin)
+    put_f32(mut out, r.next_change)
+    out.push_byte(r.winner)
+    out.push_byte(r.victory)
+    out.push_u32_le(r.tickets[0])
+    out.push_u32_le(r.tickets[1])
+    out.push_byte(r.flags.len().to_u8())
+    for f in r.flags {
+        out.push_u32_le(f.id)
+        out.push_byte(f.team)
+        out.push_byte(f.state)
+        put_f32(mut out, f.counter)
+    }
+}
+
+pub fn put_action(mut out: std.bytes.Bytes, r: ActionRow) {
+    out.push_u32_le(r.index.to_u32())
+    for i in 0..6 { out.push_u16_le(r.axis[i].to_u16()) }
+    out.push_u32_le(r.buttons_low)
+    out.push_u32_le(r.buttons_high)
+    out.push_byte(r.flag)
+}
+
+pub fn put_effect(mut out: std.bytes.Bytes, r: EffectRow) {
+    out.push_u32_le(r.object)
+    out.push_u16_le(r.name)
+    out.push_u32_le(r.parent)
+    put_f32s(mut out, r.place)
+}
+
+pub fn put_sound(mut out: std.bytes.Bytes, r: SoundRow) {
+    out.push_u16_le(r.file)
+    out.push_u32_le(r.sample.to_u32())
+    out.push_byte(r.placed)
+    put_f32s(mut out, r.place)
+}
+
+pub fn put_drawn(mut out: std.bytes.Bytes, r: DrawnRow) {
+    out.push_u32_le(r.object)
+    out.push_u16_le(r.network)
+    out.push_u16_le(r.name)
+    put_f32s(mut out, r.place)
+}
+
+fn put_frame(mut out: std.bytes.Bytes, r: FrameRow) {
+    out.push_u32_le(r.microseconds)
+    put_f32s(mut out, r.place)
+    put_f32(mut out, r.opening_angle)
+    put_f32(mut out, r.aspect)
+    put_f32(mut out, r.near_plane)
+    put_f32(mut out, r.far_plane)
+    out.push_byte(r.listed)
+    if r.listed != 0 {
+        out.push_u32_le(r.drawn.len().to_u32())
+        for d in r.drawn { put_drawn(mut out, d) }
+    }
+}
+
+fn put_display(mut out: std.bytes.Bytes, v: DisplayValue) {
+    match v {
+        .Bool(b) => { out.push_byte(0); out.push_byte(b) }
+        .Int(x) => { out.push_byte(1); out.push_u32_le(x.to_u32()) }
+        .Float(x) => { out.push_byte(2); put_f32(mut out, x) }
+        .Text(t) => { out.push_byte(3); put_text(mut out, t) }
+        .WideText(t) => { out.push_byte(4); put_text(mut out, t) }
+    }
+}
+
+fn put_objects(mut out: std.bytes.Bytes, c: ObjectChanges) {
+    out.push_u32_le(c.changed.len().to_u32())
+    for x in c.changed { out.push_u32_le(x.key); put_object(mut out, x.row) }
+    out.push_u32_le(c.gone.len().to_u32())
+    for key in c.gone { out.push_u32_le(key) }
+}
+
+fn put_weapons(mut out: std.bytes.Bytes, c: WeaponChanges) {
+    out.push_u32_le(c.changed.len().to_u32())
+    for x in c.changed { out.push_u32_le(x.key); put_weapon(mut out, x.row) }
+    out.push_u32_le(c.gone.len().to_u32())
+    for key in c.gone { out.push_u32_le(key) }
+}
+
+fn put_players(mut out: std.bytes.Bytes, c: PlayerChanges) {
+    out.push_u32_le(c.changed.len().to_u32())
+    for x in c.changed { out.push_u32_le(x.key); put_player(mut out, x.row) }
+    out.push_u32_le(c.gone.len().to_u32())
+    for key in c.gone { out.push_u32_le(key) }
+}
+
+fn put_squads(mut out: std.bytes.Bytes, c: SquadChanges) {
+    out.push_u32_le(c.changed.len().to_u32())
+    for x in c.changed { out.push_u32_le(x.key); put_squad(mut out, x.row) }
+    out.push_u32_le(c.gone.len().to_u32())
+    for key in c.gone { out.push_u32_le(key) }
+}
+
+fn put_display_changes(mut out: std.bytes.Bytes, c: DisplayChanges) {
+    out.push_u32_le(c.changed.len().to_u32())
+    for x in c.changed { out.push_u32_le(x.key); put_display(mut out, x.value) }
+    out.push_u32_le(c.gone.len().to_u32())
+    for key in c.gone { out.push_u32_le(key) }
+}
+
+fn group_content(g: u8, t: Tick) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    match g {
+        0 => put_names(mut out, t.names)
+        1 => put_blocks(mut out, t.received)
+        2 => {
+            out.push_u32_le(t.actions.len().to_u32())
+            for r in t.actions { put_action(mut out, r) }
+        }
+        3 => put_blocks(mut out, t.sent)
+        4 => put_objects(mut out, t.objects)
+        5 => if t.own is .Some(row) { put_own(mut out, row) }
+        6 => put_weapons(mut out, t.weapons)
+        7 => put_players(mut out, t.players)
+        8 => put_squads(mut out, t.squads)
+        9 => if t.round is .Some(row) { put_round(mut out, row) }
+        10 => {
+            out.push_u32_le(t.effects.len().to_u32())
+            for r in t.effects { put_effect(mut out, r) }
+        }
+        11 => {
+            out.push_u32_le(t.sounds.len().to_u32())
+            for r in t.sounds { put_sound(mut out, r) }
+        }
+        12 => put_display_changes(mut out, t.display)
+        13 => {
+            out.push_u32_le(t.frames.len().to_u32())
+            for r in t.frames { put_frame(mut out, r) }
+        }
+        _ => ()
+    }
+    out
+}
+
+fn put_tick(mut file: std.bytes.Bytes, t: Tick) {
+    let body = std.bytes.Bytes.new()
+    body.push_u32_le(t.number)
+    body.push_byte(t.steps)
+    let header: u64 = 5
+    let head_sum = std.hash.crc32(body.view_of())
+    body.push_u32_le(head_sum)
+    for g in 0..GROUPS {
+        let content = group_content(g, t)
+        body.push_byte(g)
+        body.push_u32_le(content.len().to_u32())
+        body.push_bytes(content.view_of())
+        body.push_u32_le(std.hash.crc32(content.view_of()))
+    }
+    file.push_u32_le(body.len().to_u32())
+    file.push_bytes(body.view_of())
+}
+
+/// The whole file: header, every tick, and the end mark.
+pub fn write(r: Recording) -> Vec<u8> {
+    let file = std.bytes.Bytes.new()
+    file.push_bytes(MAGIC)
+    file.push_u16_le(VERSION)
+    for t in r.ticks { put_tick(mut file, t) }
+    file.push_u32_le(0)
+    file.into_vec()
+}

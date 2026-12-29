@@ -1,0 +1,86 @@
+/// The ways that soldiers have walked in this round. The scripted player sees no walls, so it walks where others did.
+namespace play
+
+/// Metres between two places of a way.
+const PLACE_APART: f32 = 1.5
+
+struct Place {
+    at: bridge.Vec3
+    /// The places that somebody reached from here.
+    on: Vec<u64>
+}
+
+/// Where a soldier was last.
+struct Walker { id: u16, place: u64 }
+
+struct Ways { places: Vec<Place>, walkers: Vec<Walker> }
+
+fn Ways.new() -> Ways { Ways { places: [], walkers: [] } }
+
+priv fn apart(a: bridge.Vec3, b: bridge.Vec3) -> f32 {
+    let x = a.x - b.x
+    let y = a.y - b.y
+    let z = a.z - b.z
+    std.f32.sqrt(x * x + y * y + z * z)
+}
+
+/// The place nearest to a point, or `NOTHING` when all are further than `within` metres.
+priv fn Ways.nearest(w: Ways, at: bridge.Vec3, within: f32) -> u64 {
+    let found = NOTHING
+    let best = within
+    for i in 0..w.places.len() {
+        let d = apart(w.places[i].at, at)
+        if d <= best { best = d; found = i }
+    }
+    found
+}
+
+priv fn Ways.join(mut w: Ways, from: u64, to: u64) {
+    if !w.places[from].on.contains(to) { w.places[from].on.push(to) }
+}
+
+/// Takes where a living soldier is on this tick.
+fn Ways.note(mut w: Ways, id: u16, at: bridge.Vec3) {
+    let who = NOTHING
+    for i in 0..w.walkers.len() { if w.walkers[i].id == id { who = i } }
+    let old = if who == NOTHING { NOTHING } else { w.walkers[who].place }
+    if old != NOTHING && apart(w.places[old].at, at) < PLACE_APART { return }
+    let here = w.nearest(at, PLACE_APART)
+    if here == NOTHING {
+        here = w.places.len()
+        w.places.push(Place { at, on: [] })
+    }
+    // Further than this in one tick is a new life, not a step.
+    if old != NOTHING && old != here && apart(w.places[old].at, at) < PLACE_APART * 3.0 {
+        w.join(old, here)
+        // Who dropped from a wall did not show a way up.
+        if at.y > w.places[old].at.y - 1.0 { w.join(here, old) }
+    }
+    if who == NOTHING { w.walkers.push(Walker { id, place: here }) } else { w.walkers[who].place = here }
+}
+
+/// The next point on the known ways from one point toward another, as near to it as they lead. None when they
+/// lead no nearer.
+fn Ways.next(w: Ways, from: bridge.Vec3, to: bridge.Vec3) -> Option<bridge.Vec3> {
+    let start = w.nearest(from, 4.0)
+    if start == NOTHING { return .None }
+    let came: Vec<u64> = []
+    for _ in 0..w.places.len() { came.push(NOTHING) }
+    came[start] = start
+    let open: Vec<u64> = [start]
+    let end = start
+    let best = apart(w.places[start].at, to)
+    let at: u64 = 0
+    while at < open.len() {
+        let here = open[at]
+        at += 1
+        let d = apart(w.places[here].at, to)
+        if d < best { best = d; end = here }
+        for next_one in w.places[here].on { if came[next_one] == NOTHING { came[next_one] = here; open.push(next_one) } }
+    }
+    if end == start { return .None }
+    let step = end
+    // Two places on, so that he does not turn at every one.
+    while came[step] != start && came[came[step]] != start { step = came[step] }
+    .Some(w.places[step].at)
+}

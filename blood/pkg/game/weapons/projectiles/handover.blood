@@ -1,0 +1,212 @@
+/// The guess that the client shows while the server's own projectile is on its way, and how the one becomes the other:
+/// GenericProjectile::setLocalPredictedProjectile and GenericProjectileNetworkable::predict.
+///
+/// A shot of the own player is shown at once by a projectile of the client, the stand-in. When the server's projectile
+/// arrives, it stays hidden for a second. In that time the stand-in is led from the path of the guess to the path of the
+/// server. A third projectile, the lead, flies on along the guess, so that the way between the two paths is known.
+namespace game.weapons.projectiles
+
+/// Seconds from the launch until the stand-in is led to the server's path, and how long that takes. The names in the
+/// settings are LocalPredictionMinDelay and LocalPredictionLerpTime.
+const LEAD_FROM: f32 = 0.15
+const LEAD_TIME: f32 = 1.0
+
+@derive(Copy, Eq)
+pub struct Quat { x: f32, y: f32, z: f32, w: f32 }
+
+/// `id` is the server's projectile, `guess` the client's own for the same shot.
+pub fn set_stand_in(mut w: game.World, id: game.objects.ObjectId, guess: Option<game.objects.ObjectId>) {
+    let p = at(w, id)
+    let .Some(g) = guess else {
+        w.weapons.projectiles.list[p].stand_in = .None
+        return
+    }
+    if still(w, w.weapons.projectiles.list[p].stand_in) is .Some(old) { game.objects.destroy_object(mut w, old) }
+    let known = game.objects.weak(w, g)
+    w.weapons.projectiles.list[p].stand_in = .Some(known)
+    w.weapons.projectiles.list[at(w, g)].guess_is_free = false
+    give_way(mut w, id)
+}
+
+/// The stand-in is seen and hit in its place.
+priv fn give_way(mut w: game.World, id: game.objects.ObjectId) {
+    stop_effects(mut w, id)
+    game.objects.update_flags(mut w, id, 0, game.objects.COLLIDES)
+    game.objects.update_flags(mut w, id, 0, game.objects.VISIBLE)
+}
+
+/// It hangs on something or its body is switched off, so the server's word about its flight does not matter.
+pub fn is_attached(w: game.World, id: game.objects.ObjectId) -> bool {
+    if game.objects.get(w, id).parent.is_some() { return true }
+    let f = get(w, id).flight ?? return true
+    f.held && !f.enabled
+}
+
+/// The first half of the prediction. The network part calls it for each picture, before it places the server's projectile
+/// from what the server sent. The answer is whether it goes on: with that, and with `lead_on`. `full` says that the
+/// server is to send everything anew.
+pub fn may_predict(mut w: game.World, id: game.objects.ObjectId, full: bool) -> bool {
+    let guess = still(w, get(w, id).stand_in)
+    if is_attached(w, id) {
+        if guess is .Some(g) { game.objects.destroy_object(mut w, g) }
+        game.objects.update_flags(mut w, id, game.objects.VISIBLE, 0)
+        return false
+    }
+    if full { return false }
+    let .Some(g) = guess else {
+        game.objects.update_flags(mut w, id, game.objects.VISIBLE, 0)
+        return true
+    }
+    give_way(mut w, id)
+    let from: f32 = LEAD_FROM + get(w, g).launched_exactly
+    !(from > w.weapons.projectiles.exact_time.to_f32())
+}
+
+/// The share of the way to the server's path, from `now` in milliseconds and the time of the first prediction. The network
+/// part keeps that time, -1 before; with the first the stand-in gets its lead.
+pub fn lead_share(mut w: game.World, id: game.objects.ObjectId, now: f32, mut since: f32) -> f32 {
+    if since < 0.0 {
+        since = now
+        if still(w, get(w, id).stand_in) is .Some(g) {
+            let lead = make_lead(mut w, g)
+            let known = game.objects.weak(w, lead)
+            w.weapons.projectiles.list[at(w, g)].lead = .Some(known)
+        }
+    }
+    (now - since) / (1000.0 * LEAD_TIME)
+}
+
+/// The second half, once the server's projectile is in its place: moves the stand-in, `share` of the way over.
+pub fn lead_on(mut w: game.World, id: game.objects.ObjectId, share: f32) {
+    let .Some(g) = still(w, get(w, id).stand_in) else { return }
+    let lead = still(w, get(w, g).lead)
+    if share < 1.0 {
+        let own = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+        let from = game.NOWHERE
+        let to_turn = Quat.of(game.objects.placement(mut w, id))
+        if lead is .Some(l) {
+            from = game.objects.position(mut w, l)
+            own = Quat.of(game.objects.placement(mut w, g))
+            stop_effects(mut w, l)
+            w.weapons.projectiles.list[at(w, l)].hit_effect_tick = w.tick
+        }
+        let turn = own.toward(to_turn, share)
+        let to = game.objects.position(mut w, id)
+        let place = game.Vec3 { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share, z: from.z + (to.z - from.z) * share }
+        stop_flight(mut w, g)
+        put(mut w, g, turn, place)
+    } else {
+        // Where it is when its lead goes can be asked for on the way out, so C++ places it twice.
+        let there = game.objects.placement(mut w, id)
+        game.objects.set_placement(mut w, g, there)
+        if lead is .Some(l) { game.objects.destroy_object(mut w, l) }
+        stop_flight(mut w, g)
+        let there = game.objects.placement(mut w, id)
+        game.objects.set_placement(mut w, g, there)
+    }
+}
+
+/// Puts a projectile where the server or the lead says.
+pub fn put(mut w: game.World, id: game.objects.ObjectId, turn: Quat, place: game.Vec3) {
+    let t = turn.matrix().moved(place)
+    if game.objects.get(w, id).parent.is_some() { game.objects.set_placement_within(mut w, id, t) } else { game.objects.set_placement(mut w, id, t) }
+}
+
+pub fn stop_flight(mut w: game.World, id: game.objects.ObjectId) {
+    let p = at(w, id)
+    let f = w.weapons.projectiles.list[p].flight ?? return ()
+    f.stop()
+    w.weapons.projectiles.list[p].flight = .Some(f)
+}
+
+/// A copy of the guess that nobody sees.
+priv fn make_lead(mut w: game.World, guess: game.objects.ObjectId) -> game.objects.ObjectId {
+    let id = game.objects.construct(mut w, get(w, guess).template)
+    let p = at(w, id)
+    w.weapons.projectiles.list[p].guess = true
+    game.objects.init(mut w, id)
+    if w.weapons.projectiles.list[p].flight is .Some(own) {
+        let f = own
+        f.wake()
+        w.weapons.projectiles.list[p].flight = .Some(f)
+    }
+    w.weapons.projectiles.list[p].team = get(w, guess).team
+    activate(mut w, id)
+    stop_effects(mut w, id)
+    if w.weapons.projectiles.list[p].flight.is_some() && speed_of(w, guess) is .Some(speed) {
+        if game.objects.get(w, id).node is .Some(node) { game.movement.reset_node(mut w, node) }
+        set_speed(mut w, id, speed)
+    }
+    let there = game.objects.placement(mut w, guess)
+    game.objects.set_placement(mut w, id, there)
+    game.objects.update_flags(mut w, id, game.objects.VISIBLE, game.objects.VISIBLE | game.objects.IN_GRID)
+    w.weapons.projectiles.list[p].player = if has_player(w, guess) { get(w, guess).player } else { .None }
+    w.weapons.projectiles.list[p].guess_is_free = false
+    id
+}
+
+// Turns between two turns: Math/Quat.cpp.
+
+/// The turn of a placement.
+pub fn Quat.of(t: game.Mat4) -> Quat {
+    let m = t.m
+    let q: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let trace: f32 = m[0] + m[5] + m[10]
+    if trace > 0.0 {
+        let s = std.f32.sqrt(trace + 1.0)
+        let h: f32 = 0.5 / s
+        q = [(m[9] - m[6]) * h, (m[2] - m[8]) * h, h * (m[4] - m[1]), 0.5 * s]
+    } else {
+        let i: u64 = if m[5] > m[0] { 1 } else { 0 }
+        if m[10] > m[5 * i] { i = 2 }
+        let j = (i + 1) % 3
+        let k = (i + 2) % 3
+        let s = std.f32.sqrt(m[5 * i] - (m[5 * k] + m[5 * j]) + 1.0)
+        q[i] = s * 0.5
+        if std.f32.abs(s) > 0.00000023841858 { s = 0.5 / s }
+        q[3] = (m[4 * k + j] - m[4 * j + k]) * s
+        q[j] = (m[4 * i + j] + m[4 * j + i]) * s
+        q[k] = s * (m[4 * i + k] + m[4 * k + i])
+    }
+    let long = std.f32.sqrt(q[3] * q[3] + q[0] * q[0] + q[1] * q[1] + q[2] * q[2])
+    if long >= 0.00000011920929 { Quat { x: q[0] / long, y: q[1] / long, z: q[2] / long, w: q[3] / long } } else { Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+}
+
+pub fn Quat.matrix(q: Quat) -> game.Mat4 {
+    let s: f32 = 2.0 / (q.y * q.y + q.x * q.x + q.z * q.z + q.w * q.w)
+    let xs: f32 = q.x * s
+    let ys: f32 = q.y * s
+    let zs: f32 = q.z * s
+    let t = game.IDENTITY
+    t.m[0] = 1.0 - (q.y * ys + q.z * zs)
+    t.m[1] = q.x * ys - q.w * zs
+    t.m[2] = q.x * zs + q.w * ys
+    t.m[4] = q.x * ys + q.w * zs
+    t.m[5] = 1.0 - (q.z * zs + q.x * xs)
+    t.m[6] = q.z * ys - q.w * xs
+    t.m[8] = q.x * zs - q.w * ys
+    t.m[9] = q.w * xs + q.z * ys
+    t.m[10] = 1.0 - (q.x * xs + q.y * ys)
+    t
+}
+
+/// The turn that is `share` of the way from `a` to `b`, the short way round.
+pub fn Quat.toward(a: Quat, b: Quat, share: f32) -> Quat {
+    let dot: f32 = b.z * a.z + b.y * a.y + a.x * b.x + b.w * a.w
+    let back = dot < 0.0
+    let near: f32 = if back { dot + 1.0 } else { 1.0 - dot }
+    let first: f32 = 1.0 - share
+    let second = share
+    if near.to_f64() > 0.000001 {
+        let c = if back { -dot } else { dot }
+        if c > 1.0 { c = 1.0 }
+        // The angle is worked out in more digits than the C++ keeps of it.
+        let angle = if c < 1.0 { std.f64.atan2(std.f32.sqrt((1.0 + c) * (1.0 - c)).to_f64(), c.to_f64()) } else { 0.0 }
+        let kept = angle.to_f32()
+        let by = (1.0 / std.f64.sin(angle)).to_f32()
+        first = (std.f64.sin(((1.0 - share) * kept).to_f64()) * by.to_f64()).to_f32()
+        second = (std.f64.sin((kept * share).to_f64()) * by.to_f64()).to_f32()
+    }
+    let other = if back { -second } else { second }
+    Quat { x: a.x * first + b.x * other, y: a.y * first + b.y * other, z: a.z * first + b.z * other, w: a.w * first + b.w * other }
+}

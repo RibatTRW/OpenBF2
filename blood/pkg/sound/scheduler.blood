@@ -1,0 +1,628 @@
+/// Sound scheduling, priority/voice stealing, distance delay, air absorption, ambient crossfade,
+/// trigger zones, voice-message volume groups/ducking, tinnitus, and wind following
+/// Code/BF2/Sound/SoundEngine/BfSoundEngine.cpp, Sound.cpp, Sample.cpp, Ambient.cpp,
+/// SoundTrigger.cpp, and BfSound.cpp.
+namespace sound
+
+pub const GROUP_EFFECTS: i32 = 0
+pub const GROUP_MUSIC: i32 = 1
+pub const GROUP_HELP_VOICE: i32 = 2
+pub const GROUP_MENU: i32 = 3
+
+pub const MUTE_STATE_DUCK_QUARTER: u64 = 0
+pub const MUTE_STATE_FULL_MUTE: u64 = 1
+pub const MUTE_STATE_GAME_MUTE: u64 = 2
+pub const MUTE_STATE_HELP_VOICE: u64 = 3
+
+pub const SAMPLE_STATE_STOPPED: i32 = 0
+pub const SAMPLE_STATE_PLAYING: i32 = 1
+pub const SAMPLE_STATE_FINISHED: i32 = 2
+
+/// BfSound::VolumeGroup (Code/BF2/Sound/BfSound.h + BfSound.cpp updateGroups).
+@derive(Copy)
+pub struct VolumeGroup {
+    pub volume: f32,
+    pub current: f32,
+    pub target: f32,
+}
+
+/// Manages the 8 volume groups, mute-state ducking (including voice messages on group 2),
+/// counted mute/unmute, wind parameter, and tinnitus setup from BfSound.cpp.
+pub struct SoundMixer {
+    pub groups: [VolumeGroup; 8],
+    pub mute_states: [bool; 4],
+    pub master_volume: f32,
+    pub saved_master_volume: f32,
+    pub mute_count: i32,
+    pub wind_factor: f32,
+    pub wind_param: f32,
+    pub wind_on: bool,
+    pub wind_playing: bool,
+    pub has_wind_sound: bool,
+    pub tinnitus_state: i32,
+    pub tinnitus_attack: f32,
+    pub tinnitus_hold: f32,
+    pub tinnitus_release: f32,
+    pub tinnitus_volume: f32,
+    pub engine_group_volume: [f32; 8],
+    pub gain_2d: f32,
+    pub gain_3d: f32,
+    pub listener_reverb: f32,
+    pub eax_version: i32,
+}
+
+pub fn sound_mixer_new() -> SoundMixer {
+    let g = VolumeGroup { volume: 1.0, current: 1.0, target: 1.0 }
+    SoundMixer {
+        groups: [g, g, g, g, g, g, g, g],
+        mute_states: [false, false, false, false],
+        master_volume: 1.0,
+        saved_master_volume: 0.0,
+        mute_count: 0,
+        wind_factor: 1.0,
+        wind_param: 0.0,
+        wind_on: false,
+        wind_playing: false,
+        has_wind_sound: false,
+        tinnitus_state: 0,
+        tinnitus_attack: 0.5,
+        tinnitus_hold: 2.0,
+        tinnitus_release: 2.0,
+        tinnitus_volume: 0.8,
+        engine_group_volume: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        gain_2d: 1.0,
+        gain_3d: 1.0,
+        listener_reverb: 0.5,
+        eax_version: 0,
+    }
+}
+
+pub fn sound_mixer_set_group_volume(mut m: SoundMixer, group: i32, volume: f32) {
+    if group >= 0 && group < 8 {
+        m.groups[group.to_u64()].volume = clampf(volume, 0.0, 1.0)
+    }
+}
+
+pub fn sound_mixer_get_group_volume(m: SoundMixer, group: i32) -> f32 {
+    if group < 0 || group >= 8 { return 1.0 }
+    m.groups[group.to_u64()].volume
+}
+
+pub fn sound_mixer_set_mute_state(mut m: SoundMixer, state: u64, active: bool) {
+    if state < 4 {
+        m.mute_states[state] = active
+    }
+}
+
+/// BfSound::mute / unmute: counted mute saving and restoring master volume.
+pub fn sound_mixer_mute(mut m: SoundMixer) {
+    if m.mute_count == 0 {
+        m.saved_master_volume = m.master_volume
+        m.master_volume = 0.0
+    }
+    m.mute_count += 1
+}
+
+pub fn sound_mixer_unmute(mut m: SoundMixer) {
+    let prev = m.mute_count
+    m.mute_count -= 1
+    if prev == 1 {
+        m.master_volume = m.saved_master_volume
+    }
+}
+
+/// BfSound::updateGroups(): mute-state ducking (state 3 = voice message playing ducks group 0 to 1/8,
+/// leaving group 2 voice messages untouched) and 1/15 per-tick fader.
+pub fn sound_mixer_update_groups(mut m: SoundMixer) {
+    let s0 = m.mute_states[0]
+    let s1 = m.mute_states[1]
+    let s2 = m.mute_states[2]
+    let s3 = m.mute_states[3]
+    m.groups[0].target = if s2 || s1 { 0.0 } else if s3 { 0.125 } else if s0 { 0.25 } else { 1.0 }
+    m.groups[1].target = if s1 { 0.0 } else if s0 { 0.25 } else { 1.0 }
+    m.groups[2].target = if s2 || s1 { 0.0 } else if s0 { 0.25 } else { 1.0 }
+    m.groups[3].target = if s1 { 0.0 } else if s0 { 0.25 } else { 1.0 }
+    for g in 0..8 {
+        let cur = m.groups[g].current
+        let tgt = m.groups[g].target
+        if cur <= tgt {
+            if cur < tgt {
+                let next = cur + 0.06666667
+                if tgt < next { next = tgt }
+                m.groups[g].current = next
+            }
+        } else {
+            let next = cur - 0.06666667
+            if tgt >= next { next = tgt }
+            m.groups[g].current = next
+        }
+        m.engine_group_volume[g] = clamp01_snd(m.groups[g].volume * m.groups[g].current)
+    }
+    m.mute_states[3] = false
+    m.mute_states[0] = false
+}
+
+/// BfSound::windSetup / updateWind. Returns 1 if wind started, -1 if stopped, 0 if unchanged.
+pub fn sound_mixer_wind_setup(mut m: SoundMixer, factor: f32) {
+    m.wind_factor = if factor < 1.0 { 1.0 } else { factor }
+    m.wind_param = 0.0
+    m.wind_on = false
+    m.wind_playing = false
+    m.has_wind_sound = true
+}
+
+pub fn sound_mixer_update_wind(mut m: SoundMixer, listener_velocity: Vec3, active: bool) -> i32 {
+    if !m.has_wind_sound {
+        return 0
+    }
+    m.wind_param = clampf(vec3_length(listener_velocity) / m.wind_factor, 0.0, 1.0)
+    if active {
+        if m.wind_on != m.wind_playing {
+            m.wind_playing = m.wind_on
+            return if m.wind_on { 1 } else { -1 }
+        }
+    } else if m.wind_playing {
+        m.wind_playing = false
+        return -1
+    }
+    0
+}
+
+/// BfSoundEngine::updateBalance.
+pub fn sound_mixer_update_balance(mut m: SoundMixer, props: SoundProperties) {
+    let balance = if m.eax_version <= 0 {
+        props.values[PROP_BALANCE_2D_3D_DEFAULT]
+    } else {
+        props.values[PROP_BALANCE_2D_3D_EAX]
+    }
+    let upper = balance
+    if upper >= 1.0 { upper = 1.0 }
+    if !(upper >= 0.5) { upper = 0.5 }
+    let rem = 1.0 - upper
+    m.gain_2d = rem + rem
+    let lower = balance
+    if lower >= 0.5 { lower = 0.5 }
+    if !(lower >= 0.0) { lower = 0.0 }
+    m.gain_3d = lower + lower
+    if m.eax_version > 0 {
+        m.gain_3d = m.master_volume * m.gain_3d
+    }
+}
+
+/// BfSoundEngine::airAbsorption(float distance).
+pub fn air_absorption(distance: f32, eax_version: i32, props: SoundProperties) -> f32 {
+    let maximum: f32 = if eax_version < 2 { props.values[PROP_AIR_ABSORPTION_MAX] } else { 1.0 }
+    let min_d: f32 = if eax_version < 2 { props.values[PROP_AIR_ABSORPTION_MIN_DISTANCE] } else { props.values[PROP_AIR_ABSORPTION_EAX_MIN_DISTANCE] }
+    let max_d: f32 = if eax_version < 2 { props.values[PROP_AIR_ABSORPTION_MAX_DISTANCE] } else { props.values[PROP_AIR_ABSORPTION_EAX_MAX_DISTANCE] }
+    if !(distance > min_d) {
+        return 0.0
+    }
+    if !(distance >= max_d) {
+        return maximum * (distance - min_d) / (max_d - min_d)
+    }
+    maximum
+}
+
+/// Sound::computeVolume(float x, int sample).
+pub fn compute_sound_volume(
+    tmpl: SoundTemplate,
+    has_param: bool,
+    param_val: f32,
+    scale_override: Option<f32>,
+    x_in: f32,
+    sample: i32,
+    group_volume: f32,
+) -> f32 {
+    let v = tmpl.volume
+    let x = if has_param { param_val } else { x_in }
+    let row_sample = wrap_add_i32(std.f32.floor(x).to_i32(), sample)
+    match scale_override {
+        .Some(sc) => {
+            v = scale_evaluator_get_value(tmpl.volume_evaluator, sc, x, row_sample) * v
+        }
+        .None => {
+            match tmpl.volume_evaluator {
+                .Some(ev) => { v = evaluator_get_value(ev, x, row_sample) * v }
+                .None => {}
+            }
+        }
+    }
+    group_volume * v
+}
+
+/// Sound::computePitch(float x, int sample), clamped to [0.3, 2.0].
+pub fn compute_sound_pitch(
+    tmpl: SoundTemplate,
+    has_param: bool,
+    param_val: f32,
+    x_in: f32,
+    sample: i32,
+) -> f32 {
+    let p = tmpl.pitch
+    match tmpl.pitch_evaluator {
+        .Some(ev) => {
+            let x = if has_param { param_val } else { x_in }
+            let row = wrap_add_i32(std.f32.floor(x).to_i32(), sample)
+            p = evaluator_get_value(ev, x, row) * p
+        }
+        .None => {}
+    }
+    if p >= 2.0 { p = 2.0 }
+    if !(p >= 0.3) { return 0.3 }
+    p
+}
+
+/// Sound::computePosition(offset).
+pub fn compute_sound_position(
+    has_parent: bool,
+    parent_matrix: Mat4,
+    tmpl_pos: Vec3,
+    has_offset: bool,
+    offset: Vec3,
+) -> Vec3 {
+    if !has_parent {
+        return tmpl_pos
+    }
+    let p = if has_offset { vec3_add(tmpl_pos, offset) } else { tmpl_pos }
+    if nearly_equal(p, vec3_zero()) {
+        return vec3(parent_matrix.m[12], parent_matrix.m[13], parent_matrix.m[14])
+    }
+    transform_point(parent_matrix, p)
+}
+
+/// BfSoundEngine::shouldCull(Sound*, const Vec3*).
+pub fn should_cull_sound(
+    tmpl: SoundTemplate,
+    world_pos: Vec3,
+    listener_pos: Vec3,
+    props: SoundProperties,
+    volume_at_zero: f32,
+) -> bool {
+    if props.values[PROP_ENABLE_CULLING] < 0.5 { return false }
+    if !tmpl.is_3d { return false }
+    if tmpl.loop_count == 0 { return false }
+    let d = vec3_sub(listener_pos, world_pos)
+    let distance = vec3_length(d)
+    if distance < 5.0 { return false }
+    if distance <= tmpl.min_distance { return false }
+    if tmpl.max_distance <= distance { return true }
+    let atten = (distance - tmpl.min_distance) * tmpl.rolloff / tmpl.min_distance + 1.0
+    (volume_at_zero / atten) < 0.003
+}
+
+/// BfSoundEngine::cullingDelay(Sample*): frames before a moving 3D sample enters max_distance.
+pub fn culling_delay_frames(
+    is_3d: bool,
+    listener_pos: Vec3,
+    listener_vel: Vec3,
+    sample_pos: Vec3,
+    sample_vel: Vec3,
+    max_distance: f32,
+) -> i32 {
+    if !is_3d { return 0 }
+    let speed = vec3_length(vec3_sub(listener_vel, sample_vel))
+    let outside = vec3_length(vec3_sub(listener_pos, sample_pos)) - max_distance
+    if outside <= 0.0 { return 0 }
+    if speed < 0.1 { return 30 }
+    let frames: f64 = (outside.to_f64() * 30.0) / speed.to_f64()
+    let delay = std.f64.floor(frames).to_i32()
+    if delay > 30 { delay = 30 }
+    if delay <= 0 { 0 } else { delay }
+}
+
+/// BfSoundEngine::schedule speed-of-sound delay in 30 Hz frames.
+pub fn schedule_delay_frames(
+    is_3d: bool,
+    loop_override: i32,
+    sample_pos: Vec3,
+    listener_pos: Vec3,
+    props: SoundProperties,
+) -> i32 {
+    if !is_3d || loop_override <= 0 {
+        return 0
+    }
+    let distance = vec3_length(vec3_sub(sample_pos, listener_pos))
+    let threshold = props.values[PROP_DISTANCE_DELAY_THRESHOLD]
+    if distance > threshold {
+        let factor = props.values[PROP_DISTANCE_DELAY_FACTOR]
+        let scaled: f32 = (distance - threshold) * factor * 0.002915452
+        let frames: f64 = (scaled * 30.0).to_f64()
+        return std.f64.floor(frames).to_i32()
+    }
+    0
+}
+
+/// BfSoundEngine::computePriorities: 2D = 2.0, 3D = attenuated volume (-1 past max_distance).
+pub fn compute_sample_priority(
+    is_3d: bool,
+    sample_pos: Vec3,
+    listener_pos: Vec3,
+    min_distance: f32,
+    max_distance: f32,
+    rolloff: f32,
+    volume_at_zero: f32,
+) -> f32 {
+    if !is_3d {
+        return 2.0
+    }
+    let distance = vec3_length(vec3_sub(listener_pos, sample_pos))
+    let prio = volume_at_zero
+    if distance > min_distance {
+        prio = prio / ((distance - min_distance) * rolloff / min_distance + 1.0)
+        if distance >= max_distance {
+            prio = prio - 1.0
+        }
+    }
+    prio
+}
+
+/// BfSoundEngine::updateListener: builds world-to-listener inverse rigid matrix and local velocity.
+pub fn build_listener_matrix(position: Vec3, facing: Vec3, up: Vec3) -> Mat4 {
+    let side = Vec3 {
+        x: facing.z * up.y - facing.y * up.z,
+        y: up.z * facing.x - facing.z * up.x,
+        z: facing.y * up.x - up.y * facing.x,
+    }
+    let world = set_rows(side, up, facing, position)
+    set_inverse_rigid(world)
+}
+
+/// BfSoundEngine::toListenerSpace(Sound*, Vec3* pos, Vec3* vel).
+pub fn to_listener_space(is_1p: bool, listener_matrix: Mat4, pos: Vec3, vel: Vec3) -> (Vec3, Vec3) {
+    if is_1p {
+        return (vec3_zero(), vec3_zero())
+    }
+    (transform_point(listener_matrix, pos), transform_vector(listener_matrix, vel))
+}
+
+/// AmbientSmoother (Code/BF2/Sound/SoundEngine/Ambient.cpp).
+@derive(Copy)
+pub struct AmbientSmoother {
+    pub value: f32,
+    pub speed: f32,
+}
+
+pub fn ambient_smoother_update(mut s: AmbientSmoother, target: f32, steps: i32) {
+    let gap = target - s.value
+    if fabs32(gap) < 0.0000099999997 {
+        return
+    }
+    let positive = gap > 0.0
+    if !positive && !(gap < 0.0) {
+        return
+    }
+    let mv: f32 = steps.to_f32() * s.speed * gap
+    if !positive {
+        if !(gap < mv) { mv = gap }
+    } else {
+        if gap < mv { mv = gap }
+    }
+    s.value = s.value + mv
+    if fabs32(s.value) < 0.001 {
+        s.value = 0.0
+    }
+}
+
+/// SoundTriggerZone + SoundTriggerManager (Code/BF2/Sound/SoundEngine/SoundTrigger.cpp).
+@derive(Copy)
+pub struct SoundTriggerZone {
+    pub id: i32,
+    pub position: Vec3,
+    pub min_distance: f32,
+    pub radius: f32,
+}
+
+pub struct SoundTriggerManager {
+    pub zones: Vec<SoundTriggerZone>,
+    pub explicit_trigger: i32, // -1 = none
+    pub changed: bool,
+}
+
+pub fn trigger_manager_new() -> SoundTriggerManager {
+    SoundTriggerManager { zones: [], explicit_trigger: -1, changed: false }
+}
+
+pub fn trigger_manager_add(mut tm: SoundTriggerManager, zone: SoundTriggerZone) {
+    tm.zones.push(zone)
+}
+
+pub fn trigger_manager_set_explicit(mut tm: SoundTriggerManager, trigger_id: i32) {
+    if trigger_id != tm.explicit_trigger {
+        if tm.explicit_trigger >= 0 {
+            tm.explicit_trigger = -1
+            tm.changed = true
+        }
+        if trigger_id >= 0 {
+            tm.explicit_trigger = trigger_id
+        }
+    }
+}
+
+/// Sort descending by min_distance (GreaterMinDistance in SoundTrigger.cpp).
+pub fn trigger_manager_sort(mut tm: SoundTriggerManager) {
+    let n = tm.zones.len()
+    for i in 1..n {
+        let key = tm.zones[i]
+        let j = i
+        while j > 0 && tm.zones[j - 1].min_distance < key.min_distance {
+            tm.zones[j] = tm.zones[j - 1]
+            j -= 1
+        }
+        tm.zones[j] = key
+    }
+}
+
+/// Returns (selected_trigger_id_or_minus1, fade_seconds).
+pub fn trigger_manager_update(
+    mut tm: SoundTriggerManager,
+    listener_pos: Vec3,
+    props: SoundProperties,
+) -> (i32, f32) {
+    let found = tm.explicit_trigger
+    if found < 0 && tm.zones.len() > 0 {
+        let idx: i64 = tm.zones.len().to_i64() - 1
+        while idx >= 0 {
+            let z = tm.zones[idx.to_u64()]
+            let dx = listener_pos.x - z.position.x
+            let dy = listener_pos.y - z.position.y
+            let dz = listener_pos.z - z.position.z
+            let r = z.min_distance
+            if r * r > dz * dz + dy * dy + dx * dx {
+                if z.radius == 0.0 {
+                    found = z.id
+                    break
+                }
+                let vertical = fabs32(z.position.y - listener_pos.y)
+                if z.radius >= vertical {
+                    found = z.id
+                    break
+                }
+            }
+            idx -= 1
+        }
+    }
+    let fade: f32 = if found == tm.explicit_trigger || tm.changed {
+        tm.changed = false
+        props.values[PROP_AMBIENT_FORCED_FADE_TIME]
+    } else {
+        props.values[PROP_AMBIENT_FADE_TIME]
+    }
+    (found, fade)
+}
+
+/// Tinnitus envelope state machine (BfSoundEngine::startTinnitus / updateTinnitus / stopTinnitus).
+pub struct TinnitusState {
+    pub active: bool,
+    pub start_frame: i32,
+    pub end_frame: i32,
+    pub volume: f32,
+    pub t: f32,
+    pub level: f32,
+    pub fade_out_at: f32,
+    pub envelope: Option<SoundEvaluator>,
+}
+
+pub fn tinnitus_new() -> TinnitusState {
+    TinnitusState {
+        active: false,
+        start_frame: 0,
+        end_frame: -1,
+        volume: 0.0,
+        t: 0.0,
+        level: 0.0,
+        fade_out_at: 0.0,
+        envelope: .None,
+    }
+}
+
+pub fn tinnitus_start(
+    mut ts: TinnitusState,
+    frame: i32,
+    attack_in: f32,
+    hold_in: f32,
+    release_in: f32,
+    volume_in: f32,
+    mut rng: MsvcRand,
+) {
+    let attack = if attack_in < 0.1 { 0.1 } else { attack_in }
+    let hold_until_stopped = hold_in < 0.0
+    let hold = if hold_in < 0.1 { 0.1 } else { hold_in }
+    let release = if release_in < 0.1 { 0.1 } else { release_in }
+    let volume = clamp01_snd(volume_in)
+    let attack_end = attack + hold
+    let total = release + attack_end
+    let inv = 1.0 / total
+    let pts: [EnvelopePoint; 4] = [
+        EnvelopePoint { x: 0.0, y_min: 0.0, y_max: 0.0 },
+        EnvelopePoint { x: inv * attack, y_min: 1.0, y_max: 0.0 },
+        EnvelopePoint { x: inv * attack_end, y_min: 1.0, y_max: 0.0 },
+        EnvelopePoint { x: 1.0, y_min: 0.0, y_max: 0.0 },
+    ]
+    ts.envelope = .Some(evaluator_new(0.0, 1.0, 0.0, 1.0, false, pts, mut rng))
+    let frames = (total * 30.0).to_i32()
+    if frames < 20 { frames = 20 }
+    ts.active = true
+    ts.start_frame = frame
+    ts.end_frame = frame + frames
+    ts.volume = volume
+    ts.t = 0.0
+    ts.level = 0.0
+    ts.fade_out_at = if hold_until_stopped { (hold * 0.5 + attack) * inv } else { -1.0 }
+}
+
+pub fn tinnitus_stop(mut ts: TinnitusState, force: bool) {
+    if ts.end_frame >= 0 {
+        if force || ts.fade_out_at < 0.0 {
+            ts.active = false
+            ts.end_frame = -1
+            ts.level = 0.0
+        } else {
+            ts.fade_out_at = -1.0
+        }
+    }
+}
+
+pub fn tinnitus_update(mut ts: TinnitusState, frame: i32) {
+    if ts.end_frame < 0 {
+        return
+    }
+    let t: f32 = ((frame - ts.start_frame).to_f64() / (ts.end_frame - ts.start_frame).to_f64()).to_f32()
+    ts.t = t
+    if ts.fade_out_at >= 0.0 && t > ts.fade_out_at {
+        ts.t = ts.fade_out_at
+    }
+    let v: f32 = match ts.envelope {
+        .Some(ev) => evaluator_get_value(ev, ts.t, 0),
+        .None => 0.0,
+    }
+    ts.level = v * ts.volume
+    if v <= FLT_EPSILON && frame > ts.start_frame {
+        tinnitus_stop(mut ts, true)
+    }
+}
+
+/// Sample::loopProgress(int blockStart, int elapsedFrames) (Code/BF2/Sound/SoundEngine/Sample.cpp).
+pub fn sample_loop_progress(
+    block_start: i32,
+    elapsed_frames: i32,
+    loop_start: i32,
+    loop_end: i32,
+    sample_rate: u32,
+    mut prev_progress: f32,
+    mut pitch_seed: u8,
+    mut volume_seed: u8,
+) -> f32 {
+    let progress: f32 = if block_start < loop_end {
+        if block_start < loop_start {
+            0.0
+        } else {
+            let loop_len = loop_end - loop_start
+            let samples = elapsed_frames * (sample_rate / 30u32).to_i32() - loop_start
+            (samples % loop_len).to_f32() / loop_len.to_f32()
+        }
+    } else {
+        1.0
+    }
+    if progress < prev_progress {
+        pitch_seed = wrap_add_u8(pitch_seed, 1u8)
+        volume_seed = wrap_add_u8(volume_seed, 1u8)
+    }
+    prev_progress = progress
+    progress
+}
+
+/// Sound::randomIndex(): picks a random file index in 0..count differing from last_random_index.
+pub fn sound_random_index(sample_count: i32, mut last_random_index: i32, mut rng: MsvcRand) -> i32 {
+    if sample_count <= 1 {
+        return 0
+    }
+    let r: i32 = 0
+    while true {
+        r = msvc_rand_next(mut rng) % sample_count
+        if r != last_random_index {
+            break
+        }
+    }
+    last_random_index = r
+    r
+}

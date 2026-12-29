@@ -1,0 +1,181 @@
+/// Visual effect hierarchy following Code/BF2/External/BFMeme:
+/// Effect, ColorEffect, MultiplyColorEffect, VariableColorEffect, AlphaFadeEffect,
+/// BlendFuncEffect, MoveEffect, SinMoveEffect, RotateEffect, RotateAroundCoordinateEffect.
+namespace menu
+
+pub enum EffectKind {
+    Pass,
+    Color { color: Color },
+    MultiplyColor { color: Color },
+    VariableColor { r_data: Id, g_data: Id, b_data: Id, a_data: Id },
+    AlphaFade,
+    BlendFunc { src: i32, dst: i32 },
+    Move { dir_data: Id, len_data: Id },
+    SinMove { dir_data: Id, len_data: Id },
+    Rotate { start_data: Id, mul_data: Id },
+    RotateAround { start_data: Id, mul_data: Id, cx_data: Id, cy_data: Id },
+}
+
+pub struct EffectObj {
+    id: Id
+    name: str
+    kind: EffectKind
+}
+
+/// Walks the RenderContext chain until an effect is found (Effect.cpp drawContextTexture 82D790).
+pub fn draw_context_texture(
+    mut sys: System,
+    ctx_idx: i32,
+    node_name: str,
+    texture_name: str,
+    bounds: Rect,
+    mut quad: Quad,
+) -> bool {
+    let cur = ctx_idx
+    while cur >= 0 {
+        let c = sys.ctx_stack[cur.to_u64()]
+        if c.effect.is_some() {
+            return apply_effect_texture(mut sys, cur, c.effect, node_name, texture_name, bounds, mut quad)
+        }
+        cur = c.parent
+    }
+    sys.emit_draw(DrawKind.Picture, node_name, texture_name, 0, bounds, quad)
+    true
+}
+
+/// Walks the RenderContext chain until an effect is found (Effect.cpp drawContextCharacter 82D730).
+pub fn draw_context_character(
+    mut sys: System,
+    ctx_idx: i32,
+    node_name: str,
+    character: i32,
+    bounds: Rect,
+    mut quad: Quad,
+) -> bool {
+    let cur = ctx_idx
+    while cur >= 0 {
+        let c = sys.ctx_stack[cur.to_u64()]
+        if c.effect.is_some() {
+            return apply_effect_character(mut sys, cur, c.effect, node_name, character, bounds, mut quad)
+        }
+        cur = c.parent
+    }
+    sys.emit_draw(DrawKind.Character, node_name, "", character, bounds, quad)
+    true
+}
+
+priv fn apply_effect_to_quad(sys: System, ctx: RenderContext, eff_id: Id, mut quad: Quad) {
+    let idx = eff_id.idx.to_u64()
+    if idx == 0 || idx > sys.effects.len() { return }
+    let eff = sys.effects[idx - 1]
+    if eff.id.gen != eff_id.gen { return }
+    match eff.kind {
+        EffectKind.Pass => {},
+        EffectKind.Color { color } => {
+            color_quad(mut quad, color)
+        },
+        EffectKind.MultiplyColor { color } => {
+            let i = 0u64
+            while i < 4 {
+                quad.corners[i].color.r = (quad.corners[i].color.r.to_f64() * color.r.to_f64()).to_f32()
+                quad.corners[i].color.g = (quad.corners[i].color.g.to_f64() * color.g.to_f64()).to_f32()
+                quad.corners[i].color.b = (quad.corners[i].color.b.to_f64() * color.b.to_f64()).to_f32()
+                quad.corners[i].color.a = (quad.corners[i].color.a.to_f64() * color.a.to_f64()).to_f32()
+                i += 1
+            }
+        },
+        EffectKind.VariableColor { r_data, g_data, b_data, a_data } => {
+            let r = if r_data.is_some() { eval_data_float(sys, r_data) } else { 1.0 }
+            let g = if g_data.is_some() { eval_data_float(sys, g_data) } else { 1.0 }
+            let b = if b_data.is_some() { eval_data_float(sys, b_data) } else { 1.0 }
+            let a = if a_data.is_some() { eval_data_float(sys, a_data) } else { 1.0 }
+            let i = 0u64
+            while i < 4 {
+                quad.corners[i].color.r = (quad.corners[i].color.r.to_f64() * r.to_f64()).to_f32()
+                quad.corners[i].color.g = (quad.corners[i].color.g.to_f64() * g.to_f64()).to_f32()
+                quad.corners[i].color.b = (quad.corners[i].color.b.to_f64() * b.to_f64()).to_f32()
+                quad.corners[i].color.a = (quad.corners[i].color.a.to_f64() * a.to_f64()).to_f32()
+                i += 1
+            }
+        },
+        EffectKind.AlphaFade => {
+            let i = 0u64
+            while i < 4 {
+                quad.corners[i].color.a = (ctx.field18.to_f64() * quad.corners[i].color.a.to_f64()).to_f32()
+                i += 1
+            }
+        },
+        EffectKind.BlendFunc { src, dst } => {
+            quad.src_blend = src
+            quad.dst_blend = dst
+        },
+        EffectKind.Move { dir_data, len_data } => {
+            let rad = if dir_data.is_some() { eval_data_float(sys, dir_data) } else { 0.0 }
+            let dist = if len_data.is_some() { eval_data_float(sys, len_data) } else { 0.0 }
+            let remaining = (1.0 - ctx.field18) * dist
+            let dx = -(std.f64.cos(rad.to_f64()).to_f32() * remaining)
+            let dy = std.f64.sin(rad.to_f64()).to_f32() * remaining
+            translate_quad(mut quad, dx, dy, 0.0)
+            if quad.has_clip {
+                quad.clip.x = quad.clip.x + dx
+                quad.clip.y = quad.clip.y + dy
+            }
+        },
+        EffectKind.SinMove { dir_data, len_data } => {
+            let rad = if dir_data.is_some() { eval_data_float(sys, dir_data) } else { 0.0 }
+            let dist = if len_data.is_some() { eval_data_float(sys, len_data) } else { 0.0 }
+            let phase = (1.0 - ctx.field18).to_f64() * 1.5707963267948966
+            let remaining = (std.f64.sin(phase) * dist.to_f64()).to_f32()
+            let dx = -(std.f64.cos(rad.to_f64()).to_f32() * remaining)
+            let dy = std.f64.sin(rad.to_f64()).to_f32() * remaining
+            translate_quad(mut quad, dx, dy, 0.0)
+            if quad.has_clip {
+                quad.clip.x = quad.clip.x + dx
+                quad.clip.y = quad.clip.y + dy
+            }
+        },
+        EffectKind.Rotate { start_data, mul_data } => {
+            let center = quad_center(quad)
+            let start = if start_data.is_some() { eval_data_float(sys, start_data) } else { 0.0 }
+            let mult = if mul_data.is_some() { eval_data_float(sys, mul_data) } else { 0.0 }
+            let angle = (mult.to_f64() * ctx.field18.to_f64() + start.to_f64()).to_f32()
+            rotate_quad(mut quad, center[0], center[1], angle)
+        },
+        EffectKind.RotateAround { start_data, mul_data, cx_data, cy_data } => {
+            let cx = if cx_data.is_some() { eval_data_float(sys, cx_data) } else { 0.0 }
+            let cy = if cy_data.is_some() { eval_data_float(sys, cy_data) } else { 0.0 }
+            let start = if start_data.is_some() { eval_data_float(sys, start_data) } else { 0.0 }
+            let mult = if mul_data.is_some() { eval_data_float(sys, mul_data) } else { 0.0 }
+            let angle = (mult.to_f64() * ctx.field18.to_f64() + start.to_f64()).to_f32()
+            rotate_quad(mut quad, cx, cy, angle)
+        },
+    }
+}
+
+priv fn apply_effect_texture(
+    mut sys: System,
+    ctx_idx: i32,
+    eff_id: Id,
+    node_name: str,
+    texture_name: str,
+    bounds: Rect,
+    mut quad: Quad,
+) -> bool {
+    let ctx = sys.ctx_stack[ctx_idx.to_u64()]
+    apply_effect_to_quad(sys, ctx, eff_id, mut quad)
+    draw_context_texture(mut sys, ctx.parent, node_name, texture_name, bounds, mut quad)
+}
+
+priv fn apply_effect_character(
+    mut sys: System,
+    ctx_idx: i32,
+    eff_id: Id,
+    node_name: str,
+    character: i32,
+    bounds: Rect,
+    mut quad: Quad,
+) -> bool {
+    let ctx = sys.ctx_stack[ctx_idx.to_u64()]
+    apply_effect_to_quad(sys, ctx, eff_id, mut quad)
+    draw_context_character(mut sys, ctx.parent, node_name, character, bounds, mut quad)
+}

@@ -1,0 +1,268 @@
+/// SoldierSound ground-material footsteps, swim strokes, jump/landing, death/revive,
+/// fly-by, drowning latch and wind trigger following Code/BF2/Sound/SoldierSound.cpp.
+namespace sound
+
+pub const SOLDIER_POSE_STAND: i32 = 0
+pub const SOLDIER_POSE_CROUCH: i32 = 1
+pub const SOLDIER_POSE_PRONE: i32 = 2
+pub const SOLDIER_POSE_SWIM: i32 = 3
+
+pub const MATERIAL_LADDER: i32 = 6600
+pub const MATERIAL_SOUND_FOOTSTEP: u32 = 5500
+pub const MATERIAL_SOUND_FLYBY: u32 = 5501
+
+// Slots: 0=Stand/Walk, 1=Crouch, 2=Prone, 3=Sprint/Jump, 4=Death, 5=Revive, 6=Swim, 7=Swim_Sprint, 8=Swim_Still
+pub const SLOT_WALK: i32 = 0
+pub const SLOT_CROUCH: i32 = 1
+pub const SLOT_PRONE: i32 = 2
+pub const SLOT_SPRINT: i32 = 3
+pub const SLOT_DEATH: i32 = 4
+pub const SLOT_REVIVE: i32 = 5
+pub const SLOT_SWIM: i32 = 6
+pub const SLOT_SWIM_SPRINT: i32 = 7
+pub const SLOT_SWIM_STILL: i32 = 8
+
+@derive(Copy)
+pub struct SoldierSoundAction {
+    pub started_wind: bool,
+    pub played_slot: i32,          // -1 if none
+    pub play_at_pos: bool,
+    pub pos: Vec3,
+    pub out_material: i32,         // -1 if none
+    pub contact_material_rebuilt: bool,
+    pub rebuilt_material: i32,
+}
+
+pub fn soldier_sound_action_none() -> SoldierSoundAction {
+    SoldierSoundAction {
+        started_wind: false,
+        played_slot: -1,
+        play_at_pos: false,
+        pos: vec3_zero(),
+        out_material: -1,
+        contact_material_rebuilt: false,
+        rebuilt_material: -1,
+    }
+}
+
+pub struct SoldierSoundState {
+    /// Template/sound id bound to each of the 9 slots (-1 = absent).
+    /// Slots 0..3 are rebuilt on contact material change; slots 4..8 are fixed.
+    pub slot_template_id: [i32; 9],
+    pub last_material: i32,
+    pub movement_speed_evaluator: f32,
+    pub phase_latch: bool,
+    pub drowning_playing: bool,
+}
+
+pub fn soldier_sound_new(
+    death_id: i32,
+    revive_id: i32,
+    swim_id: i32,
+    swim_sprint_id: i32,
+    swim_still_id: i32,
+) -> SoldierSoundState {
+    SoldierSoundState {
+        slot_template_id: [-1, -1, -1, -1, death_id, revive_id, swim_id, swim_sprint_id, swim_still_id],
+        last_material: -1,
+        movement_speed_evaluator: 0.0,
+        phase_latch: true,
+        drowning_playing: false,
+    }
+}
+
+/// SoldierSound::getSwimStrokePos(bool leftStroke): (+/-0.05, 0, 0.4).
+pub fn soldier_swim_stroke_pos(left_stroke: bool) -> Vec3 {
+    Vec3 { x: if left_stroke { -0.05 } else { 0.05 }, y: 0.0, z: 0.4 }
+}
+
+/// SoldierSound::allowMovementSounds().
+pub fn soldier_allow_movement_sounds(has_occupying_player: bool, has_parent: bool, ladder_id: i32) -> bool {
+    if !has_occupying_player {
+        return false
+    }
+    if !has_parent {
+        return true
+    }
+    ladder_id != 0
+}
+
+/// SoldierSound::updateContactMaterial(int material).
+/// `material_slots` holds the 4 material-table sound template IDs for (5500, material, 0..3),
+/// where -1 means no template exists in the material table and -2 means template existed but
+/// createSound failed (deliberately does NOT alias slot 0, as shipped).
+pub fn soldier_update_contact_material(
+    mut s: SoldierSoundState,
+    material: i32,
+    material_slots: [i32; 4],
+) -> bool {
+    if material == s.last_material {
+        return false
+    }
+    for i in 0..4 {
+        s.slot_template_id[i] = -1
+    }
+    s.last_material = material
+    for i in 0..4 {
+        let entry = material_slots[i]
+        if entry >= 0 {
+            s.slot_template_id[i] = entry
+        } else if entry == -2 {
+            // Template existed, createSound failed: no fallback to slot 0.
+            s.slot_template_id[i] = -1
+        } else if i != 0 {
+            // Missing nonzero template slot aliases slot 0.
+            s.slot_template_id[i] = s.slot_template_id[0]
+        }
+    }
+    true
+}
+
+/// Inputs for one SoldierSound::update tick.
+@derive(Copy)
+pub struct SoldierTickInput {
+    pub has_occupying_player: bool,
+    pub has_vehicle: bool,
+    pub vehicle_is_pco: bool,
+    pub vehicle_is_soldier: bool,
+    pub listener_obstruction: f32,
+    pub has_parent: bool,
+    pub ladder_id: i32,
+    pub anim_length: f32,
+    pub anim_time: f32,
+    pub has_physics_node: bool,
+    pub speed: Vec3,
+    pub has_response: bool,
+    pub on_ground: bool,          // response->m_byteFA
+    pub pose: i32,
+    pub is_sprinting: bool,
+    pub last_contact_material: i32,
+    pub material_slots: [i32; 4], // table lookup for the resolved material (5500, mat, 0..3)
+}
+
+/// SoldierSound::update(float deltaTime, int* outMaterial).
+pub fn soldier_sound_update(mut s: SoldierSoundState, inp: SoldierTickInput) -> SoldierSoundAction {
+    let act = soldier_sound_action_none()
+
+    // Wind check precedes allowMovementSounds().
+    if inp.has_occupying_player && inp.has_vehicle {
+        if inp.vehicle_is_pco {
+            if !(inp.listener_obstruction > FLT_EPSILON) {
+                act.started_wind = true
+            }
+        } else if inp.vehicle_is_soldier {
+            act.started_wind = true
+        }
+    }
+
+    if !soldier_allow_movement_sounds(inp.has_occupying_player, inp.has_parent, inp.ladder_id) {
+        return act
+    }
+    if !inp.has_physics_node {
+        return act
+    }
+    s.movement_speed_evaluator = vec3_length(inp.speed)
+
+    if !inp.has_response {
+        return act
+    }
+
+    let on_ladder = inp.ladder_id != 0
+    let material: i32 = 0
+    if inp.pose == SOLDIER_POSE_SWIM || inp.on_ground {
+        material = if on_ladder { MATERIAL_LADDER } else { inp.last_contact_material }
+    } else {
+        if !on_ladder {
+            return act
+        }
+        material = MATERIAL_LADDER
+    }
+
+    if soldier_update_contact_material(mut s, material, inp.material_slots) {
+        act.contact_material_rebuilt = true
+        act.rebuilt_material = material
+    }
+
+    let phase = (0.5 * inp.anim_length) > inp.anim_time
+    if s.movement_speed_evaluator >= 0.1 {
+        if phase != s.phase_latch {
+            act.out_material = material
+            let sound_index: i32 = match inp.pose {
+                0 => if inp.is_sprinting { SLOT_SPRINT } else { SLOT_WALK },
+                1 => SLOT_CROUCH,
+                2 => SLOT_PRONE,
+                3 => if inp.is_sprinting { SLOT_SWIM_SPRINT } else { SLOT_SWIM },
+                _ => return act,
+            }
+            if inp.pose == SOLDIER_POSE_SWIM {
+                if s.slot_template_id[sound_index.to_u64()] >= 0 {
+                    act.played_slot = sound_index
+                    act.play_at_pos = true
+                    act.pos = soldier_swim_stroke_pos(s.phase_latch)
+                }
+            } else if s.slot_template_id[sound_index.to_u64()] >= 0 {
+                act.played_slot = sound_index
+            }
+        }
+    } else if inp.pose == SOLDIER_POSE_SWIM && phase != s.phase_latch && s.slot_template_id[SLOT_SWIM_STILL.to_u64()] >= 0 {
+        act.played_slot = SLOT_SWIM_STILL
+        act.play_at_pos = true
+        act.pos = soldier_swim_stroke_pos(s.phase_latch)
+    }
+
+    s.phase_latch = phase
+    act
+}
+
+/// SoldierSound::playJumpSample / jump / trigger3PLanding. Returns played slot or -1.
+pub fn soldier_play_jump_sample(
+    s: SoldierSoundState,
+    has_occupying_player: bool,
+    has_parent: bool,
+    ladder_id: i32,
+) -> i32 {
+    if !soldier_allow_movement_sounds(has_occupying_player, has_parent, ladder_id) {
+        return -1
+    }
+    if s.slot_template_id[3] >= 0 { return 3 }
+    if s.slot_template_id[0] >= 0 { return 0 }
+    -1
+}
+
+pub fn soldier_trigger_1p_landing(
+    s: SoldierSoundState,
+    has_occupying_player: bool,
+    has_first_person_view: bool,
+    has_parent: bool,
+    ladder_id: i32,
+) -> i32 {
+    if !has_occupying_player || !has_first_person_view {
+        return -1
+    }
+    soldier_play_jump_sample(s, has_occupying_player, has_parent, ladder_id)
+}
+
+pub fn soldier_die(s: SoldierSoundState, first_person_only: bool, has_occupying_player: bool, has_first_person_view: bool) -> i32 {
+    if first_person_only {
+        if !has_occupying_player || !has_first_person_view {
+            return -1
+        }
+    }
+    if s.slot_template_id[SLOT_DEATH.to_u64()] >= 0 { SLOT_DEATH } else { -1 }
+}
+
+pub fn soldier_revive(s: SoldierSoundState) -> i32 {
+    if s.slot_template_id[SLOT_REVIVE.to_u64()] >= 0 { SLOT_REVIVE } else { -1 }
+}
+
+pub fn soldier_play_drowning(mut s: SoldierSoundState) -> bool {
+    if s.drowning_playing { return false }
+    s.drowning_playing = true
+    true
+}
+
+pub fn soldier_stop_drowning(mut s: SoldierSoundState) -> bool {
+    if !s.drowning_playing { return false }
+    s.drowning_playing = false
+    true
+}

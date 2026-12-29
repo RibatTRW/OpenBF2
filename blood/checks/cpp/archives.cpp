@@ -217,7 +217,8 @@ void mountGame()
     runScript("ClientArchives.con");
     files->permitMountArchives(false);
 
-    const std::string level = "Levels/gaza_2";
+    const char* chosen = std::getenv("BF2_BLOOD_LEVEL");
+    const std::string level = std::string("Levels/") + (chosen ? chosen : "gaza_2");
     files->permitMountArchives(true);
     mount(level + "/server.zip", level);
     runScript(level + "/ServerArchives.con");

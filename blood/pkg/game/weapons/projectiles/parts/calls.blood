@@ -1,0 +1,344 @@
+/// The calls a projectile makes to its components. Each has a case for every component of its kind.
+namespace game.weapons.projectiles.parts
+
+priv fn note(mut w: game.World, id: game.objects.ObjectId, what: str) {
+    if w.check.on { game.check.note(mut w, "$what ", game.objects.number_of(w, id).to_u64()) }
+}
+priv fn bits(x: f32) -> u32 { std.f32.to_bits(x) }
+priv fn show(v: game.Vec3) -> str { ",," }
+priv fn other(w: game.World, o: Option<game.objects.ObjectId>) -> u32 { if o is .Some(id) { game.objects.number_of(w, id) } else { 0 } }
+
+// Collision: CollisionComponents/.
+
+priv fn collision(w: game.World, id: game.objects.ObjectId) -> Option<Collision> { game.weapons.projectiles.get(w, id).parts.collision }
+
+pub fn collision_updates(w: game.World, id: game.objects.ObjectId) -> bool {
+    match collision(w, id) ?? return false {
+        .Check(c) => c.updates
+        .Default(_) => false
+        .Sticky(_) => true
+        .Replenish(_) => false
+        .Resurrect(_) => false
+    }
+}
+pub fn update_collision(mut w: game.World, id: game.objects.ObjectId, dt: f32) {
+    match collision(w, id) ?? return () {
+        .Check(_) => note(mut w, id, "collision update ")
+        .Sticky(_) => sticky_update(mut w, id)
+        _ => ()
+    }
+}
+pub fn activate_collision(mut w: game.World, id: game.objects.ObjectId) {
+    match collision(w, id) ?? return () {
+        .Check(_) => note(mut w, id, "collision on")
+        .Sticky(_) => collision_say(mut w, "sticky add ")
+        _ => ()
+    }
+}
+/// The projectile is over. `kept` is false when it goes back to the pool or makes way for another.
+pub fn reset_collision(mut w: game.World, id: game.objects.ObjectId, kept: bool) {
+    match collision(w, id) ?? return () {
+        .Check(_) => note(mut w, id, "collision reset $kept")
+        .Sticky(_) => sticky_reset(mut w, id, kept)
+        _ => ()
+    }
+}
+/// The answer goes back to the collision response: true stops the projectile there.
+pub fn hit(mut w: game.World, id: game.objects.ObjectId, h: Hit, own_material: i32) -> bool {
+    match collision(w, id) ?? return false {
+        .Check(c) => {
+            if w.check.on {
+                let o = other(w, h.other)
+                note(mut w, id, "collision hit $o      $own_material")
+            }
+            c.yes
+        }
+        .Default(_) => default_hit(mut w, id, h, own_material)
+        .Sticky(_) => sticky_hit(mut w, id, h, own_material)
+        .Replenish(_) => replenish_hit(mut w, id, h, own_material)
+        .Resurrect(_) => resurrect_hit(mut w, id, h, own_material)
+    }
+}
+pub fn collision_type(w: game.World, id: game.objects.ObjectId, kind: i32) -> i32 {
+    match collision(w, id) ?? return 0 {
+        .Check(c) => c.number
+        .Default(c) => default_type(w, c.is_bouncing, kind)
+        .Sticky(c) => default_type(w, c.is_bouncing, kind)
+        .Replenish(c) => default_type(w, c.is_bouncing, kind)
+        .Resurrect(c) => default_type(w, c.is_bouncing, kind)
+    }
+}
+pub fn bounces(w: game.World, id: game.objects.ObjectId) -> bool {
+    match collision(w, id) ?? return false {
+        .Check(c) => c.state
+        .Default(c) => c.is_bouncing
+        .Sticky(c) => c.is_bouncing
+        .Replenish(c) => c.is_bouncing
+        .Resurrect(c) => c.is_bouncing
+    }
+}
+/// The server says that it sticks to `host`, at a place on it, or in the world without one.
+pub fn stick(mut w: game.World, id: game.objects.ObjectId, host: Option<game.objects.ObjectId>, place: game.Mat4) {
+    match collision(w, id) ?? return () {
+        .Check(_) => {
+            let o = other(w, host)
+            note(mut w, id, "collision stick $o ")
+        }
+        .Sticky(_) => {
+            let c = match game.weapons.projectiles.get(w, id).parts.collision {
+                .Some(.Sticky(c)) => c
+                _ => return
+            }
+            let out = c
+            if host is .Some(host_id) {
+                out = sticky_stick(mut w, id, c, host_id, place)
+            } else {
+                out = sticky_absolute(mut w, id, c, place)
+            }
+            put_collision(mut w, id, .Sticky(out))
+        }
+        _ => ()
+    }
+}
+
+// Detonation: DetonationComponents/.
+
+priv fn detonation(w: game.World, id: game.objects.ObjectId) -> Option<Detonation> { game.weapons.projectiles.get(w, id).parts.detonation.clone() }
+
+pub fn detonation_updates(w: game.World, id: game.objects.ObjectId) -> bool {
+    match detonation(w, id) ?? return false {
+        .Check(c) => c.updates
+        .Default(c) => detonation_has_update(c)
+        .Replenish(r) => detonation_has_update(r.base)
+    }
+}
+pub fn update_detonation(mut w: game.World, id: game.objects.ObjectId, dt: f32) {
+    match detonation(w, id) ?? return () {
+        .Check(_) => note(mut w, id, "detonation update ")
+        .Default(_) => detonation_update(mut w, id, dt, false)
+        .Replenish(_) => detonation_update(mut w, id, dt, true)
+    }
+}
+pub fn activate_detonation(mut w: game.World, id: game.objects.ObjectId) {
+    match detonation(w, id) ?? return () {
+        .Check(_) => note(mut w, id, "detonation on")
+        .Default(_) => detonation_activate(mut w, id, false)
+        .Replenish(_) => detonation_activate(mut w, id, true)
+    }
+}
+pub fn set_detonation_target(mut w: game.World, id: game.objects.ObjectId, target: Option<game.objects.ObjectId>) {
+    match detonation(w, id) ?? return () {
+        .Check(_) => {
+            let o = other(w, target)
+            note(mut w, id, "detonation target $o")
+        }
+        .Default(_) => detonation_set_target(mut w, id, target)
+        .Replenish(_) => detonation_set_target(mut w, id, target)
+    }
+}
+/// Seconds until it may go off.
+pub fn detonation_wait(w: game.World, id: game.objects.ObjectId) -> f32 {
+    match detonation(w, id) ?? return 0.0 {
+        .Check(c) => c.wait
+        .Default(c) => c.time_left
+        .Replenish(r) => r.base.time_left
+    }
+}
+pub fn has_detonated(w: game.World, id: game.objects.ObjectId) -> bool {
+    match detonation(w, id) ?? return false {
+        .Check(c) => c.state
+        .Default(c) => c.detonate
+        .Replenish(r) => r.base.detonate
+    }
+}
+pub fn set_detonated(mut w: game.World, id: game.objects.ObjectId, detonated: bool) {
+    match detonation(w, id) ?? return () {
+        .Check(_) => note(mut w, id, "detonation set $detonated")
+        .Default(_) => detonation_set_done(mut w, id, detonated)
+        .Replenish(_) => detonation_set_done(mut w, id, detonated)
+    }
+}
+pub fn detonate(mut w: game.World, id: game.objects.ObjectId, target: Option<game.objects.ObjectId>, material: i32, place: game.Vec3, tick: i32, normal: game.Vec3) {
+    match detonation(w, id) ?? return () {
+        .Check(_) => {
+            let o = other(w, target)
+            note(mut w, id, "detonation goes $o $material  $tick ")
+        }
+        .Default(_) => detonate_apply(mut w, id, target, material, place, tick.to_u32(), normal, false, ReplenishDetonation { base: DefaultDetonation {} })
+        .Replenish(r) => detonate_apply(mut w, id, target, material, place, tick.to_u32(), normal, true, r)
+    }
+}
+
+// Seeking: SeekComponents/.
+
+priv fn seek(w: game.World, id: game.objects.ObjectId) -> Option<Seek> { game.weapons.projectiles.get(w, id).parts.seek }
+
+pub fn seek_updates(w: game.World, id: game.objects.ObjectId) -> bool {
+    match seek(w, id) ?? return false {
+        .Check(c) => c.updates
+        .Closest(_) => true
+        .Fixed(_) => true
+    }
+}
+pub fn update_seek(mut w: game.World, id: game.objects.ObjectId, dt: f32) {
+    match seek(w, id) ?? return () {
+        .Check(_) => note(mut w, id, "seek update ")
+        .Closest(_) => closest_update(mut w, id, dt)
+        .Fixed(_) => fixed_update(mut w, id)
+    }
+}
+pub fn activate_seek(mut w: game.World, id: game.objects.ObjectId) {
+    match seek(w, id) ?? return () {
+        .Check(_) => note(mut w, id, "seek on")
+        .Closest(c) => {
+            let out = SeekClosestTarget {
+                max_angle_lock: c.max_angle_lock, max_target_distance: c.max_target_distance, target_type: c.target_type
+                tracking_delay: c.tracking_delay, tracking_delay_tick: c.tracking_delay_tick
+                re_lock_delay: c.re_lock_delay, re_lock_delay_tick: c.re_lock_delay_tick
+                direction_bonus: c.direction_bonus, target: .None, locked_vehicle: c.locked_vehicle
+                re_lock_pending: false, forced_target: false, pending_vehicle: .None
+                re_lock_start_tick: c.re_lock_start_tick, ignore_friendly_elapsed: 0.0
+            }
+            put_seek(mut w, id, .Closest(out))
+        }
+        .Fixed(c) => {
+            let out = FixedTarget { target_type: c.target_type, tracking_delay: c.tracking_delay, tracking_delay_tick: c.tracking_delay_tick, target: .None }
+            put_seek(mut w, id, .Fixed(out))
+        }
+    }
+}
+pub fn sought(w: game.World, id: game.objects.ObjectId) -> Option<game.objects.ObjectId> {
+    match seek(w, id) ?? return .None {
+        .Check(c) => game.weapons.projectiles.still(w, c.target)
+        .Closest(c) => game.weapons.projectiles.still(w, c.target)
+        .Fixed(c) => game.weapons.projectiles.still(w, c.target)
+    }
+}
+/// Ticks before it starts to follow what it seeks.
+pub fn seek_delay(w: game.World, id: game.objects.ObjectId) -> i32 {
+    match seek(w, id) ?? return 0 {
+        .Check(c) => c.number
+        .Closest(c) => c.tracking_delay_tick
+        .Fixed(c) => c.tracking_delay_tick
+    }
+}
+pub fn set_sought(mut w: game.World, id: game.objects.ObjectId, target: Option<game.objects.ObjectId>) {
+    match seek(w, id) ?? return () {
+        .Check(_) => {
+            let o = other(w, target)
+            note(mut w, id, "seek target $o")
+        }
+        .Closest(_) => closest_set_target(mut w, id, target, false)
+        .Fixed(_) => fixed_set_target(mut w, id, target)
+    }
+}
+
+// Following: FollowComponents/.
+
+priv fn follow(w: game.World, id: game.objects.ObjectId) -> Option<Follow> { game.weapons.projectiles.get(w, id).parts.follow.clone() }
+
+pub fn follow_updates(w: game.World, id: game.objects.ObjectId) -> bool {
+    match follow(w, id) ?? return false {
+        .Check(c) => c.updates
+        .Default(_) => false
+        .PreDestined(_) => false
+    }
+}
+pub fn update_follow(mut w: game.World, id: game.objects.ObjectId, dt: f32) {
+    match follow(w, id) ?? return () {
+        .Check(_) => note(mut w, id, "follow update ")
+        .Default(_) => default_follow_update(mut w, id, dt)
+        .PreDestined(_) => predestined_update(mut w, id, dt)
+    }
+}
+pub fn activate_follow(mut w: game.World, id: game.objects.ObjectId) {
+    match follow(w, id) ?? return () {
+        .Check(_) => note(mut w, id, "follow on")
+        .Default(_) => default_follow_activate(mut w, id)
+        .PreDestined(_) => predestined_activate(mut w, id)
+    }
+}
+/// The tick from which it follows. It is always told before the target.
+pub fn set_follow_from(mut w: game.World, id: game.objects.ObjectId, tick: u32) {
+    match follow(w, id) ?? return () {
+        .Check(_) => note(mut w, id, "follow from $tick")
+        .Default(c) => {
+            let out = DefaultFollow {
+                max_yaw: c.max_yaw, max_pitch: c.max_pitch, change_yaw: c.change_yaw, change_pitch: c.change_pitch
+                min_dist: c.min_dist, yaw_turn: c.yaw_turn, pitch_turn: c.pitch_turn, target: c.target
+                delay_tick: tick, initial_speed_magnitude: c.initial_speed_magnitude, first_follow: c.first_follow
+                previous_speed: c.previous_speed, terminal: c.terminal, kill_distance_reached: c.kill_distance_reached
+            }
+            put_follow(mut w, id, .Default(out))
+        }
+        .PreDestined(c) => {
+            let out = PreDestinedFollow {
+                target: c.target, delay_tick: tick, first_follow: c.first_follow, launch_speed: c.launch_speed
+                launch_world_time: c.launch_world_time, debug_points: c.debug_points, debug_point_counter: c.debug_point_counter
+            }
+            put_follow(mut w, id, .PreDestined(out))
+        }
+    }
+}
+pub fn set_followed(mut w: game.World, id: game.objects.ObjectId, target: Option<game.objects.ObjectId>) {
+    match follow(w, id) ?? return () {
+        .Check(_) => {
+            let o = other(w, target)
+            note(mut w, id, "follow target $o")
+        }
+        .Default(c) => {
+            let out = DefaultFollow {
+                max_yaw: c.max_yaw, max_pitch: c.max_pitch, change_yaw: c.change_yaw, change_pitch: c.change_pitch
+                min_dist: c.min_dist, yaw_turn: c.yaw_turn, pitch_turn: c.pitch_turn
+                target: if target is .Some(t) { .Some(game.objects.weak(w, t)) } else { .None }
+                delay_tick: c.delay_tick, initial_speed_magnitude: c.initial_speed_magnitude, first_follow: c.first_follow
+                previous_speed: c.previous_speed, terminal: c.terminal, kill_distance_reached: c.kill_distance_reached
+            }
+            put_follow(mut w, id, .Default(out))
+        }
+        .PreDestined(c) => {
+            let out = PreDestinedFollow {
+                target: if target is .Some(t) { .Some(game.objects.weak(w, t)) } else { .None }
+                delay_tick: c.delay_tick, first_follow: c.first_follow, launch_speed: c.launch_speed
+                launch_world_time: c.launch_world_time, debug_points: c.debug_points, debug_point_counter: c.debug_point_counter
+            }
+            put_follow(mut w, id, .PreDestined(out))
+        }
+    }
+}
+
+// Bouncing off, going through, sounding: RicochetComponents/, PenetrateComponents/, SoundComponents/.
+
+pub fn ricochet(mut w: game.World, id: game.objects.ObjectId, offset: game.Vec3, speed: game.Vec3, normal: game.Vec3, s: Shot) -> bool {
+    match game.weapons.projectiles.get(w, id).parts.ricochet ?? return false {
+        .Check(c) => {
+            note(mut w, id, "ricochet    ")
+            c.yes
+        }
+        .Default(_) => ricochet_apply(mut w, id, offset, speed, normal, s)
+    }
+}
+pub fn pierce(mut w: game.World, id: game.objects.ObjectId, target: Option<game.objects.ObjectId>, offset: game.Vec3, own: i32, material: i32, s: Shot) -> bool {
+    match game.weapons.projectiles.get(w, id).parts.pierce ?? return false {
+        .Check(c) => {
+            let o = other(w, target)
+            note(mut w, id, "pierce $o  $own $material ")
+            c.yes
+        }
+        .Default(_) => penetrate_apply(mut w, id, target, offset, own, material, s)
+    }
+}
+priv fn shot(s: Shot) -> str {
+    "     "
+}
+
+/// The component learns its projectile's template.
+pub fn init_sound(mut w: game.World, id: game.objects.ObjectId) {
+    match game.weapons.projectiles.get(w, id).parts.sound ?? return () { .Check(_) => note(mut w, id, "sound init") }
+}
+pub fn activate_sound(mut w: game.World, id: game.objects.ObjectId) {
+    match game.weapons.projectiles.get(w, id).parts.sound ?? return () { .Check(_) => note(mut w, id, "sound on") }
+}
+pub fn reset_sound(mut w: game.World, id: game.objects.ObjectId) {
+    match game.weapons.projectiles.get(w, id).parts.sound ?? return () { .Check(_) => note(mut w, id, "sound reset") }
+}
