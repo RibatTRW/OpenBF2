@@ -4,13 +4,13 @@ Reading and state assembly come from Code/ClientRecord/read.py: complete_record 
 and differences(), and keeps only a writer for made-up recordings used by the check's own tests.
 Objects and weapons are matched by network id, or by template and parent when there is no network id;
 every row sharing a key is kept, so duplicate rows are compared by count and value. References to a
-parent the recording does not list, and effect and drawn local references, use one id-free unlisted
-marker distinct from no reference; effect and drawn rows compare template and place rather than internal
-ids. Display values keep their recorded type. A recording without its end mark is read up to its last
-whole tick and its missing mark is reported. The C++ session needs ten minutes of summed steps and
-non-empty values before it can say same; Blood replay recordings have no clock length requirement.
-make_recording() writes
-made-up recordings for tests; no recording of a real game session is kept here.
+parent the recording does not list, own and player vehicle references, and effect or drawn local
+references, use one id-free unlisted marker distinct from no reference; effect and drawn rows compare
+template and place rather than internal ids. Display values keep their recorded type. A recording
+without its end mark is read up to its last whole tick and its missing mark is reported. The C++
+session needs ten minutes of summed steps and non-empty values before it can say same; Blood replay
+recordings have no clock length requirement. make_recording() writes made-up recordings for tests; no
+recording of a real game session is kept here.
 """
 import importlib.util
 import pathlib
@@ -174,7 +174,8 @@ def _canonical_state(state):
     out["weapons"] = buckets(weapons)
     players = {}
     for pid, row in (state.get("players") or {}).items():
-        players[pid] = {**row, "soldier": ref(row.get("soldier")), "vehicle": ref(row.get("vehicle"))}
+        players[pid] = {**row, "soldier": ref(row.get("soldier")),
+                        "vehicle": local_ref(row.get("vehicle"))}
     out["players"] = players
     out["squads"] = state.get("squads") or {}
     out["round"] = state.get("round")
@@ -182,9 +183,10 @@ def _canonical_state(state):
     own = state.get("own")
     if own:
         changed = dict(own)
-        for key in ("soldier", "vehicle"):
-            if key in changed:
-                changed[key] = ref(changed[key])
+        if "soldier" in changed:
+            changed["soldier"] = ref(changed["soldier"])
+        if "vehicle" in changed:
+            changed["vehicle"] = local_ref(changed["vehicle"])
         for key in list(changed):
             if key.startswith("weapon["):
                 changed[key] = ref(changed[key])

@@ -39,10 +39,11 @@ GameServerSettings files); Direct3D and Metal.
 version 1) and keeps a writer for made-up recordings used by the tests. Objects and weapons are matched by
 network id, or by template and parent when there is no network id; every row sharing a key is kept and
 compared by count and value, and client-local references are mapped to those keys or to their own
-unrecorded marker. A parent the recording does not list, and effect or drawn local references, use one
-id-free unlisted marker distinct from no reference; effect and drawn rows compare template and place
-rather than internal ids, and display values keep their recorded type. A recording without its end
-mark is read up to its last whole tick and reported as missing its end mark. Ticks are paired by
+unrecorded marker. A parent the recording does not list, own and player vehicle references, and effect
+or drawn local references, use one id-free unlisted marker distinct from no reference; effect and drawn
+rows compare template and place rather than internal ids, and display values keep their recorded type.
+A recording without its end mark is read up to its last whole tick and reported as missing its end
+mark. Ticks are paired by
 position and their numbers must match without having to rise. The C++ recording needs at least two
 ticks, 18,000 summed steps (ten minutes at 30 a second) and non-empty values in its row before it can
 say `same`; the Blood replay has no clock length requirement. Equal empty drawn lists in a listed

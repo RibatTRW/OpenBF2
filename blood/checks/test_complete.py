@@ -437,7 +437,30 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual(found.count, 1)
         self.assertTrue(found.samples[0][1].startswith("effects"))
 
-    def test_short_empty_and_sparse_drawn_sessions_fail(self):
+    def test_unlisted_vehicle_ids_compare_by_marker_and_differ_from_none(self):
+        first = copy.deepcopy(base_ticks())
+        second = copy.deepcopy(base_ticks())
+        first[0]["players"][0][5]["vehicle"] = 999
+        first[0]["own"]["vehicle"] = 999
+        second[0]["players"][0][5]["vehicle"] = 1999
+        second[0]["own"]["vehicle"] = 1999
+        found = rec.replay_differences(self.write("vehicle-one.record", first),
+                                       self.write("vehicle-two.record", second))
+        self.assertEqual(found.count, 0)
+        second = copy.deepcopy(first)
+        second[0]["players"][0][5]["vehicle"] = rec.NOBODY
+        found = rec.replay_differences(self.write("vehicle-player.record", first),
+                                       self.write("vehicle-player-none.record", second))
+        self.assertEqual(found.count, 1)
+        self.assertTrue(found.samples[0][1].startswith("players"))
+        second = copy.deepcopy(first)
+        second[0]["own"]["vehicle"] = rec.NOBODY
+        found = rec.replay_differences(self.write("vehicle-own.record", first),
+                                       self.write("vehicle-own-none.record", second))
+        self.assertEqual(found.count, 1)
+        self.assertTrue(found.samples[0][1].startswith("own"))
+
+    def test_short_empty_sessions_fail_and_sparse_drawn_lists_match(self):
         short = base_ticks()[:2]
         empty_ticks = [{"tick": 3200, "steps": 1}, {"tick": 3201, "steps": 1}]
         cases = [("short", short), ("two empty ticks", empty_ticks)]
@@ -447,7 +470,8 @@ class RecordingTests(unittest.TestCase):
                 self.assertGreater(rec.replay_differences(path, path).count, 0)
                 self.assertGreater(rec.sent_differences(path, path).count, 0)
                 self.assertGreater(rec.drawn_differences(path, path)[0].count, 0)
-        # A single empty drawn list is allowed, but only frames with drawn rows count towards the 40.
+        # A single empty drawn list is allowed, and one drawn frame per session matches here; only
+        # frames with drawn rows count towards the 40 in Values drawn.
         frames = [{"microseconds": 16667, "place": [0] * 12, "opening_angle": 1.25, "aspect": 1.5,
                    "near": 0.0625, "far": 800, "drawn": []} for _ in range(20)]
         frames[0]["drawn"] = [{"object": 71, "network": 512, "template": "made_up_jeep",
