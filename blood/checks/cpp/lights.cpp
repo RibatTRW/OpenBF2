@@ -86,6 +86,7 @@ static world::LightSource* newLight(geom::LightManager* manager) {
     light->m_attenuationRange2 = number();
     read(light->m_absoluteTransformation);
     light->m_lightManager = manager;
+    light->addRef();  // the script holds each light, so taking it out never destroys it
     // What LightSource::init does once it has found the manager.
     manager->addLight(light);
     light->m_enabled = !t->getEnabled();
@@ -105,6 +106,8 @@ int main(int argc, char** argv) {
     players.answer(&world::PlayerManager::getLocalHumanPlayer, reinterpret_cast<void*>(&noPlayer));
     objectManager = reinterpret_cast<decltype(objectManager)>(grid.object());
     playerManager = reinterpret_cast<decltype(playerManager)>(players.object());
+    world::Object::mObjectManager = static_cast<world::ObjectManager*>(deviceObject());
+    world::responsePhysicsManager = static_cast<world::ResponsePhysicsManager*>(deviceObject());
     // The first gathering would register again the fixed lights that switching on has registered already, and
     // copy them for a restart of the device; neither changes a list.
     geom::g_gatherFirstCall = false;

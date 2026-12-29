@@ -21,6 +21,13 @@ namespace dice { namespace hfe {
 decltype(objectManager) objectManager = nullptr;
 decltype(playerManager) playerManager = nullptr;
 decltype(classManager) classManager = nullptr;
+namespace world {
+class PhysicsNodeManager;
+class ResponsePhysicsManager;
+ObjectManager* objectManager = nullptr;
+PhysicsNodeManager* physicsNodeManager = nullptr;
+ResponsePhysicsManager* responsePhysicsManager = nullptr;
+}
 namespace geom {
 decltype(g_LightManager) g_LightManager = nullptr;
 decltype(g_DebugRenderer) g_DebugRenderer = nullptr;
@@ -71,7 +78,8 @@ struct Fake {
     void* object() { return &table; }
 };
 
-// The graphics device and its textures, of which the manager only makes some while it is built: they hold nothing.
+// Every function of it does nothing. It stands for the graphics device, whose textures hold nothing, and for the lists
+// other parts of the engine keep of each object, none of which a light list depends on.
 static long quiet() { return 0; }
 struct FakeDevice : Fake { FakeDevice() { for (void*& s : slots) s = reinterpret_cast<void*>(&quiet); } };
 static void* deviceObject() { static FakeDevice device; return device.object(); }
