@@ -32,6 +32,11 @@ pub const LIGHT_LAMPS: u32 = 0x7FFFFFFF
 /// What the C++ passes for the lights of a bundled, static or skinned mesh, the terrain and the undergrowth.
 pub const TERRAIN_LIGHTS: u32 = 0x909
 pub const UNDERGROWTH_LIGHTS: u32 = 0xB09
+pub const MESH_LIGHTS: u32 = 0x8B01
+/// Instead of `MESH_LIGHTS` for a mesh whose fade is 0: only lights that move.
+pub const MESH_LIGHTS_FADED: u32 = 0x8B09
+/// The most lights the C++ client gathers for one bundled mesh, such as a vehicle.
+pub const MESH_LIGHTS_MOST: u64 = 3
 
 /// How far the camera may be from a light that casts its own shadows, and how many of each sort cast at once.
 const CASTING_REACH: f32 = 100.0
@@ -287,4 +292,56 @@ priv fn Lights.nearest_active(s: Lights, fixed: bool) -> Vec<u64> {
 pub fn Lights.casting_reach(s: Lights, light: u64) -> f32 {
     let l = s.all[light]
     if l.dynamic { l.reach() * s.range_scale } else { l.reach() }
+}
+
+/// One gathered light as a mesh's shader takes it.
+@derive(Copy)
+pub struct Lamp {
+    at: V3
+    /// 1 / range squared.
+    faint: f32
+    color: V3
+}
+
+/// `fade` is how much of the lights that stand still the mesh gets, 0 to 1.
+pub fn Lights.lamp(s: Lights, light: u64, fade: f32) -> Lamp {
+    let l = s.all[light]
+    let range = s.casting_reach(light)
+    let part: f32 = if l.dynamic { 1.0 } else { fade }
+    Lamp { at: l.at(), faint: 1.0 / (range * range), color: v3(l.color.x * part, l.color.y * part, l.color.z * part) }
+}
+
+/// What one nearby lamp adds to a mesh. The mesh is drawn once more for each of its lamps, over itself, with
+/// `window.Blend.Additive` and without writing the depth; its fragment shader returns `lamp_light`.
+///
+/// `base` is the mesh's own colour, its alpha 1 where the picture's alpha holds the gloss, and `clearness` how much of
+/// the place the fog leaves. The C++ client gives these lamps no shine. As in the game's shader, the light dims with the
+/// distance twice in the colour and once more in the alpha.
+pub const LAMP_LIGHT: str = """
+    uniform vec4 lamp_place;
+    uniform vec3 lamp_color;
+    vec4 lamp_light(vec3 world, vec3 facing, vec4 base, float clearness) {
+        vec3 way = lamp_place.xyz - world;
+        float near = clamp(1.0 - dot(way, way) * lamp_place.w, 0.0, 1.0);
+        float turn = clamp(dot(facing, normalize(way)) * 0.5 + 0.5, 0.0, 1.0);
+        return vec4(base.rgb * lamp_color * (turn * turn * near * near * clearness * base.a), base.a * near);
+    }
+    """
+
+/// Where a program with LAMP_LIGHT keeps its uniforms.
+@derive(Copy)
+pub struct LampUniforms {
+    priv place: i32
+    priv color: i32
+}
+
+/// Looks the uniforms up once, while loading.
+pub fn lamp_uniforms(program: window.Program) -> LampUniforms needs { window.Gl } fails { window.Error } {
+    LampUniforms { place: program.location("lamp_place")?, color: program.location("lamp_color")? }
+}
+
+/// Hands the lamp to the bound program.
+pub fn Lamp.shine(l: Lamp, u: LampUniforms) needs { window.Gl } {
+    window.Gl.uniform_4f(u.place, l.at.x, l.at.y, l.at.z, l.faint)
+    window.Gl.uniform_3f(u.color, l.color.x, l.color.y, l.color.z)
 }
