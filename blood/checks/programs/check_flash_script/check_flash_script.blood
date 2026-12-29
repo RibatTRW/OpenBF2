@@ -1,0 +1,36 @@
+/// Runs the cases of blood/checks/parts/flash_script.py through the port and prints what the C++
+/// side prints. Each case is written out before the next starts, so a case that stops the program
+/// is known by its missing end.
+namespace check_flash_script
+
+fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read(args[0])?)
+    let steps: Vec<str> = []
+    let name = ""
+    let lively = false
+    for line in text.lines() {
+        if line.starts_with("case ") {
+            let words = line.split(" ")
+            name = words[1].clone()
+            lively = words[2] != "bare"
+            steps = []
+        } else if line == "end" {
+            let w = std.io.StdoutWriter.new()
+            w.write_str("case $name\n")?
+            w.flush()?
+            let m = flash.script.start_watch(lively)
+            for s in steps {
+                flash.script.watch_step(mut m, s)
+                for l in flash.script.take_shown(mut m) {
+                    w.write_str(l)?
+                    w.write_byte(10)?
+                }
+            }
+            w.write_str("done\n")?
+            w.finish()?
+        } else {
+            steps.push(line.clone())
+        }
+    }
+}

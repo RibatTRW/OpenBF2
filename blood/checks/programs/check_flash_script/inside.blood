@@ -1,0 +1,546 @@
+/// The port's side of blood/checks/cpp/flash_script.cpp, line for line. The check copies this file
+/// beside the script machine, so it can list what a script left without opening the machine's
+/// fields to other packages.
+namespace flash.script
+
+struct Kid { name: str, clip: ObjectId }
+
+pub struct Watch {
+    out: Vec<str>,
+    lively: bool,
+    method: Value,
+    answers: i32,
+    clips: Vec<ObjectId>,
+    kids: Vec<Vec<Kid>>,
+    parents: Vec<ObjectId>,
+    games: Vec<bool>,
+}
+
+const HEX: str = "0123456789abcdef"
+const MARKS: str = "%'=,;(){}[]"
+
+fn spell(t: str) -> str {
+    let s = ""
+    for c in to_bytes(t) {
+        let plain = c > 32 && c < 127
+        for i in 0..MARKS.len() { if c == MARKS.byte(i) { plain = false } }
+        if plain {
+            s.push_byte(c)
+        } else {
+            s.push("%")
+            s.push_byte(HEX.byte((c >> 4).to_u64()))
+            s.push_byte(HEX.byte((c & 15).to_u64()))
+        }
+    }
+    s
+}
+
+fn number_bits(v: f64) -> str {
+    if v != v { return "nan" }
+    let u = v.to_bits()
+    if u == 0 { return "0" }
+    let s = ""
+    let shift: i32 = 60
+    let started = false
+    while shift >= 0 {
+        let digit = u >> shift.to_u64() & 15
+        if digit != 0 { started = true }
+        if started { s.push_byte(HEX.byte(digit)) }
+        shift -= 4
+    }
+    s
+}
+
+fn show_clip(m: Machine<Watch>, id: ObjectId) -> i32 {
+    for i in 0..m.host.clips.len() { if m.host.clips[i] == id { return i.to_i32() } }
+    -1
+}
+
+fn letter(k: Kind) -> str {
+    match k {
+        .Clip { text: _ } => "M",
+        .List => "L",
+        .Words { narrow: _, wide: _ } => "W",
+        .Truth { value: _ } => "B",
+        .Count { value: _ } => "N",
+        .Bag => "S",
+        .Paint { rgb: _, clip: _ } => "P",
+        .Plain => "O",
+    }
+}
+
+fn brief(m: Machine<Watch>, v: Value) -> str {
+    match v {
+        .Undefined => "u",
+        .Null => "z",
+        .Flag(b) => if b { "true" } else { "false" },
+        .Text(t) => "'${spell(t)}'",
+        .Number(n) => number_bits(n),
+        .Object(id) => {
+            if is_no_object(id) { return "nothing" }
+            let c = show_clip(m, id)
+            if c >= 0 { return "M$c" }
+            letter(m.objects[id.at.to_u64()].kind)
+        },
+        .Native(_) => "native",
+        .Function(f) => {
+            if is_no_function(f) { return "nofunction" }
+            "f${m.functions[f.at.to_u64()].program}:${m.functions[f.at.to_u64()].start}"
+        },
+    }
+}
+
+/// An object's text holds its address in the C++; the check numbers both sides' objects by the order
+/// they were first turned into text.
+fn order_of(seen: std.cell.Cell<u32>, last: std.cell.Cell<u32>) -> str {
+    if seen.get() == 0 {
+        last.set(last.get() + 1)
+        seen.set(last.get())
+    }
+    let s = ""
+    let n = seen.get()
+    let shift: i32 = 28
+    while shift >= 0 {
+        let digit = n >> shift.to_u32() & 15
+        if digit != 0 || s.len() > 0 { s.push_byte("0123456789ABCDEF".byte(digit.to_u64())) }
+        shift -= 4
+    }
+    "0x$s"
+}
+
+/// The machine's own log lines come first: they were written before this one.
+fn say_line(mut m: Machine<Watch>, s: str) {
+    flush_log(mut m)
+    m.host.out.push(s.clone())
+}
+
+fn flush_log(mut m: Machine<Watch>) {
+    if m.log.len() == 0 { return }
+    for l in take_log(mut m) {
+        let end = l.len()
+        while end > 0 && l.byte(end - 1) == 10 { end -= 1 }
+        m.host.out.push("log ${spell(slice(l, 0, end))}")
+    }
+}
+
+@overflow(wrap)
+fn name_number(t: str) -> u32 {
+    let h: u32 = 7
+    for c in to_bytes(t) { h = h * 31 + lower(c).to_u32() }
+    h >> 3
+}
+
+fn add_clip(mut m: Machine<Watch>, parent: ObjectId, game: bool) -> ObjectId {
+    let id = new_clip(mut m)
+    m.host.clips.push(id)
+    m.host.kids.push([])
+    m.host.parents.push(parent)
+    m.host.games.push(game)
+    id
+}
+
+fn kid(mut m: Machine<Watch>, clip: ObjectId, name: str, make: bool) -> ObjectId {
+    let at = show_clip(m, clip).to_u64()
+    for k in m.host.kids[at] { if same_name(k.name, name) { return k.clip } }
+    if !make { return no_object() }
+    let game = m.host.games[at]
+    let made = add_clip(mut m, clip, game)
+    m.host.kids[at].push(Kid { name: name.clone(), clip: made })
+    made
+}
+
+fn clip_answers(mut m: Machine<Watch>, clip: ObjectId, call: ClipCall, mut answer: Option<Value>) {
+    let place = show_clip(m, clip)
+    let at = place.to_u64()
+    let e = environment_of(m, clip)
+    match call {
+        .Get { name } => {
+            say_line(mut m, "M$place get '${spell(name)}'")
+            answer = variable(m, e, name)
+            if answer is .Some(_) { return }
+            let k = kid(mut m, clip, name, false)
+            if !is_no_object(k) {
+                answer = .Some(.Object(k))
+                return
+            }
+            if !m.host.lively { return }
+            let h = name_number(name)
+            let first: u8 = if name.len() > 0 { name.byte(0) } else { 0 }
+            if m.host.games[at] {
+                answer = .Some(if first >= 97 && first <= 122 { host_method(m) } else { .Object(kid(mut m, clip, name, true)) })
+                return
+            }
+            if first == 95 {
+                answer = .Some(.Number((h % 7).to_f64() * 0.5))
+                return
+            }
+            match h % 6 {
+                0 => {},
+                1 => { answer = .Some(.Number((h % 11).to_f64())) },
+                2 => { answer = .Some(.Text("kept")) },
+                3 => { answer = .Some(host_method(m)) },
+                _ => { answer = .Some(.Object(kid(mut m, clip, name, true))) },
+            }
+        },
+        .Set { name, value } => {
+            let shown = brief(m, value)
+            say_line(mut m, "M$place set '${spell(name)}' $shown")
+            set_variable(mut m, e, name, value)
+        },
+        .Child { name } => {
+            say_line(mut m, "M$place child '${spell(name)}'")
+            if name == "." || name == "this" {
+                answer = .Some(.Object(clip))
+            } else if name == ".." {
+                answer = .Some(.Object(m.host.parents[at]))
+            } else if name == "_level0" || name == "_root" {
+                answer = .Some(.Object(m.host.clips[0]))
+            } else {
+                answer = .Some(.Object(kid(mut m, clip, name, false)))
+            }
+        },
+        .Enumerate { env } => {
+            say_line(mut m, "M$place enumerate")
+            for n in names(m.envs[e.to_u64()].variables) { push_operand(mut m, env, .Text(n.clone())) }
+        },
+        .Frame => {
+            say_line(mut m, "M$place frame")
+            answer = .Some(.Number(4.0))
+        },
+        .GotoFrame { frame } => say_line(mut m, "M$place goto $frame"),
+        .ApplyFrame { frame } => say_line(mut m, "M$place apply $frame"),
+        .GotoLabel { label } => say_line(mut m, "M$place label '${spell(label)}'"),
+        .QueueLabel { label } => say_line(mut m, "M$place queue '${spell(label)}'"),
+        .Play => say_line(mut m, "M$place play"),
+        .Stop => say_line(mut m, "M$place stop"),
+        .CallFrame { frame } => {
+            let shown = brief(m, frame)
+            say_line(mut m, "M$place callframe $shown")
+        },
+        .Clone { name, new_name, depth } => say_line(mut m, "M$place clone '${spell(name)}' '${spell(new_name)}' ${depth & 0xFFFF}"),
+        .Remove { name } => say_line(mut m, "M$place remove '${spell(name)}'"),
+        .StartDrag { center, bound } => {
+            // The C++ turns the bounds into the player's units before it hands them on; in the port
+            // the clip does.
+            let s = "M0 drag M$place ${if center { "center" } else { "free" }}"
+            for v in bound { s.push(" ${number_bits((v.to_f32() * 20.0).to_f64())}") }
+            say_line(mut m, s)
+        },
+        .StopDrag => say_line(mut m, "M$place undrag"),
+        .Timer => {
+            say_line(mut m, "M$place timer")
+            let t: f32 = 1.2345
+            answer = .Some(.Number(t.to_f64()))
+        },
+        .Command { command, argument } => say_line(mut m, "command '${spell(command)}' '${spell(argument)}'"),
+        .Tint { rgb } => say_line(mut m, "M$place tint ${number_bits((rgb >> 16 & 255).to_f64())} ${number_bits((rgb >> 8 & 255).to_f64())} ${number_bits((rgb & 255).to_f64())}"),
+        .Class { name, class: _ } => say_line(mut m, "class '${spell(name)}'"),
+    }
+}
+
+/// The one function the watched game offers; every clip gives the same.
+fn host_method(m: Machine<Watch>) -> Value { m.host.method.clone() }
+
+fn arguments(m: Machine<Watch>, call: Call) -> str {
+    let s = ""
+    for i in 0..call.args.len() {
+        if i >= 1000 { break }
+        if i > 0 { s.push(",") }
+        s.push(brief(m, call.args[i]))
+    }
+    s
+}
+
+fn game_method(mut m: Machine<Watch>, call: Call, mut result: Value) {
+    let shown = arguments(m, call)
+    say_line(mut m, "method ($shown)")
+    let n = m.host.answers
+    m.host.answers = n + 1
+    match n % 6 {
+        0 => {},
+        1 => { result = .Number((n + 1).to_f64()) },
+        2 => { result = .Flag(true) },
+        3 => { result = .Text("said") },
+        4 => {
+            let clip = m.host.clips[0]
+            result = .Object(kid(mut m, clip, "made", true))
+        },
+        _ => {
+            let rows = new_list(mut m)
+            for i in 0..3 {
+                let row = new_list(mut m)
+                let fields = new_object(mut m)
+                set_member(mut m, fields, "id", .Number(i.to_f64()))
+                push(mut m, row, .Object(fields))
+                push(mut m, row, .Text("cell"))
+                push(mut m, rows, .Object(row))
+            }
+            result = .Object(rows)
+        },
+    }
+}
+
+fn test_say(mut m: Machine<Watch>, call: Call, mut result: Value) {
+    let s = "say"
+    for i in 0..call.args.len() {
+        if i >= 1000 { break }
+        let v = call.args[i].clone()
+        s.push(" ${brief(m, v)}/'${spell(text_of(m, v))}'/${number_bits(number_of(m, v))}/${if flag_of(m, v) { "true" } else { "false" }}")
+    }
+    say_line(mut m, s)
+    if call.args.len() > 0 { result = call.args[0].clone() }
+}
+
+fn test_call(mut m: Machine<Watch>, call: Call, mut result: Value) {
+    if call.args.len() < 2 { return }
+    let on = if call.args[1] is .Object(id) { id } else { no_object() }
+    result = call_function(mut m, call.args[0].clone(), on, [call.args[0].clone(), call.args[1].clone()])
+}
+
+fn watch_answer(mut m: Machine<Watch>, what: str, args: Vec<Data>, mut answer: Data) {
+    say_line(mut m, "key ${data_whole(args[0])}")
+    answer = .Whole(0x8001)
+}
+
+pub fn start_watch(lively: bool) -> Machine<Watch> {
+    let host = Watch { out: [], lively, method: .Undefined, answers: 0, clips: [], kids: [], parents: [], games: [] }
+    let m = new_machine(move host, watch_answer)
+    set_clip_side(mut m, clip_answers)
+    m.host.method = native_value(mut m, "method", game_method)
+    let root = add_clip(mut m, no_object(), false)
+    let k = kid(mut m, root, "k1", true)
+    let _ = kid(mut m, k, "k2", true)
+    let e = environment_of(m, root)
+    set_variable(mut m, e, "say", native_value(mut m, "say", test_say))
+    set_variable(mut m, e, "invoke", native_value(mut m, "invoke", test_call))
+    set_variable(mut m, e, "setInterval", native_value(mut m, "setInterval", set_interval))
+    set_variable(mut m, e, "clearInterval", native_value(mut m, "clearInterval", clear_interval))
+    if lively {
+        let game = add_clip(mut m, root, true)
+        let global = global_object(m)
+        set_member(mut m, global, "dice", .Object(game))
+    }
+    move m
+}
+
+enum Met { Thing(ObjectId), Script(FunctionId) }
+
+/// Everything the scripts left, objects in the order they are met.
+struct Listing {
+    /// Places of objects and functions, by their place in the machine; -1 where not met.
+    objects: Vec<i32>,
+    functions: Vec<i32>,
+    natives: Vec<i32>,
+    met: i32,
+    met_natives: i32,
+    waiting: Vec<Met>,
+}
+
+fn l_native(mut l: Listing, n: u32) -> str {
+    let at = n.to_u64()
+    if l.natives[at] < 0 {
+        l.natives[at] = l.met_natives
+        l.met_natives += 1
+    }
+    "c${l.natives[at]}"
+}
+
+fn l_object(m: Machine<Watch>, mut l: Listing, id: ObjectId) -> str {
+    if is_no_object(id) { return "nothing" }
+    let c = show_clip(m, id)
+    if c >= 0 { return "M$c" }
+    let at = id.at.to_u64()
+    if l.objects[at] < 0 {
+        l.objects[at] = l.met
+        l.met += 1
+        l.waiting.push(.Thing(id))
+    }
+    "${letter(m.objects[at].kind)}${l.objects[at]}"
+}
+
+fn l_function(mut l: Listing, f: FunctionId) -> str {
+    if is_no_function(f) { return "nofunction" }
+    let at = f.at.to_u64()
+    if l.functions[at] < 0 {
+        l.functions[at] = l.met
+        l.met += 1
+        l.waiting.push(.Script(f))
+    }
+    "F${l.functions[at]}"
+}
+
+fn l_value(m: Machine<Watch>, mut l: Listing, v: Value) -> str {
+    match v {
+        .Object(id) => l_object(m, mut l, id),
+        .Native(n) => l_native(mut l, n),
+        .Function(f) => l_function(mut l, f),
+        _ => brief(m, v),
+    }
+}
+
+fn show_object(m: Machine<Watch>, mut l: Listing, id: ObjectId, mut out: Vec<str>) {
+    let at = id.at.to_u64()
+    let s = l_object(m, mut l, id)
+    if m.objects[at].kind is .List {
+        s.push(" [")
+        for i in 0..m.objects[at].items.len() {
+            if i > 0 { s.push(",") }
+            s.push(l_value(m, mut l, m.objects[at].items[i]))
+        }
+        s.push("]")
+    }
+    if m.objects[at].kind is .Words { narrow, wide } {
+        s.push(" '${spell(narrow)}' wide")
+        for u in std.utf16.utf8_to_utf16(wide) { s.push(" $u") }
+    }
+    if m.objects[at].kind is .Truth { value } { s.push(if value { " true" } else { " false" }) }
+    if m.objects[at].kind is .Count { value } { s.push(" ${number_bits(value)}") }
+    if m.objects[at].kind is .Paint { rgb, clip } { s.push(" $rgb ${l_object(m, mut l, clip)}") }
+    let a = l_object(m, mut l, m.objects[at].instance_prototype)
+    let b = l_object(m, mut l, m.objects[at].prototype)
+    let c = l_function(mut l, m.objects[at].constructor)
+    s.push(" ($a,$b,$c)")
+    for e in m.objects[at].members.table {
+        if e.next != EMPTY { if e.value is .Some(v) { s.push(" ${spell(e.name)}=${l_value(m, mut l, v)}") } }
+    }
+    for e in m.objects[at].accessors.table {
+        if e.next != EMPTY {
+            if e.value is .Some(x) {
+                let g = l_function(mut l, x.getter)
+                let t = l_function(mut l, x.setter)
+                s.push(" ${spell(e.name)}={$g,$t}")
+            }
+        }
+    }
+    out.push(s)
+}
+
+fn show_function(m: Machine<Watch>, mut l: Listing, f: FunctionId, mut out: Vec<str>) {
+    let x = m.functions[f.at.to_u64()].clone()
+    let s = "${l_function(mut l, f)} ${x.program}:${x.start}+${x.length}${if x.registers { " registers " } else { " " }}${x.flags}"
+    for a in x.args { s.push(" ${a.register}:${spell(a.name)}") }
+    s.push(" ${l_object(m, mut l, x.statics)}")
+    out.push(s)
+}
+
+fn new_listing(m: Machine<Watch>) -> Listing {
+    let l = Listing { objects: [], functions: [], natives: [], met: 0, met_natives: 0, waiting: [] }
+    for _ in 0..m.objects.len() { l.objects.push(-1) }
+    for _ in 0..m.functions.len() { l.functions.push(-1) }
+    for _ in 0..m.natives.len() { l.natives.push(-1) }
+    l
+}
+
+fn list_all(m: Machine<Watch>, mut l: Listing, mut out: Vec<str>) {
+    for i in 0..m.host.clips.len() {
+        let e = environment_of(m, m.host.clips[i]).to_u64()
+        let s = "M$i stack"
+        for v in m.envs[e].stack { s.push(" ${l_value(m, mut l, v)}") }
+        s.push(" registers")
+        for k in 0..m.envs[e].registers.len() {
+            let v = m.envs[e].registers[k].clone()
+            if v is .Undefined { continue }
+            s.push(" $k=${l_value(m, mut l, v)}")
+        }
+        s.push(" locals")
+        for k in 0..m.envs[e].locals.len() {
+            s.push(" ${spell(m.envs[e].locals[k].0)}=${l_value(m, mut l, m.envs[e].locals[k].1)}")
+        }
+        let this = l_object(m, mut l, m.envs[e].this)
+        let parent = l_function(mut l, m.envs[e].super_constructor)
+        s.push(" this $this super $parent on M${show_clip(m, m.envs[e].target)}")
+        for v in m.envs[e].variables.table {
+            if v.next != EMPTY { if v.value is .Some(x) { s.push(" ${spell(v.name)}=${l_value(m, mut l, x)}") } }
+        }
+        out.push(s)
+    }
+    let s = "modules"
+    for v in m.modules.table {
+        if v.next != EMPTY { if v.value is .Some(x) { s.push(" ${spell(v.name)}=${l_value(m, mut l, x)}") } }
+    }
+    out.push(s)
+    let i: u64 = 0
+    while i < l.waiting.len() {
+        let next = l.waiting[i].clone()
+        i += 1
+        match next {
+            .Thing(id) => show_object(m, mut l, id, mut out),
+            .Script(f) => show_function(m, mut l, f, mut out),
+        }
+    }
+    out.push("next timer ${m.next_interval} timers ${count(m.intervals)}")
+}
+
+fn call_all(mut m: Machine<Watch>, skipped: Vec<u64>) {
+    let l = new_listing(m)
+    let unused: Vec<str> = []
+    list_all(m, mut l, mut unused)
+    let holders: Vec<ObjectId> = []
+    for _ in 0..m.functions.len() { holders.push(no_object()) }
+    for w in l.waiting {
+        let .Thing(id) = w else { continue }
+        for e in m.objects[id.at.to_u64()].members.table {
+            if e.next == EMPTY { continue }
+            if e.value is .Some(.Function(f)) {
+                if !is_no_function(f) && is_no_object(holders[f.at.to_u64()]) { holders[f.at.to_u64()] = id }
+            }
+        }
+    }
+    let n: u64 = 0
+    for w in l.waiting {
+        let .Script(f) = w else { continue }
+        let left_out = false
+        for s in skipped { if s == n { left_out = true } }
+        if !left_out {
+            let clip = m.host.clips[0]
+            let on = if is_no_object(holders[f.at.to_u64()]) { clip } else { holders[f.at.to_u64()] }
+            say_line(mut m, "call $n")
+            m.call_super = no_function()
+            let v = call_function(mut m, .Function(f), on, [.Number((n % 5).to_f64()), .Text("text"), .Object(clip)])
+            let shown = brief(m, v)
+            say_line(mut m, "gave $shown")
+        }
+        n += 1
+    }
+}
+
+fn from_hex(t: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < t.len() {
+        out.push(nibble(t.byte(i)) << 4 | nibble(t.byte(i + 1)))
+        i += 2
+    }
+    out
+}
+
+fn nibble(b: u8) -> u8 { if b <= 57 { b - 48 } else { b - 87 } }
+
+pub fn take_shown(mut m: Machine<Watch>) -> Vec<str> { std.mem.replace(mut m.host.out, []) }
+
+/// One line of a case file. "calls" is followed by the calls the C++ cannot finish.
+pub fn watch_step(mut m: Machine<Watch>, what: str) {
+    let word = what.split(" ")
+    if word[0] == "run" {
+        let clip = m.host.clips[(std.text.parse_i64(word[1]) ?? 0).to_u64()]
+        let program = add_program(mut m, from_hex(if word.len() > 2 { word[2] } else { "" }).view_of())
+        run_program(mut m, clip, program)
+    } else if word[0] == "tick" {
+        say_line(mut m, "tick")
+        run_intervals(mut m, (std.num.parse_f64(word[1]) ?? 0.0).to_f32())
+    } else if word[0] == "key" {
+        say_line(mut m, "press")
+        key_event(mut m, (std.text.parse_i64(word[1]) ?? 0).to_i32(), word[2] == "1")
+    } else if word[0] == "dump" {
+        flush_log(mut m)
+        let l = new_listing(m)
+        let out: Vec<str> = []
+        list_all(m, mut l, mut out)
+        for x in out { m.host.out.push(x.clone()) }
+    } else if word[0] == "calls" {
+        let skipped: Vec<u64> = []
+        for i in 1..word.len() { skipped.push((std.text.parse_i64(word[i]) ?? 0).to_u64()) }
+        call_all(mut m, skipped)
+    }
+    flush_log(mut m)
+}
