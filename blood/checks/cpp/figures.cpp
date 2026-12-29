@@ -767,6 +767,7 @@ struct AmmoHud : BF2HudManager {
 struct AmmoEvents : EventManager {
     int post_category = -1, post_id = -1;
     bool post_null = false;
+    std::vector<int> regs;
     unsigned int postEvent(EventCategory, EventNode*, float) override { return 0; }
     unsigned int postEvent(EventCategory c, unsigned int i, void* d, float) override {
         g_vehicle_trace += 'E'; post_category = int(c); post_id = int(i); post_null = d == nullptr; return 0;
@@ -776,7 +777,7 @@ struct AmmoEvents : EventManager {
     bool processEvents(float) override { return true; }
     void removePendingEvents() override {}
     bool removeEvent(unsigned int) override { return true; }
-    bool registerEventHandler(EventCategory, IEventListener*, int) override { return true; }
+    bool registerEventHandler(EventCategory c, IEventListener*, int) override { regs.push_back((int)c); return true; }
     bool unregisterEventHandler(EventCategory, IEventListener*) override { return true; }
 };
 
@@ -1538,7 +1539,8 @@ void vehicle(const char* path) {
         std::string vstr = txt(adapter.float_key) + ":" + sb(adapter.float_value) + ":" + sb(rig.framework.freq) + ":" + sb(rig.framework.roll) + ":" + sb(rig.framework.scale) + ":" + sb(rig.framework.interference) + ":" + std::string(ctxt(v->m_vehicleName)) + ":" + std::to_string(v->m_maxClimbSpeed) + ":" + sb(v->m_unknown28c) + ":" + sb(v->m_torque) + ":" + sb(v->m_field1e8) + ":" + ctxt(v->m_torqueString) + ":" + sb(v->m_torqueAngle) + ":" + sb(rig.msg->m_duration) + ":" + std::to_string(hud.mode_set) + ":" + (hud.mode_set_prev ? "1" : "0");
         std::string ostr = join_icons() + ":" + join_ixy(v->m_occupantX) + ":" + join_ixy(v->m_occupantY) + ":" + join_shows() + ":" + join_names() + ":" + join_col(0) + ":" + join_col(1) + ":" + join_col(2);
         auto map_saved = [&]() { HudMap* m = reinterpret_cast<HudMap*>(rig.map_buf); std::string s; for (int i = 0; i != 10; ++i) s += (i ? "," : "") + std::to_string(m->m_field69c[i]); return s; };
-        std::string bkstr = std::string(v->m_vehicleIconShow ? "1" : "0") + (v->m_vehicleArmorShow ? "1" : "0") + (v->m_playerHealthShow ? "1" : "0") + ":" + (v->m_playerHealthBlink ? "1" : "0") + (v->m_vehicleArmorBlink ? "1" : "0") + (v->m_playerStaminaBlink ? "1" : "0") + (v->m_nightVisionGaugeBlink ? "1" : "0") + (v->m_vehicleStaminaBlink ? "1" : "0") + ":" + txt(v->m_localKitName) + ":" + std::to_string(rig.whud.lock_state);
+        std::string regs; for (int c : events.regs) regs += (regs.empty() ? "" : ",") + std::to_string(c); if (regs.empty()) regs = "-";
+        std::string bkstr = std::string(v->m_vehicleIconShow ? "1" : "0") + (v->m_vehicleArmorShow ? "1" : "0") + (v->m_playerHealthShow ? "1" : "0") + ":" + (v->m_playerHealthBlink ? "1" : "0") + (v->m_vehicleArmorBlink ? "1" : "0") + (v->m_playerStaminaBlink ? "1" : "0") + (v->m_nightVisionGaugeBlink ? "1" : "0") + (v->m_vehicleStaminaBlink ? "1" : "0") + ":" + txt(v->m_localKitName) + ":" + std::to_string(rig.whud.lock_state) + ":" + regs;
         std::string gestr = std::string(reinterpret_cast<HudMap*>(rig.map_buf)->m_expandedMap ? "1" : "0") + ":" + std::to_string(reinterpret_cast<HudMap*>(rig.map_buf)->m_zoomLevel) + ":" + map_saved() + ":" + std::to_string(hud.vehicle_type) + ":" + std::to_string(events.post_category) + ":" + std::to_string(events.post_id) + ":" + std::string(events.post_null ? "1" : "0");
         std::printf("vehicle gui=%d a4=%d f170=%d f294=%d killed=%d xh=%d health=%s armor=%s pass=%d turret=%d para=%d f020=%d f01c=%s f018=%s | close=%d%d%d | active=%d%d%d | warnings=%zu:%s | adapter=%d:%d:%s | trace=%s | L=%d %s %s %s %s %s %s %s %s %s %s %s | P=%s %s %s | A=%s:%s:%s,%s,%s,%s,%s,%s,%s,%s:%s:%s:%d:%d | R=%u | PI=%s:%d%d%d:%s:%s:%d%d%d:%s:%s:%d:%s,%s,%s,%s:%s,%s,%s,%s:%s,%s,%s,%s:%d%d%d:%s:%s | EV=%s | GE=%s | BK=%s | VA=%s | V=%s | O=%s\n",
             v->getGuiIndex(), v->m_field0a4, v->m_field170, v->m_field294 ? 1 : 0, v->m_killedState ? 1 : 0, v->m_crossHairMode,
@@ -1593,6 +1595,7 @@ void vehicle(const char* path) {
         last_bits = 0;
         if (op == "new") {
             dropV(v);
+            events.regs.clear();
             v = makeV();
             hud.self = v;
             resetWorld();
