@@ -58,7 +58,7 @@ class Script(objects.Script):
                 ("disttomindamage", [5, 60, 200], 0.5), ("timetoremovetk", [-1, 0, 0.3, 2], 0.4), ("addtoprojectilelist", [1], 0.2),
                 ("hasontimeeffect", [0, 1], 0.5), ("invisible", [1], 0.15), ("armingdelay", [0, 0.1, 0.5, 1.7], 0.4), ("startdelay", [0, 0.2], 0.3),
                 ("detonateafterprojectilestopped", [1], 0.25), ("detonateafterprojectilestoppedminspeed", [0.125, 2, 40], 0.4),
-                ("tracertemplate", ["glow"], 0.3), ("tracerscaler", [0, 1], 0.35), ("maxtracerscaler", [20, 150], 0.3),
+                ("tracertemplate", ["glow", "glow", "nothing"], 0.4), ("tracerscaler", [0, 1], 0.35), ("maxtracerscaler", [20, 150], 0.3),
                 ("mintracerscaler", [1, 7], 0.3), ("tracersizemodifier", [0.5, 1, 3], 0.3), ("tracerconvergedistance", [0, 3, 80], 0.4),
                 ("visibleon3dmap", [1], 0.2), ("acceleration", push, 0.35), ("maxspeed", [0, 50, 600], 0.4),
                 ("useprojectilecamera", [1], 0.35), ("timetolive", [self.life()], 0.8), ("traileffecttemplate", ["smoke", "foam", "nothing"], 0.4)):
@@ -84,11 +84,11 @@ class Script(objects.Script):
         self.lines += ["template EffectBundle smoke 0 0 0 - 0", f"draw {r.choice(['CRD_NONE/-1/0/0', 'CRD_NONE/1/0/0', 'CRD_UNIFORM/-1/3/0'])}", "tpart 9 0",
                        "template EffectBundle foam 0 0 0 - 0", f"draw {self.life()}", "template Camera lens 0 0 0 - 0",
                        "template Bundle spark 0 0 0 - 0", f"tpart 5 {r.randint(0, 1)}", "template PlayerControlObject seat 0 0 0 - 0",
-                       "template GenericFireArm gun 0 0 0 - 0"]
+                       "template GenericFireArm gun 0 0 0 - 0", "template Soldier man 0 0 0 - 0"]
         kinds = r.randint(2, 4)
         for i in range(kinds):
             self.shot(r.choice(["pellet", "teargas_can", "flashbang_can", "molotovcocktail", "dart", "AAV_TYPE95guns_Projectile"]) + ("" if i == 0 else str(i)))
-        self.first, self.kinds = 6, kinds
+        self.first, self.kinds = 7, kinds
 
     def step(self):
         r, k = self.r, self.k()
@@ -102,7 +102,7 @@ class Script(objects.Script):
         turn = " ".join(bits(t / long) for t in turn)
         return r.choice([lambda: clock] * 9 + [
             lambda: f"make {shot} {int(r.random() < 0.35)} {self.place()} {speed()}", lambda: f"make {shot} {int(r.random() < 0.35)} {self.place()} {speed()}",
-            lambda: f"make {r.choice([4, 5])} 0 {self.place()} {speed()}", lambda: f"create {shot} {r.choice([0, 3, 4])} {self.place()}",
+            lambda: f"make {r.choice([4, 5, 6])} 0 {self.place()} {speed()}", lambda: f"create {shot} {r.choice([0, 3, 4])} {self.place()}",
             lambda: f"hang {k} {self.k()}", lambda: f"kill {k}",
             *[lambda: f"launch {k} {r.choice(['-', self.k()])} {r.choice(['-', self.k()])} {r.randint(0, 1)} {r.randint(0, 2)}"] * 4,
             *[lambda: f"hit {k} {r.choice(['-', self.k()])} {speed()} {self.way(1)} {self.way(2)} {r.randint(-1, 5)} {r.randint(0, 5)}"] * 2,
@@ -120,6 +120,55 @@ class Script(objects.Script):
         self.world()
         self.tick, self.start = 0, self.r.choice([0.0, 512.3, 40000.7])
         self.lines += [self.step() for _ in range(steps)]
+
+    def hand_over(self, ticks):
+        """The server's projectile takes over from the client's own guess for the same shot: launch, both fly, then the
+        word of the server in every tick. Some are hit, get wet, hang on something or go off on the way."""
+        r = self.r
+        self.world()
+        self.lines = self.lines[:len(self.lines) - self.lines[::-1].index("template Soldier man 0 0 0 - 0")]
+        self.shot("grenade", 1)
+        self.tick, start = 0, r.choice([0.0, 512.3])
+        at, speed = [r.uniform(-300, 300) for _ in range(3)], [r.gauss(0, r.choice([4, 60, 400])) for _ in range(3)]
+        words = lambda numbers: " ".join(bits(n) for n in numbers)
+        flat = "1065353216 0 0 0 1065353216 0 0 0 1065353216"
+        self.lines += [f"make {self.first} 1 {flat} {words(at)} {words(speed)}", "launch 0 - - 0 0"]
+        wait = r.choice([0, 1, 4, 9])
+        turn = [r.gauss(0, 1) for _ in range(4)]
+        for tick in range(ticks):
+            self.tick += 1
+            now = self.tick / 30
+            if tick == wait:
+                self.lines += [f"make {self.first} 0 {flat} {words(at)} {words(speed)}", "launch 1 - - 0 0", "guess 1 0 1"]
+            if tick >= wait:
+                turn = [t + r.gauss(0, 0.1) for t in turn]
+                long = math.sqrt(sum(t * t for t in turn))
+                place = [a + s * now + r.gauss(0, 0.2) for a, s in zip(at, speed)]
+                self.lines.append(f"predict 1 {int(r.random() < 0.03)} {bits(1000 * now)} {words(t / long for t in turn)} {words(place)}")
+            self.lines.append(f"pass {self.tick} {now!r} {start + now!r} {bits(1 / 30)}")
+            if r.random() < 0.12:
+                k = r.randint(0, 2)
+                self.lines.append(r.choice([
+                    lambda: f"hit {k} - {self.way(60)} {self.way(1)} {self.way(2)} {r.randint(-1, 5)} {r.randint(0, 5)}", lambda: f"water {k} {bits(r.choice([0.05, 3.0]))}",
+                    lambda: f"damage {k} {self.way(900)}", lambda: f"tell {k} {r.choice([24, 29, 31])}", lambda: f"go {k} {r.randint(0, 1)}", lambda: f"off {k} 1 0",
+                    lambda: f"make {self.first} 1 {flat} {words(at)} {words(speed)}", lambda: f"guess 1 {r.randint(2, 3)} 1", lambda: "guess 1 0 0"])())
+
+    def wears_off(self):
+        """The damage at points nearer and farther than where it starts and ends to fall, in the air and under water."""
+        r = self.r
+        self.world()
+        start, end = r.choice([5, 20, 60]), r.choice([80, 200, 400])
+        self.lines.append("template GenericProjectile worn 2 6 0 - 0")
+        self.lines += [f"prop {key} {value}" for key, value in (
+            ("physicstype", "Point"), ("damage", r.choice([12, 35.5, 400])), ("mindamage", r.choice([-1, 3, 10])),
+            ("disttostartlosedamage", start), ("disttomindamage", end), ("timetolive", "CRD_NONE/60/0/0"))]
+        self.lines += [f"make {self.first + self.kinds} 0 1065353216 0 0 0 1065353216 0 0 0 1065353216 0 0 0 0 0 0", "launch 0 - - 0 0"]
+        for wet, unit in ((0.0, 1.0), (0.4, 100.0)):
+            self.lines.append(f"water 0 {bits(wet)}")
+            for _ in range(6):
+                way = [r.gauss(0, 1) for _ in range(3)]
+                far = r.uniform(0.5 * start, 1.2 * end) / unit / math.sqrt(sum(f * f for f in way))
+                self.lines.append("damage 0 " + " ".join(bits(f * far) for f in way))
 
     def shoots(self, kinds, each):
         """Every kind of flight there is, from the launch to the end."""
@@ -150,6 +199,10 @@ def script(seed, scenarios, steps, kinds, each):
     s = Script(seed)
     for _ in range(scenarios):
         s.scenario(steps)
+    for _ in range(scenarios // 2):
+        s.hand_over(50)
+    for _ in range(scenarios // 10):
+        s.wears_off()
     s.shoots(kinds, each)
     return "\n".join(s.lines) + "\n"
 

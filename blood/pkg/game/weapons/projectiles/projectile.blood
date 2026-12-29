@@ -567,9 +567,15 @@ priv fn start_trail(mut w: game.World, id: game.objects.ObjectId) {
 
 // The visible round, and the camera in a missile.
 
+/// Whether its template has a look for a visible round. A weapon asks before it makes one.
+pub fn has_tracer(w: game.World, id: game.objects.ObjectId) -> bool {
+    let t = template_of(w, id)
+    t.tracer != "" && t.tracer_exists
+}
+
 /// Makes it the visible round of another one, drawn as its template says.
 pub fn turn_into_tracer(mut w: game.World, id: game.objects.ObjectId, tracer: bool) {
-    if template_of(w, id).tracer != "" {
+    if has_tracer(w, id) {
         w.weapons.projectiles.list[at(w, id)].look = .Tracer
         game.objects.size_changed(mut w, id)
         game.objects.update_flags(mut w, id, 0x1802, 0)
@@ -583,11 +589,18 @@ pub fn set_tracer(mut w: game.World, id: game.objects.ObjectId, tracer: game.obj
     game.objects.update_flags_below(mut w, id, game.objects.UPDATES, 0)
 }
 
+/// The classes that answer as IPlayerControlObject: a player sits in them, or is them.
+priv fn is_controlled(w: game.World, id: game.objects.ObjectId) -> bool {
+    let class = game.objects.class_of(w, id)
+    class == .PlayerControlObject || class == .Soldier || class == .Parachute || class == .FreeCamera
+        || class == .LadderContainer || class == .ZiplineContainer || class == .GrapplingHookRopeContainer
+}
+
 /// The seat that `id` belongs to, if it is on one.
 priv fn seat_above(w: game.World, id: Option<game.objects.ObjectId>) -> Option<game.objects.ObjectId> {
     let next = id
     while next is .Some(o) {
-        if game.objects.class_of(w, o) == .PlayerControlObject { return next }
+        if is_controlled(w, o) { return next }
         next = game.objects.get(w, o).parent
     }
     .None
@@ -624,13 +637,13 @@ pub fn set_under_water(mut w: game.World, id: game.objects.ObjectId, depth: f32)
     w.weapons.projectiles.list[p].flight = .Some(f)
 }
 
-/// Seats keep their own physics.
+/// Seats and soldiers keep their own physics.
 priv fn reset_bodies(mut w: game.World, id: game.objects.ObjectId) {
     if game.objects.get(w, id).node is .Some(node) { game.movement.reset_node(mut w, node) }
     if game.objects.get(w, id).response is .Some(r) { game.movement.reset_response(mut w, r) }
     let child = game.objects.get(w, id).child
     while child is .Some(c) {
-        if game.objects.class_of(w, c) != .PlayerControlObject { reset_bodies(mut w, c) }
+        if !is_controlled(w, c) { reset_bodies(mut w, c) }
         child = game.objects.get(w, c).sibling
     }
 }
@@ -645,7 +658,7 @@ priv fn hold_bodies(mut w: game.World, id: game.objects.ObjectId, held: bool) {
     w.objects.list[game.objects.at(w, id)].update_group = if held { NO_PHYSICS } else { 0 }
     let child = game.objects.get(w, id).child
     while child is .Some(c) {
-        if game.objects.class_of(w, c) != .PlayerControlObject { hold_bodies(mut w, c, held) }
+        if !is_controlled(w, c) { hold_bodies(mut w, c, held) }
         child = game.objects.get(w, c).sibling
     }
 }

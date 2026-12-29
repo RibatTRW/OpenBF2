@@ -336,7 +336,7 @@ struct PartTemplate : IObjectTemplateComponent
 
 static const struct { const char* name; unsigned id; } classes[] = {
     {"Bundle", CID_BundleTemplate}, {"GenericFireArm", CID_GenericFireArmTemplate}, {"Camera", CID_CameraTemplate},
-    {"PlayerControlObject", CID_PlayerControlObjectTemplate}, {"EffectBundle", CID_EffectBundleTemplate}};
+    {"PlayerControlObject", CID_PlayerControlObjectTemplate}, {"Soldier", CID_SoldierTemplate}, {"EffectBundle", CID_EffectBundleTemplate}};
 static unsigned class_id(const string& name)
 {
     for (const auto& c : classes) if (name == c.name) return c.id;
@@ -360,7 +360,7 @@ struct TestedBundle : Bundle
         IObject* const self = const_cast<TestedBundle*>(this);
         const unsigned id = this->getTemplate()->getClassID();
         if (iid == IID_IWeaponObject) return id == CID_GenericFireArmTemplate ? stand_in(weapon_table(), self) : 0;
-        if (iid == IID_IPlayerControlObject) return id == CID_PlayerControlObjectTemplate ? stand_in(seat_table(), self) : 0;
+        if (iid == IID_IPlayerControlObject) return id == CID_PlayerControlObjectTemplate || id == CID_SoldierTemplate ? stand_in(seat_table(), self) : 0;
         if (iid == IID_ICameraObject) return id == CID_CameraTemplate ? stand_in(camera_table(), self) : 0;
         return Bundle::queryInterface(iid);
     }
@@ -717,6 +717,12 @@ static void run(const Words& w)
 }
 
 template <class T> static T* weak_target(void* control) { return control ? static_cast<T*>(static_cast<typename WeakPtr<IObject>::Ctrl*>(control)->target) : 0; }
+// 0 no geometry, 1 its own, 2 that of a tracer.
+static int look_of(Shot* s)
+{
+    const Geometry* const g = static_cast<const Geometry*>(s->m_geometry);
+    return !g ? 0 : g->of == static_cast<const void*>(static_cast<const ShotTemplate*>(s->m_template)) ? 1 : 2;
+}
 static unsigned tracer_of(Shot* s)
 {
     WeakPtr<IProjectileObject>::Ctrl* const c = static_cast<WeakPtr<IProjectileObject>::Ctrl*>(s->m_associatedTracerWeak);
@@ -735,7 +741,7 @@ static void print_all()
                            s->m_countHit, s->m_explosionType, bits(s->m_damage), s->m_dword1C4, s->m_tick1C8, number_of(weak_target<IObject>(s->m_targetObjectWeak)))
                       + show(s->m_vector1CC) + " " + show(s->m_vec1D8)
                       + text(" launch %u %u %d %d ", bits(s->m_exactLaunchTime), bits(s->m_worldLaunchTime), s->m_dword1BC, s->m_dword1B8) + show(s->m_startPos)
-                      + text(" shown %u", s->m_playedImpactEffectAtTick));
+                      + text(" shown %u look %d player %d", s->m_playedImpactEffectAtTick, look_of(s), s->getPlayer() != 0));
         out.push_back(text("  with %u %u %u %u %u %u team %d before ", tracer_of(s), number_of(weak_target<IObject>(s->m_localPredictedWeak)),
                            number_of(weak_target<IObject>(s->m_interpolationProxyWeak)), number_of(s->m_trailEffectObject),
                            number_of(s->getLauncherWeapon()), number_of(s->getLauncherVehicle()), s->m_team)
@@ -820,9 +826,9 @@ int main(int argc, char** argv)
              +[](void*, const string&) { return stand_in(info); });
     io::networkableInfoManager = as<IBase>(stand_in(infos));
     info.on(&io::INetworkableInfo::getPredictionMode, +[](void*) { return int(io::PMNone); });
-    // The geometry of a tracer is known by the name of its template.
+    // The geometry of a tracer is known by the name of its template, and nothing has the name "nothing".
     geometries.on(static_cast<geom::IGeometryTemplate* (geom::IGeometryTemplateManager::*)(const ::renddx9abi::HostString&)>(&geom::IGeometryTemplateManager::getTemplate),
-                  +[](void*, const string&) { return stand_in(tracer_geometry_table()); });
+                  +[](void*, const string& name) { return name == "nothing" ? 0 : stand_in(tracer_geometry_table()); });
     g_geometryTemplateManager = as<IBase>(stand_in(geometries));
     system.on(&System::getExactTime, +[](void*) { return exact_time; });
     g_system = as<System>(stand_in(system));

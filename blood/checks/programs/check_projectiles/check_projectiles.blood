@@ -69,6 +69,7 @@ priv fn class_named(name: str) -> game.objects.Class {
         "GenericFireArm" => .GenericFireArm
         "Camera" => .Camera
         "PlayerControlObject" => .PlayerControlObject
+        "Soldier" => .Soldier
         "EffectBundle" => .EffectBundle
         _ => .Bundle
     }
@@ -135,6 +136,7 @@ priv fn declare(mut w: game.World, v: Vec<str>) {
         })
         _ => {
             let _ = game.weapons.projectiles.set(mut w, t, v[1], [v[2].clone()])
+            if v[1] == "tracertemplate" { w.weapons.projectiles.templates.rows[row].tracer_exists = v[2] != "nothing" }
             if v[1] == "physicstype" {
                 let moves = w.objects.templates[t].physics_flags & 6 == 6
                 w.objects.templates[t].has_node = moves && w.weapons.projectiles.templates.rows[row].body.is_some()
@@ -382,9 +384,11 @@ priv fn print_all(mut w: game.World, mut out: Vec<str>) {
         let p = game.weapons.projectiles.get(w, r.id)
         let blast: u32 = match p.blast { .Plain => 0, .Flash => 1, .Fire => 2, .Gas => 3 }
         let is = "${yes(p.active)}${yes(p.hidden)}${yes(p.is_tracer)}${yes(p.guess)}${yes(p.guess_is_free)}${yes(p.waits_for_rest)}${yes(p.counts_hit)}"
+        let look: u32 = match p.look { .Nothing => 0, .Own => 1, .Tracer => 2, .WaterTracer => 3 }
+        let player = yes(game.weapons.projectiles.has_player(w, r.id))
         let hit = "hit ${p.hit_material} ${p.hit_tick} ${known_weak(w, p.hit_object)} ${show(p.hit_normal)} ${show(p.hit_place)}"
         let launch = "launch ${bits(p.launched_exactly)} ${bits(p.launched_at)} ${p.launch_tick} ${p.launches} ${show(p.start)}"
-        out.push("  $is type $blast damage ${bits(p.damage)} $hit $launch shown ${p.hit_effect_tick}")
+        out.push("  $is type $blast damage ${bits(p.damage)} $hit $launch shown ${p.hit_effect_tick} look $look player $player")
         let with = "${known(w, p.tracer)} ${known_weak(w, p.stand_in)} ${known_weak(w, p.lead)} ${known(w, p.trail)}"
         let from = "${known_weak(w, p.launcher_weapon)} ${known_weak(w, p.launcher_vehicle)} team ${p.team}"
         out.push("  with $with $from before ${show(p.before)} ${show(p.tracer_speed)}")
@@ -428,7 +432,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
         }
         say(mut w, "> $line")
         run(mut w, mut play, v)
-        for n in w.check.notes { if !n.starts_with("node ") && !n.starts_with("net ") { out.push(n.clone()) } }
+        for n in w.check.notes { if !n.starts_with("node ") && !n.starts_with("net ") && !n.starts_with("passenger ") { out.push(n.clone()) } }
         w.check.notes.clear()
         if v[0] != "shoot" { print_all(mut w, mut out) }
         if out.len() > 4000 {
