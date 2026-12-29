@@ -219,10 +219,18 @@ def edges(s):
     """Fixed setup reaching every true branch of the display manager's predicates and getters."""
     L = s.lines.append
     L("new")
+    L("owner adapter 0")
+    L("call getInformationAdapter")
     L("owner adapter 1")
     L("abool 1")
     L("call enablePointer 7 0")
     L("call isPointerEnabled")
+    L("call setSquadCreateActive 1")
+    L("call setSquadRenameActive 1")
+    L("call setFlagE7 1")
+    L("call setFlagE6 1")
+    L("field mode 5")
+    L("call setMode 5 0")
     for mode in range(32):
         L(f"field mode {mode}")
         L(f"field prev {mode}")
@@ -275,17 +283,25 @@ def edges(s):
         L(f"call {getter}")
     L("owner adapter 1")
     L("call getInformationAdapter")
-    for owner, token, getter in (("radio_infantry", 1, "getInfantryRadio"),
-                                 ("radio_vehicle", 2, "getVehicleRadio"),
-                                 ("radio_squad", 3, "getSquadRadio"),
-                                 ("radio_leader", 4, "getSquadLeaderRadio"),
-                                 ("radio_commander", 5, "getCommanderRadio")):
+    for owner, token, getter in (("radio_infantry", 2, "getInfantryRadio"),
+                                 ("radio_vehicle", 3, "getVehicleRadio"),
+                                 ("radio_squad", 4, "getSquadRadio"),
+                                 ("radio_leader", 5, "getSquadLeaderRadio"),
+                                 ("radio_commander", 2, "getCommanderRadio")):
         L(f"owner {owner} {token}")
         L(f"call {getter}")
     L("field mode 4")
     L("field prev 7")
     L("owner radio_infantry 1")
     L("radio 1 0 0")
+    L("call updateRadioMode")
+    L("field mode 4")
+    L("field prev 7")
+    L("radio 1 0 1")
+    L("call updateRadioMode")
+    L("field mode 4")
+    L("field prev 7")
+    L("radio 1 1 0")
     L("call updateRadioMode")
     L("call activateRadio 1")
     L("call resetRadio 1")
