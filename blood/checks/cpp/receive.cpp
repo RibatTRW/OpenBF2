@@ -193,13 +193,6 @@ static Table& soldier_face()
     return t;
 }
 
-static bool is_seat(unsigned id)
-{
-    return id == CID_PlayerControlObjectTemplate || id == CID_SoldierTemplate || id == CID_ParachuteTemplate
-        || id == CID_FreeCameraTemplate || id == CID_LadderContainerTemplate || id == CID_ZiplineContainerTemplate
-        || id == CID_GrapplingHookRopeContainerTemplate;
-}
-
 struct Slots
 {
     void* slots[700];

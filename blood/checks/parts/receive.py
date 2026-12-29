@@ -19,15 +19,6 @@ SOURCES = [*objects.SOURCES,
 # Calls that the object core does not make yet, and a node that can be fixed. They go once pkg/game/network/state.blood
 # and pkg/game/movement/state.blood have them.
 HOOKS = [
-    ("pkg/game/network/state.blood", "        net = (given + 1) & 0xffff\n    }\n",
-     "        net = (given + 1) & 0xffff\n    }\n    game.network.ghosts.added(mut w, id)\n"),
-    ("pkg/game/network/state.blood", "        if game.objects.get(w, o).net.is_none() { continue }\n",
-     "        if game.objects.get(w, o).net.is_none() || !game.network.ghosts.is_sent(w, id, o) { continue }\n"),
-    ("pkg/game/network/state.blood", "        let i = place_of(w, gone)\n",
-     "        game.network.ghosts.removed(mut w, gone)\n        let i = place_of(w, gone)\n"),
-    ("pkg/game/network/state.blood", "    if game.objects.class_of(w, id) == .PlayerControlObject { out.push(id) }",
-     "    if game.network.ghosts.has_seat(w, id) { out.push(id) }"),
-    ("pkg/game/network/state.blood", "if game.objects.class_of(w, o) != .PlayerControlObject {", "if !game.network.ghosts.has_seat(w, o) {"),
     ("pkg/game/movement/state.blood", """    game.check.note(mut w, "node mobile ", node)
     true
 """, """    for o in w.objects.list { if o.alive && o.node == .Some(node) { return !w.objects.templates[o.template].name.ends_with("_fixed") } }

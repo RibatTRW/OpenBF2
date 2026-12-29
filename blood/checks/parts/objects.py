@@ -38,8 +38,8 @@ FREE_FLAGS = [1 << b for b in range(32) if not OWN_FLAGS >> b & 1]
 # No bundle here is a GenericFireArm or a GenericProjectile: the C++ side of this check would make a plain Bundle of them.
 # The parts that fill weapons/gun and weapons/projectiles compare what those two do differently.
 CLASSES = {"P": ["Plain", "LightSource", "OverheadCamera", "Zipline"],
-           "S": ["Simple", "GenericFireArm", "GrapplingHookRope", "Soldier"],
-           "B": ["Bundle", "Bundle", "PlayerControlObject", "Engine", "EffectBundle", "AirDraftEffectBundle", "WheelEffectBundle"]}
+           "S": ["Simple", "GenericFireArm", "GrapplingHookRope", "Soldier", "FreeCamera"],
+           "B": ["Bundle", "Bundle", "PlayerControlObject", "Parachute", "Engine", "EffectBundle", "AirDraftEffectBundle", "WheelEffectBundle"]}
 WORDS = ["crate", "barrel", "lamp", "cart", "tower", "winch", "raft", "kite"]
 PEOPLE = ["Anna", "anna", "Bo", "Cleo", "cleo2", "Dag", "Eli", "12", "Finn"]
 
