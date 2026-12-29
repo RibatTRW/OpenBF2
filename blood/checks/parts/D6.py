@@ -48,7 +48,7 @@ EXTRA_DAMAGES = [
     ("pkg/menu/manager/state.blood", "mode == 27 || mode == 21 || mode == 16 || mode == 20 || mode == 19",
      "mode == 27 || mode == 21 || mode == 16 || mode == 20"),
     ("pkg/menu/manager/viewport.blood", "if k != 0u32 { k } else { 1u32 }", "if k != 0u32 { k + 1u32 } else { 1u32 }"),
-    ("pkg/menu/manager/viewport.blood", "w.to_u64() * 3u64 > h.to_u64() * 4u64", "w.to_u64() * 2u64 > h.to_u64() * 4u64"),
+    ("pkg/menu/manager/viewport.blood", "y: (output_h - h) / 2u32", "y: (output_h - h) / 2u32 + 1u32"),
     ("pkg/menu/manager/events.blood", 'm.events.push("2:1:ECHudHECloseToControlPoint")',
      'm.events.push("2:0:ECHudHECloseToControlPoint")'),
     ("pkg/menu/manager/state.blood", "m.order_col_b = 1.0", "m.order_col_b = 0.0"),
