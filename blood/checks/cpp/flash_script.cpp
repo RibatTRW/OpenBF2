@@ -716,7 +716,7 @@ int main(int, char** argv)
 		}
 		int status = 0;
 		waitpid(child, &status, 0);
-		if (WIFSIGNALED(status)) printf(WTERMSIG(status) == SIGALRM ? "endless\n" : "crash\n");
+		if (WIFSIGNALED(status)) printf(WTERMSIG(status) == SIGALRM || WTERMSIG(status) == SIGPROF ? "endless\n" : "crash\n");
 		else if (WEXITSTATUS(status) != 0) printf("refused\n");
 		printf("done\n");
 		fflush(stdout);
