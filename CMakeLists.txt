@@ -816,6 +816,8 @@ if(BF2_LINUX_CLIENT)
     target_compile_definitions(bf2_client_objects PRIVATE
         BF2_PLATFORM_POSIX _LINUX BF2_LINUX_CLIENT=1 BF2_STATIC_PLUGINS=1 BF2_GFX_DXVK=1 BF2_NATIVE_X87=1)
     target_link_libraries(bf2_client_objects PRIVATE SDL3::SDL3)
+    # [CHOSEN, not recovered] Writes down what the client does (Code/ClientRecord/README.md).
+    target_sources(bf2_client_objects PRIVATE "${CMAKE_SOURCE_DIR}/Code/ClientRecord/Recorder.cpp")
 endif()
 source_group(TREE "${BF2_ROOT}" PREFIX "BF2" FILES
     ${bf2_client_sources}

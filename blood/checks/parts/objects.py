@@ -35,8 +35,8 @@ TEST_DAMAGE = ("pkg/game/objects/state.blood", "w.objects.list[id.at].generation
 # Flags the classes keep for themselves: a script that set or cleared them would describe a state the game never has.
 OWN_FLAGS = 0x303C0000 | 0x20 | 0x01000000 | 0x800000
 FREE_FLAGS = [1 << b for b in range(32) if not OWN_FLAGS >> b & 1]
-# No bundle here is a GenericFireArm or a GenericProjectile: in Blood those do what their own C++ classes do, and the C++
-# side of this check would make a plain Bundle. The parts that fill weapons/gun and weapons/projectiles compare them.
+# No bundle here is a GenericFireArm or a GenericProjectile: the C++ side of this check would make a plain Bundle of them.
+# The parts that fill weapons/gun and weapons/projectiles compare what those two do differently.
 CLASSES = {"P": ["Plain", "LightSource", "OverheadCamera", "Zipline"],
            "S": ["Simple", "GenericFireArm", "GrapplingHookRope", "Soldier"],
            "B": ["Bundle", "Bundle", "PlayerControlObject", "Engine", "EffectBundle", "AirDraftEffectBundle", "WheelEffectBundle"]}

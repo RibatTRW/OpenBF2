@@ -25,6 +25,9 @@
 #include "../../../Scene/Object/ObjectTypes/Game/IPlayerControlObject.h"
 #include "../../../Sound/NullSound.h"
 #include "../../Main/Game.h"
+#if !DEDICATED
+#include "../../../../ClientRecord/Hooks.h"
+#endif
 #include "FxTrace.h"                                  // [TEMP] BF2_TRACE_FX - the timed-bundle path
 #include <cmath>
 #include <cfloat>
@@ -484,6 +487,9 @@ void EffectBundle::startEffects()
 #endif
             return;
     }
+#if !DEDICATED
+    CLIENT_RECORD(Effect, static_cast<IObject*>(this));   // [CHOSEN, not recovered] Code/ClientRecord/README.md
+#endif
     if (m_instances.empty())
         t->addBundleInstances(this);
     updateEffectProperties();

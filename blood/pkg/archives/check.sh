@@ -29,7 +29,7 @@ if ! (cd "$BLOOD_ROOT" && "$BLOOD_BIN" test pkg/archives/archives_tests.blood); 
 fi
 
 echo "== build checker =="
-if ! (cd "$BLOOD_ROOT" && "$BLOOD_BIN" build archives.main -o "$TMP/check"); then
+if ! (cd "$BLOOD_ROOT" && "$BLOOD_BIN" build archives_check.main -o "$TMP/check"); then
     echo "BUILD FAILED"
     exit 1
 fi

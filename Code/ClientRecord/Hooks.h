@@ -26,6 +26,8 @@ __attribute__((weak)) void bf2ClientRecordSound(const char* file, int index, con
 __attribute__((weak)) void bf2ClientRecordDrawn(void* object);
 /// The end of a frame.
 __attribute__((weak)) void bf2ClientRecordFrame();
+/// The end of the client. Quitting skips exit(), so the recording would stay without its end mark.
+__attribute__((weak)) void bf2ClientRecordEnd();
 }
 
 #define CLIENT_RECORD(call, ...) (bf2ClientRecord##call ? bf2ClientRecord##call(__VA_ARGS__) : (void)0)

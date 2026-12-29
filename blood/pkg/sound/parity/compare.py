@@ -78,7 +78,7 @@ def build_blood(blood_bin, work, name, mutation=None):
             raise RuntimeError(f"mutation {mutation[0]} failed: {old!r} count={txt.count(old)}")
         f.write_text(txt.replace(old, new))
     out = ws / "parity_blood"
-    run([blood_bin, "build", "sound.main", "-o", out], cwd=ws)
+    run([blood_bin, "build", "sound_check.main", "-o", out], cwd=ws)
     return out
 
 
