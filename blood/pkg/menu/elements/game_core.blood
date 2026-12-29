@@ -9,7 +9,9 @@ pub struct GNode {
     name: str
     next: Id
     kind: GKind
-    bar_fill_loaded: bool
+    bar_main_loaded: str
+    bar_fill_loaded: str
+    bar_fill_requested: bool
 }
 
 pub enum GKind {
@@ -64,6 +66,21 @@ pub enum GKind {
         snap_end: bool
         has_val_var: bool
         val_var: str
+        rot_deg: f32
+        has_rot_var: bool
+        rot_var: str
+        center_specified: bool
+        center_x: f32
+        center_y: f32
+        border_enabled: bool
+        border_left: i32
+        border_right: i32
+        border_top: i32
+        border_bottom: i32
+        border_r: f32
+        border_g: f32
+        border_b: f32
+        border_a: f32
     },
     Text {
         align: i32
@@ -148,6 +165,14 @@ pub struct GSystem {
     effects: Vec<GEffect>
     named_exact: Map<str, Id>
     named_lower: Map<str, Id>
+    /// 1 bool, 2 int, 3 float, 4 narrow string, 5 wide string; absent means undeclared.
+    var_type: Map<str, i32>
+    vars_bool: Map<str, bool>
+    vars_int: Map<str, i32>
+    fonts: Map<str, text.DifFont>
+    font_prev: i32
+    unknown_cmds: Map<str, u64>
+    unknown_order: Vec<str>
 }
 
 pub fn gsystem_new() -> GSystem {
@@ -157,13 +182,20 @@ pub fn gsystem_new() -> GSystem {
         effects: []
         named_exact: Map.new()
         named_lower: Map.new()
+        var_type: Map.new()
+        vars_bool: Map.new()
+        vars_int: Map.new()
+        fonts: Map.new()
+        font_prev: 0
+        unknown_cmds: Map.new()
+        unknown_order: []
     }
 }
 
 pub fn gsystem_alloc_node(mut g: GSystem, name: str, move kind: GKind) -> Id {
     let idx = (g.nodes.len() + 1).to_u32()
     let id = Id { idx, gen: 1 }
-    g.nodes.push(GNode { id, name: name.clone(), next: NONE_ID, kind: move kind, bar_fill_loaded: false })
+    g.nodes.push(GNode { id, name: name.clone(), next: NONE_ID, kind: move kind, bar_main_loaded: "", bar_fill_loaded: "", bar_fill_requested: false })
     id
 }
 
@@ -248,16 +280,104 @@ pub fn gsystem_set_child(mut g: GSystem, id: Id, index: i32, child_id: Id) {
     }
 }
 
-/// Variable type rule shared with the C++ comparison oracle: integer HUD registers observed in
-/// the display scripts' equality tests are int; every other logic operand is a bool register.
-pub fn is_int_var(name: str) -> bool {
-    let n = ascii_lower(name)
-    n == "guiindex" || n == "clienttoservericon" || n == "servertoclienticon"
-        || n == "hudstate" || n == "tutorial_image_size"
+/// Variable declarations come from the C++ register calls and the script's own
+/// hudItems add/set commands, loaded before any command runs. Unknown names stay
+/// untyped so bindings fail as the C++ HudInformationLayer lookup does.
+pub fn g_declare_var(mut g: GSystem, name: str, kind: i32) {
+    let key = ascii_lower(name)
+    if !g.var_type.contains(key.clone()) {
+        g.var_type.insert(key, kind)
+        return
+    }
+    let old = g.var_type.get_cloned(key.clone()).unwrap_or(0)
+    if old == 0 { g.var_type.insert(key, kind) }
 }
 
+pub fn g_var_type(g: GSystem, name: str) -> i32 {
+    match g.var_type.get_cloned(ascii_lower(name)) {
+        Option.Some(k) => k,
+        Option.None => 0,
+    }
+}
+
+pub fn g_has_bool(g: GSystem, name: str) -> bool { g_var_type(g, name) == 1 }
+pub fn g_has_int(g: GSystem, name: str) -> bool { g_var_type(g, name) == 2 }
+pub fn g_has_float(g: GSystem, name: str) -> bool { g_var_type(g, name) == 3 }
+pub fn g_has_string(g: GSystem, name: str) -> bool { g_var_type(g, name) == 4 }
+
+pub fn g_set_bool(mut g: GSystem, name: str, v: bool) -> bool {
+    if !g_has_bool(g, name.clone()) { return false }
+    g.vars_bool.insert(ascii_lower(name), v)
+    true
+}
+pub fn g_set_int(mut g: GSystem, name: str, v: i32) -> bool {
+    if !g_has_int(g, name.clone()) { return false }
+    g.vars_int.insert(ascii_lower(name), v)
+    true
+}
+pub fn g_set_float(mut g: GSystem, name: str, v: f32) -> bool {
+    if !g_has_float(g, name.clone()) { return false }
+    g.base.vars_float.insert(ascii_lower(name), v)
+    true
+}
+pub fn g_set_string(mut g: GSystem, name: str, v: str) -> bool {
+    if !g_has_string(g, name.clone()) { return false }
+    g.base.vars_string.insert(ascii_lower(name), v.clone())
+    true
+}
+
+pub fn g_get_bool(g: GSystem, name: str) -> bool {
+    match g.vars_bool.get_cloned(ascii_lower(name)) { Option.Some(v) => v, Option.None => false }
+}
+pub fn g_get_int(g: GSystem, name: str) -> i32 {
+    match g.vars_int.get_cloned(ascii_lower(name)) { Option.Some(v) => v, Option.None => 0 }
+}
 pub fn g_get_float(g: GSystem, name: str) -> f32 { g.base.get_var_float(name) }
 pub fn g_get_string(g: GSystem, name: str) -> str { g.base.get_var_string(name) }
+
+pub fn g_add_font(mut g: GSystem, name: str, bytes: [u8]) {
+    g.fonts.insert(ascii_lower(name), text.parse_dif(bytes))
+}
+
+pub fn g_font_line_height(g: GSystem, name: str) -> f32 {
+    match g.fonts.get_cloned(ascii_lower(name)) {
+        Option.Some(f) => f.size,
+        Option.None => 0.0,
+    }
+}
+
+pub struct GMetrics {
+    left: f32
+    width: f32
+    height: i32
+    vertical: f32
+}
+
+/// Mirrors DifFont::getGlyphMetrics: probing updates the shared previous-character
+/// state, a missing glyph clears it, and rounding is floor(value + 0.5) / floor().
+pub fn g_font_metrics(mut g: GSystem, font_name: str, raw_character: i32) -> (bool, GMetrics) {
+    let zero = GMetrics { left: 0.0, width: 0.0, height: 0, vertical: 0.0 }
+    let fkey = ascii_lower(font_name)
+    let font = match g.fonts.get_cloned(fkey) {
+        Option.Some(f) => f,
+        Option.None => return (false, zero),
+    }
+    let character = if raw_character < 0 { raw_character + 256 } else { raw_character }
+    let ug = match font.glyph(character.to_u16()) {
+        Option.Some(gl) => gl,
+        Option.None => { g.font_prev = 0; return (false, zero) },
+    }
+    let mut kern = 0.0f32
+    if g.font_prev != 0 {
+        let k = font.kerning(g.font_prev.to_u16(), character.to_u16())
+        kern = k
+    }
+    let left = std.f64.floor(ug.bearing_x.to_f64() + kern.to_f64() + 0.5).to_f32()
+    let vertical = std.f64.floor(ug.bearing_y.to_f64()).to_f32()
+    let height = ((ug.y2.to_i32()) - (ug.y.to_i32()))
+    g.font_prev = character
+    (true, GMetrics { left, width: ug.int_field, height, vertical })
+}
 pub fn g_eval_float(g: GSystem, id: Id) -> f32 {
     if id.is_none() { return 0.0 }
     eval_data_float(g.base, id)
@@ -397,8 +517,8 @@ pub fn gupdate_node(mut g: GSystem, id: Id, state: NodeState, bounds: Rect, delt
                 let __k7 = g.nodes[kslot].kind.clone()
                 match __k7 {
                     GKind.Transform { size_w, size_h, .. } => {
-                        w = addf(w, size_w)
-                        if h < size_h { h = size_h }
+                        h = addf(h, size_h)
+                        if w < size_w { w = size_w }
                         w = addf(w, gap_x)
                         h = addf(h, gap_y)
                     },
