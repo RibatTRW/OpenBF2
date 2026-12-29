@@ -37,7 +37,8 @@ OWN_FLAGS = 0x303C0000 | 0x20 | 0x01000000 | 0x800000
 FREE_FLAGS = [1 << b for b in range(32) if not OWN_FLAGS >> b & 1]
 CLASSES = {"P": ["Plain", "LightSource", "OverheadCamera", "Zipline"],
            "S": ["Simple", "GenericFireArm", "GrapplingHookRope", "Soldier"],
-           "B": ["Bundle", "Bundle", "PlayerControlObject", "Engine", "EffectBundle", "AirDraftEffectBundle", "WheelEffectBundle", "GenericProjectile"]}
+           "B": ["Bundle", "Bundle", "PlayerControlObject", "Engine", "EffectBundle", "AirDraftEffectBundle", "WheelEffectBundle", "GenericProjectile",
+                 "GenericFireArm"]}
 WORDS = ["crate", "barrel", "lamp", "cart", "tower", "winch", "raft", "kite"]
 PEOPLE = ["Anna", "anna", "Bo", "Cleo", "cleo2", "Dag", "Eli", "12", "Finn"]
 
