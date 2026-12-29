@@ -1,10 +1,81 @@
 /// HUD component templates and their runtime state, following
 /// Code/BF2/Game/Objects/{Warning,Ability,Help,Weapon,Vehicle}HudCompTemplate.cpp.
 /// Object pointers, textures and the sound device stay outside this layer; sound calls are
-/// recorded as "P name" / "S name" entries so their order and arguments match the C++.
+/// queued as typed play/stop entries so their order and arguments match the C++.
 namespace menu
 
+/// One sound request a component would make: true plays, false stops.
+pub struct SoundCall {
+    play: bool
+    name: str
+}
+
+priv fn snd(play: bool, name: str) -> SoundCall { SoundCall { play, name: name.clone() } }
+
 priv fn btxt(v: bool) -> str { if v { "1" } else { "0" } }
+
+/// C++ default ostream formatting of a float (six significant digits, %g style).
+priv fn cxx_f32(v: f32) -> str {
+    let x = v.to_f64()
+    if x == 0.0 { return "0" }
+    let neg = x < 0.0
+    let a = if neg { -x } else { x }
+    let m = a
+    let e = 0
+    while m >= 10.0 { m = m / 10.0; e += 1 }
+    while m < 1.0 { m = m * 10.0; e -= 1 }
+    let out = ""
+    if neg { out.push("-") }
+    if e < -4 || e >= 6 {
+        let scaled = std.f64.round(m * 100000.0).to_i64()
+        let whole = scaled / 100000
+        let rem = scaled - whole * 100000
+        out.push(std.text.show(whole))
+        let digits: Vec<i64> = []
+        let div = 10000
+        while div > 0 {
+            digits.push(rem / div)
+            rem = rem % div
+            div = div / 10
+        }
+        while digits.len() > 0 && digits[digits.len() - 1u64] == 0 {
+            digits.pop()
+        }
+        if digits.len() > 0 {
+            out.push(".")
+            for d in digits { out.push(std.text.show(d)) }
+        }
+        out.push("e")
+        let ae = if e < 0 { -e } else { e }
+        if e < 0 { out.push("-") } else { out.push("+") }
+        if ae < 10 { out.push("0") }
+        out.push(std.text.show(ae))
+    } else {
+        let decimals = 5 - e
+        let pow10 = 1i64
+        let k = 0i32
+        while k < decimals { pow10 = pow10 * 10; k += 1 }
+        let scaled = std.f64.round(a * pow10.to_f64()).to_i64()
+        let whole = scaled / pow10
+        let rem = scaled - whole * pow10
+        out.push(std.text.show(whole))
+        let digits: Vec<i64> = []
+        let div = pow10 / 10
+        while div > 0 {
+            digits.push(rem / div)
+            rem = rem % div
+            div = div / 10
+        }
+        while digits.len() > 0 && digits[digits.len() - 1u64] == 0 {
+            digits.pop()
+        }
+        if digits.len() > 0 {
+            out.push(".")
+            for d in digits { out.push(std.text.show(d)) }
+        }
+    }
+    out
+}
 
 // ---- WarningHudCompTemplate ----
 
@@ -40,7 +111,7 @@ pub fn warning_make_script(w: WarningHud) -> str {
 pub struct WarningComp {
     template: WarningHud
     state: i32
-    log: Vec<str>
+    log: Vec<SoundCall>
 }
 
 pub fn WarningComp.new(t: WarningHud) -> WarningComp {
@@ -50,14 +121,14 @@ pub fn warning_set_state(mut c: WarningComp, state: i32) {
     let next = state
     let current = c.state
     if next == 0 && current != 0 {
-        c.log.push("S ${c.template.first_sound}")
-        c.log.push("S ${c.template.second_sound}")
+        c.log.push(snd(false, c.template.first_sound))
+        c.log.push(snd(false, c.template.second_sound))
     } else if next == 2 && current != 2 {
-        c.log.push("S ${c.template.first_sound}")
-        c.log.push("P ${c.template.second_sound}")
+        c.log.push(snd(false, c.template.first_sound))
+        c.log.push(snd(true, c.template.second_sound))
     } else if next == 1 && current != 1 {
-        c.log.push("S ${c.template.second_sound}")
-        c.log.push("P ${c.template.first_sound}")
+        c.log.push(snd(false, c.template.second_sound))
+        c.log.push(snd(true, c.template.first_sound))
     }
     c.state = state
 }
@@ -96,7 +167,7 @@ pub struct AbilityComp {
     get_heal: bool
     get_repair: bool
     get_ammo: bool
-    log: Vec<str>
+    log: Vec<SoundCall>
 }
 
 pub fn AbilityComp.new(t: AbilityHud) -> AbilityComp {
@@ -105,44 +176,44 @@ pub fn AbilityComp.new(t: AbilityHud) -> AbilityComp {
 }
 pub fn ability_set_healing_active(mut c: AbilityComp, active: bool) {
     if active {
-        if !c.is_playing_heal { c.log.push("P ${c.template.healing}"); c.is_playing_heal = true }
+        if !c.is_playing_heal { c.log.push(snd(true, c.template.healing)); c.is_playing_heal = true }
     } else if c.is_playing_heal {
-        c.log.push("S ${c.template.healing}"); c.is_playing_heal = false
+        c.log.push(snd(false, c.template.healing)); c.is_playing_heal = false
     }
 }
 pub fn ability_set_repairing_active(mut c: AbilityComp, active: bool) {
     if active {
-        if !c.is_playing_repair { c.log.push("P ${c.template.repairing}"); c.is_playing_repair = true }
+        if !c.is_playing_repair { c.log.push(snd(true, c.template.repairing)); c.is_playing_repair = true }
     } else if c.is_playing_repair {
-        c.log.push("S ${c.template.repairing}"); c.is_playing_repair = false
+        c.log.push(snd(false, c.template.repairing)); c.is_playing_repair = false
     }
 }
 pub fn ability_set_ammo_active(mut c: AbilityComp, active: bool) {
     if active {
-        if !c.is_playing_ammo { c.log.push("P ${c.template.ammo}"); c.is_playing_ammo = true }
+        if !c.is_playing_ammo { c.log.push(snd(true, c.template.ammo)); c.is_playing_ammo = true }
     } else if c.is_playing_ammo {
-        c.log.push("S ${c.template.ammo}"); c.is_playing_ammo = false
+        c.log.push(snd(false, c.template.ammo)); c.is_playing_ammo = false
     }
 }
 pub fn ability_set_get_heal_active(mut c: AbilityComp, active: bool) {
     if active {
-        if !c.get_heal { c.log.push("P ${c.template.healing}"); c.get_heal = true }
+        if !c.get_heal { c.log.push(snd(true, c.template.healing)); c.get_heal = true }
     } else if c.get_heal {
-        c.log.push("S ${c.template.healing}"); c.get_heal = false
+        c.log.push(snd(false, c.template.healing)); c.get_heal = false
     }
 }
 pub fn ability_set_get_repair_active(mut c: AbilityComp, active: bool) {
     if active {
-        if !c.get_repair { c.log.push("P ${c.template.repairing}"); c.get_repair = true }
+        if !c.get_repair { c.log.push(snd(true, c.template.repairing)); c.get_repair = true }
     } else if c.get_repair {
-        c.log.push("S ${c.template.repairing}"); c.get_repair = false
+        c.log.push(snd(false, c.template.repairing)); c.get_repair = false
     }
 }
 pub fn ability_set_get_ammo_active(mut c: AbilityComp, active: bool) {
     if active {
-        if !c.get_ammo { c.log.push("P ${c.template.ammo}"); c.get_ammo = true }
+        if !c.get_ammo { c.log.push(snd(true, c.template.ammo)); c.get_ammo = true }
     } else if c.get_ammo {
-        c.log.push("S ${c.template.ammo}"); c.get_ammo = false
+        c.log.push(snd(false, c.template.ammo)); c.get_ammo = false
     }
 }
 pub fn is_playing_heal_sound(c: AbilityComp) -> bool { c.is_playing_heal }
@@ -150,9 +221,9 @@ pub fn is_playing_repair_sound(c: AbilityComp) -> bool { c.is_playing_repair }
 pub fn is_playing_ammo_sound(c: AbilityComp) -> bool { c.is_playing_ammo }
 /// Clears only isPlayingRepairSound, getHealActive and getAmmoActive, in that order.
 pub fn ability_force_stop_all_sound(mut c: AbilityComp) {
-    c.log.push("S ${c.template.repairing}"); c.is_playing_repair = false
-    c.log.push("S ${c.template.healing}"); c.get_heal = false
-    c.log.push("S ${c.template.ammo}"); c.get_ammo = false
+    c.log.push(snd(false, c.template.repairing)); c.is_playing_repair = false
+    c.log.push(snd(false, c.template.healing)); c.get_heal = false
+    c.log.push(snd(false, c.template.ammo)); c.get_ammo = false
 }
 
 // ---- HelpHudCompTemplate and HelpHudComp (the component shares the template fields) ----
@@ -437,7 +508,7 @@ pub fn weapon_make_script(w: WeaponHud) -> str {
 pub struct WeaponComp {
     template: WeaponHud
     lock_state: i32
-    log: Vec<str>
+    log: Vec<SoundCall>
 }
 
 pub fn WeaponComp.new(t: WeaponHud) -> WeaponComp { WeaponComp { template: t.clone(), lock_state: 0, log: [] } }
@@ -446,18 +517,18 @@ pub fn weapon_set_lock_state(mut c: WeaponComp, state: i32) {
     let next = state
     let previous = c.lock_state
     if next == 0 && previous != 0 {
-        c.log.push("S ${c.template.first_lock}")
-        c.log.push("S ${c.template.second_lock}")
+        c.log.push(snd(false, c.template.first_lock))
+        c.log.push(snd(false, c.template.second_lock))
     } else if next == 2 && previous != 2 {
-        c.log.push("S ${c.template.first_lock}")
-        c.log.push("P ${c.template.second_lock}")
+        c.log.push(snd(false, c.template.first_lock))
+        c.log.push(snd(true, c.template.second_lock))
     } else if next == 1 && previous != 1 {
-        c.log.push("S ${c.template.second_lock}")
-        c.log.push("P ${c.template.first_lock}")
+        c.log.push(snd(false, c.template.second_lock))
+        c.log.push(snd(true, c.template.first_lock))
     }
     c.lock_state = state
 }
-pub fn play_overheat_sound(mut c: WeaponComp) { c.log.push("P ${c.template.overheat}") }
+pub fn play_overheat_sound(mut c: WeaponComp) { c.log.push(snd(true, c.template.overheat)) }
 pub fn weapon_lock_state(c: WeaponComp) -> i32 { c.lock_state }
 
 // ---- VehicleHudCompTemplate ----
@@ -627,7 +698,7 @@ pub fn vehicle_make_script(v: VehicleHud) -> str {
     if v.gui_index != 0 { out = "${out}ObjectTemplate.vehicleHud.guiIndex ${v.gui_index}\n" }
     if v.max_climb_speed != 10 { out = "${out}ObjectTemplate.vehicleHud.maxClimbSpeed ${v.max_climb_speed}\n" }
     if std.f32.abs(v.vehicle_icon_pos_x) + std.f32.abs(v.vehicle_icon_pos_y) > 1.1920928955078125e-7 {
-        out = "${out}ObjectTemplate.vehicleHud.vehicleIconPos ${v.vehicle_icon_pos_x}/${v.vehicle_icon_pos_y}\n"
+        out = "${out}ObjectTemplate.vehicleHud.vehicleIconPos ${cxx_f32(v.vehicle_icon_pos_x)}/${cxx_f32(v.vehicle_icon_pos_y)}\n"
     }
     if v.enable_post_processing_on_gui_index != -1 { out = "${out}ObjectTemplate.vehicleHud.enablePostProcessingOnGuiIndex ${v.enable_post_processing_on_gui_index}\n" }
     if v.vehicle_type != -1 { out = "${out}ObjectTemplate.vehicleHud.vehicleType ${v.vehicle_type}\n" }
@@ -657,7 +728,7 @@ pub fn vehicle_make_script(v: VehicleHud) -> str {
 pub struct VehicleComp {
     template: VehicleHud
     is_playing_panting_sound: bool
-    log: Vec<str>
+    log: Vec<SoundCall>
 }
 
 pub fn VehicleComp.new(t: VehicleHud) -> VehicleComp {
@@ -665,7 +736,7 @@ pub fn VehicleComp.new(t: VehicleHud) -> VehicleComp {
 }
 /// Shipped defect: the argument is ignored and the state byte is never updated.
 pub fn vehicle_playing_panting_sound(mut c: VehicleComp, _active: bool) {
-    c.log.push("P ${c.template.panting_sound}")
+    c.log.push(snd(true, c.template.panting_sound))
 }
 pub fn vehicle_get_is_playing_panting_sound(c: VehicleComp) -> bool { c.is_playing_panting_sound }
-pub fn vehicle_play_injury_sound(mut c: VehicleComp) { c.log.push("P ${c.template.injury_sound}") }
+pub fn vehicle_play_injury_sound(mut c: VehicleComp) { c.log.push(snd(true, c.template.injury_sound)) }
