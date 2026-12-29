@@ -41,7 +41,8 @@ SOURCES = [
                                         "Base/Camera", "Base/FreeCamera", "Game/OverheadCamera")),
     *(f"Core/{f}.cpp" for f in ("EventManager", "System", "Debug", "StringUtil", "SettingsRepostitory", "Globals")),
     "Animation/BoneAnimation/CameraSpring.cpp",
-    "IO/Network/NetworkManager.cpp", "IO/Network/INetworkable.cpp", "Math/Mat4.cpp", "Math/Vec3.cpp", "Game/Utility/Vars.cpp",
+    "IO/Network/NetworkManager.cpp", "IO/Network/INetworkable.cpp", "Math/Mat4.cpp", "Math/Vec3.cpp", "Math/Quat.cpp",
+    "Game/Utility/Vars.cpp",
     "Game/GameServer/ServerInfo.cpp", "Game/Objects/RotationalBundleTemplate.cpp",
     "Game/Objects/Game/RotationalBundle.cpp"]
 LINK = ["-Wl,--gc-sections", "-Wl,--unresolved-symbols=ignore-all", "-pthread"]
@@ -83,7 +84,7 @@ DAMAGES = [
     ("spring_is_zero", "pkg/game/camera/camera.blood", "std.f32.abs(v.x) <= FLT_EPSILON && std.f32.abs(v.y) <= FLT_EPSILON", "std.f32.abs(v.x) < 0.0 && std.f32.abs(v.y) <= FLT_EPSILON"),
     ("normalize", "pkg/game/camera/camera.blood", "let inv = 1.0 / std.f32.sqrt(ls)\n            return game.Vec3", "let inv = 0.5 / std.f32.sqrt(ls)\n            return game.Vec3"),
     ("look_at", "pkg/game/camera/camera.blood", "f[2] = f[9] * up.x - up.y * f[8]", "f[2] = -f[9] * up.x + up.y * f[8]"),
-    ("slerp", "pkg/game/camera/camera.blood", "scale0 = std.f32.sin((1.0 - t) * theta) / sin_theta\n            scale1 = std.f32.sin(t * theta) / sin_theta", "scale0 = (1.0 - t)\n            scale1 = t"),
+    ("slerp", "pkg/game/camera/camera.blood", "first = (std.f64.sin(((1.0f32 - t) * stored).to_f64()) * inverse.to_f64()).to_f32()\n        second = (std.f64.sin((stored * t).to_f64()) * inverse.to_f64()).to_f32()", "first = 1.0f32 - t\n        second = t"),
     ("fmod", "pkg/game/camera/camera.blood", "x - q.to_f32() * y", "x + q.to_f32() * y"),
 ]
 
@@ -161,12 +162,24 @@ def script(seed=20261229, blocks=90):
             f"shake {bits(r.choice([0.016, 0.05, 0.1]))} {1 if soldier else 0} {speed_vec()}",
         ]
 
+    def spring_step():
+        return (f"springstep {bits(r.choice([0.016, 0.05, 0.1]))} {bits(r.uniform(0.5, 5.0))} "
+                f"{bits(r.uniform(0.1, 2.0))} {bits(r.uniform(-3.0, 3.0))} {bits(r.uniform(-3.0, 3.0))}")
+
+    def slerp_op():
+        qa = " ".join(bits(r.uniform(-1.0, 1.0)) for _ in range(4))
+        qb = " ".join(bits(r.uniform(-1.0, 1.0)) for _ in range(4))
+        return f"slerp {qa} {qb} {bits(r.choice([0.0, 0.25, 0.5, 0.75, 1.0]))}"
+
     lines = []
     for block in range(blocks):
         everything = block % 3 == 0
         kind = "vehicle" if everything else r.choice(["vehicle", "vehicle", "vehicle", "free", "overhead", "vehicle-spring"])
         if kind == "vehicle-spring":
             lines.append("new")
+            lines.append(spring_step())
+            lines.append("slerp 0 0 0 1065353216 0 1065353216 0 0 " + bits(0.5))
+            lines.append(slerp_op())
             for who in ("a", "b"):
                 for f in ("amplitude", "zoom", "stiff", "move", "hit", "fire"):
                     lines.append(f"springset {who} {f} {vec()}")
@@ -223,6 +236,12 @@ def script(seed=20261229, blocks=90):
                 lines.append(f"setframe {bits(0.5)}")
                 lines.append("writeframe " + vec(10.0) + " " + bits(1.0))
                 lines.extend(frames_op())
+                lines.append(spring_step())
+                lines.append(spring_step())
+                lines.append("slerp 0 0 0 1065353216 0 1065353216 0 0 " + bits(0.5))
+                lines.append("slerp 0 0 0 1065353216 0 3212836864 0 0 " + bits(0.25))
+                lines.append(slerp_op())
+                lines.append(slerp_op())
                 lines.append(f"updateview {r.randint(0, 1)}")
                 lines.append(f"resetview {r.randint(0, 1)}")
                 lines.append("closestrength " + vec(10.0) + " " + vec(10.0))
@@ -259,7 +278,14 @@ def script(seed=20261229, blocks=90):
             lines.append("fov")
             lines.append("trans 0.016")
         elif kind == "free":
-            lines.append("follow 1 0 4 0 0 1 0 2 0 1 0 3 0 0 0 4 1 1 0")
+            lines.append("freefields " + vec(5.0) + " " + bits(2.0) + " " + vec(10.0))
+            lines.append("resettrace")
+            lines.append("freeview 6")
+            lines.append(f"trans {bits(0.05)}")
+            lines.append(f"trans {bits(0.1)}")
+            lines.append("followid 42")
+            lines.append("freeview 6")
+            lines.append(f"trans {bits(0.05)}")
             for _ in range(r.randint(3, 8)):
                 op = r.choice(["free", "trans", "fov", "follow", "resettrace"])
                 if op == "free":
@@ -269,10 +295,9 @@ def script(seed=20261229, blocks=90):
                     lines.append(f"freeview {r.choice([1, 2, 3, 4, 5, 6, 6])}")
                 elif op == "follow":
                     lines.append(r.choice([
-                        "follow 1 0 4 0 0 1 0 2 0 1 0 3 0 0 0 4 1 1 0",
-                        "follow 2 1 5 2 1 1 0 5 1 1 0 6 1 1 1 7 1 1 0",
-                        "follow 0 0 3 1 0 1 0 2 0 1 0 3 0 1 0",
-                        "follow 3 2 4 3 2 1 0 9 1 1 0 4 2 1 0 5 2 1 1",
+                        "follow 0 0 2 0",
+                        "follow 0 0 1 2 5 2 1 0 6 2 1 0",
+                        "follow 0 0 1 0 5 1 1 0 6 1 1 0",
                     ]))
                 elif op == "resettrace":
                     lines.append("resettrace")
@@ -281,6 +306,8 @@ def script(seed=20261229, blocks=90):
                 else:
                     lines.append("fov")
             lines.append("trans 0.1")
+            lines.append("follow 0 0 1 2 5 1 1 0 6 1 1 0")
+            lines.append("follow 0 0 1 3 5 1 1 0 6 1 1 0 7 1 1 0")
         elif kind == "overhead":
             lines.append(f"overfields {bits(r.uniform(0.2, 3.0))} {r.randint(0, 3)}")
             for _ in range(r.randint(4, 10)):

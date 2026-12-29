@@ -63,6 +63,7 @@
 #include "Game/Objects/Base/Camera.h"
 #include "Game/Objects/Base/FreeCamera.h"
 #include "Game/Objects/Game/OverheadCamera.h"
+#include "Math/Quat.h"
 #include "Animation/BoneAnimation/CameraSpring.h"
 #include "Physics/HeightmapCluster.h"
 #include "Physics/Heightmap.h"
@@ -1212,6 +1213,7 @@ static void ck_show()
 }
 
 static CameraSpring ck_spring_a, ck_spring_b;
+static float ck_spring_pos, ck_spring_vel;
 static string ck_spring_show(const CameraSpring& s)
 {
     return text("%s|%s|%s|%s|%s|%s|%s,%s", ck_vec(s.amplitude).c_str(), ck_vec(s.zoomDamping).c_str(),
@@ -1245,6 +1247,7 @@ static void ck_new()
     ck_height = 0; ck_water = 0; ck_map_dim = 0;
     ck_velocity = Vec3{0, 0, 0}; ck_acceleration = Vec3{0, 0, 0};
     ck_spring_a = CameraSpring(); ck_spring_b = CameraSpring();
+    ck_spring_pos = 0.0f; ck_spring_vel = 0.0f;
 }
 
 static int ck_main(int argc, char** argv)
@@ -1507,7 +1510,25 @@ static int ck_main(int argc, char** argv)
             const CameraSpring& s = w[1] == "a" ? ck_spring_a : ck_spring_b;
             std::printf(" spring=%s", ck_spring_show(s).c_str());
         }
-        if (op != "mode" && op != "trans" && op != "fov" && op != "readframe" && op != "springmerge" && op != "springshow" && op != "closestrength")
+        else if (op == "followid")
+        {
+            ck_free->m_followedPlayerId = number(w[1]);
+        }
+        else if (op == "springstep")
+        {
+            implicitEulerSpring(ck_spring_pos, ck_spring_vel, from_bits(w[1]), from_bits(w[2]), from_bits(w[3]),
+                                from_bits(w[4]), from_bits(w[5]));
+            std::printf(" springstep=%s,%s", ck_f(ck_spring_pos).c_str(), ck_f(ck_spring_vel).c_str());
+        }
+        else if (op == "slerp")
+        {
+            Quat a, b, q;
+            a.x = from_bits(w[1]); a.y = from_bits(w[2]); a.z = from_bits(w[3]); a.w = from_bits(w[4]);
+            b.x = from_bits(w[5]); b.y = from_bits(w[6]); b.z = from_bits(w[7]); b.w = from_bits(w[8]);
+            q.slerp(a, b, from_bits(w[9]));
+            std::printf(" slerp=%s,%s,%s,%s", ck_f(q.x).c_str(), ck_f(q.y).c_str(), ck_f(q.z).c_str(), ck_f(q.w).c_str());
+        }
+        if (op != "mode" && op != "trans" && op != "fov" && op != "readframe" && op != "springmerge" && op != "springshow" && op != "slerp" && op != "springstep" && op != "closestrength")
             ck_show();
         else
         {

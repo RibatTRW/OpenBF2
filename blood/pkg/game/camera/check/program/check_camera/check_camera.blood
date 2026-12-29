@@ -50,6 +50,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     let cam_tpl: u64 = 0
     let spring_a = game.camera.Spring {}
     let spring_b = game.camera.Spring {}
+    let spring_pos = 0.0f32
+    let spring_vel = 0.0f32
     let out: Vec<str> = []
     for line in text.lines() {
         if line.is_empty() { continue }
@@ -73,6 +75,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             has_cam = false; has_free = false; has_over = false; has_root = false; has_child = false
             spring_a = game.camera.Spring {}
             spring_b = game.camera.Spring {}
+            spring_pos = 0.0
+            spring_vel = 0.0
         } else if op == "tset" {
             let name = f[1]
             if name == "inside" { tpl.cvm_inside = f[2] == "1" }
@@ -237,6 +241,25 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
         } else if op == "springshow" {
             let s = if f[1] == "a" { spring_a } else { spring_b }
             lead = "$lead spring=${spring_show(s)}"
+        } else if op == "followid" {
+            w.camera.cameras[free.at].followed_player_id = whole(f[1])
+        } else if op == "springstep" {
+            let sv = game.camera.SpringValue { position: spring_pos, velocity: spring_vel }
+            game.camera.implicit_euler_spring(mut sv, fbits(f[1]), fbits(f[2]), fbits(f[3]), fbits(f[4]), fbits(f[5]))
+            spring_pos = sv.position
+            spring_vel = sv.velocity
+            let sp = fb(spring_pos)
+            let sv2 = fb(spring_vel)
+            lead = "$lead springstep=$sp,$sv2"
+        } else if op == "slerp" {
+            let a = game.camera.Quat { x: fbits(f[1]), y: fbits(f[2]), z: fbits(f[3]), w: fbits(f[4]) }
+            let b = game.camera.Quat { x: fbits(f[5]), y: fbits(f[6]), z: fbits(f[7]), w: fbits(f[8]) }
+            let q = game.camera.slerp(a, b, fbits(f[9]))
+            let qx = fb(q.x)
+            let qy = fb(q.y)
+            let qz = fb(q.z)
+            let qw = fb(q.w)
+            lead = "$lead slerp=$qx,$qy,$qz,$qw"
         }
             let state = show_state(mut w, has_cam, cam, has_free, free, has_over, over, has_root, root)
         out.push("$lead$state")
