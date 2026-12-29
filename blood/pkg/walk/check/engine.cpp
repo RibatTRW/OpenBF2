@@ -592,9 +592,10 @@ void makeSoldier(const Scene& scene, Walker& walker, bool own)
         soldier->m_activeItemIndex = 1;
     }
     if (!walker.track.empty()) soldier->m_networkable = new Ghost();
-    node->setPrevTransformation(soldier->getAbsoluteTransformation());
     node->setHasSeparatePhysicsUpdate(own);
     if (!own) physicsNodeManager->addPhysicsNode(node);
+    // Last, as SoldierNetworkable does: joining the list forgets the previous place.
+    node->setPrevTransformation(soldier->getAbsoluteTransformation());
     responsePhysicsManager->addObject(soldier);
     scene.objects->addObjectToGrid(soldier);
     if (own && scene.ladders)

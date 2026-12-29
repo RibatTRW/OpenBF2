@@ -2,8 +2,8 @@
 /// climbing by looking up or down, and getting off at an end, at the side, or by jumping.
 ///
 /// The engine hangs the soldier in a hidden seat that goes up and down the ladder, and turns the seat's own
-/// camera with the mouse. Only objects that move, such as vehicles, can stop a climber there, and this world has
-/// none yet.
+/// camera with the mouse. Only objects that move, such as vehicles, can stop a climber or take the room to get on
+/// or off, and this world has none yet: a soldier gets off into a wall and is pushed out of it the next tick.
 namespace walk
 
 /// The heights between which ladder number `solid` of `World.solids` can be climbed.
@@ -161,7 +161,7 @@ priv fn limit_at(world: World, r: Rungs, p: V3, up: bool, down: bool) -> Option<
 }
 
 /// The ladder the soldier gets on by touching `thing` this tick, as an index into `World.rungs`. That takes
-/// facing it, looking up, or down when near its top, and room to stand beside it.
+/// facing it, and looking up, or down when near its top.
 priv fn ladder_taken(world: World, all: [Soldier], who: u64, thing: Thing) -> Option<u64> {
     let .Solid(i) = thing else { return .None }
     if !world.solids[i].ladder { return .None }
@@ -182,7 +182,7 @@ priv fn ladder_taken(world: World, all: [Soldier], who: u64, thing: Thing) -> Op
         if place.y > r.top - 1.2 {
             if LOOK_DOWN > pitch { return .None }
         } else if !(pitch < 0.0) || limit_at(world, r, place, false, false) is .Some(_) { return .None }
-        if !touches(world, world.solids[i], s) || !room_at(world, all, .Stand, off_at(world, r, place, .Side)) { return .None }
+        if !touches(world, world.solids[i], s) { return .None }
         return .Some(k)
     }
     .None
@@ -230,24 +230,20 @@ priv fn get_on(world: World, mut s: Soldier, k: u64) {
     s.climb = .Some(c)
 }
 
-/// Takes the soldier off at `off`, when there is room to stand.
-priv fn get_off(world: World, mut all: Vec<Soldier>, who: u64, c: Climb, off: Off) -> bool {
+/// Takes the soldier off at `off`.
+priv fn get_off(world: World, mut s: Soldier, c: Climb, off: Off) {
     let p = off_at(world, world.rungs[c.rungs], translation(c.seat), off)
-    if !room_at(world, all, .Stand, p) { return false }
-    let s = all[who]
     // The body keeps the turn it still owed its eyes when it got on, and the eyes keep how far they look down.
     let (_, pitch) = angles_of(c.view)
     let (yaw, tilt) = angles_of(turn_of(s.turn_left, pitch))
     let at = with_translation(mult(yaw_matrix(yaw), c.seat), p)
-    let_go(mut all[who].body)
-    all[who].body.at = at
-    all[who].body.before = p
-    all[who].eye = with_translation(turn_of(0.0, tilt), translation(s.eye))
-    all[who].tilt = tilt
-    all[who].look_side = 0.0
-    all[who].climb = .None
-    take_over(mut all[who])
-    true
+    s.body.at = at
+    s.body.before = .None
+    s.eye = with_translation(turn_of(0.0, tilt), translation(s.eye))
+    s.tilt = tilt
+    s.look_side = 0.0
+    s.climb = .None
+    take_over(mut s)
 }
 
 /// One axis of the seat's camera: its speed follows the mouse, and its angle the speed.
@@ -273,7 +269,7 @@ priv fn look_on_ladder(mut c: Climb, input: Input, dt: f32) {
 }
 
 /// One tick on a ladder.
-priv fn climb_ladder(world: World, mut all: Vec<Soldier>, who: u64, climb: Climb, input: Input, dt: f32) {
+priv fn climb_ladder(world: World, mut s: Soldier, climb: Climb, input: Input, dt: f32) {
     let c = climb
     let r = world.rungs[c.rungs]
     let here = translation(c.seat)
@@ -281,7 +277,10 @@ priv fn climb_ladder(world: World, mut all: Vec<Soldier>, who: u64, climb: Climb
     if input.sprint && !near_top && c.down { c.skidding = true }
     let throttle: f32 = if c.skidding { 4.0 } else { clamp(input.forward, 1.0) }
     look_on_ladder(mut c, input, dt)
-    if input.jump && get_off(world, mut all, who, c, .Side) { return }
+    if input.jump {
+        get_off(world, mut s, c, .Side)
+        return
+    }
     let (_, pitch) = angles_of(c.view)
     let way: f32 = if pitch >= LOOK_DOWN { -1.0 } else { 1.0 }
     let up = way * throttle > 0.0
@@ -293,14 +292,13 @@ priv fn climb_ladder(world: World, mut all: Vec<Soldier>, who: u64, climb: Climb
         next = add(here, scale(row(c.seat, 1), throttle * turn * 0.045 * dt * 30.0 * share))
     }
     if limit_at(world, r, next, up, c.down || c.skidding) is .Some(off) {
-        // Without room to get off, the seat stays where it is.
-        if get_off(world, mut all, who, c, off) { return }
-    } else {
-        c.seat = with_translation(c.seat, next)
-        all[who].body.at = hang_in(c)
+        get_off(world, mut s, c, off)
+        return
     }
+    c.seat = with_translation(c.seat, next)
+    s.body.at = hang_in(c)
     // Hanging on lets the soldier's breath come back at once.
-    all[who].no_recover = if all[who].no_recover > 0.0 { 0.0 } else { all[who].no_recover }
-    all[who].climb = .Some(c)
-    update_stamina(mut all[who], dt)
+    s.no_recover = 0.0
+    s.climb = .Some(c)
+    update_stamina(mut s, dt)
 }

@@ -59,8 +59,9 @@ pub fn new_world(move land: Land, gravity: f32, water: f32) -> World {
 
 pub struct Body {
     at: M4
-    /// Where the last tick ended.
-    before: V3
+    /// Where the last tick ended, or none when the body has just left a ladder. The engine then takes the place
+    /// the body has at that moment, also while it is pushed around.
+    before: Option<V3>
     speed: V3
     push: V3
     grip: V3
@@ -116,7 +117,7 @@ pub const CAPSULE_REACH: f32 = 1.1489125
 pub fn new_body(at: M4, mass: f32, drag: f32, weight: f32) -> Body {
     let o = v3_zero()
     Body {
-        at: at, before: translation(at), speed: o, push: o, grip: o, drift: o, extra: o
+        at: at, before: .Some(translation(at)), speed: o, push: o, grip: o, drift: o, extra: o
         under_water: 0.0, mass: mass, drag: drag, weight: weight
         move_by: o, slow_by: o, slide: o, surface_speed: o, touches: 0
         friction: 1.0, elasticity: 0.0, resistance: 0.0
@@ -317,9 +318,15 @@ priv fn meet_ground(world: World, mut b: Body, size: f32) -> f32 {
     deepest
 }
 
+/// The way from the last tick's place to this one.
+priv fn travel_of(b: Body) -> V3 {
+    let now = translation(b.at)
+    sub(now, b.before ?? now)
+}
+
 /// The touches of the pose's spheres, swept from the last tick's place to this one, with one object.
 priv fn swept_hits(layer: Layer, placed: Placed, pose: Pose, b: Body, size: f32) -> Vec<Hit> {
-    let travel = sub(translation(b.at), b.before)
+    let travel = travel_of(b)
     let base = sub(translation(b.at), travel)
     let (count, gap) = pose_spheres(pose)
     let lift = RADIUS - PIVOT
@@ -335,7 +342,7 @@ priv fn swept_hits(layer: Layer, placed: Placed, pose: Pose, b: Body, size: f32)
 /// Pushes the body out of one object. Returns the deepest touch, zero or less.
 priv fn meet_solid(world: World, layer: Layer, placed: Placed, pose: Pose, mut b: Body, size: f32, by_normal: bool) -> f32 {
     let hits = swept_hits(layer, placed, pose, b, size)
-    let travel = sub(translation(b.at), b.before)
+    let travel = travel_of(b)
     let heading = normalize(travel)
     let low = translation(b.at).y - travel.y + (RADIUS - PIVOT)
     let deepest: f32 = 0.0

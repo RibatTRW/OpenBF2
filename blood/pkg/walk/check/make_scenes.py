@@ -1,11 +1,13 @@
 """Writes the walk check's scenes from the game's own files into a folder outside the repository.
 
-usage: make_scenes.py <game folder> <output folder> [random walks [falls [meetings [ladders]]]]
+usage: make_scenes.py <game folder> <output folder> [random walks [falls [meetings [crowds [ladders [corners]]]]]]
 Each scene is a real place on gaza_2 with every placed object near it, and input typed below. Random walks
 start beside any object, anywhere on the map or at the edges of its height maps, and press anything. Falls
 start high in the air with a weapon in the hands. Meetings are two soldiers walking into each other: in every
-second one the other soldier only follows recorded places, as everybody else's does on a client. Ladders are
-climbs up, down, half way and off, on the level's own ladders. The same numbers give the same scenes. Angles are degrees, positions metres. Keys: 1 jump, 2 sprint, 4 crouch, 8 prone.
+second one the other soldier only follows recorded places, as everybody else's does on a client. Crowds are
+five soldiers, one of them far away. Ladders are climbs up, down, half way and off, on the level's own ladders.
+Corners are climbs with something in the way, or with a turn or a jump just before. The same numbers give the
+same scenes. Angles are degrees, positions metres. Keys: 1 jump, 2 sprint, 4 crouch, 8 prone.
 """
 import math, os, random, re, struct, sys
 
@@ -111,6 +113,19 @@ def fall(rnd, solids, maps):
     return x, z, feet, rnd.uniform(-180, 180), pressing(rnd, 400)
 
 
+def followed(maps, x, z, turn, away, speed, ticks):
+    """Places as the network sends them: two seconds towards (x, z) and past it, two seconds back."""
+    lines = []
+    for tick in range(ticks):
+        back, second = tick // 60 % 2, tick % 60 / 30.0
+        along = away - speed * (2.0 - second if back else second)
+        px, pz = x + math.sin(turn) * along, z + math.cos(turn) * along
+        way = speed if back else -speed
+        lines.append('track %r %.6f %r %r 0 %r' % (px, height_at(maps, px, pz) + 1.02, pz,
+                                                  math.sin(turn) * way, math.cos(turn) * way))
+    return lines
+
+
 def meeting(rnd, solids, maps, ghost):
     """The player's scene and the other soldier's lines, whose paths cross after a second or two."""
     _, at, _ = rnd.choice(solids)
@@ -121,49 +136,103 @@ def meeting(rnd, solids, maps, ghost):
     lines = ['other %r %.6f %r %r' % (x2, height_at(maps, x2, z2) + 1.02, z2, yaw + 180)]
     runs = [(rnd.randint(60, 150), 1, 0, 0, 0, rnd.choice([0, SPRINT, CROUCH]))] + pressing(rnd, 300)
     if ghost:
-        speed = rnd.choice([0.0, 1.5, 3.9, 7.0])
-        for tick in range(sum(r[0] for r in runs)):
-            # Two seconds towards the player's start and past it, two seconds back.
-            back, second = tick // 60 % 2, tick % 60 / 30.0
-            along = away - speed * (2.0 - second if back else second)
-            px, pz = x + math.sin(turn) * along, z + math.cos(turn) * along
-            way = speed if back else -speed
-            lines.append('track %r %.6f %r %r 0 %r' % (px, height_at(maps, px, pz) + 1.02, pz,
-                                                      math.sin(turn) * way, math.cos(turn) * way))
+        lines += followed(maps, x, z, turn, away, rnd.choice([0.0, 1.5, 3.9, 7.0]), sum(r[0] for r in runs))
     else:
         lines += ['run %d %g %g %g %g %d' % r
                   for r in [(rnd.randint(60, 150), 1, 0, 0, 0, rnd.choice([0, SPRINT]))] + pressing(rnd, 400)]
     return (x, z, height_at(maps, x, z), yaw, runs), lines
 
 
+def crowd(rnd, solids, maps):
+    """The player's scene and four other soldiers' lines: three close by, of whom one follows, and one far away."""
+    _, at, _ = rnd.choice(solids)
+    x, z, yaw = at[0] + rnd.uniform(-12, 12), at[2] + rnd.uniform(-12, 12), rnd.uniform(-180, 180)
+    runs, lines = [(rnd.randint(30, 90), 1, 0, 0, 0, 0)] + pressing(rnd, 300), []
+    for number in range(4):
+        turn, away = rnd.uniform(-math.pi, math.pi), rnd.uniform(50, 75) if number == 3 else rnd.uniform(0.8, 4)
+        x2, z2 = x + math.sin(turn) * away, z + math.cos(turn) * away
+        lines.append('other %r %.6f %r %r' % (x2, height_at(maps, x2, z2) + 1.02, z2, math.degrees(turn) + 180))
+        if number == 1:
+            lines += followed(maps, x, z, turn, away, rnd.choice([1.5, 3.9]), sum(r[0] for r in runs))
+        else:
+            lines += ['run %d %g %g %g %g %d' % r for r in [(rnd.randint(30, 90), 1, 0, 0, 0, 0)] + pressing(rnd, 400)]
+    return (x, z, height_at(maps, x, z), yaw, runs), lines
+
+
+class Ladder:
+    def __init__(self, placed):
+        self.template, self.at, self.turn = placed
+        self.length = float(re.search(r'_(\d+(_\d+)?)m', self.template).group(1).replace('_', '.'))
+        self.whole = min(int(self.length / 0.045) + 90, 760)
+
+    def beside(self, away, aside, up=0.0):
+        """A place so far behind the ladder, to its side and above its middle."""
+        east, north = math.sin(math.radians(self.turn[0])), math.cos(math.radians(self.turn[0]))
+        return (self.at[0] + east * away + north * aside, self.at[1] + up, self.at[2] + north * away - east * aside)
+
+    def foot(self, maps):
+        return max(height_at(maps, self.at[0], self.at[2]), self.at[1] - self.length / 2)
+
+
+def looking(degrees, aside=0.0):
+    return (12, 0, 0, aside / 12 / LOOK, degrees / 12 / LOOK, 0)
+
+
 def climb(rnd, number, ladders, maps):
     """A walk to a ladder, from its foot or its top, and a climb; every fifth ladder leans."""
-    template, at, turn = ladders[(number - 1) % len(ladders)]
+    ladder = Ladder(ladders[(number - 1) % len(ladders)])
     if number % 5 == 0:
-        turn = (turn[0], rnd.uniform(-12, 12), rnd.uniform(-8, 8))
-    length = float(re.search(r'_(\d+(_\d+)?)m', template).group(1).replace('_', '.'))
-    east, north = math.sin(math.radians(turn[0])), math.cos(math.radians(turn[0]))
-    whole = min(int(length / 0.045) + 90, 760)
-    look = lambda degrees: (12, 0, 0, 0, degrees / 12 / LOOK, 0)
+        ladder.turn = (ladder.turn[0], rnd.uniform(-12, 12), rnd.uniform(-8, 8))
+    whole = ladder.whole
     if number % 3:
-        away, aside, feet = -rnd.uniform(0.7, 1.4), rnd.uniform(-0.1, 0.1), height_at(maps, at[0], at[2])
-        feet, yaw, runs = max(feet, at[1] - length / 2), turn[0] + rnd.uniform(-20, 20), [look(-rnd.uniform(5, 50))]
+        away, aside, feet = -rnd.uniform(0.7, 1.4), rnd.uniform(-0.1, 0.1), ladder.foot(maps)
+        yaw, runs = ladder.turn[0] + rnd.uniform(-20, 20), [looking(-rnd.uniform(5, 50))]
     else:
-        away, aside, feet = rnd.uniform(0.9, 1.6), rnd.uniform(-0.2, 0.2), at[1] + length / 2 + 0.3
-        yaw, runs = turn[0] + 180 + rnd.uniform(-25, 25), [look(rnd.uniform(40, 80))]
+        away, aside, feet = rnd.uniform(0.9, 1.6), rnd.uniform(-0.2, 0.2), ladder.at[1] + ladder.length / 2 + 0.3
+        yaw, runs = ladder.turn[0] + 180 + rnd.uniform(-25, 25), [looking(rnd.uniform(40, 80))]
     side = rnd.choice([0, 0, 1, -1])
     runs += [
         [(whole, 1, 0, 0, 0, 0)],
         [(whole // 2, 1, 0, 0, 0, 0), (whole, -1, 0, 0, 0, 0)],
-        [(whole // 2, 1, 0, 0, 0, 0), (30, 0, side, rnd.uniform(-1, 1), 0, 0), look(90), (whole, 1, 0, 0, 0, SPRINT)],
+        [(whole // 2, 1, 0, 0, 0, 0), (30, 0, side, rnd.uniform(-1, 1), 0, 0), looking(90),
+         (whole, 1, 0, 0, 0, SPRINT)],
         [(whole // 3, 1, 0, 0, 0, 0), (3, 0, side, 0.4, 0, JUMP), (whole // 3, 1, 0, 0, 0, 0)],
-        [(whole // 2, 1, side, rnd.uniform(-1, 1), 0.05, 0), look(-40), (whole // 2, 0.6, 0, 0, 0, SPRINT)],
+        [(whole // 2, 1, side, rnd.uniform(-1, 1), 0.05, 0), looking(-40), (whole // 2, 0.6, 0, 0, 0, SPRINT)],
     ][number % 5]
-    x, z = at[0] + east * away + north * aside, at[2] + north * away - east * aside
-    return (x, z, feet, yaw, runs + pressing(rnd, 120)), (template, at, turn)
+    x, _, z = ladder.beside(away, aside)
+    return (x, z, feet, yaw, runs + pressing(rnd, 120)), [(ladder.template, ladder.at, ladder.turn)]
 
 
-def main(data, out, walks='0', falls='0', meetings='0', climbs='0'):
+def corner(rnd, number, ladders, maps):
+    """A climb where something is in the way. What stands in the way is a second ladder that cannot be climbed."""
+    ladder = Ladder(ladders[(number - 1) % len(ladders)])
+    away, feet, yaw = -rnd.uniform(0.7, 1.0), ladder.foot(maps), ladder.turn[0] + rnd.uniform(-10, 10)
+    up, climbing, in_the_way = looking(-20), (ladder.whole, 1, 0, 0, 0, 0), []
+    if number % 5 in (0, 1):
+        # From the top: without looking down enough, or with no room in front of the ladder.
+        away, feet, yaw = rnd.uniform(0.9, 1.4), ladder.at[1] + ladder.length / 2 + 0.3, yaw + 180
+        runs = [looking(rnd.uniform(-10, 34) if number % 5 == 0 else 60), climbing]
+        if number % 5 == 1:
+            in_the_way = [ladder.beside(-0.75, 0, ladder.length / 2)]
+    elif number % 5 == 2:
+        # No room at the top, nor beside the upper half when jumping off.
+        runs = [up, climbing, (3, 0, 0, 0, 0, JUMP), looking(80), climbing]
+        in_the_way = [ladder.beside(0.75, 0, ladder.length), ladder.beside(-0.75, 0, ladder.length / 2 + 1)]
+    elif number % 5 == 3:
+        # The body still turns after the eyes when the soldier gets on.
+        aside, away = rnd.choice([-1, 1]) * rnd.uniform(25, 38), away * 0.8
+        yaw -= aside
+        runs = [looking(-20, aside), climbing]
+    else:
+        # A jump onto the ladder, then jumps and sprints until out of breath.
+        runs = [up, (2, 1, 0, 0, 0, JUMP), climbing] + [(2, 1, 0, 0.5, 0, JUMP), (40, 1, 0, 0.5, 0, SPRINT)] * 6
+        runs.append((400, 1, 0, 0.5, 0, SPRINT))
+    x, _, z = ladder.beside(away, rnd.uniform(-0.1, 0.1))
+    near = [(ladder.template, ladder.at, ladder.turn)] + [(ladder.template, p, ladder.turn, 'solid') for p in in_the_way]
+    return (x, z, feet, yaw, runs + pressing(rnd, 60)), near
+
+
+def main(data, out, walks='0', falls='0', meetings='0', crowds='0', climbs='0', corners='0'):
     game = Game(data)
     os.makedirs(os.path.join(out, 'meshes'), exist_ok=True)
     maps, ground = {}, []
@@ -193,11 +262,16 @@ def main(data, out, walks='0', falls='0', meetings='0', climbs='0'):
     for i in range(1, int(meetings) + 1):
         scene, lines = meeting(rnd, solids, maps, i % 2 == 0)
         scenes['meeting%02d' % i] = (scene, FAR_REACH, lines, solids)
-    rnd = random.Random(4)
-    for i in range(1, int(climbs) + 1):
-        scene, mine = climb(rnd, i, ladders, maps)
-        near = [mine if p[1] == mine[1] and p[0] == mine[0] else p for p in placed]
-        scenes['ladder%02d' % i] = (scene, REACH, [], near)
+    rnd = random.Random(5)
+    for i in range(1, int(crowds) + 1):
+        scene, lines = crowd(rnd, solids, maps)
+        scenes['crowd%02d' % i] = (scene, FAR_REACH, lines, solids)
+    for name, make, count, seed in (('ladder', climb, climbs, 4), ('corner', corner, corners, 6)):
+        rnd = random.Random(seed)
+        for i in range(1, int(count) + 1):
+            scene, mine = make(rnd, i, ladders, maps)
+            near = [mine[0] if p[:2] == mine[0][:2] else p for p in placed] + mine[1:]
+            scenes['%s%02d' % (name, i)] = (scene, REACH, [], near)
     for name, ((x, z, feet, yaw, runs), reach, more, things) in scenes.items():
         lines = ground + ['water %r' % SEA]
         for number, m in sorted(materials.items()):
@@ -206,7 +280,7 @@ def main(data, out, walks='0', falls='0', meetings='0', climbs='0'):
         # The heights of a soldier's eyes standing, crouched, prone and swimming, from the soldier template.
         lines += ['eye 0 0.47', 'eye 1 -0.05', 'eye 2 -0.63', 'eye 3 0.3']
         meshes, near = {}, []
-        for template, at, turn in things:
+        for template, at, turn, *solid in things:
             t = game.templates[template]
             if math.hypot(at[0] - x, at[2] - z) > reach:
                 continue
@@ -215,7 +289,8 @@ def main(data, out, walks='0', falls='0', meetings='0', climbs='0'):
                 surfaces = [t['materials'].get(i, 0) for i in range(max(t['materials'], default=-1) + 1)]
                 meshes[t['mesh']] = len(meshes)
                 lines.append(' '.join(['mesh', path] + [str(s) for s in surfaces]))
-            near.append('solid %d %d %s' % (meshes[t['mesh']], t['kind'] == 'ladder', ' '.join('%.9g' % v for v in matrix(at, turn))))
+            near.append('solid %d %d %s' % (meshes[t['mesh']], t['kind'] == 'ladder' and not solid,
+                                            ' '.join('%.9g' % v for v in matrix(at, turn))))
         y = (height_at(maps, x, z) if feet is None else feet) + 1.02
         lines += near + ['start %r %.6f %r %r' % (x, y, z, yaw)]
         lines += ['run %d %g %g %g %g %d' % r for r in runs] + more
@@ -226,4 +301,4 @@ def main(data, out, walks='0', falls='0', meetings='0', climbs='0'):
 
 
 if __name__ == '__main__':
-    main(*sys.argv[1:7])
+    main(*sys.argv[1:9])
