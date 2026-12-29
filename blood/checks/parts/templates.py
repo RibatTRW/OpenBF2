@@ -180,14 +180,18 @@ def build_engine(ctx, out):
 
 
 def small_names(mod, level, out):
-    """Links to the archives of a mod and one map, in small letters: extract.py asks for them that way."""
-    found = [f for f in mod.iterdir() if f.is_file()]
-    found += [f for f in mod.glob("*/*/*") if [p.lower() for p in f.relative_to(mod).parts[:2]] == ["levels", level]]
-    for file in found:
-        link = out / str(file.relative_to(mod)).lower()
+    """Links to the files of a mod without its other maps, in small letters: extract.py asks for them that way."""
+    links = {}
+    for file in mod.rglob("*"):
+        parts = str(file.relative_to(mod)).lower().split("/")
+        if file.is_file() and (parts[0] != "levels" or parts[1:2] == [level]):
+            links[out.joinpath(*parts)] = file
+    if not any(link.is_relative_to(out / "levels" / level) for link in links):
+        return False
+    for link, file in links.items():
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(file)
-    return len(found) > 0 and (out / "levels" / level).is_dir()
+    return True
 
 
 def map_script(ctx, folder, home, mod, level, mode, size):
