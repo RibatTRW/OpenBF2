@@ -385,6 +385,40 @@ def angle_set(r):
     return [f"set {key} {r.randrange(2)}"]
 
 
+def event_set(r):
+    key = r.choice(["warning_present", "warning_type", "warning_state", "warning_icons",
+                    "weapon_cid", "parent_cid", "parent_obj_present", "cross_occupant_mode",
+                    "cross_can", "cross_cannot", "cross_timer", "cross_cross", "msg_present",
+                    "msg_f00", "msg_f04", "msg_f08", "msg_f0c", "player_from_mode",
+                    "field0a8", "field0ac", "field0b0", "field0b4", "field2a4", "field2a8",
+                    "gui_index", "has_player", "has_vehicle", "primary_hud"])
+    if key == "warning_icons":
+        return ["set warning_icons " + r.choice(["-", "icon1", "a,b"])]
+    if key == "weapon_cid":
+        return [f"set weapon_cid {r.choice([38099, 38099, 38098])}"]
+    if key == "parent_cid":
+        return [f"set parent_cid {r.choice([38035, 38035, 38034])}"]
+    if key == "cross_occupant_mode":
+        return [f"set cross_occupant_mode {r.choice([0, 1, 2])}"]
+    if key in ("cross_can", "cross_cannot", "field0a8", "field0ac", "field0b0", "gui_index"):
+        return [f"set {key} {r.choice([-1, 0, 1, 2, 7])}"]
+    if key in ("cross_timer", "cross_cross", "field0b4", "field2a4", "field2a8"):
+        return [f"set {key} {number(r)}"]
+    if key == "msg_present":
+        return ["set msg_present 1"]
+    if key in ("msg_f00", "msg_f04", "msg_f08", "msg_f0c"):
+        vals = {"msg_f00": [0, 1, 65536, 0x10000], "msg_f04": [0, 7, 4294967295],
+                "msg_f08": [0, 1, 2, 7], "msg_f0c": [0, 1, 3, 4]}
+        return [f"set {key} {r.choice(vals[key])}"]
+    if key == "player_from_mode":
+        return [f"set player_from_mode {r.choice([0, 1, 1, 2])}"]
+    if key == "has_vehicle" and r.randrange(2):
+        return ["set has_vehicle 1", "set template_present 1", "set vehicle_cid 12345"]
+    if key == "primary_hud" and r.randrange(2):
+        return ["set vehicle_hud_present 1"]
+    return [f"set {key} {r.randrange(2)}"]
+
+
 def vehicle_script(seed, scenarios, steps):
     r = random.Random(seed)
     lines = []
@@ -413,7 +447,7 @@ def vehicle_script(seed, scenarios, steps):
                     else:
                         lines.extend(vinfo_set(r, near))
             continue
-        if kind < 0.65:
+        if kind < 0.60:
             for _ in range(r.randint(4, 10)):
                 lines.extend(vehicle_set(r, near))
             for _ in range(steps):
@@ -422,7 +456,7 @@ def vehicle_script(seed, scenarios, steps):
                 else:
                     lines.extend(vehicle_set(r, near))
             continue
-        if kind < 0.78:
+        if kind < 0.72:
             lines.append("set template_present 1")
             lines.append("set vinfo_present 1")
             lines.append("set root_pco_present 1")
@@ -442,7 +476,34 @@ def vehicle_script(seed, scenarios, steps):
                 else:
                     lines.extend(post_set(r))
             continue
-        if kind < 0.88:
+        if kind < 0.82:
+            lines.append("set template_present 1")
+            for _ in range(r.randint(6, 14)):
+                lines.extend(event_set(r))
+            for _ in range(steps):
+                x = r.random()
+                if x < 0.55:
+                    eid = r.choice([2, 3, 31, 44, 57, 58, 69, 79, 80, 81, 4, 50, 70])
+                    if eid == 57 or eid == 58:
+                        lines.append(f"hud_event {eid} {r.choice([1, 2, 3, -1])}")
+                    elif eid == 69:
+                        dropped = r.choice([-1, 1, 2])
+                        if dropped != -1:
+                            lines.append("set has_player 1")
+                        lines.append(f"hud_event 69 {dropped}")
+                    elif eid == 44:
+                        present = 1 if r.random() < 0.85 else 0
+                        f00 = r.choice([0, 1, 65536, 0x10000])
+                        f04 = r.choice([0, 7, 4294967295])
+                        f08 = r.choice([0, 1, 2, 7])
+                        f0c = r.choice([0, 1, 3, 4])
+                        lines.append(f"hud_event 44 {present} {f00} {f04} {f08} {f0c}")
+                    else:
+                        lines.append(f"hud_event {eid}")
+                else:
+                    lines.extend(event_set(r))
+            continue
+        if kind < 0.90:
             lines.append("seat_clear")
             for si in range(r.randint(0, 3)):
                 lines.append("seat_add 0 0 0 - 0 1 0 0 1 0 0 0")
@@ -465,7 +526,7 @@ def vehicle_script(seed, scenarios, steps):
                 else:
                     lines.extend(angle_set(r))
             continue
-        if kind < 0.97:
+        if kind < 0.98:
             lines.append("set template_present 1")
             lines.append("set kit_present 0")
             for _ in range(r.randint(5, 12)):
