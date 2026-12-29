@@ -549,8 +549,8 @@ std::string dumpListData(const Slot& s) {
                    itos(static_cast<long long>(c->texture)) + "|" +
                    ntos(c->imageWidth) + "," + ntos(c->imageHeight) + "," + ntos(c->imageX) + "," + ntos(c->imageY) + "|" +
                    b2i(c->isImage) + "|" + itos(c->field064) + "|" + itos(c->field068) + "|" + b2i(c->field06c) + "|" +
-                   ntos(c->highlight.r) + "," + ntos(c->highlight.g) + "," + ntos(c->highlight.b) + "," + ntos(c->highlight.a) + "|" +
-                   ntos(c->highlightField080) + "," + ntos(c->highlightField084) + "," + ntos(c->highlightField088) + "|" +
+                   (c->field06c ? ntos(c->highlight.r) + "," + ntos(c->highlight.g) + "," + ntos(c->highlight.b) + "," + ntos(c->highlight.a) : std::string("0,0,0,0")) + "|" +
+                   (c->field06c ? ntos(c->highlightField080) + "," + ntos(c->highlightField084) + "," + ntos(c->highlightField088) : std::string("0,0,0")) + "|" +
                    itos(c->resourceIndex) + "|" + itos(c->field090);
         }
     }
@@ -763,7 +763,7 @@ bool runOp(Lab& lab, Slot& slot, Slot& other, Rect& rect, NodeState& st, std::ve
         Bf2ButtonNode* c = slot.bf2;
         if (op == "bounds" && has(6)) { rect = Rect{parseF32(toks[2]), parseF32(toks[3]), parseF32(toks[4]), parseF32(toks[5]), 0.0f}; return true; }
         if (op == "ext" && has(4)) { st = NodeState(parseF32(toks[2]), parseF32(toks[3]), has(5) && parseBool(toks[4])); return true; }
-        if (op == "tex" && has(5)) return c->setTextureForHud(parseI32(toks[2]), (TextureHandle)parseI32(toks[3]));
+        if (op == "tex" && has(4)) return c->setTextureForHud(parseI32(toks[2]), (TextureHandle)parseI32(toks[3]));
         if (op == "action" && has(4)) { int i = parseI32(toks[2]); if (i >= 0 && i < 4) c->m_actions[i] = actionFor(parseI32(toks[3])); return true; }
         if (op == "altaction" && has(4)) { int i = parseI32(toks[2]); if (i >= 0 && i < 4) c->m_altActions[i] = actionFor(parseI32(toks[3])); return true; }
         if (op == "mouse" && has(6)) {
@@ -778,7 +778,7 @@ bool runOp(Lab& lab, Slot& slot, Slot& other, Rect& rect, NodeState& st, std::ve
         }
         if (op == "update") return c->updateSelf(&lab.sys, &st, &rect, 0.0f);
         if (op == "e1" && has(5)) return c->onEvent1(&lab.sys, &rect, &st, parseI32(toks[2]), parseI32(toks[3]), parseI32(toks[4]));
-        if (op == "e2" && has(4)) return c->onEvent2(&lab.sys, &rect, &st, parseI32(toks[2]), 0);
+        if (op == "e2" && has(3)) return c->onEvent2(&lab.sys, &rect, &st, parseI32(toks[2]), 0);
         if (op == "e3" && has(3)) return c->onEvent3(&lab.sys, &rect, &st, parseI32(toks[2]), 0);
         if (op == "paint") { c->paintSelf(&lab.sys, &st, &rect, &rect, nullptr); return true; }
         return true;
@@ -998,6 +998,8 @@ bool runOp(Lab& lab, Slot& slot, Slot& other, Rect& rect, NodeState& st, std::ve
             if (what == "scrolloffset") { n->m_scrollOffset = parseF32(toks[3]); return true; }
             if (what == "field109") { n->m_field109 = parseBool(toks[3]); return true; }
             if (what == "width") { n->m_width = parseF32(toks[3]); return true; }
+            if (what == "visible") { n->m_visibleRows = parseI32(toks[3]); return true; }
+            if (what == "rowcount") { n->m_rowCount = parseI32(toks[3]); return true; }
             return true;
         }
         if (op == "action" && has(4)) {
