@@ -1,0 +1,135 @@
+/// Sines, logarithms and their kin rounded correctly, worked out in pairs of numbers. The standard
+/// library's are one step off in a few answers of a hundred, where the C library's are not.
+namespace flash.script
+
+/// `high + low`, twice the digits of one number.
+struct Pair { high: f64, low: f64 }
+
+const LN2: Pair = Pair { high: 0.6931471805599453, low: 2.3190468138462996e-17 }
+const HALF_PI: Pair = Pair { high: 1.5707963267948966, low: 6.123233995736766e-17 }
+/// What `HALF_PI` still lacks.
+const HALF_PI_REST: f64 = -1.4973849048591698e-33
+
+fn one(x: f64) -> Pair { Pair { high: x, low: 0.0 } }
+fn quick(a: f64, b: f64) -> Pair {
+    let s = a + b
+    Pair { high: s, low: b - (s - a) }
+}
+fn plus(a: Pair, b: Pair) -> Pair {
+    let s = a.high + b.high
+    let t = s - a.high
+    let e = (a.high - (s - t)) + (b.high - t)
+    let s2 = a.low + b.low
+    let t2 = s2 - a.low
+    let e2 = (a.low - (s2 - t2)) + (b.low - t2)
+    let first = quick(s, e + s2)
+    quick(first.high, first.low + e2)
+}
+fn minus(a: Pair, b: Pair) -> Pair { plus(a, Pair { high: -b.high, low: -b.low }) }
+fn multiply(a: Pair, b: Pair) -> Pair {
+    let p = a.high * b.high
+    quick(p, std.f64.fma(a.high, b.high, -p) + (a.high * b.low + a.low * b.high))
+}
+fn divide(a: Pair, b: Pair) -> Pair {
+    let q = a.high / b.high
+    let r = minus(a, multiply(one(q), b))
+    let q2 = r.high / b.high
+    let r2 = minus(r, multiply(one(q2), b))
+    plus(quick(q, q2), one(r2.high / b.high))
+}
+
+/// e to the `x`, for answers well inside the range of a number.
+fn exp_pair(x: Pair) -> Pair {
+    let k = (x.high / LN2.high + 0.5).floor()
+    let r = minus(x, multiply(one(k), LN2))
+    let small = Pair { high: r.high / 256.0, low: r.low / 256.0 }
+    // The answer less one, which keeps its digits through the doublings.
+    let sum = one(0.0)
+    let n: f64 = 10.0
+    while n >= 1.0 {
+        sum = divide(multiply(small, plus(one(1.0), sum)), one(n))
+        n -= 1.0
+    }
+    for _ in 0..8 { sum = plus(plus(sum, sum), multiply(sum, sum)) }
+    sum = plus(one(1.0), sum)
+    let half = std.f64.from_bits((1023 + k.to_i64() / 2).to_u64() << 52)
+    let rest = std.f64.from_bits((1023 + k.to_i64() - k.to_i64() / 2).to_u64() << 52)
+    Pair { high: sum.high * half * rest, low: sum.low * half * rest }
+}
+
+/// The natural logarithm of an ordinary number above 0.
+fn ln_pair(x: f64) -> Pair {
+    let near = std.f64.ln(x)
+    let e = minus(multiply(one(x), exp_pair(one(-near))), one(1.0))
+    plus(one(near), minus(e, one(e.high * e.high * 0.5)))
+}
+
+/// (sine, cosine) of an angle within a million million.
+fn turn(x: f64) -> (Pair, Pair) {
+    let n = (x / HALF_PI.high + 0.5).floor()
+    let r = minus(one(x), multiply(one(n), one(HALF_PI.high)))
+    r = minus(r, multiply(one(n), one(HALF_PI.low)))
+    r = minus(r, one(n * HALF_PI_REST))
+    let square = multiply(r, r)
+    let sine = one(0.0)
+    let cosine = one(0.0)
+    let k: f64 = 28.0
+    while k >= 2.0 {
+        sine = divide(multiply(square, minus(one(1.0), sine)), one(k * (k + 1.0)))
+        cosine = divide(multiply(square, minus(one(1.0), cosine)), one((k - 1.0) * k))
+        k -= 2.0
+    }
+    let s = minus(r, multiply(r, sine))
+    let c = minus(one(1.0), cosine)
+    let quarter = n - (n / 4.0).floor() * 4.0
+    let ms = Pair { high: -s.high, low: -s.low }
+    let mc = Pair { high: -c.high, low: -c.low }
+    if quarter == 0.0 { (s, c) } else if quarter == 1.0 { (c, ms) } else if quarter == 2.0 { (ms, mc) } else { (mc, s) }
+}
+
+fn turns(x: f64) -> bool { x.abs() < 1000000000000.0 && x.abs() > 0.00000001 }
+
+fn exact_sin(x: f64) -> f64 { if turns(x) { turn(x).0.high } else { std.f64.sin(x) } }
+fn exact_cos(x: f64) -> f64 { if turns(x) { turn(x).1.high } else { std.f64.cos(x) } }
+fn exact_tan(x: f64) -> f64 {
+    if !turns(x) { return std.f64.tan(x) }
+    let t = turn(x)
+    divide(t.0, t.1).high
+}
+fn exact_exp(x: f64) -> f64 {
+    if x.abs() < 700.0 && x.abs() > 0.00000001 { exp_pair(one(x)).high } else { std.f64.exp(x) }
+}
+fn ordinary(x: f64) -> bool { x > 1.0e-300 && x < 1.0e300 }
+fn exact_ln(x: f64) -> f64 { if ordinary(x) && x != 1.0 { ln_pair(x).high } else { std.f64.ln(x) } }
+
+/// The angle whose tangent is y / x: the standard answer and what is left between it and the truth.
+fn exact_atan2(y: f64, x: f64) -> f64 {
+    let near = std.f64.atan2(y, x)
+    if !ordinary(y.abs()) || !ordinary(x.abs()) || !turns(near) || !ordinary(y.abs() / x.abs()) { return near }
+    // Neither product may leave the range of a number.
+    if y.abs() > 1.0e150 || x.abs() > 1.0e150 || y.abs() < 1.0e-150 || x.abs() < 1.0e-150 { return near }
+    let t = turn(near)
+    let over = minus(multiply(one(y), t.1), multiply(one(x), t.0))
+    let under = plus(multiply(one(x), t.1), multiply(one(y), t.0))
+    plus(one(near), divide(over, under)).high
+}
+fn exact_atan(x: f64) -> f64 { exact_atan2(x, 1.0) }
+fn exact_asin(x: f64) -> f64 {
+    let near = std.f64.asin(x)
+    if !(x.abs() < 1.0) || !turns(near) { return near }
+    let t = turn(near)
+    plus(one(near), divide(minus(one(x), t.0), t.1)).high
+}
+fn exact_acos(x: f64) -> f64 {
+    let near = std.f64.acos(x)
+    if !(x.abs() < 1.0) || !turns(near) { return near }
+    let t = turn(near)
+    plus(one(near), divide(minus(t.1, one(x)), t.0)).high
+}
+/// `x` to the power of `y`, sign and special cases as the standard library has them.
+fn exact_pow(x: f64, y: f64) -> f64 {
+    let near = std.f64.pow(x, y)
+    if !ordinary(near.abs()) || !ordinary(x.abs()) || near.abs() == 1.0 || y == 1.0 { return near }
+    let size = exp_pair(multiply(ln_pair(x.abs()), one(y))).high
+    if near < 0.0 { -size } else { size }
+}
