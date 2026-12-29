@@ -45,9 +45,6 @@ namespace dx9rend {
 IRenderView* rendererGetRenderView() { return static_cast<IRenderView*>(view.object()); }
 bool rendererIsExpansionPack() { return nightMap; }
 }
-namespace world {
-void Object::updateFlags(unsigned int set, unsigned int clear) { m_flags = (m_flags & ~clear) | set; }
-}
 }}
 
 extern void* const lightVtable[] asm("_ZTVN4dice3hfe5world11LightSourceE");
@@ -108,7 +105,6 @@ int main(int argc, char** argv) {
     players.answer(&world::PlayerManager::getLocalHumanPlayer, reinterpret_cast<void*>(&noPlayer));
     objectManager = reinterpret_cast<decltype(objectManager)>(grid.object());
     playerManager = reinterpret_cast<decltype(playerManager)>(players.object());
-    dx9rend::g_rendererBase = reinterpret_cast<decltype(dx9rend::g_rendererBase)>(view.object());
     // The first gathering would register again the fixed lights that switching on has registered already, and
     // copy them for a restart of the device; neither changes a list.
     geom::g_gatherFirstCall = false;

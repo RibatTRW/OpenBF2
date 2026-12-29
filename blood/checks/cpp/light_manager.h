@@ -16,6 +16,25 @@ inline int InflateRect(RECT* r, int x, int y) { r->left -= x; r->top -= y; r->ri
 
 using namespace dice::hfe;
 
+// The engine's own managers, which this program has none of until the check gives it one.
+namespace dice { namespace hfe {
+decltype(objectManager) objectManager = nullptr;
+decltype(playerManager) playerManager = nullptr;
+decltype(classManager) classManager = nullptr;
+namespace geom {
+decltype(g_LightManager) g_LightManager = nullptr;
+decltype(g_DebugRenderer) g_DebugRenderer = nullptr;
+decltype(g_HemiMapManager) g_HemiMapManager = nullptr;
+decltype(g_StaticMeshRenderer) g_StaticMeshRenderer = nullptr;
+decltype(g_Terrain) g_Terrain = nullptr;
+}
+namespace dx9rend {
+void* g_rendererBase = nullptr;
+void* g_shaderManager = nullptr;
+void* g_OverGrowth = nullptr;
+}
+}}
+
 // The engine keeps its light sets by address and the Blood port by number, so the lights and the manager's own
 // records come from one block, each behind the last.
 static void* take(size_t size) {
@@ -32,6 +51,7 @@ namespace renddx9abi {
 void* engineAlloc(unsigned int size) { return take(size); }
 void engineFree(void*) {}
 void logf(const char*, ...) {}
+unsigned int addr(const void*) { return 0; }
 }
 
 static void notHere() { std::fprintf(stderr, "the engine asked for something this check does not have\n"); std::_Exit(3); }
@@ -50,6 +70,34 @@ struct Fake {
     }
     void* object() { return &table; }
 };
+
+// The graphics device and its textures, of which the manager only makes some while it is built: they hold nothing.
+static long quiet() { return 0; }
+struct FakeDevice : Fake { FakeDevice() { for (void*& s : slots) s = reinterpret_cast<void*>(&quiet); } };
+static void* deviceObject() { static FakeDevice device; return device.object(); }
+namespace dice { namespace hfe { namespace dx9rend {
+void* textureManagerCreateEmpty(unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, void*) { return take(256); }
+void* textureManagerCreateCube(unsigned int, unsigned int, unsigned int, unsigned int, void*) { return take(256); }
+TextureLockRecord* textureLock(EngineTexture*, unsigned int, unsigned int) {
+    static unsigned char texels[256 * 256 * 4];
+    static TextureLockRecord lock = {};
+    lock.bpp = 32;
+    lock.pBits = texels;
+    return &lock;
+}
+bool textureUnlock(EngineTexture*, TextureLockRecord*) { return true; }
+IDirect3DSurface9* textureGetLevelSurface(EngineTexture*, unsigned int, unsigned int) { return static_cast<IDirect3DSurface9*>(deviceObject()); }
+static int bestQuality(void*, int) { return 3; }
+IVideoOptions* rendererGetVideoOptions() {
+    static Fake options;
+    options.answer(&IVideoOptions::getQuality, reinterpret_cast<void*>(&bestQuality));
+    return static_cast<IVideoOptions*>(options.object());
+}
+bool deviceCapsIsNvidia() { return true; }
+void registerDeviceLostResetListener(DeviceLostResetListener*, int) {}
+void registerRenderPathListener(RenderPathListener*) {}
+}}}
+HRESULT WINAPI D3DXLoadSurfaceFromSurface(IDirect3DSurface9*, const PALETTEENTRY*, const RECT*, IDirect3DSurface9*, const PALETTEENTRY*, const RECT*, DWORD, D3DCOLOR) { return 0; }
 
 static std::vector<uint32_t> script, answers;
 static size_t wordAt = 0;
@@ -83,6 +131,9 @@ static int finish(const char* path, long long spent, unsigned long long asked, i
 // The light manager of a level, as the engine builds it, and the renderer it asks.
 static geom::LightManager* newManager() {
     geom::LightManager* const manager = static_cast<geom::LightManager*>(take(sizeof(geom::LightManagerData)));
+    static dx9rend::RendDX9Base renderer;
+    renderer.device = static_cast<IDirect3DDevice9*>(deviceObject());
+    dx9rend::g_rendererBase = &renderer;
     geom::constructLightManager(manager);
     geom::g_LightManager = manager;
     return manager;

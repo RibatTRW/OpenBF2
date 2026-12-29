@@ -33,10 +33,6 @@ def words(*values):
     return b"".join(struct.pack("<f", v) if isinstance(v, float) else struct.pack("<I", v) for v in values)
 
 
-def single(x):
-    return struct.unpack("<f", struct.pack("<f", x))[0]
-
-
 def place(x, y, z, yaw, pitch, roll=0.0):
     """A camera's world matrix: rows are right, up, forward and place."""
     a, b, c = (math.radians(v) for v in (yaw, pitch, roll))
@@ -129,8 +125,13 @@ def play(ctx, part, damaged, damage, sources, text, repeat, cases, note):
                       f"{len(theirs) // 4:,} words compared; {note}")
 
 
+def sources():
+    return [ENGINE / path for path in (
+        "Geom/LightMerger.cpp", "Game/Objects/Visual/LightSource.cpp", "Game/Objects/Visual/LightSourceTemplate.cpp",
+        "Game/Objects/ObjectTemplate.cpp", "Scene/Object/Object.cpp", "Math/Frustum.cpp", "Math/Mat4.cpp", "Platform/Gfx/Metal/D3DXMath.cpp")]
+
+
 def check(ctx, damaged):
-    sources = [ENGINE / "Game/Objects/Visual/LightSource.cpp", ENGINE / "Game/Objects/Visual/LightSourceTemplate.cpp"]
-    return [play(ctx, NAME, damaged, DAMAGE, sources, script(), 200, 6 * len(PLACES),
+    return [play(ctx, NAME, damaged, DAMAGE, sources(), script(), 200, 6 * len(PLACES),
                  "camera volume, lights in view, casting lights and questions at 20 gaza_2 places on six sets of 70 "
                  "lights; the time is one look through all lights")]

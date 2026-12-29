@@ -4,6 +4,7 @@
 // engine's QuadTreeCuller and the walk over mounted parts its ObjectManager; only the things in them are made up.
 // Built with -fno-access-control, and linked leaving out what these calls never reach.
 #include "light_manager.h"
+#include "Game/Utility/Vars.h"
 #include "Scene/Object/QuadTreeCuller.h"
 
 struct Mesh {                                        // a geometry: its vtable, then what the check gives it
@@ -37,7 +38,7 @@ static const Vec3& bodyPosition(const void* p) { return *reinterpret_cast<const 
 static const Mat4& bodyPlace(const void* p) { return self(p).place; }
 static float bodyRadius(const void* p) { return self(p).radius; }
 static bool bodySolid(const void* p, int) { return self(p).solid; }
-static world::IObject* bodyChild(const void* p) { return world::object_detail::LayoutAccess::child(self(p).it()); }
+static world::IObject* bodyChild(const void* p) { return self(p).it()->m_child; }
 static unsigned int scriptFlags(const void* p) { return static_cast<const ScriptObject*>(p)->flags; }
 static bool hullLod(void* p, int) { (void)p; return true; }
 static const LocalBoundingBox* hullBox(void* p, int) { return &static_cast<Hull*>(p)->box; }
@@ -77,8 +78,12 @@ unsigned int rendererFrameOrdinal() { return 1; }
 }
 }}
 
+float* dice::hfe::Vars::getFloat(const char*, float usual) { return new float(usual); }
+
 extern void* const lightVtable[] asm("_ZTVN4dice3hfe5world11LightSourceE");
-extern "C" void mountedParts() asm("_ZN4dice3hfe5world13ObjectManager15addChildrenRendEPNS1_7IObjectERSt6vectorIS4_SaIS4_EEPNS0_16LocalBoundingBoxEPNS1_15ObjectPredicatorE");
+static void mountedParts(void* m, world::IObject* first, std::vector<world::IObject*>& out, LocalBoundingBox* box, world::ObjectPredicator* accepts) {
+    static_cast<world::ObjectManager*>(m)->world::ObjectManager::addChildrenRend(first, out, box, accepts);
+}
 
 static void makeKinds() {
     bodyKind.answer(&world::IObject::getAbsolutePosition, reinterpret_cast<void*>(&bodyPosition));
@@ -111,7 +116,6 @@ static void makeKinds() {
     players.answer(&world::PlayerManager::getLocalHumanPlayer, reinterpret_cast<void*>(&noPlayer));
     objectManager = reinterpret_cast<decltype(objectManager)>(grid.object());
     playerManager = reinterpret_cast<decltype(playerManager)>(players.object());
-    dx9rend::g_rendererBase = reinterpret_cast<decltype(dx9rend::g_rendererBase)>(view.object());
 }
 
 enum { CASTS = 1, SEEN = 2, OFF = 4, MESH = 8, SOLID = 16, WATER = 32, ROUND_IN_COVER = 64, ROUND_IN_MATRIX = 128, ROUND = 256 };
@@ -188,9 +192,9 @@ int main(int argc, char** argv) {
             for (uint32_t k = 0; k < parts; ++k) {
                 Body* const over = family[word()];
                 Body* const part = newBody(1000 * (i + 1) + k);
-                world::object_detail::LayoutAccess::parent(part->it()) = over->it();
-                world::object_detail::LayoutAccess::sibling(part->it()) = world::object_detail::LayoutAccess::child(over->it());
-                world::object_detail::LayoutAccess::child(over->it()) = part->it();
+                part->it()->m_parent = over->it();
+                part->it()->m_sibling = over->it()->m_child;
+                over->it()->m_child = part->it();
                 family.push_back(part);
             }
             tree->createObject(bodyPosition(root), root->radius, root->it());

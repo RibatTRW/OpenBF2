@@ -17,9 +17,9 @@ SUNS = [(-0.501456, -0.611777, -0.611777), (0.93, -0.12, 0.35), (0.0, -1.0, 0.0)
 
 
 def sources():
-    return [ENGINE / path for path in (
-        "Game/Objects/Visual/LightSource.cpp", "Game/Objects/Visual/LightSourceTemplate.cpp", "Math/Mat4.cpp",
-        "Platform/Gfx/Metal/D3DXMath.cpp", "Scene/Object/QuadTreeCuller.cpp", "Scene/Object/ObjectManager.cpp")]
+    return [*lights.sources(), *(ENGINE / path for path in (
+        "Scene/Object/QuadTreeCuller.cpp", "Scene/Object/ObjectManager.cpp", "Geom/MeshTemplate.cpp",
+        "Geom/Overgrowth/OverGrowthCells.cpp"))]
 
 
 def to_camera(m):
