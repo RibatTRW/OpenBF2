@@ -39,6 +39,10 @@ net join <address> <port> <mod folder> <seconds> [<recording>]
 net play <recording>                                 # the same packets again, without a server
 ```
 
+A server confirms packets only in what it sends itself, and the client stops at 30 unconfirmed ones, as in C++.
+A server with nothing to say only answers pings: every 200 ms until the clock has settled, then every three
+seconds. From then on about ten packets a second go out, not thirty, until the server speaks again.
+
 ## What is settled
 
 These keep their names, arguments and answers. Code that reads events and objects can build on them:
@@ -87,3 +91,6 @@ BLOOD=<blood> python3 pkg/net/check/broken.py <folder>/oracle --work <folder>/br
 made up, and both sides have to answer each the same way. The packets carry no checksum, so a flipped bit
 inside a payload passes on both. `broken.py` breaks one line at a time in a copy, and
 each has to be noticed.
+
+Against a server, `net join` with 600 seconds or more has to end with exit code 0 and nothing lost, and `net play`
+has to print the same `payloads` line from its recording. Use a server of your own on a free port.
