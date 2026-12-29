@@ -1,0 +1,148 @@
+/// Plays a script of bytes and calls against game.network.events and game.network.join and prints what came of each.
+/// checks/cpp/events.cpp plays the same script with the C++ classes; checks/parts/events.py compares.
+///
+/// Usage: check_events <script>
+namespace check_events
+
+priv fn number(s: str) -> i32 { (std.num.parse_i64(s) ?? 0).to_i32() }
+priv fn word(s: str) -> u32 { (std.num.parse_i64(s) ?? 0).to_u32() }
+priv fn real(s: str) -> f32 { std.f32.from_bits(word(s)) }
+priv fn yes(b: bool) -> i32 { if b { 1 } else { 0 } }
+/// "-" stands for no bytes.
+priv fn bytes(s: str) -> Vec<u8> { if s == "-" { [] } else { std.text.from_hex(s) ?? [] } }
+priv fn hex(b: Vec<u8>) -> str { if b.is_empty() { "-" } else { std.text.to_hex(b) } }
+
+/// One end of a connection, and the packets it made.
+struct End { queue: game.network.join.Queue, parcels: game.network.join.Parcels, packets: Vec<Packet> }
+struct Packet { bytes: Vec<u8>, any: bool }
+
+priv fn end() -> End { End { queue: game.network.join.Queue.new(), parcels: game.network.join.Parcels.new(), packets: [] } }
+
+/// An event and what is left of the message; then the message that is written from it.
+priv fn event(mut out: Vec<str>, v: Vec<str>) {
+    let s = net.stream(1)
+    s.open(bytes(v[1]).view_of())
+    let origin = net.Vec3 { x: real(v[2]), y: real(v[3]), z: real(v[4]) }
+    s.set_origin(origin)
+    let .Some(e) = game.network.events.read(mut s) else {
+        out.push("refused")
+        return
+    }
+    out.push("$e at ${s.at()}")
+    let back = net.stream(400)
+    back.set_origin(origin)
+    out.push(if game.network.events.write(e, mut back) { "again ${back.high} ${hex(back.bytes.slice(0, back.byte_count().to_u64()))}" } else { "not written" })
+}
+
+/// Everything a message holds, in the order it came.
+priv fn take(mut out: Vec<str>, mut e: End) {
+    for event in std.mem.replace(mut e.queue.received, []) {
+        out.push("got $event")
+        match event {
+            .DataBlock { is_new, block, length, data } => {
+                if e.parcels.take_block(is_new, block, length, data) is .Some(p) { out.push("block ${p.number} ${hex(p.bytes)}") }
+            }
+            .StringBlock { is_new, length, data } => {
+                if e.parcels.take_chat(is_new, length, data) is .Some(c) {
+                    out.push("chat ${c.channel} ${c.kind} ${c.sender} ${c.target} ${c.flags} ${hex(c.text)}")
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn step(mut out: Vec<str>, mut e: End, mut other: End, v: Vec<str>) {
+    match v[0] {
+        "push" => {
+            let s = net.stream(1)
+            s.open(bytes(v[2]).view_of())
+            if game.network.events.read(mut s) is .Some(event) { e.queue.waiting.push(event.clone()) }
+        }
+        "block" => e.parcels.send(word(v[2]), bytes(v[3]))
+        "chat" => {
+            let _ = e.parcels.say(game.network.join.Chat {
+                channel: number(v[2]), kind: number(v[3]), sender: number(v[4]), target: word(v[5]), flags: word(v[6]), text: bytes(v[7])
+            })
+        }
+        "update" => e.parcels.update(mut e.queue)
+        // Into a packet of so many bytes, after so many bits of other things.
+        "pack" => {
+            let s = net.stream(word(v[2]))
+            for _ in 0..word(v[3]) { let _ = s.put(1, 1) }
+            let any = false
+            let good = e.queue.write(mut s, mut any)
+            out.push("packed ${yes(good)} ${yes(any)} ${s.high} ${hex(s.bytes.slice(0, s.byte_count().to_u64()))}")
+            e.packets.push(Packet { bytes: s.bytes.slice(0, s.byte_count().to_u64()), any })
+        }
+        "tell" => if e.packets[word(v[2]).to_u64()].any { e.queue.settle(v[3] == "1") }
+        // The other end reads it.
+        "get" => {
+            let s = net.stream(1)
+            s.open(e.packets[word(v[2]).to_u64()].bytes.view_of())
+            let _ = s.skip(word(v[3]))
+            let good = other.queue.read(mut s)
+            out.push("read ${yes(good)} at ${s.at()}")
+            take(mut out, mut other)
+        }
+        _ => {}
+    }
+}
+
+priv fn bits(m: game.Mat4) -> str { std.text.join(["${std.f32.to_bits(f)}" for f in m.m], " ") }
+
+priv fn run(mut out: Vec<str>, mut a: End, mut b: End, v: Vec<str>) needs { std.sys.Fs } {
+    match v[0] {
+        "event" => event(mut out, v)
+        "ends" => {
+            a = end()
+            b = end()
+        }
+        "server" => out.push(if game.network.join.read_server(bytes(v[1])) is .Some(i) { "$i" } else { "damaged" })
+        "map" => out.push(if game.network.join.read_map(bytes(v[1])) is .Some(i) { "$i" } else { "damaged" })
+        "maps" => out.push(if game.network.join.read_maps(bytes(v[1])) is .Some(i) { "$i" } else { "damaged" })
+        "client" => out.push(hex(game.network.join.write_client(game.network.join.ClientInfo {
+            name: game.network.events.letters(bytes(v[1])), clan_tag: game.network.events.letters(bytes(v[2])), name_hash: word(v[3])
+            profile: number(v[4]), account: game.network.events.letters(bytes(v[5])), voice: v[6] == "1"
+        })))
+        "turned" => out.push(bits(game.network.events.turned(real(v[1]), real(v[2]), real(v[3]))))
+        "answer" => out.push(hex(game.network.join.answer(v[1], bytes(v[2]), word(v[3]))))
+        // The archives' first part, the scripts, and the files.
+        "sums" => {
+            let archives: Vec<game.network.join.Mounted> = []
+            for i in 3..v.len() { archives.push(game.network.join.Mounted { name: v[i].clone(), path: v[i].clone() }) }
+            let scripts: Vec<Vec<u8>> = []
+            for name in game.network.join.PROVED_SCRIPTS {
+                let content = std.sys.Fs.read("${v[2]}/$name") ?? []
+                if !content.is_empty() { scripts.push(content) }
+            }
+            let s = game.network.join.sums(scripts, archives, number(v[1]))
+            out.push("${hex(s.scripts)} ${hex(s.archives)} ${hex(s.level)}")
+        }
+        _ => if v[1] == "a" { step(mut out, mut a, mut b, v) } else { step(mut out, mut b, mut a, v) }
+    }
+}
+
+priv fn write(out: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.text.join(out, "\n")
+    std.sys.Stdio.write_out(std.bytes.of_str("$text\n"))?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let script = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
+    let a = end()
+    let b = end()
+    let out: Vec<str> = []
+    for line in std.text.split(script, "\n") {
+        if line.is_empty() { continue }
+        out.push("> $line")
+        run(mut out, mut a, mut b, std.text.split(line, " "))
+        if out.len() > 4000 {
+            write(out) catch { _ => return 2 }
+            out.clear()
+        }
+    }
+    write(out) catch { _ => return 2 }
+    0
+}
