@@ -1,0 +1,199 @@
+/// Sound obstruction ray geometry, frame-reuse cache, and slew-limited obstruction gain
+/// following Code/BF2/Sound/BfSound.cpp (BfSound::evaluate) and OpenALSample.cpp
+/// (OpenALSample::computeObstructionGain).
+namespace sound
+
+@derive(Copy)
+pub struct ObstructionConfig {
+    pub listener_radius: f32,
+    pub obstruction_max: f32,
+    pub obstruction_radius: f32,
+    pub opt0: bool,
+    pub opt1: bool,
+    pub disable: bool,
+    pub reuse_frames: u32,
+    pub max_reuse_frames: u32,
+}
+
+pub fn obstruction_config_default() -> ObstructionConfig {
+    ObstructionConfig {
+        listener_radius: 0.2,
+        obstruction_max: 0.8,
+        obstruction_radius: 2.0,
+        opt0: true,
+        opt1: true,
+        disable: false,
+        reuse_frames: 0,
+        max_reuse_frames: 15,
+    }
+}
+
+/// Per-sound obstruction cache (stored in ISound userData[1] and userData[2] in C++).
+@derive(Copy)
+pub struct ObstructionCache {
+    pub last_clear_ray: u32, // userData[1]
+    pub packed_cache: u32,   // userData[2]: (reuse_frames << 16) | (obstruction * 65535)
+}
+
+pub fn obstruction_cache_new() -> ObstructionCache {
+    ObstructionCache { last_clear_ray: 0, packed_cache: 0 }
+}
+
+@derive(Copy)
+pub struct ObstructionRays {
+    pub distance: f32,
+    pub near: bool,
+    pub ray_count: u32,
+    pub from: [Vec3; 3],
+    pub dir: [Vec3; 3],
+}
+
+/// Result of testing one obstruction ray against the world.
+@derive(Copy)
+pub struct RayHit {
+    pub hit: bool,
+    pub point: Vec3,
+    pub hit_root_id: i32,
+}
+
+/// Build the 1 or 3 obstruction rays exactly as BfSound::evaluate does.
+pub fn obstruction_build_rays(
+    listener: Vec3,
+    position: Vec3,
+    template_radius: f32,
+    listener_radius: f32,
+) -> ObstructionRays {
+    let d0 = vec3_sub(position, listener)
+    let radius = if template_radius <= 0.0 { 0.05 } else { template_radius }
+    let distance = std.f32.sqrt(vec3_length_sq(d0)) - radius - listener_radius
+    let z = vec3_zero()
+    let out = ObstructionRays {
+        distance: distance,
+        near: distance <= 40.0,
+        ray_count: if distance <= 40.0 { 3 } else { 1 },
+        from: [z, z, z],
+        dir: [z, z, z],
+    }
+    if distance <= 0.0 {
+        return out
+    }
+    let n = d0
+    let _ = normalize_if_needed(mut n)
+    out.from[0] = vec3_add(listener, vec3_scale(n, listener_radius))
+    let reach = radius + listener_radius
+    out.dir[0] = vec3_sub(d0, vec3_scale(n, reach))
+    let up0 = if fabs32(n.y) >= 0.99 { vec3(1.0, 0.0, 0.0) } else { vec3(0.0, 1.0, 0.0) }
+    let right = vec3_cross(up0, n)
+    let up = vec3_cross(n, right)
+    out.from[1] = vec3_add(listener, vec3_scale(right, listener_radius))
+    out.dir[1] = vec3_sub(vec3_add(position, vec3_scale(right, radius)), out.from[1])
+    out.from[2] = vec3_add(listener, vec3_scale(up, listener_radius))
+    out.dir[2] = vec3_sub(vec3_add(position, vec3_scale(up, radius)), out.from[2])
+    out
+}
+
+/// BfSound::evaluate(ISound* sound, const Vec3* position).
+/// `hits` holds the ray-cast results for rays 0..2 corresponding to `obstruction_build_rays`.
+/// `owner_root_id` is -1 if the sound has no owner object.
+pub fn obstruction_evaluate(
+    cfg: ObstructionConfig,
+    mut cache: ObstructionCache,
+    listener: Vec3,
+    position: Vec3,
+    template_radius: f32,
+    owner_root_id: i32,
+    hits: [RayHit; 3],
+) -> f32 {
+    if cfg.disable {
+        return 0.0
+    }
+    let rays = obstruction_build_rays(listener, position, template_radius, cfg.listener_radius)
+    if rays.distance <= 0.0 {
+        return 0.0
+    }
+    if cfg.opt1 {
+        let cached = cache.packed_cache
+        if cached != 0 && (cached >> 16) != 0 {
+            let next = (((cached >> 16) - 1) << 16) | (cached & 0xFFFF)
+            cache.packed_cache = next
+            return (next & 0xFFFF).to_f32() * 0.000015259022
+        }
+    }
+    cache.packed_cache = 0
+
+    let start: u32 = if cfg.opt0 { cache.last_clear_ray } else { 0 }
+    let ray_count = rays.ray_count
+    let i: u32 = if ray_count > 1 { start } else { 0 }
+    let end: u32 = start + ray_count
+    let last_hit_root: i32 = -1
+    let all_blocked = true
+    while i < end {
+        let ray = i % ray_count
+        let h = hits[ray.to_u64()]
+        if !h.hit {
+            cache.last_clear_ray = ray
+            all_blocked = false
+            break
+        }
+        last_hit_root = h.hit_root_id
+        i += 1
+    }
+
+    let obstruction: f32 = 0.0
+    if all_blocked {
+        if owner_root_id < 0 || owner_root_id != last_hit_root {
+            let blocked: f32 = vec3_length(vec3_sub(hits[0].point, rays.from[0]))
+            let inv_radius: f32 = 1.0 / cfg.obstruction_radius
+            let remaining: f32 = (rays.distance - blocked) * inv_radius
+            let a1: f32 = std.f32.atan2(blocked * inv_radius, 1.0)
+            let a2: f32 = std.f32.atan2(remaining, 1.0)
+            obstruction = clampf((1.0 - (a1 + a2) * 0.31830987) * cfg.obstruction_max, 0.0, 1.0)
+        }
+    }
+
+    if cfg.opt1 {
+        let d = rays.distance
+        if d >= 1000.0 { d = 1000.0 }
+        let frames: u32 = std.f32.exp(d * 0.01 + 1.0).to_i32().to_u32()
+        let reuse: u32 = frames + cfg.reuse_frames
+        if reuse > cfg.max_reuse_frames {
+            reuse = cfg.max_reuse_frames
+        }
+        let packed: u32 = (reuse << 16) | ((obstruction * 65535.0).to_i32().to_u32() & 0xFFFF)
+        cache.packed_cache = packed
+    }
+    obstruction
+}
+
+/// OpenALSample::computeObstructionGain: slew-limits raw obstruction by 0.1 per update
+/// (unless finished), scales by global_effect_level, and returns the linear gain multiplier.
+pub fn compute_obstruction_gain(
+    has_evaluator: bool,
+    raw_obstruction: f32,
+    mut prev_obstruction: f32,
+    is_finished: bool,
+    global_effect_level: f32,
+    eax_available: bool,
+    is_3d: bool,
+    listener_3d_obstruction: f32,
+    listener_3d_obstruction_factor: f32,
+) -> f32 {
+    let obstruction: f32 = 0.0
+    if has_evaluator {
+        if is_finished {
+            obstruction = raw_obstruction
+        } else {
+            obstruction = prev_obstruction
+            let delta = raw_obstruction - obstruction
+            if delta >= 0.1 { delta = 0.1 }
+            if !(delta >= -0.1) { delta = -0.1 }
+            obstruction = obstruction + delta
+        }
+    }
+    obstruction = obstruction * global_effect_level
+    prev_obstruction = obstruction
+    if eax_available || !is_3d {
+        return clamp01_snd(1.0 - obstruction)
+    }
+    clamp01_snd(1.0 - listener_3d_obstruction_factor * (listener_3d_obstruction + obstruction))
+}

@@ -37,7 +37,8 @@ OWN_FLAGS = 0x303C0000 | 0x20 | 0x01000000 | 0x800000
 FREE_FLAGS = [1 << b for b in range(32) if not OWN_FLAGS >> b & 1]
 CLASSES = {"P": ["Plain", "LightSource", "OverheadCamera", "Zipline"],
            "S": ["Simple", "GenericFireArm", "GrapplingHookRope", "Soldier"],
-           "B": ["Bundle", "Bundle", "PlayerControlObject", "Engine", "EffectBundle", "AirDraftEffectBundle", "WheelEffectBundle"]}
+           "B": ["Bundle", "Bundle", "PlayerControlObject", "Engine", "EffectBundle", "AirDraftEffectBundle", "WheelEffectBundle", "GenericProjectile",
+                 "GenericFireArm"]}
 WORDS = ["crate", "barrel", "lamp", "cart", "tower", "winch", "raft", "kite"]
 PEOPLE = ["Anna", "anna", "Bo", "Cleo", "cleo2", "Dag", "Eli", "12", "Finn"]
 
@@ -75,9 +76,10 @@ class Script:
     def templates(self):
         r = self.r
         self.names, sizes = [], []
+        drop = r.random() < 0.25  # a supply drop: the first template hangs under the second one
         for i in range(r.randint(3, 9)):
-            kind = r.choice("PSSBBBB")
-            name = "supply_parachute" if r.random() < 0.05 and "supply_parachute" not in self.names else f"{r.choice(WORDS)}_{i}"
+            kind = "B" if drop and i == 1 else r.choice("PSSBBBB")
+            name = "supply_parachute" if drop and i == 0 else f"{r.choice(WORDS)}_{i}"
             explode = kind == "B" and r.random() < 0.25
             mesh = r.choice(["-", bits(r.uniform(0, 9)), bits(0.0)])
             node = int(explode or r.random() < 0.5)
@@ -87,14 +89,18 @@ class Script:
                 self.lines.append(f"tpart {part} {r.randint(0, 1)}")
             size = 1
             if kind == "B":
-                for _ in range(r.choice([0, 1, 2, 3])):
-                    at = r.randrange(len(sizes)) if sizes else None
+                if r.random() < 0.1:
+                    self.lines.append(f"entry {r.choice(['nothing', name])} {r.randint(-1, 9)} {self.place()}")
+                for n in range(r.choice([1 if drop and i == 1 else 0, 1, 2, 3])):
+                    at = 0 if drop and i == 1 and n == 0 else r.randrange(len(sizes)) if sizes else None
                     if at is None or size + sizes[at] > 10:
                         continue
                     size += sizes[at]
                     self.lines.append(f"entry {self.names[at]} {r.randint(-1, 9)} {self.place()}")
             self.names.append(name)
             sizes.append(size)
+        if drop:
+            self.lines += [f"drops {self.names[1]} -", "create 1 0 -", "create 1 0 -"]
 
     def want(self):
         r = self.r
@@ -195,13 +201,14 @@ class Script:
         for _ in range(steps):
             i, n, name = r.randrange(12), r.randint(-1, 9), r.choice(PEOPLE)
             field = r.choice(["team", "team", "squad", "squad", "commander", "leader", "invited", "bot", "remote", "connected",
-                              "time", "score", "kills", "deaths", "rank"])
+                              "time", "score", "skill", "deaths", "rank"])
             value = {"team": r.randint(0, 2), "squad": r.randint(0, 3), "invited": r.randint(0, 9), "time": r.randint(-1, 9),
-                     "score": r.randint(-5, 5), "kills": r.randint(0, 5), "deaths": r.randint(0, 5), "rank": r.randint(0, 5)}
+                     "score": r.randint(-5, 5), "skill": r.randint(0, 5), "deaths": r.randint(0, 5), "rank": r.randint(-1, 5)}
             self.lines.append(r.choice([
                 f"p-make {n} {name}", f"p-create {n} {name}", f"p-create {n} {name}", f"p-add {i}", f"p-add {i}", f"p-remove {i}",
                 f"p-local {i}", f"p-delete {i}", f"p-rename {i} {name}", f"p-dropid {n}", f"p-away {n}", f"p-back {n}",
-                f"p-name {r.choice([name, name.upper()])}", f"p-id {n}", r.choice(["p-text", f"p-text {n}", f"p-text {name}", f"p-text {n}x"]),
+                f"p-name {r.choice([name, name.upper()])}", f"p-id {n}", r.choice(["p-text", f"p-text {n}", f"p-text {name}", f"p-text {n}x",
+                                                                                         f"p-text {n + 2**32}", "p-text 99999999999999999999"]),
                 f"p-after {n}", f"p-lists {r.randint(0, 2)} {r.randint(0, 3)}",
                 *[f"p-set {i} {field} {value.get(field, r.randint(0, 1))}"] * 9]))
 

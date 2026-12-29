@@ -1,0 +1,1300 @@
+/// Floating player, order and object nametags, distances, bars, arrows and symbols
+/// following Code/BF2/Geom/NametagManager.* and Code/BF2/Geom/NameTagRenderer.*.
+namespace scene
+
+// NametagItemIDs (NametagManager.h)
+pub const IC_RANK: i32 = 0x00
+pub const IC_REVIVE: i32 = 0x20
+pub const IC_MEDIC: i32 = 0x21
+pub const IC_REPAIR: i32 = 0x22
+pub const IC_AMMO: i32 = 0x23
+pub const IC_VEHICLE_MEDIC: i32 = 0x24
+pub const IC_VEHICLE_REPAIR: i32 = 0x25
+pub const IC_VEHICLE_AMMO: i32 = 0x26
+pub const IC_HEALTH_BAR: i32 = 0x27
+pub const IC_ARMOR_BAR: i32 = 0x28
+pub const IC_AMMO_BAR: i32 = 0x29
+pub const IC_CONTROL_POINT: i32 = 0x2A
+pub const IC_CONTROL_POINT_BASE: i32 = 0x2D
+pub const IC_SQUAD_ORDER_BASE: i32 = 0x2E
+pub const IC_SQUAD_ORDER: i32 = 0x32
+pub const IC_COMMANDER_ORDER_BASE: i32 = 0x38
+pub const IC_COMMANDER_ORDER: i32 = 0x3C
+pub const IC_TARGET: i32 = 0x46
+pub const IC_OBJECT: i32 = 0x50
+pub const ICON_SOLDIER: i32 = 0x5A
+pub const ICON_SQUAD_LEADER_BASE: i32 = 0x69
+pub const IC_OBJECT_VEHICLE_DROP: i32 = 0x70
+
+// TagType
+pub const TT_PLAYER: i32 = 0
+pub const TT_ORDER: i32 = 1
+pub const TT_OBJECT: i32 = 2
+
+// Kit types
+pub const KIT_SUPPORT: i32 = 3
+pub const KIT_ENGINEER: i32 = 4
+pub const KIT_MEDIC: i32 = 5
+pub const KIT_NONE: i32 = 13
+
+// Soldier poses
+pub const POSE_STAND: i32 = 0
+pub const POSE_CROUCH: i32 = 1
+pub const POSE_PRONE: i32 = 2
+pub const POSE_SWIM: i32 = 3
+
+// NametagItemFlag
+pub const NIF_VISIBLE: u32 = 0x00000001
+pub const NIF_SHOW_RANK: u32 = 0x00000002
+pub const NIF_BIT2: u32 = 0x00000004
+pub const NIF_SHOW_TEXT: u32 = 0x00000008
+pub const NIF_BIT4: u32 = 0x00000010
+pub const NIF_SQUAD_MEMBER: u32 = 0x00000020
+pub const NIF_FOLLOW_TARGET: u32 = 0x00000040
+pub const NIF_BIT7: u32 = 0x00000080
+pub const NIF_USE_HOLDER_POSITION: u32 = 0x00000100
+pub const NIF_KIND_ICON: u32 = 0x00000200
+pub const NIF_BIT10: u32 = 0x00000400
+pub const NIF_BIT11: u32 = 0x00000800
+pub const NIF_BIT12: u32 = 0x00001000
+pub const NIF_BIT13: u32 = 0x00002000
+pub const NIF_BIT14: u32 = 0x00004000
+pub const NIF_BIT15: u32 = 0x00008000
+pub const NIF_PRIMARY_OCCUPANT: u32 = 0x00010000
+pub const NIF_CALL_ACTIVE: u32 = 0x00020000
+pub const NIF_CONTROL_POINT: u32 = 0x00040000
+
+const NT_NORMALIZE_EPSILON: f32 = 1.42108547152020037174e-14
+const NT_FLT_EPSILON: f32 = 1.1920929e-07
+const NT_TWO_PI_F32: f32 = 6.28318548
+const NT_TWO_PI_F64: f64 = 6.2831854820251465
+const NT_HALF_PI: f32 = 1.5707964
+const NT_INV_TEX_W: f32 = 1.0 / 512.0
+const NT_INV_TEX_H: f32 = 1.0 / 1024.0
+const NT_AMMO_SCALE: f32 = 0.06666667
+
+@derive(Copy)
+pub struct V4 {
+    x: f32
+    y: f32
+    z: f32
+    w: f32
+}
+
+pub fn v4(x: f32, y: f32, z: f32, w: f32) -> V4 { V4 { x, y, z, w } }
+
+@derive(Copy)
+pub struct NametagFade {
+    sight_time: f64
+    value: f64
+    time: f64
+}
+
+@derive(Copy)
+pub enum TagKind {
+    Player
+    Order
+    Object
+}
+
+pub struct NametagItem {
+    key: i32
+    slot: i32
+    tag_type: i32
+    kind: TagKind
+    name: str
+    text_2c: str
+    offset: V3
+    distance: i32
+    view_distance: f64
+    rank_icon: i32
+    color_index: i32
+    icon: i32
+    call_icon: i32
+    flash_color_index: i32
+    timer: f32
+    elevation_icon: i32
+    icon_rotation: f32
+    team: i32
+    last_sight_check_time: f64
+    world_position: V3
+    height_delta: i32
+    fade: NametagFade
+    flags: u32
+    arrow_mode: bool
+    dirty: bool
+    in_view: bool
+    in_sight: bool
+}
+
+pub fn NametagItem.new(key: i32, slot: i32, kind: TagKind) -> NametagItem {
+    let tag_type = match kind {
+        .Player => TT_PLAYER
+        .Order => TT_ORDER
+        .Object => TT_OBJECT
+    }
+    NametagItem {
+        key,
+        slot,
+        tag_type,
+        kind,
+        name: "",
+        text_2c: "",
+        offset: v3(0.0, 0.0, 0.0),
+        distance: 0,
+        view_distance: 0.0,
+        rank_icon: -1,
+        color_index: -1,
+        icon: -1,
+        call_icon: -1,
+        flash_color_index: -1,
+        timer: 0.0,
+        elevation_icon: -1,
+        icon_rotation: 0.0,
+        team: 0,
+        last_sight_check_time: 0.0,
+        world_position: v3(0.0, 0.0, 0.0),
+        height_delta: 0,
+        fade: NametagFade { sight_time: 0.0, value: 0.0, time: 0.0 },
+        flags: 7u32,
+        arrow_mode: false,
+        dirty: true,
+        in_view: false,
+        in_sight: false,
+    }
+}
+
+/// Snapshot of a player or object for deterministic per-frame nametag updates.
+pub struct TagSubject {
+    key: i32
+    kind: TagKind
+    exists: bool
+    player_name: str
+    team: i32
+    squad_id: i32
+    is_squad_leader: bool
+    is_commander: bool
+    rank: i32
+    kit_type: i32
+    is_soldier: bool
+    pose: i32
+    soldier_tag_offset: V3
+    vehicle_radius: f32
+    vehicle_type: i32
+    vehicle_category: i32
+    use_player_icon: bool
+    is_free_camera: bool
+    is_man_down: bool
+    is_primary_occupant: bool
+    other_occupants: i32
+    same_vehicle_as_local: bool
+    is_local: bool
+    is_viewer: bool
+    has_first_person: bool
+    is_uav: bool
+    is_holder_destroyed: bool
+    position: V3
+    holder_position: V3
+    /// Vehicle forward vector (matrix row 2: m[8], m[9], m[10]).
+    forward: V3
+    in_frustum: bool
+    is_crosshair_target: bool
+    in_view_cone: bool
+    los_clear: bool
+    /// Health/armor/ammo fractions for bar drawing.
+    health_fraction: f32
+    armor_fraction: f32
+    ammo_status: i32
+    is_vehicle_pco: bool
+    has_armor: bool
+}
+
+/// Viewer and camera state for one moment.
+@derive(Copy)
+pub struct MomentView {
+    frame_delta: f64
+    viewport_w: f32
+    viewport_h: f32
+    circle_radius: f32
+    camera_matrix: [f32; 16]
+    inv_view_matrix: [f32; 16]
+    proj_matrix: [f32; 16]
+    fog_range: [f32; 4]
+    local_exists: bool
+    local_team: i32
+    local_squad_id: i32
+    local_is_commander: bool
+    local_first_person: bool
+    local_kit: i32
+    local_has_healing: bool
+    local_has_ammo: bool
+    local_vehicle_pos: V3
+    viewer_exists: bool
+    viewer_team: i32
+    viewer_kit: i32
+    viewer_overhead: bool
+    is_demo_playback: bool
+}
+
+/// One vertex of a NameTagRenderer slot record (28 bytes in C++).
+@derive(Copy)
+pub struct NametagVertex {
+    x: f32
+    y: f32
+    z: f32
+    u: f32
+    v: f32
+    slot: i16
+    color_index_1: i16
+    color_index_2: i16
+    blend_index_w: i16
+}
+
+@derive(Copy)
+pub struct NametagSlotQuad {
+    slot: i32
+    icon_width: i32
+    pen_x: i32
+    vertices: [NametagVertex; 8]
+}
+
+/// One emitted draw command from NameTagRenderer.
+@derive(Copy)
+pub struct NametagDrawCmd {
+    /// 0 = name, 1 = arrow, 2 = health bar, 3 = ammo bar, 4 = armor bar, 5 = icon, 6 = vehicle supply icon
+    pass_kind: i32
+    slot: i32
+    icon_id: i32
+    second_icon_id: i32
+    trans: V4
+    alpha: f32
+    color_index_1: i32
+    color_index_2: i32
+    cross_fade: f32
+    fill_value: f32
+    rotation: f32
+    fade_scale: f32
+    fade_bias: f32
+}
+
+pub struct NametagConfig {
+    max_call_distance: f32
+    call_icon_time: f32
+    enemy_dot_limit: f32
+    enemy_tag_delay_time: f64
+    enemy_tag_fade_in_time: f64
+    enemy_tag_fade_out_time: f64
+    deployable_distance: f64
+    supply_object_distance: f32
+    max_friendly_distance: f32
+    vehicle_nametag_offset: f32
+    vehicle_nametag_offset_factor: f32
+    man_down_fade_out_time: f32
+    death_fade_out_time: f32
+    cull_start: [f32; 3]
+    cull_end: [f32; 3]
+    elevation_threshold: i32
+    use_visual_radius: bool
+}
+
+pub fn NametagConfig.default() -> NametagConfig {
+    NametagConfig {
+        max_call_distance: 150.0,
+        call_icon_time: 12.0,
+        enemy_dot_limit: 0.99999,
+        enemy_tag_delay_time: 1.0,
+        enemy_tag_fade_in_time: 1.0,
+        enemy_tag_fade_out_time: 1.0,
+        deployable_distance: 40.0,
+        supply_object_distance: 100.0,
+        max_friendly_distance: 120.0,
+        vehicle_nametag_offset: 0.45,
+        vehicle_nametag_offset_factor: 0.35,
+        man_down_fade_out_time: 14.0,
+        death_fade_out_time: 0.6,
+        cull_start: [100.0, 100.0, 0.0],
+        cull_end: [300.0, 1200.0, 1200.0],
+        elevation_threshold: 2,
+        use_visual_radius: false,
+    }
+}
+
+pub struct NametagManager {
+    config: NametagConfig
+    time: f64
+    pulse: f32
+    pulse_rate: f32
+    medic_call_timer: f64
+    ammo_call_timer: f64
+    repair_call_timer: f64
+    last_target_check_time: f64
+    last_seat_count: i32
+    buffering_enabled: bool
+    map_3d_on: bool
+    is_demo_playback: bool
+    items: Vec<NametagItem>
+    /// 3 x 64 transformations (clip-space x, y, z, camera distance w)
+    transformations: [V4; 192]
+    /// 3 x 64 alphas
+    alphas: [f32; 192]
+    /// 5 RGBA colors for players/objects (white, enemy red, friendly blue, squad green, yellow)
+    colors_player: [V4; 5]
+    colors_order: V4
+}
+
+pub fn NametagManager.new() -> NametagManager {
+    let red = std.f32.from_bits(0x3F74F4F5u32)
+    let blue_g = std.f32.from_bits(0x3EECECEDu32)
+    let blue_b = std.f32.from_bits(0x3F78F8F9u32)
+    let green_r = std.f32.from_bits(0x3ECCCCCDu32)
+    let parked = v4(0.0, 0.0, -1.0, 0.0)
+    NametagManager {
+        config: NametagConfig.default(),
+        time: 0.0,
+        pulse: 0.0,
+        pulse_rate: NT_TWO_PI_F32,
+        medic_call_timer: 0.0,
+        ammo_call_timer: 0.0,
+        repair_call_timer: 0.0,
+        last_target_check_time: 0.0,
+        last_seat_count: 0,
+        buffering_enabled: true,
+        map_3d_on: true,
+        is_demo_playback: false,
+        items: [],
+        transformations: [parked; 192],
+        alphas: [0.0; 192],
+        colors_player: [
+            v4(1.0, 1.0, 1.0, 1.0),
+            v4(red, 0.0, 0.0, 1.0),
+            v4(0.0, blue_g, blue_b, 1.0),
+            v4(green_r, 1.0, 0.0, 1.0),
+            v4(1.0, 1.0, 0.0, 1.0),
+        ],
+        colors_order: v4(1.0, 1.0, 0.0, 1.0),
+    }
+}
+
+/// High bound first, then low; NaN maps to low (sub_1000ED40 / nametagClampFloat).
+pub fn nametag_clamp_f32(value0: f32, low: f32, high: f32) -> f32 {
+    let v = value0
+    if v >= high { v = high }
+    if !(v >= low) { v = low }
+    v
+}
+
+/// Low > value first, then high < value; NaN passes unchanged (NametagManager::clampValue).
+pub fn nametag_clamp_f64(value: f64, low: f64, high: f64) -> f64 {
+    if low > value { return low }
+    if high < value { return high }
+    value
+}
+
+/// Wrapping 32-bit |a - b| matching wrappedAbsDifference in NametagManagerUpdate.inl.
+pub fn wrapped_abs_diff(a: i32, b: i32) -> i32 {
+    let diff = a.to_u32() - b.to_u32()
+    let sign: u32 = if (diff & 0x80000000u32) != 0 { 0xFFFFFFFFu32 } else { 0u32 }
+    ((diff ^ sign) - sign).to_i32()
+}
+
+/// Distance hysteresis shared by player and object tag updates.
+pub fn distance_changed(distance: i32, previous: i32) -> bool {
+    if distance < 25 && distance != previous { return true }
+    if distance < 250 && wrapped_abs_diff(distance, previous) > 2 { return true }
+    if distance < 400 && wrapped_abs_diff(distance, previous) > 5 { return true }
+    wrapped_abs_diff(distance, previous) > 9
+}
+
+/// NametagManager::normalize4 (PE 0x1012C1F0).
+pub fn normalize4(mut v: V4) -> i32 {
+    let len_sq = v.x * v.x + v.y * v.y + v.z * v.z + v.w * v.w
+    if std.f32.abs(len_sq - 1.0) < NT_FLT_EPSILON { return 0 }
+    if std.f32.abs(len_sq) < NT_NORMALIZE_EPSILON {
+        v.x = 0.0
+        v.y = 0.0
+        v.z = 0.0
+        v.w = 0.0
+        return -20001
+    }
+    let scale = 1.0 / std.f32.sqrt(len_sq)
+    v.x = scale * v.x
+    v.y = scale * v.y
+    v.z = scale * v.z
+    v.w = scale * v.w
+    0
+}
+
+/// Snaps clip-space x/y to viewport pixel centres (NametagManager::projectOntoView, PE 0x1012C510).
+pub fn project_onto_view(mut position: V4, view_w: f32, view_h: f32) {
+    let inv_half_w = 1.0 / (view_w * 0.5)
+    let inv_half_h = 1.0 / (view_h * 0.5)
+    let pixel_x = (std.f64.floor(((position.x + 1.0) / inv_half_w).to_f64()) - 0.5).to_f32()
+    let pixel_y = (std.f64.floor(((position.y + 1.0) / inv_half_h).to_f64()) - 0.5).to_f32()
+    position.x = pixel_x * inv_half_w - 1.0
+    position.y = pixel_y * inv_half_h - 1.0
+}
+
+/// CPU fog visibility matching NametagManager::calcFog (PE 0x1012E440).
+pub fn calc_fog(fog_range: [f32; 4], distance: f64) -> f64 {
+    let near_scaled = (fog_range[0].to_f64() * distance).to_f32()
+    let near_term = near_scaled + fog_range[2]
+    let far_term = (distance * fog_range[1].to_f64() + fog_range[3].to_f64()).to_f32()
+    let far_clamped = if far_term > fog_range[3] { far_term } else { fog_range[3] }
+    let nt = near_term.to_f64()
+    let vis = far_clamped.to_f64() - (nt * nt * nt)
+    if 0.0 > vis { return 0.0 }
+    if 1.0 < vis { return 1.0 }
+    vis
+}
+
+/// NametagManager::fadeIn (PE 0x1012CC50).
+pub fn fade_in(mut fade: NametagFade, now: f64, delay: f64, duration: f64) {
+    let elapsed = now - fade.time
+    let grow = false
+    if !(fade.value <= 0.01) {
+        grow = fade.sight_time > delay || fade.value > 0.01
+    } else if !(fade.sight_time <= delay) {
+        grow = true
+    } else {
+        fade.sight_time = elapsed + fade.sight_time
+        grow = fade.sight_time > delay || fade.value > 0.01
+    }
+    if grow {
+        fade.value = elapsed / duration + fade.value
+    }
+    if 0.0 > fade.value { fade.value = 0.0 }
+    else if 1.0 < fade.value { fade.value = 1.0 }
+}
+
+/// NametagManager::fadeOut (PE 0x1012CCF0).
+pub fn fade_out(mut fade: NametagFade, now: f64, duration: f64) {
+    fade.value = fade.value - (now - fade.time) / duration
+    fade.sight_time = 0.0
+    if 0.0 > fade.value { fade.value = 0.0 }
+    else if 1.0 < fade.value { fade.value = 1.0 }
+}
+
+/// Projects world position to clip-space coordinates and updates arrow_mode
+/// matching NametagManager::projectToScreen (PE 0x1012CED0).
+pub fn project_to_screen(position: V3, flags: u32, view: MomentView) -> (V4, bool) {
+    let cx = view.camera_matrix[12] - position.x
+    let cy = view.camera_matrix[13] - position.y
+    let cz = view.camera_matrix[14] - position.z
+    let dist_w = std.f32.sqrt(cz * cz + cy * cy + cx * cx)
+
+    let m = view.inv_view_matrix
+    let view_z = position.y * m[6] + position.z * m[10] + position.x * m[2] + m[14]
+    let view_y = position.y * m[5] + position.z * m[9] + position.x * m[1] + m[13]
+    let view_x = position.y * m[4] + position.z * m[8] + position.x * m[0] + m[12]
+    let point_x = view_x
+    let point_y = view_y
+
+    let is_squad = (flags & NIF_SQUAD_MEMBER) != 0
+    let arrow = is_squad && !(view_z > 1.0)
+    let p = view.proj_matrix
+    if !arrow {
+        let clip_z = view_y * p[6] + view_z * p[10] + view_x * p[2] + p[14]
+        let clip_y = view_y * p[5] + view_z * p[9] + view_x * p[1] + p[13]
+        let clip_x = view_y * p[4] + view_z * p[8] + view_x * p[0] + p[12]
+        point_x = clip_x
+        point_y = clip_y
+        let inv_z = 1.0 / clip_z
+        let rx = clip_x * inv_z
+        let ry = clip_y * inv_z
+        if is_squad {
+            let neg_r = 0.0 - view.circle_radius
+            arrow = !(rx >= neg_r) || !(rx <= view.circle_radius) || !(ry >= neg_r) || !(ry <= view.circle_radius)
+        }
+        if !arrow {
+            let res = v4(rx, ry, 1.0, dist_w)
+            project_onto_view(mut res, view.viewport_w, view.viewport_h)
+            return (res, false)
+        }
+    }
+
+    let ay = point_y * p[5] + point_x * p[1] + p[9] * 10.0 + p[13]
+    let ax = point_y * p[4] + point_x * p[0] + p[8] * 10.0 + p[12]
+    let res = v4(ax, ay, 0.0, 0.0)
+    let _ = normalize4(mut res)
+    res.x = res.x * view.circle_radius
+    res.w = 1.0
+    res.y = res.y * view.circle_radius
+    res.z = res.z * view.circle_radius
+    project_onto_view(mut res, view.viewport_w, view.viewport_h)
+    (res, true)
+}
+
+/// Computes the world position for a player tag matching PlayerNametagItem::updatePosition.
+pub fn player_world_position(s: TagSubject, item_offset: V3, cfg: NametagConfig) -> V3 {
+    if !s.exists { return v3(0.0, 0.0, 0.0) }
+    let offset = v3(0.0, 0.0, 0.0)
+    if s.is_soldier {
+        offset = s.soldier_tag_offset
+        if s.pose == POSE_CROUCH {
+            offset = v3(offset.x * 0.6, offset.y * 0.6, offset.z * 0.6)
+        } else if s.pose == POSE_PRONE {
+            offset = v3(0.0, 0.0, 0.0)
+        } else if s.pose == POSE_SWIM {
+            offset = v3(offset.x * 0.7, offset.y * 0.7, offset.z * 0.7)
+        }
+    } else {
+        offset = v3(0.0, s.vehicle_radius * cfg.vehicle_nametag_offset_factor + cfg.vehicle_nametag_offset, 0.0)
+    }
+    let partial_y = offset.y + item_offset.y
+    let partial_z = offset.z + item_offset.z
+    v3((offset.x + item_offset.x) + s.position.x, partial_y + s.position.y, partial_z + s.position.z)
+}
+
+/// Vehicle icon selection matching NametagManager::refreshPlayerItem (all 26 types + 4 categories).
+pub fn vehicle_icon_for(vehicle_type: i32, vehicle_category: i32, use_player_icon: bool) -> i32 {
+    if vehicle_type == 0 || vehicle_type == 1 { return 0x5F }
+    if vehicle_type == 2 { return 0x51 }
+    if vehicle_type == 3 || vehicle_type == 15 || vehicle_type == 17 || vehicle_type == 18 { return 0x5D }
+    if vehicle_type == 4 { return 0x5C }
+    if vehicle_type == 5 || vehicle_type == 6 || vehicle_type == 7 || vehicle_type == 16 { return 0x61 }
+    if vehicle_type == 8 { return 0x64 }
+    if vehicle_type == 9 { return 0x65 }
+    if vehicle_type == 10 || vehicle_type == 11 || vehicle_type == 12 || vehicle_type == 13 || vehicle_type == 21 { return 0x60 }
+    if vehicle_type == 14 || vehicle_type == 24 || vehicle_type == 25 { return ICON_SOLDIER }
+    if vehicle_type == 19 { return 0x66 }
+    if vehicle_type == 20 { return 0x5E }
+    if vehicle_type == 22 { return 0x62 }
+    if vehicle_type == 23 { return 0x63 }
+    if !use_player_icon {
+        if vehicle_category == 0 { return 0x5B }
+        if vehicle_category == 1 { return 0x60 }
+        if vehicle_category == 2 { return 0x61 }
+        if vehicle_category == 3 { return 0x62 }
+    }
+    ICON_SOLDIER
+}
+
+/// Order icon selection matching NametagManager::orderIcon (PE 0x1012C600).
+pub fn order_icon_for(order_type: i32, order_id: i32) -> i32 {
+    if order_type == 0 { return IC_SQUAD_ORDER_BASE + order_id }
+    if order_type == 1 { return IC_COMMANDER_ORDER_BASE + order_id }
+    IC_SQUAD_ORDER
+}
+
+priv fn slot_idx(tag_type: i32, slot: i32) -> u64 {
+    (tag_type * 64 + slot).to_u64()
+}
+
+/// Resets an item's call-for-help state matching NametagManager::resetItem (PE 0x1012CA10).
+pub fn reset_item(mut item: NametagItem) {
+    item.flags = item.flags & 0xFFFF87D7u32
+    item.call_icon = -1
+    item.flash_color_index = -1
+    item.timer = 0.0
+    if item.tag_type == TT_ORDER {
+        item.flags = item.flags | 0x40B9u32
+    }
+    item.dirty = true
+}
+
+/// Refreshes a player item's icon, colour and visibility matching NametagManager::refreshPlayerItem.
+pub fn refresh_player_item(m: NametagManager, mut item: NametagItem, s: TagSubject, view: MomentView) -> bool {
+    if !s.exists { return false }
+    let changed = false
+    item.rank_icon = if view.local_exists && !s.is_local { s.rank + 1 } else { -1 }
+    item.flags = item.flags & 0xFFFFA7DFu32
+
+    let call_icon: i32 = -1
+    if m.medic_call_timer > 0.0 && s.kit_type == KIT_MEDIC { call_icon = IC_MEDIC }
+    else if m.repair_call_timer > 0.0 && s.kit_type == KIT_ENGINEER { call_icon = IC_REPAIR }
+    else if m.ammo_call_timer > 0.0 && s.kit_type == KIT_SUPPORT { call_icon = IC_AMMO }
+
+    if call_icon != -1 {
+        let flags = item.flags
+        if item.icon != call_icon {
+            item.icon = call_icon
+            item.flash_color_index = -1
+            item.dirty = true
+        }
+        item.flags = (flags & (0xFFFFFFFFu32 ^ NIF_KIND_ICON)) | 0x25820u32
+    } else if s.is_squad_leader {
+        item.icon = s.squad_id + ICON_SQUAD_LEADER_BASE
+        item.flags = (item.flags & (0xFFFFFFFFu32 ^ NIF_KIND_ICON)) | NIF_BIT14
+    } else if s.is_commander {
+        item.flags = item.flags & (0xFFFFFFFFu32 ^ NIF_KIND_ICON)
+        item.icon = ICON_SQUAD_LEADER_BASE
+    } else {
+        if item.timer <= 0.0 {
+            item.flags = item.flags & (0xFFFFFFFFu32 ^ NIF_CALL_ACTIVE)
+        }
+        if s.is_soldier {
+            if item.icon != ICON_SOLDIER {
+                item.flags = item.flags | NIF_KIND_ICON
+                item.icon = ICON_SOLDIER
+            }
+        } else {
+            let icon = vehicle_icon_for(s.vehicle_type, s.vehicle_category, s.use_player_icon)
+            if item.icon != icon {
+                item.flags = item.flags | NIF_KIND_ICON
+                item.icon = icon
+            }
+        }
+    }
+
+    // Relation colour
+    let done_relation = false
+    let relation: i32 = 1
+    let have_relation = false
+    if view.local_exists && view.local_team == s.team {
+        if view.local_is_commander && s.is_squad_leader {
+            relation = 3
+            have_relation = true
+        } else if s.is_commander {
+            if item.color_index != 2 {
+                item.color_index = 2
+                changed = true
+            }
+            item.flags = item.flags & (0xFFFFFFFFu32 ^ NIF_SQUAD_MEMBER)
+            done_relation = true
+        } else {
+            let same_squad = s.squad_id != 0 && s.squad_id == view.local_squad_id
+            if same_squad {
+                if item.color_index != 3 {
+                    changed = true
+                    item.color_index = 3
+                }
+                if s.is_local {
+                    item.flags = item.flags & (0xFFFFFFFFu32 ^ NIF_SQUAD_MEMBER)
+                } else {
+                    item.flags = item.flags | NIF_SQUAD_MEMBER
+                }
+                done_relation = true
+            } else {
+                relation = 2
+                have_relation = true
+            }
+        }
+    }
+    if !done_relation {
+        if !have_relation {
+            relation = if m.is_demo_playback { s.team } else { 1 }
+        }
+        if item.color_index != relation {
+            item.color_index = relation
+            changed = true
+        }
+    }
+
+    // Visibility
+    if view.local_exists {
+        if s.same_vehicle_as_local {
+            item.flags = item.flags & (0xFFFFFFFFu32 ^ NIF_SQUAD_MEMBER)
+        }
+        if view.local_first_person && s.same_vehicle_as_local {
+            item.flags = item.flags & (0xFFFFFFFFu32 ^ NIF_VISIBLE)
+            return changed
+        }
+    }
+    item.flags = item.flags | NIF_VISIBLE
+    changed
+}
+
+/// Rebuilds the item's displayed text matching NametagManager::rebuildItemText.
+pub fn rebuild_item_text(m: NametagManager, mut item: NametagItem, s: TagSubject) {
+    match item.kind {
+        .Player => {
+            let passengers = if s.other_occupants != 0 { "  [+${s.other_occupants}]" } else { "" }
+            if item.arrow_mode && (item.flags & NIF_SHOW_TEXT) != 0 {
+                item.name = "[${item.distance}m]"
+            } else if (item.flags & NIF_SHOW_TEXT) != 0
+                && item.distance.to_f64() <= m.config.cull_end[0].to_f64() {
+                item.name = "[${item.distance}m]  ${s.player_name}${passengers}"
+            } else {
+                item.name = "${s.player_name}${passengers}"
+            }
+        }
+        .Order => {
+            item.name = if m.is_demo_playback { "" } else { "[${item.distance}m]" }
+        }
+        .Object => {
+            if m.is_demo_playback {
+                item.name = ""
+                item.text_2c = ""
+            } else if s.is_uav {
+                item.name = s.player_name.clone()
+            } else if s.exists && !item.arrow_mode && (item.flags & NIF_BIT2) != 0 {
+                item.name = "${s.player_name}   [${item.distance}m]"
+            } else {
+                item.name = "[${item.distance}m]"
+            }
+            if (item.flags & NIF_CONTROL_POINT) != 0 {
+                item.text_2c = ""
+            }
+        }
+    }
+    item.dirty = false
+}
+
+priv fn find_subject(subjects: [TagSubject], key: i32) -> Option<u64> {
+    for i in 0..subjects.len() {
+        if subjects[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+/// Advances all nametags by one moment matching NametagManager::update (PE 0x10130360).
+pub fn NametagManager.update_moment(mut m: NametagManager, view: MomentView, subjects: [TagSubject]) {
+    if !m.buffering_enabled { return }
+    m.is_demo_playback = view.is_demo_playback
+
+    let dt = view.frame_delta
+    m.time = dt + m.time
+    let phase = (m.time * m.pulse_rate.to_f64()).to_f32()
+    let angle = phase.to_f64() % NT_TWO_PI_F64
+    m.pulse = (0.5 - std.f64.cos(angle) * 0.5).to_f32()
+
+    let r0 = m.medic_call_timer - dt
+    m.medic_call_timer = if 0.0 > r0 { 0.0 } else { r0 }
+    let r1 = m.ammo_call_timer - dt
+    m.ammo_call_timer = if 0.0 > r1 { 0.0 } else { r1 }
+    let r2 = m.repair_call_timer - dt
+    m.repair_call_timer = if 0.0 > r2 { 0.0 } else { r2 }
+
+    let parked = v4(0.0, 0.0, -1.0, 0.0)
+    for idx in 0..m.items.len() {
+        let item = m.items[idx].clone()
+        let .Some(si) = find_subject(subjects, item.key) else { continue }
+        let s = subjects[si]
+
+        // tickItemTimer
+        if item.timer > 0.0 {
+            item.timer = (item.timer.to_f64() - dt).to_f32()
+            if item.timer <= 0.0 {
+                reset_item(mut item)
+            }
+        }
+
+        // updateItemPosition
+        match item.kind {
+            .Player => {
+                if s.exists && view.viewer_exists {
+                    if !s.is_viewer {
+                        let dx = view.camera_matrix[12] - s.position.x
+                        let dz = view.camera_matrix[14] - s.position.z
+                        let dist = std.f32.sqrt(dz * dz + dx * dx).to_i32()
+                        if distance_changed(dist, item.distance) {
+                            item.distance = dist
+                            item.dirty = true
+                        }
+                        let fwd_dot = s.forward.z * view.camera_matrix[10] + s.forward.x * view.camera_matrix[8]
+                        let ang = std.f64.acos(nametag_clamp_f32(fwd_dot, -1.0, 1.0).to_f64())
+                        let right_dot = view.camera_matrix[0] * s.forward.x + view.camera_matrix[2] * s.forward.z
+                        item.icon_rotation = if right_dot > 0.0 {
+                            (NT_TWO_PI_F32.to_f64() - ang).to_f32()
+                        } else {
+                            ang.to_f32()
+                        }
+                    }
+                    item.world_position = player_world_position(s, item.offset, m.config)
+                }
+            }
+            .Object => {
+                if view.local_exists {
+                    let base_pos = if !s.exists {
+                        v3(0.0, 0.0, 0.0)
+                    } else if (item.flags & NIF_USE_HOLDER_POSITION) != 0 {
+                        if s.is_holder_destroyed { item.flags = item.flags | NIF_VISIBLE }
+                        else { item.flags = item.flags & (0xFFFFFFFFu32 ^ NIF_VISIBLE) }
+                        s.holder_position
+                    } else {
+                        s.position
+                    }
+                    item.world_position = v3(base_pos.x + item.offset.x, base_pos.y + item.offset.y, base_pos.z + item.offset.z)
+                    if (item.flags & NIF_CONTROL_POINT) != 0 {
+                        let hd = (item.world_position.y - view.local_vehicle_pos.y + 0.5).to_i32()
+                        item.height_delta = hd
+                        if hd > m.config.elevation_threshold { item.elevation_icon = 0x30 }
+                        else if hd >= 0 - m.config.elevation_threshold { item.elevation_icon = -1 }
+                        else { item.elevation_icon = 0x31 }
+                    }
+                    let dx = view.local_vehicle_pos.x - item.world_position.x
+                    let dz = view.local_vehicle_pos.z - item.world_position.z
+                    let dist = std.f32.sqrt(dz * dz + dx * dx).to_i32()
+                    if distance_changed(dist, item.distance) {
+                        item.dirty = true
+                        item.distance = (dist.to_f32() + 0.5).to_i32()
+                    }
+                }
+            }
+            .Order => {
+                if view.local_exists {
+                    if (item.flags & NIF_FOLLOW_TARGET) != 0 && s.exists {
+                        item.world_position = v3(item.offset.x + s.position.x, item.offset.y + s.position.y, item.offset.z + s.position.z)
+                    } else {
+                        item.world_position = s.position
+                    }
+                    let dx = view.local_vehicle_pos.x - item.world_position.x
+                    let dz = view.local_vehicle_pos.z - item.world_position.z
+                    let dist = std.f32.sqrt(dz * dz + dx * dx).to_i32()
+                    if distance_changed(dist, item.distance) {
+                        item.dirty = true
+                        item.distance = (dist.to_f32() + 0.5).to_i32()
+                    }
+                }
+            }
+        }
+
+        // Primary occupant
+        if item.tag_type != TT_PLAYER || s.is_primary_occupant {
+            item.flags = item.flags | NIF_PRIMARY_OCCUPANT
+        } else {
+            item.flags = item.flags & (0xFFFFFFFFu32 ^ NIF_PRIMARY_OCCUPANT)
+        }
+
+        let sidx = slot_idx(item.tag_type, item.slot)
+        if item.tag_type == TT_PLAYER && (item.flags & NIF_PRIMARY_OCCUPANT) == 0 {
+            m.transformations[sidx] = parked
+            m.items[idx] = item
+            continue
+        }
+
+        item.in_view = s.in_frustum
+        if (item.flags & NIF_SQUAD_MEMBER) == 0 && !item.in_view {
+            let call_pending = false
+            if item.tag_type == TT_PLAYER {
+                if s.kit_type == KIT_MEDIC { call_pending = m.medic_call_timer > 0.0 }
+                else if s.kit_type == KIT_SUPPORT { call_pending = m.ammo_call_timer > 0.0 }
+                else if s.kit_type == KIT_ENGINEER { call_pending = m.repair_call_timer > 0.0 }
+            }
+            if !call_pending {
+                m.transformations[sidx] = parked
+                m.items[idx] = item
+                continue
+            }
+        }
+
+        // updateItemFade
+        match item.kind {
+            .Player => {
+                if s.exists && view.viewer_exists {
+                    let has_body = !s.is_free_camera
+                    if s.team != view.viewer_team && s.is_man_down { has_body = false }
+                    if view.viewer_overhead {
+                        if (item.flags & NIF_BIT10) != 0 && view.viewer_team != item.team {
+                            fade_out(mut item.fade, m.time, m.config.enemy_tag_fade_out_time)
+                        } else {
+                            fade_in(mut item.fade, m.time, 0.0, 0.7)
+                        }
+                    } else if !has_body {
+                        fade_out(mut item.fade, m.time, m.config.death_fade_out_time.to_f64())
+                    } else if view.viewer_kit == KIT_MEDIC && s.is_man_down {
+                        fade_out(mut item.fade, m.time, m.config.man_down_fade_out_time.to_f64())
+                    } else if s.is_man_down || (s.is_viewer && s.has_first_person) {
+                        fade_out(mut item.fade, m.time, m.config.death_fade_out_time.to_f64())
+                    } else if (item.flags & NIF_BIT10) != 0 && view.viewer_team != item.team && !m.is_demo_playback {
+                        // Enemy
+                        let cull_d = m.config.cull_end[0]
+                        item.view_distance = cull_d.to_f64()
+                        let in_sight = false
+                        if item.distance.to_f64() < cull_d.to_f64() {
+                            if s.is_crosshair_target {
+                                in_sight = true
+                            } else {
+                                if m.time - item.last_sight_check_time > 0.5 {
+                                    item.last_sight_check_time = m.time
+                                    item.in_sight = s.in_view_cone && s.los_clear
+                                }
+                                in_sight = item.in_sight
+                            }
+                        }
+                        if in_sight {
+                            let share = item.distance.to_f64() / item.view_distance
+                            fade_in(mut item.fade, m.time, m.config.enemy_tag_delay_time * share, m.config.enemy_tag_fade_in_time * share)
+                        } else {
+                            fade_out(mut item.fade, m.time, m.config.enemy_tag_fade_out_time)
+                        }
+                        let scaled_d = item.distance.to_f64() * 1.0526315789473684
+                        let falloff = nametag_clamp_f64(
+                            1.0 - (scaled_d - item.view_distance * 0.66666666666666663) / (item.view_distance * 0.33333333333333331),
+                            0.0, 1.0,
+                        )
+                        item.fade.value = nametag_clamp_f64(item.fade.value, 0.0, calc_fog(view.fog_range, scaled_d) * falloff)
+                    } else {
+                        // Friend
+                        item.view_distance = m.config.max_friendly_distance.to_f64()
+                        let max_fd = m.config.max_friendly_distance.to_f64()
+                        let in_sight = if s.is_crosshair_target {
+                            true
+                        } else {
+                            if m.time - item.last_sight_check_time > 0.5 {
+                                item.last_sight_check_time = m.time
+                                item.in_sight = s.in_view_cone && s.los_clear
+                            }
+                            item.in_sight
+                        }
+                        if in_sight {
+                            item.view_distance = 500.0
+                            fade_in(mut item.fade, m.time, 0.0, 0.7)
+                            let r = item.view_distance
+                            item.fade.value = nametag_clamp_f64(
+                                1.0 - (item.distance.to_f64() - r * 0.66666666666666663) / (r * 0.33333333333333331),
+                                0.0, 1.0,
+                            ) * item.fade.value
+                        } else {
+                            fade_out(mut item.fade, m.time, 1.5)
+                            let d = item.distance.to_f64()
+                            if d < max_fd {
+                                let floor_v = nametag_clamp_f64(
+                                    1.0 - (d - max_fd * 0.66666666666666663) / (max_fd * 0.33333333333333331),
+                                    0.0, 1.0,
+                                )
+                                if !(floor_v < item.fade.value) { item.fade.value = floor_v }
+                            }
+                        }
+                    }
+                    item.fade.time = m.time
+                    m.alphas[sidx] = item.fade.value.to_f32()
+                }
+            }
+            .Order | .Object => {
+                let shown = m.map_3d_on || s.is_uav
+                if shown && (item.flags & NIF_BIT10) != 0 && (!view.local_exists || view.local_team != item.team) {
+                    shown = false
+                }
+                if shown {
+                    let range = if item.view_distance > 0.0 { item.view_distance } else { 9999.0 }
+                    let val = 1.0 - item.distance.to_f64() / range
+                    item.fade.value = if 0.0 > val { 0.0 } else if 1.0 < val { 1.0 } else { val }
+                } else {
+                    item.fade.value = (m.time - item.fade.time) * item.fade.value
+                    item.fade.sight_time = 0.0
+                }
+                item.fade.time = m.time
+                m.alphas[sidx] = item.fade.value.to_f32()
+            }
+        }
+
+        // updateItemSelection
+        if view.local_exists && (item.flags & NIF_BIT15) != 0 {
+            item.color_index = 2
+        }
+        if item.tag_type == TT_PLAYER {
+            let new_rank = if view.local_exists && !s.is_local { s.rank + 1 } else { -1 }
+            if new_rank != item.rank_icon {
+                item.rank_icon = new_rank
+                item.dirty = true
+            }
+            let _ = refresh_player_item(m, mut item, s, view)
+            if view.local_exists {
+                if view.local_team == s.team { item.flags = item.flags | NIF_BIT4 }
+                else { item.flags = item.flags & (0xFFFFFFFFu32 ^ NIF_BIT4) }
+            }
+        }
+
+        // Project to screen
+        let fade_val = item.fade.value
+        if fade_val > 0.01 && (item.flags & NIF_VISIBLE) != 0 {
+            let (scr, arrow) = project_to_screen(item.world_position, item.flags, view)
+            m.transformations[sidx] = scr
+            item.arrow_mode = arrow
+        } else {
+            m.transformations[sidx] = parked
+        }
+
+        // updateLocalVehicleSeats
+        if item.tag_type == TT_PLAYER && s.is_local && view.local_exists {
+            if s.other_occupants != m.last_seat_count {
+                item.dirty = true
+                m.last_seat_count = s.other_occupants
+            }
+        }
+
+        if item.dirty && fade_val > 0.01 {
+            rebuild_item_text(m, mut item, s)
+        }
+
+        m.items[idx] = item
+    }
+
+    if m.time - m.last_target_check_time > 0.5 {
+        m.last_target_check_time = m.time
+    }
+}
+
+/// Computes the 8 slot vertices matching NameTagRenderer::bufferItem (PE 0x101B2320).
+pub fn buffer_item_quads(item: NametagItem, text_advance_px: i32, view_w: f32, view_h: f32) -> NametagSlotQuad {
+    let icon_w: i32 = if ((item.flags >> 1) & 1) != 0 && item.rank_icon > 1 { 16 } else { 0 }
+    let draw_text = !item.arrow_mode || ((item.flags >> 3) & 1) != 0
+    let pen_x = icon_w + (if draw_text { text_advance_px } else { 0 })
+
+    let inv_half_w = 1.0 / (view_w * 0.5)
+    let inv_half_h = 1.0 / (view_h * 0.5)
+    let half_pen = pen_x.to_f32() * 0.5
+    let pixel_bias = (half_pen - std.f64.floor(half_pen.to_f64()).to_f32()) * inv_half_w
+
+    let icon_color: i16 = if item.tag_type == 0 && item.color_index == 3 { 3i16 } else { 0i16 }
+    let half_w = half_pen * inv_half_w
+    let left = 0.0 - half_w - pixel_bias
+    let half_h = inv_half_h * 8.0
+    let neg_half_h = 0.0 - half_h
+    let row_top = (item.slot << 4).to_f32() * NT_INV_TEX_H
+    let row_bot = ((item.slot + 1) << 4).to_f32() * NT_INV_TEX_H
+    let icon_wf = icon_w.to_f32()
+    let icon_right = (icon_wf - half_pen) * inv_half_w - pixel_bias
+    let icon_u = icon_wf * NT_INV_TEX_W
+    let right = half_w - pixel_bias
+    let text_u = pen_x.to_f32() * NT_INV_TEX_W
+
+    let slot16 = item.slot.to_i16()
+    let c1 = item.color_index.to_i16()
+    let c2 = (if item.flash_color_index != -1 { item.flash_color_index } else { item.color_index }).to_i16()
+
+    let v0 = NametagVertex { x: left, y: half_h, z: 0.0, u: 0.0, v: row_top, slot: slot16, color_index_1: icon_color, color_index_2: icon_color, blend_index_w: 0 }
+    let v1 = NametagVertex { x: icon_right, y: half_h, z: 0.0, u: icon_u, v: row_top, slot: slot16, color_index_1: icon_color, color_index_2: icon_color, blend_index_w: 0 }
+    let v2 = NametagVertex { x: left, y: neg_half_h, z: 0.0, u: 0.0, v: row_bot, slot: slot16, color_index_1: icon_color, color_index_2: icon_color, blend_index_w: 0 }
+    let v3 = NametagVertex { x: icon_right, y: neg_half_h, z: 0.0, u: icon_u, v: row_bot, slot: slot16, color_index_1: icon_color, color_index_2: icon_color, blend_index_w: 0 }
+    let v4 = NametagVertex { x: icon_right, y: half_h, z: 0.0, u: icon_u, v: row_top, slot: slot16, color_index_1: c1, color_index_2: c2, blend_index_w: 0 }
+    let v5 = NametagVertex { x: right, y: half_h, z: 0.0, u: text_u, v: row_top, slot: slot16, color_index_1: c1, color_index_2: c2, blend_index_w: 0 }
+    let v6 = NametagVertex { x: icon_right, y: neg_half_h, z: 0.0, u: icon_u, v: row_bot, slot: slot16, color_index_1: c1, color_index_2: c2, blend_index_w: 0 }
+    let v7 = NametagVertex { x: right, y: neg_half_h, z: 0.0, u: text_u, v: row_bot, slot: slot16, color_index_1: c1, color_index_2: c2, blend_index_w: 0 }
+    NametagSlotQuad { slot: item.slot, icon_width: icon_w, pen_x, vertices: [v0, v1, v2, v3, v4, v5, v6, v7] }
+}
+
+priv fn fade_out_a(item_fade_dist: f64, start: f32, end: f32) -> (f32, f32) {
+    if item_fade_dist != 0.0 {
+        let item_start = item_fade_dist * 0.33
+        let scale = 1.0 / (item_fade_dist - item_start)
+        (scale.to_f32(), (0.0 - scale * item_start).to_f32())
+    } else {
+        let scale = 1.0 / (end - start)
+        (scale, 0.0 - scale * start)
+    }
+}
+
+priv fn fade_out_b(item_fade_dist: f64, start: f32, end: f32) -> (f32, f32) {
+    if item_fade_dist != 0.0 {
+        let item_start = item_fade_dist * 0.33
+        let range = item_fade_dist - item_start
+        ((1.0 / range).to_f32(), (-1.0 / range * item_start).to_f32())
+    } else {
+        let range = end - start
+        (1.0 / range, -1.0 / range * start)
+    }
+}
+
+/// Emits NameTagRenderer draw commands matching drawNames, drawArrows, drawArmorBarsAndVehicleIcons,
+/// drawHealthBars, drawAmmoBars, and drawIcons (NameTagRendererDraw.inl).
+pub fn build_draw_list(m: NametagManager, view: MomentView, subjects: [TagSubject], bar_fill_start: i32, bar_fill_end: i32, bar_width: i32) -> Vec<NametagDrawCmd> {
+    let out: Vec<NametagDrawCmd> = []
+    if !view.viewer_exists { return out }
+    let inv_half_h = 1.0 / (view.viewport_h * 0.5)
+    let fill_range = (bar_fill_end - bar_fill_start).to_f32()
+    let bar_wf = if bar_width > 0 { bar_width.to_f32() } else { 1.0 }
+
+    for item in m.items {
+        let sidx = slot_idx(item.tag_type, item.slot)
+        let trans = m.transformations[sidx]
+        let alpha = m.alphas[sidx]
+        let f_start = m.config.cull_start[item.tag_type.to_u64()]
+        let f_end = m.config.cull_end[item.tag_type.to_u64()]
+        let c1 = item.color_index
+        let c2 = if item.flash_color_index != -1 { item.flash_color_index } else { item.color_index }
+
+        // Pass 0: name quad (always emitted when not parked and alpha > 0)
+        if trans.z >= 0.0 && alpha > 0.0 {
+            out.push(NametagDrawCmd {
+                pass_kind: 0, slot: item.slot, icon_id: item.rank_icon, second_icon_id: -1,
+                trans, alpha, color_index_1: c1, color_index_2: c2,
+                cross_fade: m.pulse, fill_value: 0.0, rotation: 0.0,
+                fade_scale: 0.001, fade_bias: -2.0,
+            })
+        }
+        if m.is_demo_playback { continue }
+
+        // Pass 1: offscreen arrow
+        if item.arrow_mode {
+            let rot = std.f32.atan2(trans.x, trans.y) + NT_HALF_PI
+            let (fs, fb) = fade_out_a(item.view_distance, f_start, f_end)
+            out.push(NametagDrawCmd {
+                pass_kind: 1, slot: item.slot, icon_id: -1, second_icon_id: -1,
+                trans, alpha, color_index_1: c1, color_index_2: c2,
+                cross_fade: m.pulse, fill_value: 0.0, rotation: rot,
+                fade_scale: fs, fade_bias: fb,
+            })
+        }
+
+        let .Some(si) = find_subject(subjects, item.key) else { continue }
+        let s = subjects[si]
+
+        // Pass 4: armor bar (engineer viewer, teammate, in-view, primary occupant, vehicle PCO, armor < 0.5)
+        if item.tag_type == TT_PLAYER && view.viewer_kit == KIT_ENGINEER && item.team == view.viewer_team
+            && item.in_view && (item.flags & NIF_PRIMARY_OCCUPANT) != 0 && s.is_vehicle_pco && s.has_armor {
+            let armor = nametag_clamp_f32(s.armor_fraction, 0.0, 1.0)
+            if armor < 0.5 {
+                let bt = v4(trans.x, trans.y - inv_half_h * 16.0, trans.z, trans.w)
+                let fill = (fill_range * armor + bar_fill_start.to_f32()) / bar_wf
+                let (fs, fb) = fade_out_a(item.view_distance, f_start, f_end)
+                out.push(NametagDrawCmd {
+                    pass_kind: 4, slot: item.slot, icon_id: IC_ARMOR_BAR, second_icon_id: -1,
+                    trans: bt, alpha, color_index_1: 0, color_index_2: 0,
+                    cross_fade: 0.0, fill_value: fill, rotation: 0.0, fade_scale: fs, fade_bias: fb,
+                })
+            }
+        }
+
+        // Pass 2: health bar (medic viewer, teammate, in-view, not arrow, on foot, health < 0.5)
+        if item.tag_type == TT_PLAYER && view.local_has_healing && item.team == view.viewer_team
+            && item.in_view && !item.arrow_mode && s.is_soldier {
+            let health = nametag_clamp_f32(s.health_fraction, 0.0, 1.0)
+            if health < 0.5 {
+                let bt = v4(trans.x, trans.y - inv_half_h * 16.0, trans.z, trans.w)
+                let fill = (fill_range * health + bar_fill_start.to_f32()) / bar_wf
+                let (fs, fb) = fade_out_b(item.view_distance, f_start, f_end)
+                out.push(NametagDrawCmd {
+                    pass_kind: 2, slot: item.slot, icon_id: IC_HEALTH_BAR, second_icon_id: -1,
+                    trans: bt, alpha, color_index_1: c1, color_index_2: c1,
+                    cross_fade: m.pulse, fill_value: fill, rotation: 0.0, fade_scale: fs, fade_bias: fb,
+                })
+            }
+        }
+
+        // Pass 3: ammo bar (support viewer, teammate, in-view, not arrow, primary occupant, ammo < 0.5)
+        if item.tag_type == TT_PLAYER && view.local_has_ammo && item.team == view.viewer_team
+            && !item.arrow_mode && item.in_view && (item.flags & NIF_PRIMARY_OCCUPANT) != 0 {
+            let ammo = s.ammo_status.to_f32() * NT_AMMO_SCALE
+            if ammo < 0.5 {
+                let bt = v4(trans.x, trans.y - inv_half_h * 10.0, trans.z, trans.w)
+                let fill = (nametag_clamp_f32(ammo, 0.0, 1.0) * fill_range + bar_fill_start.to_f32()) / bar_wf
+                let (fs, fb) = fade_out_b(item.view_distance, f_start, f_end)
+                out.push(NametagDrawCmd {
+                    pass_kind: 3, slot: item.slot, icon_id: IC_AMMO_BAR, second_icon_id: -1,
+                    trans: bt, alpha, color_index_1: c1, color_index_2: c2,
+                    cross_fade: 0.0, fill_value: fill, rotation: 0.0, fade_scale: fs, fade_bias: fb,
+                })
+            }
+        }
+
+        // Pass 5: item icon (and optional elevation icon)
+        let bit4 = ((item.flags >> 4) & 1) != 0
+        let bit5 = ((item.flags >> 5) & 1) != 0
+        let bit9 = ((item.flags >> 9) & 1) != 0
+        let bit11 = ((item.flags >> 11) & 1) != 0
+        let bit12 = ((item.flags >> 12) & 1) != 0
+        let bit14 = ((item.flags >> 14) & 1) != 0
+        let bit16 = ((item.flags >> 16) & 1) != 0
+        let bit17 = ((item.flags >> 17) & 1) != 0
+        let bit3 = ((item.flags >> 3) & 1) != 0
+        if bit4 && (m.map_3d_on || bit17 || (bit14 && item.arrow_mode))
+            && (item.in_view || (bit5 && bit14)) && bit16 && item.icon != -1 {
+            let it = trans
+            if !item.arrow_mode || bit3 {
+                it.y = 16.0 * inv_half_h + it.y
+            }
+            let rot = if bit9 { item.icon_rotation } else { 0.0 }
+            let cf = (1.0 - nametag_clamp_f32(item.distance.to_f32() / m.config.max_call_distance, 0.0, 1.0) * 0.5) * m.pulse
+            let ic1 = if bit12 { 0 } else { item.color_index }
+            let ic2 = if bit11 || item.flash_color_index == -1 { ic1 }
+                else if item.call_icon == -1 { item.flash_color_index }
+                else { 0 }
+            let (fs, fb) = fade_out_a(item.view_distance, f_start, f_end)
+            out.push(NametagDrawCmd {
+                pass_kind: 5, slot: item.slot, icon_id: item.icon, second_icon_id: item.elevation_icon,
+                trans: it, alpha, color_index_1: ic1, color_index_2: ic2,
+                cross_fade: cf, fill_value: 0.0, rotation: rot, fade_scale: fs, fade_bias: fb,
+            })
+        }
+    }
+    out
+}
+
+priv fn pack_rgba_u32(c: V4, alpha: f32) -> u32 {
+    let r = (nametag_clamp_f32(c.x, 0.0, 1.0) * 255.0 + 0.5).to_u32()
+    let g = (nametag_clamp_f32(c.y, 0.0, 1.0) * 255.0 + 0.5).to_u32()
+    let b = (nametag_clamp_f32(c.z, 0.0, 1.0) * 255.0 + 0.5).to_u32()
+    let a = (nametag_clamp_f32(c.w * alpha, 0.0, 1.0) * 255.0 + 0.5).to_u32()
+    (r << 24) | (g << 16) | (b << 8) | a
+}
+
+/// Draws active nametags (names, distances, bars and symbols) into a window.Draw2d overlay.
+pub fn draw_nametags_2d(mut d: window.Draw2d, m: NametagManager, cmds: [NametagDrawCmd], screen: window.Size) {
+    let sw = screen.width.to_f32()
+    let sh = screen.height.to_f32()
+    if sw <= 0.0 || sh <= 0.0 { return }
+    for cmd in cmds {
+        if cmd.alpha <= 0.01 { continue }
+        let px = (cmd.trans.x + 1.0) * 0.5 * sw
+        let py = (1.0 - cmd.trans.y) * 0.5 * sh
+        let base_col = if cmd.color_index_1 >= 0 && cmd.color_index_1 < 5 {
+            m.colors_player[cmd.color_index_1.to_u64()]
+        } else {
+            m.colors_player[0]
+        }
+        let col = pack_rgba_u32(base_col, cmd.alpha)
+        if cmd.pass_kind == 0 {
+            for item in m.items {
+                if item.slot == cmd.slot && item.name.len() > 0 {
+                    d.text(px - (item.name.len().to_f32() * 4.0), py - 8.0, 1.0, col, item.name)
+                    break
+                }
+            }
+        } else if cmd.pass_kind == 2 || cmd.pass_kind == 3 || cmd.pass_kind == 4 {
+            let bw: f32 = 40.0
+            let bh: f32 = 5.0
+            let fill_w = bw * nametag_clamp_f32(cmd.fill_value, 0.0, 1.0)
+            d.rect(window.Rect { x: px - bw * 0.5, y: py, w: bw, h: bh }, pack_rgba_u32(v4(0.1, 0.1, 0.1, 0.7), cmd.alpha))
+            d.rect(window.Rect { x: px - bw * 0.5, y: py, w: fill_w, h: bh }, col)
+        } else if cmd.pass_kind == 1 || cmd.pass_kind == 5 {
+            d.rect(window.Rect { x: px - 4.0, y: py - 4.0, w: 8.0, h: 8.0 }, col)
+        }
+    }
+}
+
+test "nametag distance hysteresis, fog, projection and fade match C++ rules" {
+    assert distance_changed(20, 19)
+    assert !distance_changed(20, 20)
+    assert !distance_changed(100, 98)
+    assert distance_changed(100, 97)
+    assert !distance_changed(300, 295)
+    assert distance_changed(300, 294)
+    assert !distance_changed(500, 491)
+    assert distance_changed(500, 490)
+
+    let fog: [f32; 4] = [0.002, -0.001, 0.1, 1.0]
+    let fv = calc_fog(fog, 100.0)
+    // nearTerm = 0.2 + 0.1 = 0.3, farClamped = max(0.9, 1.0) = 1.0, vis = 1.0 - 0.027 = 0.973
+    assert fv > 0.972 && fv < 0.974
+
+    let f = NametagFade { sight_time: 0.0, value: 0.0, time: 0.0 }
+    fade_in(mut f, 0.5, 1.0, 1.0)
+    assert f.sight_time == 0.5 && f.value == 0.0
+    f.time = 0.5
+    fade_in(mut f, 1.5, 1.0, 1.0)
+    assert f.value > 0.99
+    f.time = 1.5
+    fade_out(mut f, 2.0, 1.0)
+    assert f.sight_time == 0.0 && f.value > 0.49 && f.value < 0.51
+}
+
+test "nametag vehicle icon table, soldier pose offset and text rebuild" {
+    assert vehicle_icon_for(0, 0, false) == 0x5F
+    assert vehicle_icon_for(2, 0, false) == 0x51
+    assert vehicle_icon_for(9, 0, false) == 0x65
+    assert vehicle_icon_for(99, 2, false) == 0x61
+    assert vehicle_icon_for(99, 2, true) == ICON_SOLDIER
+    let cfg = NametagConfig.default()
+    let s = TagSubject {
+        key: 1, kind: .Player, exists: true, player_name: "Alpha", team: 1, squad_id: 2,
+        is_squad_leader: false, is_commander: false, rank: 4, kit_type: KIT_MEDIC,
+        is_soldier: true, pose: POSE_CROUCH, soldier_tag_offset: v3(0.0, 2.0, 0.0),
+        vehicle_radius: 3.0, vehicle_type: 0, vehicle_category: 0, use_player_icon: false,
+        is_free_camera: false, is_man_down: false, is_primary_occupant: true, other_occupants: 2,
+        same_vehicle_as_local: false, is_local: false, is_viewer: false, has_first_person: false,
+        is_uav: false, is_holder_destroyed: false, position: v3(10.0, 5.0, 20.0),
+        holder_position: v3(0.0, 0.0, 0.0), forward: v3(0.0, 0.0, 1.0),
+        in_frustum: true, is_crosshair_target: false, in_view_cone: true, los_clear: true,
+        health_fraction: 0.4, armor_fraction: 1.0, ammo_status: 15, is_vehicle_pco: false, has_armor: true,
+    }
+    let wp = player_world_position(s, v3(0.0, 0.0, 0.0), cfg)
+    assert wp.y > 6.19 && wp.y < 6.21
+    let mgr = NametagManager.new()
+    let it = NametagItem.new(1, 0, .Player)
+    it.flags = NIF_VISIBLE | NIF_SHOW_TEXT
+    it.distance = 42
+    rebuild_item_text(mgr, mut it, s)
+    assert it.name == "[42m]  Alpha  [+2]"
+}

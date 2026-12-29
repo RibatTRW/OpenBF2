@@ -1,0 +1,316 @@
+/// Vehicle EngineSound and WheelSound following
+/// Code/BF2/Sound/EngineSoundTemplate.cpp, EngineSound.cpp, and WheelSound.cpp.
+namespace sound
+
+/// EngineSoundTemplate defaults from Code/BF2/Sound/EngineSoundTemplate.cpp.
+@derive(Copy)
+pub struct EngineSoundTemplate {
+    pub new_style_audio: bool,
+    pub transformation_relative_root: bool,
+    pub sway_frequency_first: f32,
+    pub sway_frequency_last: f32,
+    pub sway_amplitude_first: f32,
+    pub sway_amplitude_last: f32,
+    pub sway_time_first: f32,
+    pub sway_time_last: f32,
+    pub material_tweak: f32,
+}
+
+pub fn engine_sound_template_default() -> EngineSoundTemplate {
+    EngineSoundTemplate {
+        new_style_audio: false,
+        transformation_relative_root: false,
+        sway_frequency_first: 80.0,
+        sway_frequency_last: 35.0,
+        sway_amplitude_first: 0.05,
+        sway_amplitude_last: 0.01,
+        sway_time_first: 0.7,
+        sway_time_last: 0.7,
+        material_tweak: 10.0,
+    }
+}
+
+/// Actions emitted by EngineSound on a tick so callers/oracles can observe exact starts/stops.
+@derive(Copy)
+pub struct EngineSoundEvents {
+    pub started_mask: u8,     // bits 0..3: Idle, Rpm1, Rpm2, Load started
+    pub stopped_mask: u8,     // bits 0..3: stopped (soft)
+    pub force_stopped_mask: u8, // bits 0..3: force-stopped
+    pub gear_shift_played: bool,
+}
+
+pub fn engine_sound_events_none() -> EngineSoundEvents {
+    EngineSoundEvents {
+        started_mask: 0,
+        stopped_mask: 0,
+        force_stopped_mask: 0,
+        gear_shift_played: false,
+    }
+}
+
+/// EngineSound state (slots 0=Idle, 1=Rpm1, 2=Rpm2, 3=Load).
+pub struct EngineSoundState {
+    pub tmpl: EngineSoundTemplate,
+    pub playing: [bool; 4],
+    pub sound_flags: [u32; 4],
+    pub rpm: f32,
+    pub values: [f32; 4],
+    pub scale_evaluators: [f32; 4],
+    pub idle_eval_zero: bool,
+    pub velocity: Vec3,
+    pub new_style_audio: bool,
+    pub load: f32,
+    pub noise_countdown: i32,
+    pub noise_rpm: f32,
+    pub audio_rpm: f32,
+    pub sway_time: f32,
+    pub last_gear: i32,
+    pub audio_velocity: f32,
+    pub smooth_time: f32,
+    pub rpm_wheel: f32,
+}
+
+pub fn engine_sound_new(tmpl: EngineSoundTemplate, initial_rpm: f32) -> EngineSoundState {
+    EngineSoundState {
+        tmpl: tmpl,
+        playing: [false, false, false, false],
+        sound_flags: [0, 0, 0, 0],
+        rpm: initial_rpm,
+        values: [0.0, 0.0, 0.0, 0.0],
+        scale_evaluators: [1.0, 1.0, 1.0, 1.0],
+        idle_eval_zero: false,
+        velocity: vec3_zero(),
+        new_style_audio: tmpl.new_style_audio,
+        load: 0.0,
+        noise_countdown: 0,
+        noise_rpm: 0.0,
+        audio_rpm: 0.0,
+        sway_time: 0.0,
+        last_gear: 0,
+        audio_velocity: 0.0,
+        smooth_time: 0.1,
+        rpm_wheel: 0.06,
+    }
+}
+
+pub fn engine_sound_reset_audio_rpm(mut s: EngineSoundState) {
+    s.load = 0.0
+    s.audio_rpm = 0.0
+    s.noise_countdown = 0
+    s.noise_rpm = 0.0
+    s.sway_time = 0.0
+    s.last_gear = 0
+    s.audio_velocity = 0.0
+}
+
+/// EngineSound::setIsRunning(bool running, bool forceStop, bool notLocal).
+pub fn engine_sound_set_is_running(
+    mut s: EngineSoundState,
+    running: bool,
+    force_stop: bool,
+    not_local: bool,
+) -> EngineSoundEvents {
+    let ev = engine_sound_events_none()
+    if running {
+        if s.playing[1] || s.playing[2] {
+            return ev
+        }
+        if s.playing[0] {
+            s.playing[0] = false
+            ev.force_stopped_mask = ev.force_stopped_mask | 1
+        }
+        engine_sound_reset_audio_rpm(mut s)
+        let flags = s.sound_flags[0]
+        s.sound_flags[0] = if not_local { flags & (~0x200u32) } else { flags | 0x200u32 }
+        s.idle_eval_zero = false
+        for i in 0..4 {
+            s.velocity = vec3_zero()
+            s.playing[i] = true
+            ev.started_mask = ev.started_mask | (1u8 << i.to_u8())
+        }
+    } else {
+        s.idle_eval_zero = true
+        for i in 0..4 {
+            if s.playing[i] {
+                s.playing[i] = false
+                if force_stop {
+                    ev.force_stopped_mask = ev.force_stopped_mask | (1u8 << i.to_u8())
+                } else {
+                    ev.stopped_mask = ev.stopped_mask | (1u8 << i.to_u8())
+                }
+            }
+        }
+    }
+    ev
+}
+
+/// EngineSound::updateSwayEffect (client 32-bit float path on Linux: fmodf/sinf).
+pub fn engine_sound_update_sway(
+    mut s: EngineSoundState,
+    engine_on: bool,
+    engine_gear: i32,
+    wall_clock_time: f32,
+    mut ev: EngineSoundEvents,
+) -> f32 {
+    let gear = if engine_gear > 0 { engine_gear } else { 1 }
+    let old_gear = s.last_gear
+    if gear != old_gear {
+        let factor: f32 = (gear - 1).to_f32() * 0.2
+        s.last_gear = gear
+        s.sway_time = s.tmpl.sway_time_first + factor * (s.tmpl.sway_time_last - s.tmpl.sway_time_first)
+        ev.gear_shift_played = true
+        s.playing[3] = true
+        ev.started_mask = ev.started_mask | 8
+    } else {
+        s.sway_time = s.sway_time - 0.033333335
+    }
+    if s.sway_time >= 0.0 {
+        let gear_val: f32 = gear.to_f32()
+        let amp: f32 = (s.tmpl.sway_amplitude_first
+            + (s.tmpl.sway_amplitude_last - s.tmpl.sway_amplitude_first) * gear_val) * s.sway_time
+        if old_gear > gear {
+            amp = amp * 0.5
+        } else {
+            amp = amp * (if engine_on { 1.0 } else { 0.0 })
+        }
+        let period: f32 = 6.2831855
+        let q: f32 = std.f32.trunc(wall_clock_time / period)
+        let rem: f32 = wall_clock_time - q * period
+        let freq: f32 = s.tmpl.sway_frequency_first
+            + (s.tmpl.sway_frequency_last - s.tmpl.sway_frequency_first) * gear_val
+        let phase: f32 = rem * 0.85000002 * freq
+        return std.f32.sin(phase) * amp
+    }
+    0.0
+}
+
+/// EngineSound::updateAudioRpm (client 32-bit float path).
+pub fn engine_sound_update_audio_rpm(
+    mut s: EngineSoundState,
+    engine_on: bool,
+    input: f32,
+    material: i32,
+    rpm_source: f32,
+    engine_gear: i32,
+    wall_clock_time: f32,
+    mut rng: EngineRand,
+    mut ev: EngineSoundEvents,
+) -> f32 {
+    let rpm = fabs32(rpm_source)
+    if !engine_on || input == 0.0 {
+        s.noise_rpm = 0.0
+    } else if s.noise_countdown <= 0 {
+        let amount: f32 = (0.1 * s.tmpl.material_tweak) * (6.5 / (rpm * 5.0 + 1.0)) * s.rpm_wheel
+        let speed_sq: f32 = vec3_length_sq(s.velocity)
+        let low: f32 = amount * (-0.30000001)
+        let raw1: u32 = ((engine_rand_raw(mut rng) >> 7) | 1u32) + 1u32
+        let noise_draw: f32 = raw1.to_f32()
+        s.noise_rpm = (amount - low) * noise_draw * 0.000000059604645 + low
+        let raw2: u32 = ((engine_rand_raw(mut rng) >> 7) | 1u32) + 1u32
+        let delay_draw: f32 = raw2.to_f32()
+        s.noise_countdown = ((std.f32.sqrt(speed_sq) * 0.033333335 * 23.0 + 2.0) * delay_draw * 0.000000059604645).to_i32()
+        if material < 0 && material != -2 {
+            s.noise_rpm = s.noise_rpm + 0.30000001
+        }
+    }
+    s.noise_countdown = wrap_sub_i32(s.noise_countdown, 1)
+    let sway = engine_sound_update_sway(mut s, engine_on, engine_gear, wall_clock_time, mut ev)
+    let target: f32 = sway + s.noise_rpm + rpm
+    if fabs32(target - s.audio_rpm) < 0.001 {
+        s.audio_rpm = target
+        s.audio_velocity = 0.0
+    } else {
+        let vel = s.audio_velocity
+        s.audio_rpm = smooth_in_out(s.audio_rpm, target, mut vel, s.smooth_time, 0.033333335)
+        s.audio_velocity = vel
+    }
+    s.audio_rpm
+}
+
+/// EngineSound::update(bool engineOn, float input, int material).
+pub fn engine_sound_update(
+    mut s: EngineSoundState,
+    engine_on: bool,
+    input: f32,
+    material: i32,
+    rpm_source: f32,
+    engine_gear: i32,
+    wall_clock_time: f32,
+    mut rng: EngineRand,
+) -> (f32, EngineSoundEvents) {
+    let ev = engine_sound_events_none()
+    let value: f32 = 0.0
+    if s.new_style_audio {
+        let target: f32 = if engine_on { input } else { 0.0 }
+        let delta: f32 = target - s.load
+        if delta < -0.2 { delta = -0.2 } else if delta > 0.2 { delta = 0.2 }
+        s.load = s.load + delta
+        let rpm1: f32 = 1.0 - s.load
+        if rpm1 < 0.0 { rpm1 = 0.0 } else if rpm1 > 1.0 { rpm1 = 1.0 }
+        s.scale_evaluators[1] = rpm1
+        let rpm2: f32 = s.load
+        if rpm2 < 0.0 { rpm2 = 0.0 } else if rpm2 > 1.0 { rpm2 = 1.0 }
+        s.scale_evaluators[2] = rpm2
+        value = engine_sound_update_audio_rpm(
+            mut s, engine_on, input, material, rpm_source, engine_gear, wall_clock_time, mut rng, mut ev,
+        ) / 1.1
+        if value < 0.0 { value = 0.0 } else if value > 1.0 { value = 1.0 }
+    } else {
+        s.rpm = rpm_source
+        value = fabs32(s.rpm / 1.2)
+    }
+    if fabs32(value) < 0.000099999997 {
+        value = 0.0
+    }
+    s.values[0] = value
+    s.values[1] = value
+    s.values[2] = value
+    (value, ev)
+}
+
+/// Evaluates the effective parameter for slot i (0=Idle, 1=Rpm1, 2=Rpm2, 3=Load).
+pub fn engine_sound_slot_param(s: EngineSoundState, slot: u64) -> f32 {
+    if slot == 0 && s.idle_eval_zero {
+        return 0.0
+    }
+    if slot < 4 { s.values[slot] } else { 0.0 }
+}
+
+/// WheelSound state following Code/BF2/Sound/WheelSound.cpp.
+@derive(Copy)
+pub struct WheelSoundState {
+    pub has_sound: bool,
+    pub playing: bool,
+    pub value: f32,
+}
+
+@derive(Copy)
+pub enum WheelSoundAction {
+    None,
+    Play,
+    Stop,
+}
+
+pub fn wheel_sound_new(has_sound: bool) -> WheelSoundState {
+    WheelSoundState { has_sound: has_sound, playing: false, value: 0.0 }
+}
+
+/// WheelSound::update(float) — rotation_speed comes from Spring +0x164.
+pub fn wheel_sound_update(mut w: WheelSoundState, rotation_speed: f32) -> WheelSoundAction {
+    if !w.has_sound {
+        return .None
+    }
+    let v: f32 = fabs32(0.057295777 * rotation_speed)
+    if v < 0.0 { v = 0.0 } else if v > 1.0 { v = 1.0 }
+    w.value = v
+    if w.playing {
+        if w.value < 0.02 {
+            w.playing = false
+            return .Stop
+        }
+    } else if w.value > 0.050000001 {
+        w.playing = true
+        return .Play
+    }
+    .None
+}

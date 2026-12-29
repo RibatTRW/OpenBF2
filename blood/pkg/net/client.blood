@@ -1,0 +1,454 @@
+/// The client's side of joining, staying joined and leaving (Code/BF2/IO/Network/ProtocolLayer/NetClient.cpp).
+///
+/// C++ reads the socket on a thread of its own; here the game's loop calls `pump`. A ping is then
+/// answered up to one frame later. Times are milliseconds since `connect`.
+namespace net
+
+/// What the functions here answer. The server and the game share these numbers (PResult.h); 1 to 5, 7, 12
+/// and those above 18 are reasons for a refusal or a disconnect.
+pub const OK: i32 = 0
+/// No socket could be opened, or three requests went unanswered.
+pub const NO_ANSWER: i32 = 4
+pub const CUT_OFF: i32 = 6
+pub const EMPTY: i32 = 8
+/// Not connected, or a payload that is empty or cut.
+pub const NOT_READY: i32 = 9
+/// Nothing was heard for `timeout_ms`.
+pub const SILENT: i32 = 10
+/// A message that is damaged, out of order or came before.
+pub const NOT_WANTED: i32 = 11
+pub const DISCONNECTED: i32 = 13
+/// 256 packets wait already; this one is lost.
+pub const FLOODED: i32 = 14
+/// Too many packets wait to be sent, or to be answered.
+pub const FULL: i32 = 15
+pub const TOO_LONG: i32 = 16
+pub const BAD_PASSWORD: i32 = 17
+/// Not joined yet: call `connect` again.
+pub const WAITING: i32 = 18
+
+/// What this version of the game and its server call themselves (BuildNrUtil.cpp).
+pub const NETWORK_VERSION: u32 = 0x150C5100
+/// The version of the packets, whatever the game's own is.
+const PROTOCOL: u32 = 4098
+/// C++'s packet buffers are one byte longer than a packet.
+const BUFFER: u32 = 1473
+const TRIES: i32 = 3
+/// Milliseconds between two pings once the clocks agree.
+const PING_EVERY: u32 = 3000
+
+/// What a server must be told to let us in.
+pub struct Join {
+    /// The game's build number and mod folder: the server turns away any other.
+    version: u32
+    mod_folder: str
+    password: str = ""
+    /// Sent when joining again after a lost connection.
+    reconnect_password: str = ""
+    punkbuster: bool = false
+}
+
+/// A message for the anti-cheat program, which the game never reads.
+pub struct Claimed { bytes: Vec<u8>, from: str }
+
+pub struct Client {
+    line: Line
+    link: Connection
+    /// The datagram being read, and the one being written.
+    input: BitStream
+    output: BitStream
+    /// What `input` is, once it is known.
+    packet: Slot
+    id: i32
+    timeout_ms: u32
+    /// Keeps a silent connection open, for looking at it in a debugger.
+    never_silent: bool
+    started_us: i64
+    /// Added to our own time to give the server's.
+    time_base: i32
+    asked_ms: u32
+    must_ask: bool
+    tries: i32
+    /// The server said it runs PunkBuster.
+    punkbuster: bool
+    /// Round trips under a second, for setting the clock by the quick ones.
+    sync_clock: bool
+    trips: [u32; 32]
+    trip: u64
+    trips_full: bool
+    low_trip: u32
+    middle_trip: u32
+    high_trip: u32
+    /// The clock is only set when it is off by more than this.
+    clock_slack: i32
+    ping_every_ms: u32
+    claimed: Vec<Claimed>
+    /// Why the server let us go, in its own words, which need not be text.
+    farewell: Vec<u8>
+}
+
+/// A client that is not connected.
+pub fn client(move line: Line) -> Client needs { Os } {
+    let now = line.clock()
+    Client {
+        line, link: connection(now), input: stream(BUFFER), output: stream(BUFFER), packet: Slot {}, id: 0
+        timeout_ms: 10000, never_silent: false, started_us: now, time_base: 0, asked_ms: 0, must_ask: false, tries: 0
+        punkbuster: false, sync_clock: false, trips: [0; 32], trip: 0, trips_full: false, low_trip: 0, middle_trip: 0
+        high_trip: 0, clock_slack: 0, ping_every_ms: 0, claimed: [], farewell: []
+    }
+}
+
+pub fn Client.elapsed_ms(c: Client) -> u32 needs { Os } {
+    ((c.line.clock() - c.started_us).to_f64() / 1000000.0 * 1000.0).to_i64().to_u32()
+}
+
+/// The server's time.
+@overflow(wrap)
+pub fn Client.time(c: Client) -> i32 needs { Os } { c.time_base + c.elapsed_ms().to_i32() }
+
+pub fn Client.is_joined(c: Client) -> bool { c.link.stage == Stage.Joined }
+
+/// Asks the server to let us in and looks for its answer once: call it again while it answers `WAITING`.
+/// `OK` means joined; anything else is why not. It asks three times, each a third of `wait_ms` apart.
+@overflow(wrap)
+pub fn Client.connect(mut c: Client, to: Address, join: Join, wait_ms: u32) -> i32 needs { Os } {
+    if c.link.stage != Stage.Asking {
+        c.link.reset(c.line.clock())
+        c.link.stage = .Asking
+        if join.password.len() >= 32 { return BAD_PASSWORD }
+        if !c.line.is_open && !c.line.open(to) { return NO_ANSWER }
+        c.time_base = 0
+        c.started_us = c.line.clock()
+        c.tries = TRIES
+        c.must_ask = true
+    }
+    if c.tries <= 0 {
+        c.link.stage = .Closed
+        c.line.shut()
+        return NO_ANSWER
+    }
+    if c.must_ask {
+        c.asked_ms = c.elapsed_ms()
+        if !c.ask(join) {
+            c.line.shut()
+            return CUT_OFF
+        }
+        c.must_ask = false
+    }
+    let n = c.line.receive(mut c.input.bytes, PACKET, true)
+    if n != 0 {
+        c.input.reread(n)
+        let head = read_head(mut c.input)
+        if head.ok {
+            if head.kind == ACCEPT { return c.accept() }
+            if head.kind == DENY { return c.deny() }
+        } else {
+            c.packet.size = 0
+        }
+    }
+    if (c.time() - c.asked_ms.to_i32()).to_u32() > wait_ms / 3 {
+        c.must_ask = true
+        c.tries -= 1
+    }
+    WAITING
+}
+
+/// `connect` until it has an answer.
+pub fn Client.join(mut c: Client, to: Address, join: Join, wait_ms: u32) -> i32 needs { Os } {
+    loop {
+        let answer = c.connect(to, join, wait_ms)
+        if answer != WAITING { return answer }
+        c.line.wait(1)
+    }
+}
+
+/// Makes what is in the buffer the message to read.
+@overflow(wrap)
+priv fn BitStream.reread(mut s: BitStream, size: u32) {
+    s.restart(size)
+    s.high = size * 8
+    s.mode = READING
+}
+
+priv fn Client.send_output(mut c: Client) -> bool needs { Os } {
+    let n = c.output.byte_count().to_u64()
+    c.line.send(c.output.bytes.view_of()[0..n])
+}
+
+/// `size` bytes of `text`, cut or filled up with zeros.
+priv fn padded(text: str, size: u64) -> Vec<u8> {
+    let b: Vec<u8> = Vec.filled(size, 0u8)
+    for i in 0..std.num.min(text.len(), size) {
+        if text.byte(i) == 0 { break }
+        b[i] = text.byte(i)
+    }
+    b
+}
+
+priv fn Client.ask(mut c: Client, join: Join) -> bool needs { Os } {
+    c.output.restart(BUFFER)
+    let _ = write_head(mut c.output, 1, ASK)
+    let _ = c.output.put(PROTOCOL, 32)
+    let _ = c.output.put(join.version, 32)
+    let _ = c.output.put(if join.punkbuster { 1 } else { 0 }, 1)
+    let _ = c.output.write_bits(padded(join.reconnect_password, 4).view_of(), 32)
+    let _ = c.output.write_bits(padded(join.password, 32).view_of(), 256)
+    let _ = c.output.write_bits(padded(join.mod_folder, 32).view_of(), 256)
+    c.send_output()
+}
+
+/// The server let us in: take its number for us, set the clock by its time and say that we heard.
+@overflow(wrap)
+priv fn Client.accept(mut c: Client) -> i32 needs { Os } {
+    let id = c.input.take(8).to_i32()
+    c.id = id
+    let theirs = c.input.take(32)
+    let punkbuster = c.input.take(1)
+    if c.input.error {
+        c.input.clear_error()
+        return CUT_OFF
+    }
+    c.punkbuster = punkbuster == 1
+    c.time_base += theirs.to_i32() - c.time()
+    c.link.peer = c.line.peer
+    c.output.restart(BUFFER)
+    let _ = write_head(mut c.output, id, ACCEPTED)
+    if !c.send_output() { return CUT_OFF }
+    c.link.stage = .Joined
+    c.link.id = id
+    c.link.heard_ms = c.elapsed_ms()
+    c.trips_full = false
+    c.trip = 0
+    c.clock_slack = 5
+    c.ping_every_ms = 200
+    c.sync_clock = true
+    OK
+}
+
+/// The server turned us away: gives its reason and, for a wrong mod, keeps the right one as the farewell.
+priv fn Client.deny(mut c: Client) -> i32 needs { Os } {
+    c.link.stage = .Closed
+    c.line.shut()
+    let reason = c.input.take(32)
+    if c.input.take(1) == 1 {
+        let name: Vec<u8> = Vec.filled(32, 0u8)
+        let _ = c.input.read_bits(mut name, 256)
+        let n: u64 = 0
+        while n < 32 && name[n] != 0 { n += 1 }
+        c.farewell = name.slice(0, n)
+    }
+    reason.to_i32()
+}
+
+/// Tells the server that we leave, three times since each may get lost. The connection here stays as it is.
+pub fn Client.close(mut c: Client, reason: u32) -> i32 needs { Os } {
+    if !c.line.is_open { return NOT_READY }
+    for i in 0..3 {
+        c.output.restart(BUFFER)
+        let _ = write_head(mut c.output, c.id, DISCONNECT)
+        let _ = c.output.put(reason, 32)
+        let _ = c.send_output()
+    }
+    OK
+}
+
+/// Leaves the server and closes the socket.
+pub fn Client.shut_down(mut c: Client) needs { Os } {
+    let _ = c.close(DISCONNECTED.to_u32())
+    c.line.shut()
+}
+
+pub fn Client.ping_server(mut c: Client) -> i32 needs { Os } {
+    let now = c.elapsed_ms()
+    c.link.pinged_ms = now
+    c.output.restart(BUFFER)
+    if !c.link.write_ping(mut c.output, c.id, now) { return NOT_READY }
+    c.line.peer = c.link.peer
+    if c.send_output() { OK } else { CUT_OFF }
+}
+
+priv fn Client.answer_ping(mut c: Client, theirs_ms: u32) -> i32 needs { Os } {
+    let now = c.elapsed_ms()
+    c.output.restart(BUFFER)
+    if !c.link.write_pong(mut c.output, c.id, theirs_ms, now) { return NOT_READY }
+    c.line.peer = c.link.peer
+    if c.send_output() { OK } else { CUT_OFF }
+}
+
+/// Puts an event among the packets that came, for `receive` to give out in its turn.
+priv fn Client.tell(mut c: Client, event: u32) {
+    c.packet.event = event
+    let _ = c.link.incoming.insert(c.packet, c.input.bytes.view_of())
+}
+
+/// A ping also says which packet its sender sent last. If we never got that one, it is lost.
+priv fn Client.note_ping(mut c: Client, number: u32) {
+    let far = ahead(number, c.link.remote)
+    if number != c.link.remote && far <= 31 { c.link.note(number, false) }
+    c.packet.size = 0
+}
+
+priv fn Client.read_ping(mut c: Client) -> i32 needs { Os } {
+    c.packet.size = 0
+    let counts = read_counts(mut c.input)
+    if !counts.ok { return NOT_READY }
+    let sent_any = c.input.take(1) == 1
+    let theirs_ms = c.input.take(32)
+    if !went_well(mut c.input) { return NOT_READY }
+    if sent_any { c.note_ping(counts.local) }
+    let honest = c.link.confirm(counts.remote, counts.arrived)
+    if c.answer_ping(theirs_ms) != OK {
+        c.tell(CUT_OFF.to_u32())
+        return OK
+    }
+    if !honest { let _ = c.close(DISCONNECTED.to_u32()) }
+    OK
+}
+
+@overflow(wrap)
+priv fn Client.read_pong(mut c: Client) needs { Os } {
+    c.packet.size = 0
+    let counts = read_counts(mut c.input)
+    if !counts.ok { return }
+    let sent_any = c.input.take(1) == 1
+    let ours_ms = c.input.take(32)
+    let theirs_ms = c.input.take(32)
+    let now = c.elapsed_ms()
+    if !went_well(mut c.input) { return }
+    if sent_any { c.note_ping(counts.local) }
+    let honest = c.link.confirm(counts.remote, counts.arrived)
+    let trip = now - ours_ms
+    c.link.pings += 1
+    c.link.ping = trip
+    // The least only follows a trip no longer than the most so far, and starts at 0: it stays 0, as in C++.
+    if trip > c.link.most_ping { c.link.most_ping = trip } else if trip < c.link.least_ping { c.link.least_ping = trip }
+    c.link.ping_sum += trip
+    if c.sync_clock { c.set_clock(trip, theirs_ms, c.time()) }
+    if !honest { let _ = c.close(DISCONNECTED.to_u32()) }
+}
+
+/// Sets the clock by round trips that are among the quickest third of the last 32.
+@overflow(wrap)
+priv fn Client.set_clock(mut c: Client, trip: u32, theirs_ms: u32, now: i32) {
+    if trip < 1000 && trip != 0 {
+        c.trips[c.trip] = trip
+        c.trip += 1
+    }
+    if c.trip == 32 {
+        c.trip = 0
+        c.trips_full = true
+    }
+    if !c.trips_full { return }
+    let sorted = c.trips
+    sorted.sort()
+    c.middle_trip = sorted[15]
+    c.low_trip = sorted[10]
+    c.high_trip = sorted[26]
+    if trip <= c.low_trip {
+        let off = (theirs_ms + (trip >> 1)).to_i32() - now
+        if c.clock_slack < (if off < 0 { 0 - off } else { off }) { c.time_base += off }
+    }
+}
+
+@overflow(wrap)
+priv fn Client.read_data(mut c: Client, size: u32) -> i32 needs { Os } {
+    c.link.received += 1
+    // A packet too short for its counters is not turned away here: the missing ones count as 0.
+    let counts = read_counts(mut c.input)
+    c.packet.size = 0
+    let far = ahead(counts.local, c.link.remote)
+    if counts.local == c.link.remote || far > 31 { return NOT_WANTED }
+    if !c.link.confirm(counts.remote, counts.arrived) { let _ = c.close(DISCONNECTED.to_u32()) }
+    if c.link.incoming.count >= 256 {
+        c.link.note(counts.local, false)
+        c.tell(FLOODED.to_u32())
+        return FLOODED
+    }
+    c.packet.size = size
+    c.packet.start = c.input.at() >> 3
+    c.packet.sequence = counts.local
+    c.link.note(counts.local, true)
+    c.link.kept += 1
+    c.link.bytes_received += size
+    c.tell(0)
+    c.packet.size = 0
+    OK
+}
+
+priv fn Client.read_disconnect(mut c: Client) -> i32 {
+    let reason = c.input.take(32)
+    let length = c.input.take(16)
+    let words: Vec<u8> = Vec.filled(length.to_u64(), 0u8)
+    // Words that are cut off are kept as so many zeros.
+    let _ = c.input.read_bits(mut words, 8 * length)
+    c.farewell = words
+    c.tell(reason)
+    c.tell(DISCONNECTED.to_u32())
+    DISCONNECTED
+}
+
+const CLAIM: [u8; 7] = [255, 255, 255, 255, 80, 66, 95]
+
+priv fn is_claimed(b: [u8]) -> bool { b.len() > 6 && b[0..7] == CLAIM }
+
+/// Handles what waits on the socket until a packet for the game came, a message was refused, or nothing is
+/// left (`EMPTY`); pings the server and notices its silence.
+@overflow(wrap)
+pub fn Client.update(mut c: Client) -> i32 needs { Os } {
+    if !c.line.is_open { return EMPTY }
+    if !c.never_silent && c.link.stage != Stage.Closed && c.elapsed_ms() > c.link.heard_ms + c.timeout_ms {
+        c.tell(SILENT.to_u32())
+    }
+    if c.link.stage == Stage.Joined {
+        let every = if !c.sync_clock || c.trips_full { PING_EVERY } else { std.num.min(c.ping_every_ms, PING_EVERY) }
+        if c.elapsed_ms() > c.link.pinged_ms + every { let _ = c.ping_server() }
+    }
+    loop {
+        let n = c.line.receive(mut c.input.bytes, PACKET, false)
+        c.packet.size = 0
+        if n == 0 { return EMPTY }
+        if is_claimed(c.input.bytes.view_of()[0..n.to_u64()]) {
+            c.claimed.push(Claimed { bytes: c.input.bytes.slice(0, n.to_u64()), from: c.line.peer.text() })
+            continue
+        }
+        c.input.reread(n)
+        let head = read_head(mut c.input)
+        if !head.ok { return NOT_WANTED }
+        c.packet.at_ms = c.elapsed_ms()
+        c.link.heard_ms = c.packet.at_ms
+        if head.kind == ACCEPT {
+            if c.accept() != OK { return CUT_OFF }
+        } else if head.kind == DISCONNECT {
+            return c.read_disconnect()
+        } else if head.kind == PING {
+            let answer = c.read_ping()
+            if answer != OK { return answer }
+        } else if head.kind == PONG {
+            c.read_pong()
+        } else if head.kind == DATA {
+            return c.read_data(n)
+        } else {
+            return NOT_WANTED
+        }
+    }
+}
+
+/// Handles everything that waits on the socket. Call it every frame.
+pub fn Client.pump(mut c: Client) needs { Os } {
+    loop {
+        let answer = c.update()
+        if answer == EMPTY || answer == FLOODED { return }
+    }
+}
+
+/// The next packet's payload in `into`, ready to read (`OK`), or what happened in its place: `SILENT`,
+/// `DISCONNECTED`, `FLOODED`, `CUT_OFF` or the server's reason for letting us go. `EMPTY` when none waits.
+pub fn Client.receive(mut c: Client, mut into: BitStream) -> i32 { c.link.take(mut into) }
+
+/// Queues a payload for `send`.
+pub fn Client.queue(mut c: Client, payload: [u8]) -> i32 { c.link.queue(payload) }
+
+pub fn Client.send(mut c: Client) -> i32 needs { Os } {
+    if !c.line.is_open { return NOT_READY }
+    c.link.send(mut c.line)
+}

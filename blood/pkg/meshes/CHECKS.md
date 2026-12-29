@@ -39,11 +39,9 @@ D3D9 declaration-type definitions. The buffer is filled by `MeshTemplate`'s uplo
 static and bundled overrides, which repack the vertices.
 
 The run of 2026-12-29 (Blood 0.0.25, g++ -O2) covered 259 static and 2,202 bundled meshes:
-525,773,748 vertex floats and 79,870,482 indices. One difference remains:
-
-- **alpha_test, bundled material kind 1**: 2,823 draws in 792 meshes. The loader enables alpha test
-  with reference 0 on these blended materials; the reader reports `alpha_test: false`. Every other
-  compared value is equal.
+525,773,748 vertex floats and 79,870,482 indices. Every compared value is equal. Bundled material
+kinds 1 and 2 report `alpha_test: true`, as the loader turns alpha test on for both (kind 1 with
+reference 0 alongside blending).
 
 gaza_2 does not exercise these, so agreement there proves nothing about them: attribute types other
 than FLOAT2, FLOAT3 and D3DCOLOR; static alpha mode 1; versions the corpus lacks. By reading the code, one
@@ -63,7 +61,7 @@ What the corpus run also showed about gaza_2 itself: `staticobjects.con` has 272
 mesh (`barrel_yellow`), 2 (`ambstat_Fire_roadblock`, `ambstat_OnlySmoke`) reference no geometry, and
 1 (`fishing_hut_pole_nl`) names a `.staticmesh` that is absent from the PR gaza_2 archives.
 
-Draw fields follow the loader: static shader names are lowercased and an unmatched `BaseNDetail` name is rewritten to `basenbase` (Skin them), matching `staticMeshDecodeShaderCombo`; static `two_sided` stays false because the loader leaves cull mode at 3, and static `alpha_test` is set for alpha modes 1 and 2; bundled material kind 1 is reported two-sided and kind 2 alpha-tested, and version < 5 derives kind 1 for material index 1.
+Draw fields follow the loader: static shader names are lowercased and an unmatched `BaseNDetail` name is rewritten to `basenbase` (Skin them), matching `staticMeshDecodeShaderCombo`; static `two_sided` stays false because the loader leaves cull mode at 3, and static `alpha_test` is set for alpha modes 1 and 2; bundled material kinds 1 and 2 are reported alpha-tested and kind 1 two-sided, and version < 5 derives kind 1 for material index 1; the scene shader keeps the cutout off for bundled kind 1 (`cuts_out` in `assets.blood`) because the loader pairs its alpha test with blending.
 
 What the checks do not cover: the bundled lod vertex, index and primitive totals (the loader stores
 none); texture bytes and DDS formats (only resolved name strings);

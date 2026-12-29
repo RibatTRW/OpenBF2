@@ -1,0 +1,289 @@
+/// EAX reverb preset parser, room-level millibel adjustment, and 3-ray indoor/outdoor
+/// listener reverb probe following Code/BF2/Sound/SoundEngine/Reverb.cpp and BfSound.cpp.
+namespace sound
+
+@derive(Copy)
+pub struct EaxListenerProperties {
+    pub ul_environment: u32,
+    pub fl_environment_size: f32,
+    pub fl_environment_diffusion: f32,
+    pub l_room: i32,
+    pub l_room_hf: i32,
+    pub l_room_lf: i32,
+    pub fl_decay_time: f32,
+    pub fl_decay_hf_ratio: f32,
+    pub fl_decay_lf_ratio: f32,
+    pub l_reflections: i32,
+    pub fl_reflections_delay: f32,
+    pub v_reflections_pan: Vec3,
+    pub l_reverb: i32,
+    pub fl_reverb_delay: f32,
+    pub v_reverb_pan: Vec3,
+    pub fl_echo_time: f32,
+    pub fl_echo_depth: f32,
+    pub fl_modulation_time: f32,
+    pub fl_modulation_depth: f32,
+    pub fl_air_absorption_hf: f32,
+    pub fl_hf_reference: f32,
+    pub fl_lf_reference: f32,
+    pub fl_room_rolloff_factor: f32,
+    pub ul_flags: u32,
+}
+
+pub fn eax_listener_zero() -> EaxListenerProperties {
+    EaxListenerProperties {
+        ul_environment: 0,
+        fl_environment_size: 0.0,
+        fl_environment_diffusion: 0.0,
+        l_room: 0,
+        l_room_hf: 0,
+        l_room_lf: 0,
+        fl_decay_time: 0.0,
+        fl_decay_hf_ratio: 0.0,
+        fl_decay_lf_ratio: 0.0,
+        l_reflections: 0,
+        fl_reflections_delay: 0.0,
+        v_reflections_pan: vec3_zero(),
+        l_reverb: 0,
+        fl_reverb_delay: 0.0,
+        v_reverb_pan: vec3_zero(),
+        fl_echo_time: 0.0,
+        fl_echo_depth: 0.0,
+        fl_modulation_time: 0.0,
+        fl_modulation_depth: 0.0,
+        fl_air_absorption_hf: 0.0,
+        fl_hf_reference: 0.0,
+        fl_lf_reference: 0.0,
+        fl_room_rolloff_factor: 0.0,
+        ul_flags: 0,
+    }
+}
+
+@derive(Copy)
+pub struct ReverbState {
+    pub preset: EaxListenerProperties,
+    pub current: EaxListenerProperties,
+    pub dirty: bool,
+}
+
+pub fn reverb_new() -> ReverbState {
+    ReverbState {
+        preset: eax_listener_zero(),
+        current: eax_listener_zero(),
+        dirty: true,
+    }
+}
+
+/// Reverb.cpp presetLong: MSVCR71 atol in 32-bit wrapping arithmetic.
+pub fn preset_long(text: str) -> i32 {
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        let b = text.byte(i)
+        if b == ' ' || (b >= 9 && b <= 13) {
+            i += 1
+        } else {
+            break
+        }
+    }
+    let negative = false
+    if i < n {
+        let b = text.byte(i)
+        if b == '-' {
+            negative = true
+            i += 1
+        } else if b == '+' {
+            i += 1
+        }
+    }
+    let value: u32 = 0
+    while i < n {
+        let b = text.byte(i)
+        if b >= '0' && b <= '9' {
+            value = wrap_add_u32(wrap_mul_u32(value, 10u32), (b - '0').to_u32())
+            i += 1
+        } else {
+            break
+        }
+    }
+    if negative {
+        value = wrap_sub_u32(0u32, value)
+    }
+    value.to_i32()
+}
+
+/// Simple decimal float parser for reverb preset lines (equivalent to std::atof for preset files).
+priv fn preset_float(text: str) -> f32 {
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        let b = text.byte(i)
+        if b == ' ' || (b >= 9 && b <= 13) { i += 1 } else { break }
+    }
+    let neg = false
+    if i < n {
+        let b = text.byte(i)
+        if b == '-' { neg = true; i += 1 } else if b == '+' { i += 1 }
+    }
+    let acc: f64 = 0.0
+    while i < n {
+        let b = text.byte(i)
+        if b >= '0' && b <= '9' {
+            acc = acc * 10.0 + (b - '0').to_f64()
+            i += 1
+        } else {
+            break
+        }
+    }
+    if i < n && text.byte(i) == '.' {
+        i += 1
+        let scale: f64 = 0.1
+        while i < n {
+            let b = text.byte(i)
+            if b >= '0' && b <= '9' {
+                acc = acc + (b - '0').to_f64() * scale
+                scale = scale * 0.1
+                i += 1
+            } else {
+                break
+            }
+        }
+    }
+    if i < n && (text.byte(i) == 'e' || text.byte(i) == 'E') {
+        i += 1
+        let eneg = false
+        if i < n {
+            let b = text.byte(i)
+            if b == '-' { eneg = true; i += 1 } else if b == '+' { i += 1 }
+        }
+        let exp_val: i32 = 0
+        while i < n {
+            let b = text.byte(i)
+            if b >= '0' && b <= '9' {
+                exp_val = exp_val * 10 + (b - '0').to_i32()
+                i += 1
+            } else {
+                break
+            }
+        }
+        let p: f64 = 1.0
+        for _ in 0..exp_val { p = p * 10.0 }
+        acc = if eneg { acc / p } else { acc * p }
+    }
+    if neg { (-acc).to_f32() } else { acc.to_f32() }
+}
+
+/// Split non-empty lines like strtok(text, "\n").
+priv fn split_nonempty_lines(text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && text.byte(i) == '\n' {
+            i += 1
+        }
+        let start = i
+        while i < n && text.byte(i) != '\n' {
+            i += 1
+        }
+        if i > start {
+            lines.push(text[start..i].clone())
+        }
+    }
+    lines
+}
+
+/// Parse an EAX reverb preset text matching Code/BF2/Sound/SoundEngine/Reverb.cpp.
+/// Files of 2048 bytes or more are refused, as shipped.
+pub fn reverb_load_text(mut r: ReverbState, text: str) -> bool {
+    if text.len() >= 2048 {
+        return false
+    }
+    let lines = split_nonempty_lines(text)
+    // Needs 2 header lines + 26 parameters (24 label+value + 2 label+3 values = 56 lines -> 58 total).
+    if lines.len() < 58 {
+        return false
+    }
+    let p = eax_listener_zero()
+    let k: u64 = 2
+    p.ul_environment = preset_long(lines[k]).to_u32(); k += 2
+    p.fl_environment_size = preset_float(lines[k]); k += 2
+    p.fl_environment_diffusion = preset_float(lines[k]); k += 2
+    p.l_room = preset_long(lines[k]); k += 2
+    p.l_room_hf = preset_long(lines[k]); k += 2
+    p.l_room_lf = preset_long(lines[k]); k += 2
+    p.fl_decay_time = preset_float(lines[k]); k += 2
+    p.fl_decay_hf_ratio = preset_float(lines[k]); k += 2
+    p.fl_decay_lf_ratio = preset_float(lines[k]); k += 2
+    p.l_reflections = preset_long(lines[k]); k += 2
+    p.fl_reflections_delay = preset_float(lines[k]); k += 2
+    p.v_reflections_pan = vec3(preset_float(lines[k]), preset_float(lines[k + 1]), preset_float(lines[k + 2])); k += 4
+    p.l_reverb = preset_long(lines[k]); k += 2
+    p.fl_reverb_delay = preset_float(lines[k]); k += 2
+    p.v_reverb_pan = vec3(preset_float(lines[k]), preset_float(lines[k + 1]), preset_float(lines[k + 2])); k += 4
+    p.fl_echo_time = preset_float(lines[k]); k += 2
+    p.fl_echo_depth = preset_float(lines[k]); k += 2
+    p.fl_modulation_time = preset_float(lines[k]); k += 2
+    p.fl_modulation_depth = preset_float(lines[k]); k += 2
+    p.fl_air_absorption_hf = preset_float(lines[k]); k += 2
+    p.fl_hf_reference = preset_float(lines[k]); k += 2
+    p.fl_lf_reference = preset_float(lines[k]); k += 2
+    p.fl_room_rolloff_factor = preset_float(lines[k]); k += 2
+    p.ul_flags = preset_long(lines[k]).to_u32()
+    r.preset = p
+    r.current = p
+    r.dirty = true
+    true
+}
+
+/// Reverb::setRoomLevel(float volume): 2000 * log10(volume) millibels (-10000 at or below 1e-5)
+/// added to preset.l_room, clamped to [-10000, 0].
+pub fn reverb_set_room_level(mut r: ReverbState, volume: f32) {
+    let mb: i32 = if !(volume > 0.0000099999997) {
+        -10000
+    } else {
+        (std.f32.log10(volume) * 2000.0).to_i32()
+    }
+    let room: i32 = wrap_add_i32(r.preset.l_room, mb)
+    if room >= -10000 {
+        if room > 0 { room = 0 }
+    } else {
+        room = -10000
+    }
+    if room != r.current.l_room {
+        r.current.l_room = room
+        r.dirty = true
+    }
+}
+
+/// BfSound.cpp computeListenerReverb: 3-ray ceiling/floor probe.
+/// Each ray is passed as (hit: bool, hit_y: f32). Any miss returns 0.0 immediately.
+/// Default vars: ray_length = 15.0, max_reverb = 0.5, steepness = 0.98.
+pub fn compute_listener_reverb(
+    pos_y: f32,
+    ray_length: f32,
+    max_reverb_raw: f32,
+    steepness_raw: f32,
+    hit_up1: bool,
+    hit_up1_y: f32,
+    hit_up2: bool,
+    hit_up2_y: f32,
+    hit_down: bool,
+    hit_down_y: f32,
+) -> f32 {
+    if !hit_up1 { return 0.0 }
+    let ceiling1: f32 = hit_up1_y - pos_y
+    if !hit_up2 { return 0.0 }
+    let ceiling: f32 = (hit_up2_y - pos_y + ceiling1) * 0.5
+    if !hit_down { return 0.0 }
+    let height: f32 = pos_y - hit_down_y + ceiling
+    let max_reverb: f32 = clampf(max_reverb_raw, 0.0, 1.0)
+    let steepness: f32 = clampf(steepness_raw, 0.0, 1.0)
+    let h: f32 = clampf(height, 0.0, ray_length)
+    max_reverb * h / ((1.0 - steepness) * ray_length + steepness * h)
+}
+
+/// BfSound::isOutdoors: outdoors iff computeListenerReverb == 0.0.
+pub fn is_outdoors_from_reverb(reverb: f32) -> bool {
+    reverb == 0.0
+}

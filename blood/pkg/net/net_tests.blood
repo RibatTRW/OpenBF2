@@ -1,0 +1,144 @@
+/// What check/compare.py cannot show without the C++ build: a round over a line that is played back, and
+/// what Blood does on purpose where C++ reads memory that is not the packet's.
+namespace net
+
+const SERVER: Address = Address { ip: [127, 0, 0, 1], port: 26697 }
+
+/// A client on a played line that has been let in as number 7, with nothing left to read.
+priv fn joined() -> Client needs { Os } {
+    let c = client(played([Arrival { at_us: 0, from: SERVER, bytes: welcome() }]))
+    assert c.join(SERVER, Join { version: NETWORK_VERSION, mod_folder: "mods/toy" }, 3000) == OK
+    c.line.sent.clear()
+    c
+}
+
+priv fn welcome() -> Vec<u8> {
+    let s = stream(32)
+    let _ = write_head(mut s, 7, ACCEPT)
+    let _ = s.put(7, 8)
+    let _ = s.put(5000, 32)
+    let _ = s.put(0, 1)
+    s.bytes.slice(0, s.byte_count().to_u64())
+}
+
+/// The server's packet `number` with `payload`, said to be `length` bytes long, confirming ours up to `seen`.
+priv fn data(number: u32, payload: [u8], length: u32, seen: u32, arrived: u32) -> Vec<u8> {
+    let s = stream(1472)
+    let _ = write_head(mut s, 7, DATA)
+    let _ = write_counts(mut s, number, seen, arrived)
+    let _ = s.put(length, 16)
+    if payload.len() > 0 { let _ = s.write_bits(payload, payload.len().to_u32() * 8) }
+    s.bytes.slice(0, s.byte_count().to_u64())
+}
+
+priv fn hear(mut c: Client, bytes: Vec<u8>) needs { Os } {
+    c.line.arrivals.push(Arrival { at_us: c.line.now_us, from: SERVER, bytes: bytes.clone() })
+    c.pump()
+}
+
+// The task asks for connecting, and for incoming packets from a recorded file.
+test "a client joins, takes each packet once and in order, and leaves" {
+    provide { Os } {
+        let c = joined()
+        assert c.is_joined()
+        assert c.id == 7
+        assert c.time() == 5000
+        let first = data(1, [10, 11], 2, 0, 0)
+        hear(mut c, first)
+        hear(mut c, first)
+        hear(mut c, data(3, [30], 1, 0, 0))
+        hear(mut c, data(2, [20], 1, 0, 0))
+        let s = stream(0)
+        assert c.receive(mut s) == OK
+        assert s.bytes.slice(0, s.size.to_u64()) == [10u8, 11u8]
+        assert c.receive(mut s) == OK
+        assert s.bytes.slice(0, s.size.to_u64()) == [30u8]
+        assert c.receive(mut s) == EMPTY
+        assert c.link.lost_in == 1
+        c.shut_down()
+        assert c.line.sent.len() == 3
+        assert !c.line.is_open
+    }
+}
+
+// The task asks for resending: a lost packet is reported, and the next one repeats its action.
+test "an action whose packet got lost comes again in the next packets" {
+    provide { Os } {
+        let c = joined()
+        let s = sender()
+        s.actions.has_player = true
+        for i in 1u32..7 {
+            s.actions.add(Action { index: i.to_i32(), low: 1u32 << i })
+            s.step(mut c, 1, 1.0)
+        }
+        assert c.line.sent.len() == 6
+        // The server has all of our packets but the fifth.
+        hear(mut c, data(1, [1], 1, 6, 0b111101))
+        let answers: Vec<bool> = []
+        while c.link.delivery() is .Some(came) { answers.push(came) }
+        assert answers == [true, true, true, true, false, true]
+        // What the server reads from the sixth packet: the fifth's action too.
+        let sent = c.line.sent[5].bytes.clone()
+        let theirs = Actions { has_player: true }
+        let read = stream(0)
+        read.open(sent[9..sent.len()])
+        assert theirs.read(mut read)
+        let came: Vec<i32> = []
+        for a in theirs.came {
+            came.push(a.index)
+            assert a.low == 1u32 << a.index.to_u32()
+        }
+        assert came == [4, 5, 6]
+    }
+}
+
+// The task asks for rate limits: at most 30 packets the server has not answered, 32 waiting.
+test "a client stops sending when the server answers nothing, and goes on when it does" {
+    provide { Os } {
+        let c = joined()
+        for _ in 0..40 {
+            let _ = c.queue([1, 2, 3])
+            let _ = c.send()
+        }
+        assert c.line.sent.len() == 30
+        assert c.queue([1]) == OK
+        assert c.link.outgoing.count == 11
+        hear(mut c, data(1, [1], 1, 30, 0xFFFFFFFF))
+        assert c.send() == OK
+        assert c.line.sent.len() == 41
+    }
+}
+
+// The task asks that cut messages are refused; C++ hands out the bytes behind the packet.
+test "a payload said to be longer than its packet is refused" {
+    provide { Os } {
+        let c = joined()
+        hear(mut c, data(1, [1, 2, 3], 4, 0, 0))
+        hear(mut c, data(2, [1, 2, 3], 0, 0, 0))
+        hear(mut c, data(3, [1, 2, 3], 3, 0, 0))
+        let s = stream(0)
+        assert c.receive(mut s) == NOT_READY
+        assert c.receive(mut s) == NOT_READY
+        assert c.receive(mut s) == OK
+    }
+}
+
+// The task asks for incoming packets from a recorded file.
+test "a recording gives back what came, and a cut one is refused" {
+    let all = [
+        Arrival { at_us: 1_000_007, from: SERVER, bytes: [1, 2, 3] }
+        Arrival { at_us: 1_033_000, from: Address { ip: [10, 0, 0, 200], port: 65535 }, bytes: [] }
+    ]
+    let file = write_recording(all, 1_000_000)
+    let back = read_recording(file.view_of())?
+    assert back.len() == 2
+    assert back[0] == Arrival { at_us: 7, from: SERVER, bytes: [1, 2, 3] }
+    assert back[1] == Arrival { at_us: 33_000, from: Address { ip: [10, 0, 0, 200], port: 65535 }, bytes: [] }
+    for n in [0u64, 7, 9, 23, 26, 30, file.len() - 1] {
+        let refused = try {
+            let _ = read_recording(file[0..n])?
+            false
+        } catch { NoRecording {} => true }
+        assert refused
+    }
+}

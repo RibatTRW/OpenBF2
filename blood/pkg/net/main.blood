@@ -1,0 +1,574 @@
+/// `net script` plays a script of calls from standard input and prints every field after each one, as
+/// check/oracle.cpp does for the game's own classes.
+/// `net join <address> <port> <mod folder> <seconds> [<recording>]` joins a server, sends the actions of
+/// a player who does nothing, and says what happened; with a recording, it keeps what arrived.
+/// `net play <recording>` reads such a file back without a server.
+namespace net
+
+const USAGE: str = "usage: net script | net join <address> <port> <mod folder> <seconds> [<recording>] | net play <recording>\n"
+const HASH: u64 = 14695981039346656037
+
+@overflow(wrap)
+priv fn hashed(from: u64, bytes: [u8]) -> u64 {
+    let h = from
+    for b in bytes { h = (h ^ b.to_u64()) * 1099511628211 }
+    h
+}
+
+@overflow(wrap)
+priv fn hashed_u32(from: u64, v: u32) -> u64 {
+    let h = from
+    for i in 0..4u32 { h = (h ^ ((v >> (8 * i)) & 255).to_u64()) * 1099511628211 }
+    h
+}
+
+const DIGITS: str = "0123456789abcdef"
+
+/// One line of numbers, each in hex.
+struct Out { text: Vec<u8> }
+
+fn Out.u64(mut o: Out, v: u64) {
+    o.text.push(32)
+    let shift: u64 = 60
+    while shift > 0 && (v >> shift) == 0 { shift -= 4 }
+    loop {
+        o.text.push(DIGITS.byte((v >> shift) & 15))
+        if shift == 0 { return }
+        shift -= 4
+    }
+}
+
+fn Out.u32(mut o: Out, v: u32) { o.u64(v.to_u64()) }
+fn Out.i32(mut o: Out, v: i32) { o.u64(v.to_u32().to_u64()) }
+fn Out.f32(mut o: Out, v: f32) { o.u32(std.f32.to_bits(v)) }
+fn Out.bool(mut o: Out, v: bool) { o.u32(if v { 1 } else { 0 }) }
+fn Out.vec(mut o: Out, v: Vec3) { o.f32(v.x); o.f32(v.y); o.f32(v.z) }
+fn Out.turn(mut o: Out, q: Quat) { o.f32(q.x); o.f32(q.y); o.f32(q.z); o.f32(q.w) }
+
+fn Out.stream(mut o: Out, s: BitStream, bytes: u64) {
+    o.u32(s.size); o.u32(s.limit); o.u32(s.read_at); o.u32(s.write_at); o.u32(s.high)
+    o.bool(s.error); o.i32(s.code); o.u32(s.saved.position); o.i32(s.saved.mode)
+    o.i32(s.mode); o.bool(s.can_reset); o.bool(s.has_origin); o.u32(s.room())
+    o.vec(s.origin)
+    o.u64(hashed(HASH, s.bytes.view_of()[0..bytes]))
+}
+
+fn Out.action(mut o: Out, a: Action) {
+    o.i32(a.index)
+    for v in a.axis { o.i32(v.to_i32()) }
+    o.u32(a.low); o.u32(a.high); o.u32(a.flag.to_u32())
+}
+
+fn Out.ring(mut o: Out, r: Ring, whole: bool) {
+    o.u32(r.count); o.u32(r.tail); o.u32(r.head)
+    let h = HASH
+    for s in r.slots {
+        h = hashed_u32(h, s.size)
+        h = hashed_u32(h, s.start)
+        h = hashed_u32(h, s.sequence)
+        h = hashed_u32(h, s.event)
+        h = hashed_u32(h, s.at_ms)
+    }
+    o.u64(h)
+    if whole { o.u64(hashed(HASH, r.bytes)) }
+}
+
+/// The words of a script's line.
+struct Words { line: Vec<str>, at: u64 }
+
+fn Words.word(mut w: Words) -> str {
+    w.at += 1
+    w.line[w.at - 1].clone()
+}
+fn Words.i64(mut w: Words) -> i64 { std.num.parse_i64(w.word()) ?? 0 }
+fn Words.u32(mut w: Words) -> u32 { w.i64().to_u32() }
+fn Words.i32(mut w: Words) -> i32 { w.i64().to_i32() }
+priv fn digit(b: u8) -> u64 { if b >= 97 { b.to_u64() - 87 } else { b.to_u64() - 48 } }
+fn Words.hex(mut w: Words) -> u64 {
+    let v: u64 = 0
+    for b in std.bytes.of_str(w.word()) { v = (v << 4) | digit(b) }
+    v
+}
+fn Words.f32(mut w: Words) -> f32 { std.f32.from_bits(w.hex().to_u32()) }
+fn Words.vec(mut w: Words) -> Vec3 {
+    let x = w.f32()
+    let y = w.f32()
+    let z = w.f32()
+    Vec3 { x, y, z }
+}
+fn Words.turn(mut w: Words) -> Quat {
+    let v = w.vec()
+    Quat { x: v.x, y: v.y, z: v.z, w: w.f32() }
+}
+fn Words.bytes(mut w: Words) -> Vec<u8> {
+    let s = w.word()
+    let b: Vec<u8> = []
+    if s == "-" { return b }
+    for i in 0..s.len() / 2 { b.push((digit(s.byte(2 * i)) * 16 + digit(s.byte(2 * i + 1))).to_u8()) }
+    b
+}
+/// A text that is "-" when empty.
+fn Words.text(mut w: Words) -> str {
+    let s = w.word()
+    if s == "-" { "" } else { s }
+}
+
+struct Everything {
+    bits: BitStream
+    actions: Actions
+    input: Input
+    action: Action
+    client: Client
+    message: BitStream
+    sender: Sender
+    memory: MemStream
+    sent: u64
+    sent_hash: u64
+    line: u64
+}
+
+priv fn yes(v: bool) -> u32 { if v { 1 } else { 0 } }
+
+/// A client whose answers come from the script, with the clock where it stood.
+priv fn scripted(now_us: i64) -> Client needs { Os } {
+    let l = played([])
+    l.now_us = now_us
+    client(l)
+}
+
+priv fn do_bits(mut e: Everything, mut w: Words, mut o: Out) needs { Trig } {
+    let op = w.word()
+    let r: u32 = 0
+    if op == "start" {
+        e.bits.restart(w.u32())
+        e.bits.limit = w.u32()
+    } else if op == "open" {
+        let b = w.bytes()
+        e.bits.open(b)
+    } else if op == "data" {
+        let b = w.bytes()
+        r = yes(e.bits.set_data(b))
+    } else if op == "size" { e.bits.set_bit_size(w.u32())
+    } else if op == "limit" { e.bits.limit = w.u32()
+    } else if op == "put" {
+        let v = w.u32()
+        r = yes(e.bits.put(v, w.u32()))
+    } else if op == "take" { r = e.bits.take(w.u32())
+    } else if op == "puts" {
+        let b = w.bytes()
+        r = yes(e.bits.write_bits(b, w.u32()))
+    } else if op == "takes" {
+        let b: Vec<u8> = Vec.filled(256, 0u8)
+        r = yes(e.bits.read_bits(mut b, w.u32()))
+        o.u64(hashed(HASH, b))
+    } else if op == "skip" { r = yes(e.bits.skip(w.u32()))
+    } else if op == "read" { e.bits.mode = READING
+    } else if op == "write" { e.bits.mode = WRITING
+    } else if op == "go" {
+        let position = w.u32()
+        r = yes(e.bits.set_position(Mark { position, mode: w.i32() }))
+    } else if op == "back" {
+        let position = w.u32()
+        r = yes(e.bits.set_write_position(Mark { position, mode: w.i32() }))
+    } else if op == "return" { r = yes(e.bits.reset_write_position())
+    } else if op == "forget" { e.bits.clear_error()
+    } else if op == "clear" { e.bits.clear()
+    } else if op == "origin" { e.bits.set_origin(w.vec())
+    } else if op == "noorigin" { e.bits.reset_origin()
+    } else if op == "vec" || op == "getvec" {
+        let p = [Packing.Normal, Packing.High, Packing.Fine][w.u32().to_u64()]
+        let scale = w.f32()
+        let from = w.vec()
+        if op == "vec" { e.bits.write_vector(w.vec(), from, scale, p) } else { o.vec(e.bits.read_vector(from, scale, p)) }
+    } else if op == "dir" {
+        let n = w.u32()
+        e.bits.write_direction(w.vec(), n)
+    } else if op == "getdir" { o.vec(e.bits.read_direction(w.u32()))
+    } else if op == "shrink" {
+        let n = w.u32()
+        o.vec(shrink_direction(w.vec(), n))
+    } else if op == "turn" {
+        let n = w.u32()
+        e.bits.write_turn(w.turn(), n)
+    } else if op == "turn3" {
+        let n = w.u32()
+        e.bits.write_turn3(w.turn(), n)
+    } else if op == "getturn" { o.turn(e.bits.read_turn(w.u32()))
+    } else if op == "getturn3" { o.turn(e.bits.read_turn3(w.u32()))
+    } else { assert false }
+    o.u32(r)
+    o.stream(e.bits, 512)
+}
+
+priv fn do_actions(mut e: Everything, mut w: Words, mut o: Out) {
+    let op = w.word()
+    let r: u32 = 0
+    if op == "new" { e.actions = Actions { has_player: true }
+    } else if op == "input" {
+        e.input.mapped = w.hex()
+        e.input.flag = w.u32().to_u8()
+        for _ in 0..w.u32() {
+            let i = w.u32().to_u64()
+            e.input.value[i] = w.f32()
+        }
+    } else if op == "set" {
+        e.action.index = w.i32()
+        e.action.set(e.input)
+    } else if op == "add" { e.actions.add(e.action)
+    } else if op == "get" {
+        let back = e.action.input(e.input.mapped)
+        let h = HASH
+        for v in back.value { h = hashed_u32(h, std.f32.to_bits(v)) }
+        o.u64(h)
+        o.u64(back.mapped)
+        o.u32(back.flag.to_u32())
+    } else if op == "player" { e.actions.has_player = w.u32() == 1
+    } else if op == "behind" { e.actions.behind_ms = w.u32()
+    } else if op == "write" {
+        let any = false
+        r = e.actions.write(mut e.bits, mut any, w.u32())
+        o.bool(any)
+    } else if op == "read" {
+        r = yes(e.actions.read(mut e.bits))
+        o.u32(e.actions.came.len().to_u32())
+        for a in e.actions.came { o.action(a) }
+    } else if op == "send" { r = yes(e.action.write(mut e.bits))
+    } else if op == "take" {
+        if read_action(mut e.bits) is .Some(a) {
+            r = 1
+            o.action(a)
+        }
+    } else { assert false }
+    o.u32(r)
+    o.action(e.action)
+    for a in e.actions.last { o.action(a) }
+    o.u32(e.actions.count.to_u32()); o.u32(e.actions.behind_ms); o.i32(e.actions.error); o.i32(e.actions.highest)
+    o.stream(e.bits, 512)
+}
+
+/// Counts what the client sent since the last line, and to whom.
+priv fn count_sent(mut e: Everything) {
+    for d in e.client.line.sent {
+        for b in d.to.ip { e.sent_hash = hashed(e.sent_hash, [b]) }
+        e.sent_hash = hashed_u32(e.sent_hash, d.to.port.to_u32())
+        e.sent_hash = hashed_u32(e.sent_hash, d.bytes.len().to_u32())
+        e.sent_hash = hashed(e.sent_hash, d.bytes)
+        e.sent += 1
+    }
+    e.client.line.sent.clear()
+}
+
+priv fn show_client(mut e: Everything, mut o: Out) needs { Os } {
+    count_sent(mut e)
+    let k = e.client.link
+    o.u32(match k.stage { .Closed => 0, .Asking => 1, .Joined => 2 })
+    o.i32(k.id)
+    let p = k.peer
+    o.u64(if p == (Address {}) { 0 } else { hashed(HASH, [(p.port >> 8).to_u8(), (p.port & 255).to_u8(), p.ip[0], p.ip[1], p.ip[2], p.ip[3]]) })
+    o.u32(k.next); o.u32(k.remote); o.u32(k.arrived); o.u32(k.seen); o.i32(k.local)
+    o.u32(k.sent); o.u32(k.answered); o.u32(k.received); o.u32(k.kept); o.u32(k.bytes_sent); o.u32(k.bytes_received)
+    o.u32(k.lost_in); o.u32(k.lost_out); o.u32(k.stalls); o.u32(k.heard_ms); o.u32(k.pinged_ms)
+    o.u32(k.ping); o.u32(k.least_ping); o.u32(k.ping_sum); o.u32(k.pings); o.u32(k.most_ping)
+    o.bool(k.measure); o.u32(k.sampled_ms); o.u32(k.sample.to_u32())
+    o.u32(k.answers.len().to_u32())
+    let h = HASH
+    for a in k.answers { h = hashed_u32(h, yes(a)) }
+    o.u64(h)
+    o.ring(k.incoming, e.line % 256 == 0)
+    o.ring(k.outgoing, e.line % 32 == 0)
+    let c = e.client
+    o.i32(c.id); o.i32(c.time_base); o.u32(c.asked_ms); o.bool(c.must_ask); o.i32(c.tries)
+    o.bool(c.sync_clock); o.bool(c.trips_full); o.u32(c.trip.to_u32()); o.u32(c.low_trip); o.u32(c.middle_trip); o.u32(c.high_trip)
+    o.i32(c.clock_slack); o.u32(c.ping_every_ms)
+    h = HASH
+    for t in c.trips { h = hashed_u32(h, t) }
+    o.u64(h)
+    o.u32(c.packet.size); o.u32(c.packet.start); o.u32(c.packet.sequence); o.u32(c.packet.event); o.u32(c.packet.at_ms)
+    o.u64(hashed(HASH, c.input.bytes)); o.u64(hashed(HASH, c.output.bytes)); o.u64(hashed(HASH, c.farewell))
+    o.u32(c.claimed.len().to_u32())
+    h = HASH
+    for p in c.claimed { h = hashed(hashed(h, p.bytes), std.bytes.of_str(p.from)) }
+    o.u64(h)
+    o.bool(c.line.is_open); o.u32(if c.line.is_open { c.line.sent_count } else { 0 })
+    o.u32(e.sent.to_u32()); o.u64(e.sent_hash)
+    o.u32(c.elapsed_ms()); o.i32(c.time())
+}
+
+priv fn do_client(mut e: Everything, mut w: Words, mut o: Out) needs { Os } {
+    let op = w.word()
+    let r: u32 = 0
+    if op == "new" {
+        let fails = e.client.line.send_fails
+        e.client = scripted(e.client.line.now_us)
+        e.client.line.send_fails = fails
+    } else if op == "connect" {
+        let wait = w.u32()
+        let version = w.u32()
+        let password = w.text()
+        let join = Join { version, mod_folder: "mods/toy_mod", password, reconnect_password: w.text() }
+        r = e.client.connect(Address { ip: [127, 0, 0, 1], port: 16697 }, join, wait).to_u32()
+    } else if op == "time" { e.client.line.now_us += w.i64()
+    } else if op == "in" {
+        let port = w.u32().to_u16()
+        let bytes = w.bytes()
+        e.client.line.arrivals.push(Arrival { at_us: 0, from: Address { ip: [127, 0, 0, 1], port }, bytes })
+    } else if op == "update" { r = e.client.update().to_u32()
+    } else if op == "pump" { e.client.pump()
+    } else if op == "receive" {
+        // The one rule C++ does not have: see `Connection.take`. The oracle marks such a packet the same way.
+        let k = e.client.link
+        let slot = k.incoming.slots[k.incoming.head.to_u64()]
+        if k.incoming.count != 0 && slot.event == 0 && slot.size != 0 {
+            let at = k.incoming.head.to_u64() * PACKET + slot.start.to_u64()
+            if slot.start + 2 > slot.size
+                || slot.start + 2 + (k.incoming.bytes[at].to_u32() | (k.incoming.bytes[at + 1].to_u32() << 8)) > slot.size {
+                o.text.push_str(" beyond")
+            }
+        }
+        let answer = e.client.receive(mut e.message)
+        if answer != OK { e.message.restart(0) }
+        r = answer.to_u32()
+        o.u32(e.message.size)
+        o.u64(hashed(HASH, e.message.bytes.view_of()[0..e.message.size.to_u64()]))
+    } else if op == "queue" {
+        let b = w.bytes()
+        r = e.client.queue(b).to_u32()
+    } else if op == "send" { r = e.client.send().to_u32()
+    } else if op == "close" { r = e.client.close(w.u32()).to_u32()
+    } else if op == "delivery" {
+        let d = e.client.link.delivery()
+        r = yes(d.is_some())
+        o.bool(d ?? false)
+    } else if op == "traffic" {
+        let t = e.client.link.traffic()
+        r = yes(t.is_some())
+        let v = t ?? Traffic {}
+        o.f32(v.bytes_sent); o.f32(v.bytes_received); o.f32(v.packets_sent); o.f32(v.packets_received)
+        o.f32(v.packets_lost_in); o.f32(v.packets_lost_out); o.u32(v.ping)
+    } else if op == "sendfails" { e.client.line.send_fails = w.u32() == 1
+    } else if op == "measure" { e.client.link.measure = w.u32() == 1
+    } else if op == "speed" { e.sender.set_speed(w.u32())
+    } else if op == "step" {
+        let steps = w.i32()
+        // The script's actions are the ones sent.
+        std.mem.swap(mut e.sender.actions, mut e.actions)
+        e.sender.step(mut e.client, steps, w.f32().to_f64())
+        std.mem.swap(mut e.sender.actions, mut e.actions)
+    } else if op == "newsender" {
+        let trips = e.sender.trips
+        let held = std.mem.replace(mut e.sender, move sender())
+        e.sender.trips = trips
+        e.sender.stream = held.stream
+    } else { assert false }
+    o.u32(r)
+    show_client(mut e, mut o)
+    let s = e.sender
+    o.u32(s.speed); o.i32(s.rate); o.u32(s.size); o.f32(s.timer); o.bool(s.stuck); o.u32(s.packets)
+    o.u32(s.pending.len().to_u32()); o.u32(s.trip.to_u32())
+    let h = HASH
+    for t in s.trips { h = hashed_u32(h, std.f32.to_bits(t)) }
+    o.u64(h)
+    o.u64(std.f64.to_bits(s.mean_trip))
+    o.stream(s.stream, 1024)
+}
+
+priv fn do_memory(mut e: Everything, mut w: Words, mut o: Out) needs { Zlib } {
+    let op = w.word()
+    let r: u32 = 0
+    if op == "new" { e.memory = mem_stream()
+    } else if op == "write" {
+        let b = w.bytes()
+        r = e.memory.write(b)
+    } else if op == "read" {
+        let b: Vec<u8> = Vec.filled(w.u32().to_u64(), 0u8)
+        r = e.memory.read(mut b)
+        o.u64(hashed(HASH, b))
+    } else if op == "skip" { r = yes(e.memory.skip(w.u32()))
+    } else if op == "seek" {
+        let from = [From.Begin, From.Current, From.End][w.u32().to_u64()]
+        r = yes(e.memory.seek(from, w.i32()))
+    } else if op == "size" { e.memory.set_size(w.u32())
+    } else if op == "room" { e.memory.set_room(w.u32())
+    } else if op == "limit" { e.memory.limit = w.u32()
+    } else if op == "clear" { e.memory.clear()
+    } else if op == "number" {
+        let bytes = w.u32()
+        let v = w.hex()
+        r = yes(match bytes {
+            1 => e.memory.write_u8(v.to_u8())
+            2 => e.memory.write_u16_le(v.to_u16())
+            4 => e.memory.write_u32_le(v.to_u32())
+            _ => e.memory.write_u64_le(v)
+        })
+    } else if op == "getnumber" {
+        let v: Option<u64> = match w.u32() {
+            1 => e.memory.read_u8().map(|move v| v.to_u64())
+            2 => e.memory.read_u16_le().map(|move v| v.to_u64())
+            4 => e.memory.read_u32_le().map(|move v| v.to_u64())
+            _ => e.memory.read_u64_le()
+        }
+        r = yes(v.is_some())
+        o.u64(v ?? 0)
+    } else if op == "text" {
+        let b = w.bytes()
+        r = yes(e.memory.write_text(b))
+    } else if op == "gettext" {
+        if e.memory.read_text() is .Some(t) {
+            r = 1
+            o.u64(hashed(HASH, t))
+        } else { o.u64(0) }
+    } else if op == "pack" {
+        let b = w.bytes()
+        let all = pack(b)
+        o.u32(all.len().to_u32())
+        o.u64(hashed(HASH, all))
+    } else if op == "unpack" {
+        let b = w.bytes()
+        let all = unpack(b, 1 << 24)
+        o.u32(all.len().to_u32())
+        o.u64(hashed(HASH, all))
+    } else { assert false }
+    o.u32(r)
+    o.u32(e.memory.size); o.u32(e.memory.room()); o.u32(e.memory.at); o.u32(e.memory.limit); o.i32(e.memory.left())
+    o.u64(hashed(HASH, e.memory.bytes.view_of()[0..e.memory.size.to_u64()]))
+}
+
+priv fn play_script() needs { Os, Trig, Zlib, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    let bits = stream(4096)
+    bits.restart(512)
+    let e = Everything {
+        bits, actions: Actions {}, input: Input {}, action: Action {}, client: scripted(1_000_000), message: stream(0)
+        sender: sender(), memory: mem_stream(), sent: 0, sent_hash: HASH, line: 0
+    }
+    let o = Out { text: [] }
+    for l in text.lines() {
+        let words: Vec<str> = []
+        for part in l.split(" ") { words.push(part.clone()) }
+        let w = Words { line: words, at: 1 }
+        e.line += 1
+        o.text.push_str("${e.line}")
+        match w.line[0] {
+            "b" => do_bits(mut e, mut w, mut o)
+            "a" => do_actions(mut e, mut w, mut o)
+            "c" => do_client(mut e, mut w, mut o)
+            _ => do_memory(mut e, mut w, mut o)
+        }
+        o.text.push(10)
+        if o.text.len() > 1_000_000 {
+            std.sys.Stdio.write_out(o.text)?
+            o.text.clear()
+        }
+    }
+    std.sys.Stdio.write_out(o.text)?
+}
+
+priv fn print(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("${text}\n")? }
+
+/// What came over a line, for comparing a round with its recording.
+@derive(Copy)
+struct Came { step: i32 = 0, packets: u64 = 0, bytes: u64 = 0, hash: u64 = HASH, over: bool = false }
+
+/// One frame: takes in what came, then sends the next action of a player who presses nothing.
+priv fn frame(mut c: Client, mut s: Sender, mut into: BitStream, mut came: Came, steps: i32, seconds: f64) needs { Os, std.sys.Stdio } fails { std.sys.IoError } {
+    c.pump()
+    loop {
+        let answer = c.receive(mut into)
+        if answer == EMPTY { break }
+        if answer != OK {
+            print("event $answer after ${c.elapsed_ms() / 1000} s")?
+            came.over = true
+            continue
+        }
+        came.packets += 1
+        came.bytes += into.size.to_u64()
+        came.hash = hashed(came.hash, into.bytes.view_of()[0..into.size.to_u64()])
+    }
+    // The game makes one action for each of its thirty steps a second.
+    for _ in 0..steps {
+        s.actions.add(Action { index: came.step })
+        came.step += 1
+    }
+    s.step(mut c, steps, seconds)
+}
+
+priv fn say(c: Client, came: Came) needs { Os, std.sys.Stdio } fails { std.sys.IoError } {
+    let k = c.link
+    print("${c.elapsed_ms() / 1000} s: ${k.stage}, ${came.packets} packets in with ${came.bytes} bytes, ${k.lost_in} lost; ${k.sent} sent, ${k.answered} answered, ${k.lost_out} lost; ping ${k.ping} ms")?
+}
+
+const FRAME_MS: i32 = 33
+
+/// Joins, stays for `seconds` and leaves. True when the connection held to the end.
+priv fn stay(to: Address, mod_folder: str, seconds: u32, recording: str) -> bool needs { Os, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let c = client(udp(recording != ""))
+    let begun = c.line.clock()
+    let answer = c.join(to, Join { version: NETWORK_VERSION, mod_folder: mod_folder.clone() }, 3000)
+    if answer != OK {
+        print("not joined: $answer")?
+        return false
+    }
+    print("joined ${to.text()} as number ${c.id}")?
+    let s = sender()
+    s.set_speed(5)
+    s.actions.has_player = true
+    let into = stream(0)
+    let came = Came {}
+    let last = c.elapsed_ms()
+    let told: u32 = 0
+    while c.elapsed_ms() < seconds * 1000 && !came.over {
+        c.line.wait(FRAME_MS)
+        let now = c.elapsed_ms()
+        frame(mut c, mut s, mut into, mut came, (now * 30 / 1000 - last * 30 / 1000).to_i32(), (now - last).to_f64() / 1000.0)?
+        last = now
+        if now / 60000 > told {
+            told = now / 60000
+            say(c, came)?
+        }
+    }
+    say(c, came)?
+    print("payloads ${came.packets} ${came.bytes} ${came.hash}")?
+    c.shut_down()
+    if recording != "" { std.sys.Fs.write_atomic(recording, write_recording(c.line.arrivals, begun))? }
+    !came.over
+}
+
+/// Plays a recording to its end. True when it holds a round that begins with joining.
+priv fn play(recording: str) -> bool needs { Os, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, NoRecording } {
+    let arrivals = read_recording(std.sys.Fs.read_regular_bounded(recording, 1 << 30)?.view_of())?
+    let end = arrivals.len()
+    let c = client(played(arrivals))
+    let answer = c.join(Address {}, Join { version: NETWORK_VERSION, mod_folder: "" }, 3000)
+    if answer != OK {
+        print("not joined: $answer")?
+        return false
+    }
+    let s = sender()
+    let into = stream(0)
+    let came = Came {}
+    while c.line.next < end {
+        c.line.wait(FRAME_MS)
+        frame(mut c, mut s, mut into, mut came, 1, FRAME_MS.to_f64() / 1000.0)?
+    }
+    say(c, came)?
+    print("payloads ${came.packets} ${came.bytes} ${came.hash}")?
+    true
+}
+
+priv fn answer(a: Vec<str>) -> u8 needs { Os, Trig, Zlib, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow, NoRecording } {
+    if a.len() == 1 && a[0] == "script" {
+        play_script()?
+        return 0
+    }
+    if a.len() == 2 && a[0] == "play" { return if play(a[1])? { 0 } else { 1 } }
+    if (a.len() == 5 || a.len() == 6) && a[0] == "join" {
+        let to = Address { ip: std.sys.Ipv4Addr.parse(a[1])?.octets(), port: std.num.parse_u16(a[2])? }
+        return if stay(to, a[3], std.num.parse_u32(a[4])?, a.get_cloned(5) ?? "")? { 0 } else { 1 }
+    }
+    std.sys.Stdio.write_out(USAGE)?
+    2
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow, NoRecording } {
+    provide { Os, Trig, Zlib } { answer(std.os.args())? }
+}

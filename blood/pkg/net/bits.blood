@@ -1,0 +1,524 @@
+/// The bit stream every message is packed into (Code/BF2/IO/BitStream.cpp), and its packed vectors and turns.
+/// All arithmetic is the client's: 32-bit floats, and x86's answer for a number that fits no integer.
+namespace net
+
+/// The C maths functions the packed directions go through, so both languages send the same bits.
+extern service Trig {
+    fn sinf(x: f32) -> f32 = "sinf"
+    fn cosf(x: f32) -> f32 = "cosf"
+    fn atan2f(y: f32, x: f32) -> f32 = "atan2f"
+    fn acosf(x: f32) -> f32 = "acosf"
+}
+
+@derive(Copy, Eq, Show)
+pub struct Vec3 { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
+
+@derive(Copy, Eq, Show)
+pub struct Quat { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, w: f32 = 1.0 }
+
+/// A place to come back to: C++'s BSPosition.
+@derive(Copy, Eq, Show)
+pub struct Mark { position: u32, mode: i32 }
+
+pub const WRITING: i32 = 0
+pub const READING: i32 = 1
+
+/// Why a stream stopped: `code` holds one of these.
+pub const OVER_WRITTEN: i32 = 1
+pub const OVER_READ: i32 = 2
+pub const BAD_DIRECTION: i32 = 4
+
+/// Positions and limits count bits, `size` counts bytes. A failed write leaves `error` set and every
+/// later write fails until `clear_error`; reads do not look at it.
+pub struct BitStream {
+    /// At least `size` bytes. Bits nobody writes keep what an earlier message left there, as in C++.
+    bytes: Vec<u8>
+    size: u32
+    /// 0 for none.
+    limit: u32
+    read_at: u32
+    write_at: u32
+    /// The furthest bit ever written: how long the message is.
+    high: u32
+    error: bool
+    code: i32
+    mode: i32
+    saved: Mark
+    can_reset: bool
+    /// What packed vectors are measured from, once one is set.
+    origin: Vec3
+    has_origin: bool
+}
+
+/// An empty stream of `size` bytes, ready for writing.
+pub fn stream(size: u32) -> BitStream {
+    BitStream {
+        bytes: Vec.filled(size.to_u64(), 0u8), size, limit: 0, read_at: 0, write_at: 0, high: 0
+        error: false, code: 0, mode: WRITING, saved: Mark { position: 0, mode: WRITING }, can_reset: false
+        origin: Vec3 {}, has_origin: false
+    }
+}
+
+/// Back to the start with no message. Keeps the bytes, the size and the limit.
+pub fn BitStream.clear(mut s: BitStream) {
+    s.read_at = 0
+    s.write_at = 0
+    s.high = 0
+    s.error = false
+    s.code = 0
+    s.origin = Vec3 {}
+    s.has_origin = false
+    s.mode = WRITING
+    s.can_reset = false
+    s.saved.position = 0
+}
+
+/// Starts a message of at most `size` bytes over the stream's own buffer, which grows if it is smaller.
+pub fn BitStream.restart(mut s: BitStream, size: u32) {
+    while s.bytes.len() < size.to_u64() { s.bytes.push(0) }
+    s.size = size
+    s.limit = 0
+    s.clear()
+}
+
+/// Makes `from` the message to read.
+@overflow(wrap)
+pub fn BitStream.open(mut s: BitStream, from: [u8]) {
+    s.restart(from.len().to_u32())
+    for i in 0..from.len() { s.bytes[i] = from[i] }
+    s.high = s.size * 8
+    s.mode = READING
+}
+
+/// Sets how many bits can be read; more than the buffer holds is ignored.
+@overflow(wrap)
+pub fn BitStream.set_bit_size(mut s: BitStream, bits: u32) {
+    if bits > (s.size << 3) { return }
+    s.high = bits
+}
+
+/// Copies a message into the buffer. False when it does not fit; the stream is then unchanged.
+@overflow(wrap)
+pub fn BitStream.set_data(mut s: BitStream, from: [u8]) -> bool {
+    if from.len() > s.size.to_u64() { return false }
+    s.clear()
+    s.limit = 0
+    for i in 0..from.len() { s.bytes[i] = from[i] }
+    s.set_bit_size(from.len().to_u32() * 8)
+    true
+}
+
+pub fn BitStream.clear_error(mut s: BitStream) {
+    s.code = 0
+    s.error = false
+}
+
+/// The bit the stream reads or writes next.
+pub fn BitStream.at(s: BitStream) -> u32 { if s.mode == READING { s.read_at } else { s.write_at } }
+
+pub fn BitStream.mark(s: BitStream) -> Mark { Mark { position: s.at(), mode: s.mode } }
+
+/// The message's length in whole bytes.
+pub fn BitStream.byte_count(s: BitStream) -> u32 { (s.high >> 3) + (if (s.high & 7) != 0 { 1u32 } else { 0u32 }) }
+
+/// Bits left before the end of the message, or before the limit when writing.
+@overflow(wrap)
+pub fn BitStream.room(s: BitStream) -> u32 {
+    if s.mode == READING { return s.high - s.read_at }
+    (if s.limit != 0 { s.limit } else { s.size * 8 }) - s.write_at
+}
+
+/// Goes to a mark inside what is already written; false leaves everything as it was.
+pub fn BitStream.set_position(mut s: BitStream, to: Mark) -> bool {
+    if to.position > s.high { return false }
+    if s.mode == READING { s.read_at = to.position } else { s.write_at = to.position }
+    s.mode = to.mode
+    true
+}
+
+/// Goes back to fill in a header; `reset_write_position` returns to where the stream was. The place is
+/// saved even when `to` is refused.
+pub fn BitStream.set_write_position(mut s: BitStream, to: Mark) -> bool {
+    s.can_reset = true
+    s.saved = s.mark()
+    s.set_position(to)
+}
+
+/// False when nothing was saved, which stops the C++ game.
+pub fn BitStream.reset_write_position(mut s: BitStream) -> bool {
+    if !s.can_reset { return false }
+    s.can_reset = false
+    let to = s.saved
+    let _ = s.set_position(to)
+    true
+}
+
+/// Sets the point `origin`-relative vectors are packed around.
+pub fn BitStream.set_origin(mut s: BitStream, v: Vec3) {
+    s.origin = v
+    s.has_origin = true
+}
+
+pub fn BitStream.reset_origin(mut s: BitStream) {
+    s.origin = Vec3 {}
+    s.has_origin = false
+}
+
+/// Moves on without writing. The skipped bits keep what the buffer held.
+@overflow(wrap)
+pub fn BitStream.skip(mut s: BitStream, bits: u32) -> bool {
+    if bits == 0 { return false }
+    let end = bits + s.at()
+    if s.mode == READING {
+        if end > s.high {
+            s.error = true
+            s.code = OVER_READ
+            return false
+        }
+        s.read_at = end
+        return true
+    }
+    if end > (s.size << 3) || (s.limit != 0 && end > s.limit) {
+        s.error = true
+        s.code = OVER_WRITTEN
+        return false
+    }
+    s.write_at = end
+    if end > s.high { s.high = end }
+    true
+}
+
+/// Writes the first `n` bits of `from`, lowest bit first. Bits after the field keep their value.
+@overflow(wrap)
+pub fn BitStream.write_bits(mut s: BitStream, from: [u8], n: u32) -> bool {
+    if n == 0 || s.error { return false }
+    let end = s.write_at + n
+    if end > (s.size << 3) || (s.limit != 0 && end > s.limit) {
+        s.error = true
+        s.code = OVER_WRITTEN
+        return false
+    }
+    let first = (s.write_at >> 3).to_u64()
+    let last = ((end - 1) >> 3).to_u64()
+    let shift = s.write_at & 7
+    let before = s.bytes[last].to_u32()
+    let first_mask = 0xFFu32 >> (8 - shift)
+    let last_mask = (0xFFu32 >> ((8 - end) & 7)) ^ 0xFFu32
+    let previous = from[0].to_u32()
+    s.bytes[first] = ((first_mask & s.bytes[first].to_u32()) | (previous << shift)).to_u8()
+    let have = ((n + 7) / 8).to_u64()
+    let k: u64 = 1
+    let at = first + 1
+    while at <= last {
+        let current = if k < have { from[k].to_u32() } else { 0u32 }
+        k += 1
+        s.bytes[at] = ((current << shift) | (previous >> (8 - shift))).to_u8()
+        previous = current
+        at += 1
+    }
+    s.bytes[last] = (((last_mask ^ 0xFFu32) & s.bytes[last].to_u32()) | (last_mask & before)).to_u8()
+    s.write_at = end
+    if end > s.high { s.high = end }
+    true
+}
+
+/// Reads `n` bits into `to`. Past the end nothing is read and `to` stays as it was.
+@overflow(wrap)
+pub fn BitStream.read_bits(mut s: BitStream, mut to: [u8], n: u32) -> bool {
+    if n == 0 { return false }
+    let end = s.read_at + n
+    if end > s.high {
+        s.error = true
+        s.code = OVER_READ
+        return false
+    }
+    let stop = ((end + 7) / 8).to_u64()
+    let at = (s.read_at >> 3).to_u64()
+    let shift = s.read_at & 7
+    let previous = s.bytes[at].to_u32()
+    at += 1
+    let left = n
+    let k: u64 = 0
+    while left > 7 {
+        let current = if at < stop { s.bytes[at].to_u32() } else { 0u32 }
+        at += 1
+        to[k] = ((current << (8 - shift)) | (previous >> shift)).to_u8()
+        k += 1
+        left -= 8
+        previous = current
+    }
+    if left > 0 {
+        let current = if at < stop { s.bytes[at].to_u32() } else { 0u32 }
+        to[k] = (((current << (8 - shift)) | (previous >> shift)) & ((1u32 << left) - 1)).to_u8()
+    }
+    s.read_at = end
+    true
+}
+
+/// Writes the low `n` bits of a number, `n` at most 32.
+pub fn BitStream.put(mut s: BitStream, v: u32, n: u32) -> bool {
+    let b: [u8; 4] = [(v & 255).to_u8(), ((v >> 8) & 255).to_u8(), ((v >> 16) & 255).to_u8(), (v >> 24).to_u8()]
+    s.write_bits(b, n)
+}
+
+/// Reads `n` bits, `n` at most 32; 0 when the message ends first.
+pub fn BitStream.take(mut s: BitStream, n: u32) -> u32 {
+    let b: [u8; 4] = [0; 4]
+    let _ = s.read_bits(mut b, n)
+    b[0].to_u32() | (b[1].to_u32() << 8) | (b[2].to_u32() << 16) | (b[3].to_u32() << 24)
+}
+
+pub fn BitStream.put_f32(mut s: BitStream, v: f32) -> bool { s.put(std.f32.to_bits(v), 32) }
+
+pub fn BitStream.take_f32(mut s: BitStream) -> f32 { std.f32.from_bits(s.take(32)) }
+
+/// Cuts toward zero. A number that fits no `i32`, or is none, gives the lowest one, as x86 does.
+pub fn truncate(v: f32) -> i32 {
+    if v >= -2147483648.0 && v < 2147483648.0 { v.to_i32() } else { std.i32.MIN }
+}
+
+priv fn abs(v: f32) -> f32 { std.f32.from_bits(std.f32.to_bits(v) & 0x7FFF_FFFF) }
+
+/// How finely a vector is packed: the width of a number for each selector. Selector 0 sends raw floats.
+@derive(Copy, Eq, Show)
+pub enum Packing {
+    /// C++'s CompressedVector.
+    Normal
+    /// HighCompressedVector.
+    High
+    /// CompressedVector2, whose selector 7 says the vector is the reference point itself.
+    Fine
+}
+
+const NORMAL_WIDTHS: [u32; 4] = [32, 20, 16, 12]
+const HIGH_WIDTHS: [u32; 4] = [32, 12, 10, 8]
+const FINE_WIDTHS: [u32; 7] = [28, 24, 20, 16, 12, 10, 8]
+const NEAREST: u32 = 7
+const EPSILON: f32 = 1.1920928955078125e-07
+
+priv fn width(p: Packing, selector: u32) -> u32 {
+    let i = selector.to_u64()
+    match p {
+        .Normal => NORMAL_WIDTHS[i]
+        .High => HIGH_WIDTHS[i]
+        .Fine => FINE_WIDTHS[i]
+    }
+}
+
+priv fn selector_bits(p: Packing) -> u32 {
+    match p {
+        .Normal | .High => 2
+        .Fine => 3
+    }
+}
+
+/// Packs `v` as its distance from `from` in steps of `scale`.
+@overflow(wrap)
+pub fn BitStream.write_vector(mut s: BitStream, v: Vec3, from: Vec3, scale: f32, p: Packing) {
+    // The writer multiplies by one over the scale and the reader by the scale, as in C++.
+    let inverse = 1.0f32 / scale
+    let d: [f32; 3] = [v.x - from.x, v.y - from.y, v.z - from.z]
+    let length = std.f32.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+    let selectors = selector_bits(p)
+    if p is .Fine && EPSILON > length {
+        let _ = s.put(NEAREST, selectors)
+        return
+    }
+    let steps = length * inverse
+    let selector: u32 = if p is .Fine { 6 } else { 3 }
+    while selector > 0 {
+        if (1i32 << (width(p, selector) - 1).to_i32()).to_f32() > steps { break }
+        selector -= 1
+    }
+    let _ = s.put(selector, selectors)
+    if selector == 0 {
+        let _ = s.put_f32(v.x)
+        let _ = s.put_f32(v.y)
+        let _ = s.put_f32(v.z)
+        return
+    }
+    let bits = width(p, selector) - 1
+    for i in 0..3u64 {
+        let q = truncate(d[i] * inverse)
+        let sign: u32 = 0
+        if q < 0 {
+            sign = 1
+            q = 0 - q
+        }
+        let _ = s.put(sign, 1)
+        let _ = s.put(q.to_u32(), bits)
+    }
+}
+
+/// Reads what `write_vector` wrote with the same `from`, `scale` and packing.
+@overflow(wrap)
+pub fn BitStream.read_vector(mut s: BitStream, from: Vec3, scale: f32, p: Packing) -> Vec3 {
+    let selector = s.take(selector_bits(p))
+    if p is .Fine && selector == NEAREST { return from }
+    if selector == 0 {
+        let x = s.take_f32()
+        let y = s.take_f32()
+        let z = s.take_f32()
+        return Vec3 { x, y, z }
+    }
+    let bits = width(p, selector) - 1
+    let q: [f32; 3] = [0.0; 3]
+    for i in 0..3u64 {
+        let sign = s.take(1)
+        let size = s.take(bits).to_i32()
+        q[i] = (if sign != 0 { 0 - size } else { size }).to_f32()
+    }
+    Vec3 { x: q[0] * scale + from.x, y: q[1] * scale + from.y, z: q[2] * scale + from.z }
+}
+
+const PI: f32 = 3.1415927410125732
+
+@overflow(wrap)
+priv fn most(bits: u32) -> u32 { if bits == 32 { 0xFFFF_FFFFu32 } else { (1u32 << bits) - 1 } }
+
+/// A number from -1 to 1 in `bits` bits; 32 bits send the float itself. Only `both_ends` stops a number above 1.
+priv fn write_part(mut s: BitStream, v: f32, bits: u32, both_ends: bool) {
+    if bits == 32 {
+        let _ = s.put_f32(v)
+        return
+    }
+    let unit = (v + 1.0) * 0.5
+    if unit < 0.0 { unit = 0.0 } else if both_ends && unit > 1.0 { unit = 1.0 }
+    let _ = s.put(truncate(unit * most(bits).to_f32()).to_u32(), bits)
+}
+
+/// Reads it back; a number within one step of 0 is 0.
+priv fn read_part(mut s: BitStream, bits: u32) -> f32 {
+    let v = if bits == 32 { s.take_f32() } else { (s.take(bits).to_f32() / most(bits).to_f32()) * 2.0 - 1.0 }
+    if 2.0f32 / most(bits).to_f32() >= abs(v) { 0.0 } else { v }
+}
+
+/// Packs a direction as two angles of `bits` bits. An angle outside half a turn sets the error and writes nothing.
+pub fn BitStream.write_direction(mut s: BitStream, v: Vec3, bits: u32) needs { Trig } {
+    let around = Trig.atan2f(v.y, v.x)
+    let z = v.z
+    if z > 1.0 { z = 1.0 }
+    if z < -1.0 { z = -1.0 }
+    let down = Trig.acosf(z)
+    if abs(around) > PI || abs(down) > PI {
+        s.error = true
+        s.code = BAD_DIRECTION
+        return
+    }
+    write_part(mut s, around / PI, bits, false)
+    write_part(mut s, down / PI, bits, false)
+}
+
+priv fn direction(around: f32, down: f32) -> Vec3 needs { Trig } {
+    Vec3 {
+        x: Trig.cosf(around) * Trig.sinf(down)
+        y: Trig.sinf(around) * Trig.sinf(down)
+        z: Trig.cosf(down)
+    }
+}
+
+pub fn BitStream.read_direction(mut s: BitStream, bits: u32) -> Vec3 needs { Trig } {
+    let around = read_part(mut s, bits) * PI
+    let down = read_part(mut s, bits) * PI
+    direction(around, down)
+}
+
+/// The direction the other side will have after `write_direction` and `read_direction`, except that
+/// numbers near 0 are not made 0 here.
+pub fn shrink_direction(v: Vec3, bits: u32) -> Vec3 needs { Trig } {
+    let around = shrink_angle(Trig.atan2f(v.y, v.x) / PI, bits)
+    let z = v.z
+    if z < -1.0 { z = -1.0 } else if z > 1.0 { z = 1.0 }
+    direction(around, shrink_angle(Trig.acosf(z) / PI, bits))
+}
+
+@overflow(wrap)
+priv fn shrink_angle(part: f32, bits: u32) -> f32 {
+    let most = (if bits != 32 { (1i32 << bits.to_i32()) - 1 } else { -1i32 }).to_f32()
+    let p = part
+    if p < -1.0 { p = -1.0 } else if p > 1.0 { p = 1.0 }
+    let unit = (p + 1.0) * 0.5
+    if unit < 0.0 { unit = 0.0 } else if unit > 1.0 { unit = 1.0 }
+    let q = truncate(unit * most).to_f32() / most
+    PI * (q + q - 1.0)
+}
+
+priv fn length4(q: Quat) -> f32 { std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w) }
+
+/// A turn whose x, y or z is above 1 is brought to length 1 before it is sent; w alone is not looked at.
+priv fn normal_turn(q: Quat) -> Quat {
+    if !(abs(q.x) > 1.0 || abs(q.y) > 1.0 || abs(q.z) > 1.0) { return q }
+    let length = length4(q)
+    if length < EPSILON { return Quat {} }
+    Quat { x: q.x / length, y: q.y / length, z: q.z / length, w: q.w / length }
+}
+
+/// Packs a turn as the sign of w and its x, y and z.
+pub fn BitStream.write_turn3(mut s: BitStream, q: Quat, bits: u32) {
+    let v = normal_turn(q)
+    let _ = s.put(if v.w < 0.0 { 1 } else { 0 }, 1)
+    write_part(mut s, v.x, bits, false)
+    write_part(mut s, v.y, bits, false)
+    write_part(mut s, v.z, bits, false)
+}
+
+/// Reads what `write_turn3` wrote; w is worked out from the other three.
+pub fn BitStream.read_turn3(mut s: BitStream, bits: u32) -> Quat {
+    let sign = s.take(1)
+    let x = read_part(mut s, bits)
+    let y = read_part(mut s, bits)
+    let z = read_part(mut s, bits)
+    let sum = x * x + y * y + z * z
+    if 1.0 <= sum { sum = 1.0 }
+    let w = std.f32.sqrt(1.0 - sum)
+    Quat { x, y, z, w: if sign != 0 { -w } else { w } }
+}
+
+/// Packs all four numbers of a turn: w, x, y, z.
+pub fn BitStream.write_turn(mut s: BitStream, q: Quat, bits: u32) {
+    let v = normal_turn(q)
+    write_part(mut s, v.w, bits, true)
+    write_part(mut s, v.x, bits, true)
+    write_part(mut s, v.y, bits, true)
+    write_part(mut s, v.z, bits, true)
+}
+
+/// `part / whole` rounded once. Above 24 bits neither fits a float, so floats would round three times.
+priv fn exact_ratio(part: u32, whole: u32) -> f32 {
+    if whole <= 0xFF_FFFF || part == 0 { return part.to_f32() / whole.to_f32() }
+    let over = part.to_u64()
+    let under = whole.to_u64()
+    let exponent: u32 = 127
+    while over < under {
+        over <<= 1
+        exponent -= 1
+    }
+    over <<= 23
+    let digits = over / under
+    let rest = over % under
+    if rest * 2 > under || (rest * 2 == under && (digits & 1) == 1) { digits += 1 }
+    if digits == 0x100_0000 {
+        digits >>= 1
+        exponent += 1
+    }
+    std.f32.from_bits((exponent << 23) | (digits.to_u32() & 0x7F_FFFF))
+}
+
+priv fn read_exact(mut s: BitStream, bits: u32) -> f32 {
+    if bits == 32 { return s.take_f32() }
+    let ratio = exact_ratio(s.take(bits), most(bits))
+    ratio + ratio - 1.0
+}
+
+/// Reads what `write_turn` wrote, always at length 1; no turn at all when all four are 0.
+pub fn BitStream.read_turn(mut s: BitStream, bits: u32) -> Quat {
+    let w = read_exact(mut s, bits)
+    let x = read_exact(mut s, bits)
+    let y = read_exact(mut s, bits)
+    let z = read_exact(mut s, bits)
+    let length = length4(Quat { x, y, z, w })
+    if length < EPSILON { return Quat {} }
+    // C++ multiplies by one over the length here and divides in `normal_turn`.
+    let inverse = 1.0f32 / length
+    Quat { x: x * inverse, y: y * inverse, z: z * inverse, w: w * inverse }
+}
