@@ -74,8 +74,10 @@ pub struct QuadDrawer {
     vertex_count: u32
     vertices: Vec<QuadVertex>
     cached_present: bool
+    cached_slot: i32
     cached_engine: i32
     cached2_present: bool
+    cached2_slot: i32
     cached2_engine: i32
     cached_blend: u8
     cached_dw08: u32
@@ -107,8 +109,10 @@ pub fn QuadDrawer.new() -> QuadDrawer {
         vertex_count: 0
         vertices: v
         cached_present: false
-        cached_engine: 0
+        cached_slot: -1
+        cached_engine: param_record_zero().tex0
         cached2_present: false
+        cached2_slot: -1
         cached2_engine: 0
         cached_blend: 1
         cached_dw08: 7
@@ -131,10 +135,18 @@ pub fn QuadDrawer.get_base_pos(q: QuadDrawer) -> u32 { q.base_pos }
 pub fn QuadDrawer.get_cached_blend(q: QuadDrawer) -> u8 { q.cached_blend }
 
 /// Records the request state key and recomputes the four half-texel offsets from the page sizes.
-fn QuadDrawer.cache_state(mut q: QuadDrawer, tex: TexRef, tex2: TexRef) {
+fn QuadDrawer.cache_state(mut q: QuadDrawer, tex: TexRef, tex2: TexRef, req: QuadRequest) {
+    q.cached_blend = req.blend_byte
+    q.cached_dw08 = req.state_dw08
+    q.cached_dw0c = req.state_dw0c
+    q.cached_dw10 = req.state_dw10
+    q.cached_dw14 = req.state_dw14
+    q.cached_byte18 = req.state_byte18
     q.cached_present = tex.present
+    q.cached_slot = tex.slot
     q.cached_engine = tex.engine_id
     q.cached2_present = tex2.present
+    q.cached2_slot = tex2.slot
     q.cached2_engine = tex2.engine_id
     if tex.present {
         q.half_texel_u1 = 0.5 / tex.page_w.to_f32()
@@ -154,7 +166,7 @@ fn QuadDrawer.cache_state(mut q: QuadDrawer, tex: TexRef, tex2: TexRef) {
 
 fn make_upload_params(q: QuadDrawer, prev: ParamRecord) -> ParamRecord {
     let p = prev
-    if q.cached_present {
+    if q.cached_present && q.cached_engine != 0 {
         p.tex0 = q.cached_engine
         if q.cached2_present {
             p.tex1 = q.cached2_engine
@@ -196,7 +208,7 @@ fn QuadDrawer.upload_state_params(mut q: QuadDrawer) {
     let e = param_event_blank(P_TEXLAYER0, 4)
     e.set_ptr(p.tex0)
     q.events.push(e)
-    if q.cached_present {
+    if q.cached_present && q.cached_engine != 0 {
         if q.cached2_present {
             let e1 = param_event_blank(P_TEXLAYER1, 4)
             e1.set_ptr(p.tex1)
@@ -258,8 +270,10 @@ fn QuadDrawer.upload_state_params(mut q: QuadDrawer) {
 /// and V2 keep their old values and the upload carries that mixed state.
 pub fn QuadDrawer.reset_state(mut q: QuadDrawer) {
     q.cached_present = false
+    q.cached_slot = -1
     q.cached_engine = 0
     q.cached2_present = false
+    q.cached2_slot = -1
     q.cached2_engine = 0
     q.vertex_count = 0
     q.cached_dw08 = 7
@@ -472,10 +486,10 @@ pub fn quad_drawer_submit(
             || q.vertex_count + 6 >= QD_CAPACITY
         {
             q.flush()
-            q.cache_state(tex, tex2)
+            q.cache_state(tex, tex2, req)
         }
     } else {
-        q.cache_state(tex, tex2)
+        q.cache_state(tex, tex2, req)
     }
     if !req.has_clip {
         let c0 = req.corners[0]

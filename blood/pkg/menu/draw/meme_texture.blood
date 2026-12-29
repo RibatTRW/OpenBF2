@@ -3,7 +3,11 @@
 /// TexRef/TextureTable; everything observable without a device (dimensions, UVs, pixels) is kept here.
 namespace menu.draw
 
+@overflow(wrap) priv fn wmul(a: u32, b: u32) -> u32 { a * b }
+@overflow(wrap) priv fn wshl(a: u32, b: u32) -> u32 { a << b }
+
 pub struct MemeTexture {
+    slot: i32
     has_engine: bool
     engine_id: i32
     name: str
@@ -27,6 +31,7 @@ pub struct MemeTexture {
 /// Constructor defaults: m_byte65 = 1, m_byte66 = 0; texture and cached sizes start empty.
 pub fn MemeTexture.new() -> MemeTexture {
     MemeTexture {
+        slot: -1
         has_engine: false
         engine_id: 0
         name: ""
@@ -50,7 +55,8 @@ pub fn MemeTexture.new() -> MemeTexture {
 
 pub fn MemeTexture.tex_ref(t: MemeTexture) -> TexRef {
     TexRef {
-        present: t.has_engine
+        present: true
+        slot: t.slot
         engine_id: t.engine_id
         page_w: t.page_width
         page_h: t.page_height
@@ -105,7 +111,8 @@ pub fn MemeTexture.set_texture(mut t: MemeTexture, mut tab: TextureTable, name: 
         t.pixel_height = (t.page_height.to_f64() * t.uv_height.to_f64()).to_i32()
         return
     }
-    let loaded_id = TextureTable.get_or_default(mut tab, full, 16, 16)
+    let known_id = TextureTable.find_loaded_id(tab, full)
+    let loaded_id = if known_id != 0 { known_id } else { TextureTable.get_or_default(mut tab, full, 16, 16) }
     let li = TextureTable.find_loaded_index(tab, full)
     let lw = if li >= 0 { tab.loaded[li.to_u64()].width } else { 16 }
     let lh = if li >= 0 { tab.loaded[li.to_u64()].height } else { 16 }
@@ -323,8 +330,8 @@ pub fn MemeTexture.apply_canvas(mut t: MemeTexture, mode: i32) {
         let next: u32 = if op == 0x100u32 {
             (px & 0xFFFFFFu32) | (src_byte << 24)
         } else if op == 0x200u32 {
-            let acc0 = (src_byte * ((px >> 8) & 0xFFFF0000u32)) ^ px
-            let acc1 = (acc0 & 0xFFFFFFu32) ^ (src_byte * ((px >> 8) & 0x00FF0000u32))
+            let acc0 = wmul(src_byte, (px >> 8) & 0xFFFF0000u32) ^ px
+            let acc1 = (acc0 & 0xFFFFFFu32) ^ wmul(src_byte, (px >> 8) & 0x00FF0000u32)
             acc1
         } else if op == 0x300u32 {
             px & (0xFFFFFFFFu32 ^ (src_byte << 24))
@@ -336,8 +343,8 @@ pub fn MemeTexture.apply_canvas(mut t: MemeTexture, mode: i32) {
             px | 0xFF000000u32
         } else {
             let a = (px >> 24) & 255u32
-            let term = (src_byte * (255u32 - a)) << 16
-            let inner = px ^ ((src_byte * (0xFFFFFFFFu32 - a)) << 16)
+            let term = wshl(wmul(src_byte, 255u32 - a), 16u32)
+            let inner = px ^ wshl(wmul(src_byte, 0xFFFFFFFFu32 - a), 16u32)
             term ^ (inner & 0xFFFFFFu32)
         }
         write_u32_le(mut t.pixels, at, next)

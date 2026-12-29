@@ -200,7 +200,9 @@ static char g_atlasCacheDummy = 0;
 
 static EngineTexture* makeTexture(const std::string& name, int w, int h) {
     EngineTexture* t = new EngineTexture();
-    t->refCount = 1;
+    // Keep stub textures alive across releaseTexture: the real manager holds a cache reference,
+    // and freeing a placement-new object with engineFree would corrupt the heap.
+    t->refCount = 1000;
     t->width = static_cast<unsigned int>(w);
     t->height = static_cast<unsigned int>(h);
     t->resourceType = 3;

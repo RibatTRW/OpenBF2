@@ -58,18 +58,19 @@ priv fn dump_t(t: MemeTexture, slot: i64, full: bool, mut b: std.bytes.Bytes) {
     ws(mut b, "T slot="); wi(mut b, slot)
     ws(mut b, " has="); wu(mut b, if t.has_engine { 1 } else { 0 })
     ws(mut b, " id="); wi(mut b, if t.has_engine { t.engine_id.to_i64() } else { 0 })
-    ws(mut b, " name="); ws(mut b, if t.name.len() == 0 { "-" } else { t.name })
-    ws(mut b, " b66="); wu(mut b, t.byte66.to_u64())
-    ws(mut b, " uvc="); wf(mut b, t.uv_width_copy)
-    ws(mut b, " uvhc="); wf(mut b, t.uv_height_copy)
-    ws(mut b, " pw="); wi(mut b, t.pixel_width.to_i64())
-    ws(mut b, " ph="); wi(mut b, t.pixel_height.to_i64())
-    ws(mut b, " pagew="); wi(mut b, t.page_width.to_i64())
-    ws(mut b, " pageh="); wi(mut b, t.page_height.to_i64())
-    ws(mut b, " uo="); wf(mut b, t.u_offset)
-    ws(mut b, " vo="); wf(mut b, t.v_offset)
-    ws(mut b, " uvw="); wf(mut b, t.uv_width)
-    ws(mut b, " uvh="); wf(mut b, t.uv_height)
+    let name = MemeTexture.get_name(t)
+    ws(mut b, " name="); ws(mut b, if name.len() == 0 { "-" } else { name })
+    ws(mut b, " b66="); wu(mut b, MemeTexture.get_byte66(t).to_u64())
+    ws(mut b, " uvc="); wf(mut b, MemeTexture.get_uv_width_copy(t))
+    ws(mut b, " uvhc="); wf(mut b, MemeTexture.get_uv_height_copy(t))
+    ws(mut b, " pw="); wi(mut b, MemeTexture.get_pixel_width(t).to_i64())
+    ws(mut b, " ph="); wi(mut b, MemeTexture.get_pixel_height(t).to_i64())
+    ws(mut b, " pagew="); wi(mut b, MemeTexture.get_page_width(t).to_i64())
+    ws(mut b, " pageh="); wi(mut b, MemeTexture.get_page_height(t).to_i64())
+    ws(mut b, " uo="); wf(mut b, MemeTexture.get_u_offset(t))
+    ws(mut b, " vo="); wf(mut b, MemeTexture.get_v_offset(t))
+    ws(mut b, " uvw="); wf(mut b, MemeTexture.get_uv_width(t))
+    ws(mut b, " uvh="); wf(mut b, MemeTexture.get_uv_height(t))
     wnl(mut b)
     if !full { return }
     dump_bytes(mut b, "PIX", t.pixels, t.page_width.to_i64() * t.page_height.to_i64() * 4i64, t.has_engine && t.pixels.len() > 0)
@@ -79,13 +80,13 @@ priv fn dump_t(t: MemeTexture, slot: i64, full: bool, mut b: std.bytes.Bytes) {
 }
 
 priv fn dump_qd(mut qd: QuadDrawer, mut b: std.bytes.Bytes, reported_in: u64) -> u64 {
-    ws(mut b, "QDSTATE base="); wu(mut b, qd.base_pos.to_u64())
-    ws(mut b, " vcount="); wu(mut b, qd.vertex_count.to_u64())
+    ws(mut b, "QDSTATE base="); wu(mut b, QuadDrawer.get_base_pos(qd).to_u64())
+    ws(mut b, " vcount="); wu(mut b, QuadDrawer.get_vertex_count(qd).to_u64())
     ws(mut b, " cached="); wu(mut b, if qd.cached_present { 1 } else { 0 })
     wsp(mut b); wi(mut b, qd.cached_engine.to_i64())
     wsp(mut b); wu(mut b, if qd.cached2_present { 1 } else { 0 })
     wsp(mut b); wi(mut b, qd.cached2_engine.to_i64())
-    ws(mut b, " blend="); wu(mut b, qd.cached_blend.to_u64())
+    ws(mut b, " blend="); wu(mut b, QuadDrawer.get_cached_blend(qd).to_u64())
     ws(mut b, " dw08="); wu(mut b, qd.cached_dw08.to_u64())
     ws(mut b, " dw0c="); wu(mut b, qd.cached_dw0c.to_u64())
     ws(mut b, " dw10="); wu(mut b, qd.cached_dw10.to_u64())
@@ -133,36 +134,39 @@ priv fn dump_qd(mut qd: QuadDrawer, mut b: std.bytes.Bytes, reported_in: u64) ->
 }
 
 priv fn dump_fs(mut d: FsQuadDrawer, mut b: std.bytes.Bytes) {
-    ws(mut b, "FS vcursor="); wu(mut b, d.vertex_cursor.to_u64())
-    ws(mut b, " icursor="); wu(mut b, d.index_cursor.to_u64())
+    let settings = FsQuadDrawer.get_settings(d)
+    ws(mut b, "FS vcursor="); wu(mut b, FsQuadDrawer.get_vertex_cursor(d).to_u64())
+    ws(mut b, " icursor="); wu(mut b, FsQuadDrawer.get_index_cursor(d).to_u64())
     ws(mut b, " cache="); wu(mut b, d.cache.len())
     ws(mut b, " weights")
     let i = 0u64
-    while i < 18 { wsp(mut b); wf(mut b, d.settings.weights[i]); i += 1 }
-    ws(mut b, " gate="); wf(mut b, d.settings.high_pass_gate)
-    ws(mut b, " blur="); wf(mut b, d.settings.blur_strength)
+    while i < 18 { wsp(mut b); wf(mut b, settings.weights[i]); i += 1 }
+    ws(mut b, " gate="); wf(mut b, settings.high_pass_gate)
+    ws(mut b, " blur="); wf(mut b, settings.blur_strength)
     wnl(mut b)
     emit_events(mut d.events, mut b)
 }
 
 priv fn emit_fs_ops(mut d: FsQuadDrawer, kind: u32, pass: u32, w: u32, h: u32, grid: u32, src: i32, dst: i32, back: bool, push: bool, cm: i32, mut b: std.bytes.Bytes) {
+    let _ = kind; let _ = pass; let _ = w; let _ = h; let _ = grid
+    let _ = src; let _ = dst; let _ = back; let _ = push; let _ = cm
     let oi = 0u64
     while oi < d.ops.len() {
         let op = d.ops[oi]
-        ws(mut b, "FSOP kind="); wu(mut b, kind.to_u64())
-        ws(mut b, " pass="); wu(mut b, pass.to_u64())
-        ws(mut b, " w="); wu(mut b, w.to_u64())
-        ws(mut b, " h="); wu(mut b, h.to_u64())
-        ws(mut b, " grid="); wu(mut b, grid.to_u64())
+        ws(mut b, "FSOP kind="); wu(mut b, op.kind.to_u64())
+        ws(mut b, " pass="); wu(mut b, op.pass.to_u64())
+        ws(mut b, " w="); wu(mut b, op.width.to_u64())
+        ws(mut b, " h="); wu(mut b, op.height.to_u64())
+        ws(mut b, " grid="); wu(mut b, op.grid.to_u64())
         ws(mut b, " base="); wu(mut b, op.base_vertex.to_u64())
         ws(mut b, " vc="); wu(mut b, op.vertex_count.to_u64())
         ws(mut b, " si="); wu(mut b, op.start_index.to_u64())
         ws(mut b, " pc="); wu(mut b, op.primitive_count.to_u64())
-        ws(mut b, " src="); wi(mut b, src.to_i64())
-        ws(mut b, " dst="); wi(mut b, dst.to_i64())
-        ws(mut b, " back="); wu(mut b, if back { 1 } else { 0 })
-        ws(mut b, " push="); wu(mut b, if push { 1 } else { 0 })
-        ws(mut b, " cm="); wi(mut b, cm.to_i64())
+        ws(mut b, " src="); wi(mut b, op.source_id.to_i64())
+        ws(mut b, " dst="); wi(mut b, op.dest_id.to_i64())
+        ws(mut b, " back="); wu(mut b, if op.select_backbuffer { 1 } else { 0 })
+        ws(mut b, " push="); wu(mut b, if op.push_state { 1 } else { 0 })
+        ws(mut b, " cm="); wi(mut b, op.custom_matrix_id.to_i64())
         wnl(mut b)
         let vi = 0u64
         while vi < op.vertices.len() {
@@ -185,14 +189,17 @@ priv fn emit_fs_ops(mut d: FsQuadDrawer, kind: u32, pass: u32, w: u32, h: u32, g
     d.ops.clear()
 }
 
-priv fn dump_ov(t: OverlayTexture, mut b: std.bytes.Bytes) {
+priv fn dump_ov(mut t: OverlayTexture, mut b: std.bytes.Bytes) {
+    let sz = OverlayTexture.get_size(t)
+    let pos = OverlayTexture.get_position(t)
     ws(mut b, "OV rect=")
-    wf(mut b, t.rect_x); wsp(mut b); wf(mut b, t.rect_y); wsp(mut b); wf(mut b, t.rect_w); wsp(mut b); wf(mut b, t.rect_h)
-    ws(mut b, " alpha="); wf(mut b, t.alpha)
+    wf(mut b, pos[0]); wsp(mut b); wf(mut b, pos[1]); wsp(mut b); wf(mut b, sz[0]); wsp(mut b); wf(mut b, sz[1])
+    ws(mut b, " alpha="); wf(mut b, OverlayTexture.get_alpha(t))
     ws(mut b, " unknown="); wu(mut b, t.unknown_1c.to_u64())
     ws(mut b, " tpresent="); wu(mut b, if t.texture_present { 1 } else { 0 })
     ws(mut b, " tid="); wi(mut b, if t.texture_present { t.texture_id.to_i64() } else { 0 })
-    ws(mut b, " tname="); ws(mut b, if t.texture_name.len() == 0 { "-" } else { t.texture_name })
+    let oname = OverlayTexture.get_texture(t)
+    ws(mut b, " tname="); ws(mut b, if oname.len() == 0 { "-" } else { oname })
     ws(mut b, " dirty=")
     wu(mut b, if t.alpha_dirty { 1 } else { 0 })
     wu(mut b, if t.size_dirty { 1 } else { 0 })
@@ -201,8 +208,9 @@ priv fn dump_ov(t: OverlayTexture, mut b: std.bytes.Bytes) {
     wu(mut b, if t.texture_dirty { 1 } else { 0 })
     ws(mut b, " cached="); wu(mut b, t.cached_x.to_u64()); wsp(mut b); wu(mut b, t.cached_y.to_u64())
     wsp(mut b); wu(mut b, t.cached_w.to_u64()); wsp(mut b); wu(mut b, t.cached_h.to_u64())
-    ws(mut b, " draws="); wu(mut b, t.draws.to_u64())
+    ws(mut b, " draws="); wu(mut b, OverlayTexture.get_draws(t).to_u64())
     wnl(mut b)
+    emit_events(mut t.events, mut b)
     let i = 0u64
     while i < t.vertices.len() {
         let v = t.vertices[i]
@@ -212,6 +220,15 @@ priv fn dump_ov(t: OverlayTexture, mut b: std.bytes.Bytes) {
         wsp(mut b); wf(mut b, v.u); wsp(mut b); wf(mut b, v.v)
         wnl(mut b)
         i += 1
+    }
+}
+
+priv fn refresh_qd(mut qd: QuadDrawer, texs: Vec<MemeTexture>) {
+    if qd.cached_present && qd.cached_slot >= 0 {
+        qd.cached_engine = texs[qd.cached_slot.to_u64()].engine_id
+    }
+    if qd.cached2_present && qd.cached2_slot >= 0 {
+        qd.cached2_engine = texs[qd.cached2_slot.to_u64()].engine_id
     }
 }
 
@@ -225,6 +242,8 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
     let lines = content.lines()
     let tab = TextureTable.new()
     let texs: Vec<MemeTexture> = [MemeTexture.new(), MemeTexture.new(), MemeTexture.new(), MemeTexture.new()]
+    let tsi = 0u64
+    while tsi < 4u64 { texs[tsi].slot = tsi.to_i32(); tsi += 1 }
     let qd = QuadDrawer.new()
     let fs = FsQuadDrawer.new()
     let ov = OverlayTexture.new()
@@ -246,6 +265,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
             tab.register_atlas(tok[1], tok[2], tok_i(tok[3]).to_i32(), tok_i(tok[4]).to_i32(), tok_f(tok[5]), tok_f(tok[6]), tok_f(tok[7]), tok_f(tok[8]))
             continue
         }
+        refresh_qd(mut qd, texs)
         ws(mut out, "# "); wi(mut out, op_index); wsp(mut out); ws(mut out, cmd); wnl(mut out)
         op_index += 1
         if cmd == "m_set" {
@@ -431,32 +451,32 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
             ws(mut out, "VEC "); wf(mut out, v[0]); wsp(mut out); wf(mut out, v[1]); wnl(mut out)
         } else if cmd == "ov_set_size" {
             OverlayTexture.set_size(mut ov, tok_f(tok[1]), tok_f(tok[2]))
-            dump_ov(ov, mut out)
+            dump_ov(mut ov, mut out)
         } else if cmd == "ov_set_pos" {
             OverlayTexture.set_position(mut ov, tok_f(tok[1]), tok_f(tok[2]))
-            dump_ov(ov, mut out)
+            dump_ov(mut ov, mut out)
         } else if cmd == "ov_set_alpha" {
             OverlayTexture.set_alpha(mut ov, tok_f(tok[1]))
-            dump_ov(ov, mut out)
+            dump_ov(mut ov, mut out)
         } else if cmd == "ov_set_tex" {
             let tname = if tok.len() < 2 || tok[1] == "-" { "" } else { tok[1] }
             OverlayTexture.set_texture(mut ov, mut tab, tname)
-            dump_ov(ov, mut out)
+            dump_ov(mut ov, mut out)
         } else if cmd == "ov_set_word" {
             OverlayTexture.set_word1c(mut ov, tok_u(tok[1]).to_u32())
-            dump_ov(ov, mut out)
+            dump_ov(mut ov, mut out)
         } else if cmd == "ov_draw" {
             OverlayTexture.draw(mut ov)
-            dump_ov(ov, mut out)
+            dump_ov(mut ov, mut out)
         } else if cmd == "ov_reset" {
             OverlayTexture.on_device_reset(mut ov)
-            dump_ov(ov, mut out)
+            dump_ov(mut ov, mut out)
         } else if cmd == "ov_lost" {
             OverlayTexture.on_device_lost(ov)
-            dump_ov(ov, mut out)
+            dump_ov(mut ov, mut out)
         } else if cmd == "ov_destroy" {
             OverlayTexture.on_device_destroy(ov)
-            dump_ov(ov, mut out)
+            dump_ov(mut ov, mut out)
         }
     }
     std.sys.Fs.write(args[1], std.bytes.Bytes.into_vec(move out))?
@@ -464,20 +484,28 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.I
 
 priv fn parse_req(tok: Vec<str>, at: u64) -> QuadRequest {
     let r = quad_request_empty()
-    r.has_clip = tok_u(tok[at]) != 0
-    r.clip_x = tok_f(tok[at + 1]); r.clip_y = tok_f(tok[at + 2])
-    r.clip_w = tok_f(tok[at + 3]); r.clip_h = tok_f(tok[at + 4])
-    r.blend_byte = tok_i(tok[at + 5]).to_u8()
-    r.state_dw08 = tok_bits(tok[at + 6]); r.state_dw0c = tok_bits(tok[at + 7])
-    r.state_dw10 = tok_bits(tok[at + 8]); r.state_dw14 = tok_bits(tok[at + 9])
-    r.state_byte18 = tok_i(tok[at + 10]).to_u8()
+    if tok_u(tok[at]) != 0 { r.has_clip = true }
+    if tok_bits(tok[at + 1]) != 0 { r.clip_x = tok_f(tok[at + 1]) }
+    if tok_bits(tok[at + 2]) != 0 { r.clip_y = tok_f(tok[at + 2]) }
+    if tok_bits(tok[at + 3]) != 0 { r.clip_w = tok_f(tok[at + 3]) }
+    if tok_bits(tok[at + 4]) != 0 { r.clip_h = tok_f(tok[at + 4]) }
+    if tok_i(tok[at + 5]) != 1 { r.blend_byte = tok_i(tok[at + 5]).to_u8() }
+    if tok_bits(tok[at + 6]) != 7 { r.state_dw08 = tok_bits(tok[at + 6]) }
+    if tok_bits(tok[at + 7]) != 8 { r.state_dw0c = tok_bits(tok[at + 7]) }
+    if tok_bits(tok[at + 8]) != 0xFFFFFFFFu32 { r.state_dw10 = tok_bits(tok[at + 8]) }
+    if tok_bits(tok[at + 9]) != 0xFFFFFFFFu32 { r.state_dw14 = tok_bits(tok[at + 9]) }
+    if tok_i(tok[at + 10]) != 0 { r.state_byte18 = tok_i(tok[at + 10]).to_u8() }
     let c = 0u64
     while c < 4 {
         let b = at + 11u64 + c * 7u64
-        let q = QuadCorner {
-            x: tok_f(tok[b]), y: tok_f(tok[b + 1]), z: tok_f(tok[b + 2]),
-            r: tok_f(tok[b + 3]), g: tok_f(tok[b + 4]), b: tok_f(tok[b + 5]), a: tok_f(tok[b + 6]),
-        }
+        let q = r.corners[c]
+        if tok_bits(tok[b]) != 0 { q.x = tok_f(tok[b]) }
+        if tok_bits(tok[b + 1]) != 0 { q.y = tok_f(tok[b + 1]) }
+        if tok_bits(tok[b + 2]) != 0 { q.z = tok_f(tok[b + 2]) }
+        if tok_bits(tok[b + 3]) != 0 { q.r = tok_f(tok[b + 3]) }
+        if tok_bits(tok[b + 4]) != 0 { q.g = tok_f(tok[b + 4]) }
+        if tok_bits(tok[b + 5]) != 0 { q.b = tok_f(tok[b + 5]) }
+        if tok_bits(tok[b + 6]) != 0 { q.a = tok_f(tok[b + 6]) }
         r.corners[c] = q
         c += 1
     }

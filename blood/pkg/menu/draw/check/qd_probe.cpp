@@ -31,7 +31,7 @@ using dice::hfe::geom::QuadDrawRequest;
 using dice::hfe::geom::QuadVertex;
 
 void* qd_create() {
-    IBase* d = dice::hfe::geom::createQuadDrawer(81031u, nullptr);
+    IBase* d = dice::hfe::geom::createQuadDrawer(80031u, nullptr);
     dice::hfe::geom::g_QuadDrawer = d;
     return d;
 }

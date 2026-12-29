@@ -61,14 +61,16 @@ static void fillRequest(unsigned char* buf, const std::vector<std::string>& tok,
         float* clip = new float[4]; clip[0]=cx; clip[1]=cy; clip[2]=cw; clip[3]=ch;
         std::memcpy(buf + 0x00, &clip, sizeof clip);
     }
-    buf[0x04] = static_cast<unsigned char>(parseI(tok[at + 5]));
+    // x64 QuadDrawRequest layout (QuadDrawer.cpp): clip ptr at +0, blend at +8, dwords at
+    // +0x0C..+0x18, byte18 at +0x1C, texture2 at +0x20 and corners at +0x48.
+    buf[0x08] = static_cast<unsigned char>(parseI(tok[at + 5]));
     uint32_t dw08 = parseU(tok[at + 6]), dw0c = parseU(tok[at + 7]);
     uint32_t dw10 = parseU(tok[at + 8]), dw14 = parseU(tok[at + 9]);
-    std::memcpy(buf + 0x08, &dw08, 4);
-    std::memcpy(buf + 0x0C, &dw0c, 4);
-    std::memcpy(buf + 0x10, &dw10, 4);
-    std::memcpy(buf + 0x14, &dw14, 4);
-    buf[0x18] = static_cast<unsigned char>(parseI(tok[at + 10]));
+    std::memcpy(buf + 0x0C, &dw08, 4);
+    std::memcpy(buf + 0x10, &dw0c, 4);
+    std::memcpy(buf + 0x14, &dw10, 4);
+    std::memcpy(buf + 0x18, &dw14, 4);
+    buf[0x1C] = static_cast<unsigned char>(parseI(tok[at + 10]));
     std::memcpy(buf + 0x20, &tex2, sizeof tex2);
     for (int c = 0; c < 4; ++c) {
         for (int f = 0; f < 7; ++f) {
