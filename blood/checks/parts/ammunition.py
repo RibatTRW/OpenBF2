@@ -62,7 +62,7 @@ def script(seed, scenarios, calls):
             call = r.choices(list(CALLS), CALLS.values())[0]
             if call == "mayfire" and kinds[i] == (1, 0):
                 call = "ask"  # it would ask a player, and there is none here
-            rest = {"mayfire": f" {r.randrange(2)} 0", "fire": f" {r.choice([1, 1, 1, 2, 3])}", "fired": f" {tick}", "want": f" {r.randrange(2)}",
+            rest = {"mayfire": f" {r.randrange(2)} 0", "fire": f" {r.choice([1, 1, 1, 2, 3])}", "fired": f" {max(0, tick - r.choice([0, 0, 1, 9, 80]))}", "want": f" {r.randrange(2)}",
                     "refill": f" {r.choice([0, 0.5, 3, 7.7, 20, 50, 100])} {int(r.random() < 0.3)}",
                     "give": f" {r.choice([1, 2, 10, 40])} {int(r.random() < 0.3)}", "deploy": f" {tick + r.choice([0, 5, 40])}",
                     "heat": f" {r.choice([0, 0.5, 1])}"}
