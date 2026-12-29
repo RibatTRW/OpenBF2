@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <unistd.h>
 
 // The engine's sources see this instead of the C library's: the text of an object holds its memory
 // address. Here it holds how many objects had been turned into text before it, which both sides know.
@@ -27,12 +28,23 @@ static int text_with_order(char* out, size_t size, const char* format, ...)
 	va_end(all);
 	return n;
 }
+// The engine stops on a number asked of an object that has no text, which half of all random scripts
+// do somewhere. The port answers 0; so does this, so that the rest of such a script is compared too.
+static double number_or_nothing(const char* text) { return text ? atof(text) : 0.0; }
+// A place outside a list ends the script: the engine would read or write beyond the list's memory.
+#undef assert
+#define assert(x) ((x) ? (void) 0 : _exit(9))
+#include "base/container.h"
+#undef assert
+#include <cassert>
 #undef _snprintf
 #define _snprintf text_with_order
+#define atof number_or_nothing
 #include "gameswf/gameswf_action.cpp"
 #include "gameswf/gameswf_string.cpp"
 #include "gameswf/gameswf_timers.cpp"
 #undef _snprintf
+#undef atof
 
 #include "base/tu_file.h"
 #include "gameswf/gameswf_stream.h"
@@ -42,8 +54,8 @@ static int text_with_order(char* out, size_t size, const char* format, ...)
 #include <sstream>
 #include <string>
 #include <vector>
+#include <sys/resource.h>
 #include <sys/wait.h>
-#include <unistd.h>
 
 // A value the engine never set reads as zero, the port's choice, and freed memory is never used
 // again, so what a script does with a dead object does not depend on the allocator.
@@ -63,6 +75,15 @@ void* tuRealloc(void* p, unsigned n, unsigned old)
 }
 void tuFree(void*) {}
 } }
+// The engine frees an object while it still reads a member of it, as in `[1, 2].length`. Such a
+// script is compared as if the dead object were whole: linked with --wrap, nothing is freed unless a
+// case asks for it.
+static bool frees = false;
+extern "C" void __real__ZNK7gameswf11ref_counted8drop_refEv(const gameswf::ref_counted*);
+extern "C" void __wrap__ZNK7gameswf11ref_counted8drop_refEv(const gameswf::ref_counted* o)
+{
+	if (frees) __real__ZNK7gameswf11ref_counted8drop_refEv(o);
+}
 namespace tu_timer { uint64 get_profile_ticks() { return 0; } }
 namespace gameswf {
 void xml_new(const fn_call&) { fprintf(stderr, "a script made an XML object\n"); _exit(9); }
@@ -384,11 +405,16 @@ struct listing
 		if (boolean_object* b = dynamic_cast<boolean_object*>(o)) s += b->m_value ? " true" : " false";
 		if (number_object* n = dynamic_cast<number_object*>(o)) s += " " + bits(n->m_value);
 		if (as_color* c = dynamic_cast<as_color*>(o)) s += " " + whole_text(c->m_rgb) + " " + object(c->m_target.get_ptr());
-		s += " (" + object(o->m_instance_prototype) + "," + object(o->m_prototype) + "," + function(o->m_constructor.get_ptr()) + ")";
+		s += " (" + object(o->m_instance_prototype);
+		s += "," + object(o->m_prototype);
+		s += "," + function(o->m_constructor.get_ptr()) + ")";
 		for (stringi_hash<as_member>::const_iterator it = o->m_members.begin(); it != o->m_members.end(); ++it)
 			s += " " + spell(it.get_key().c_str()) + "=" + value(it.get_value().m_value);
 		for (stringi_hash<as_object::property_accessors>::const_iterator it = o->m_accessors.begin(); it != o->m_accessors.end(); ++it)
-			s += " " + spell(it.get_key().c_str()) + "={" + function(it.get_value().getter) + "," + function(it.get_value().setter) + "}";
+		{
+			s += " " + spell(it.get_key().c_str()) + "={" + function(it.get_value().getter);
+			s += "," + function(it.get_value().setter) + "}";
+		}
 		line(s);
 	}
 	void show(as_as_function* f, const std::string& name)
@@ -413,7 +439,8 @@ struct listing
 			s += " locals";
 			for (int k = 0; k < e.m_local_frames.size(); ++k)
 				s += " " + spell(e.m_local_frames[k].m_name.c_str()) + "=" + value(e.m_local_frames[k].m_value);
-			s += " this " + object(e.m_this_object) + " super " + function(e.m_super_ctor) + " on M" + whole_text(clip_place(e.m_target));
+			s += " this " + object(e.m_this_object);
+			s += " super " + function(e.m_super_ctor) + " on M" + whole_text(clip_place(e.m_target));
 			for (stringi_hash<as_value>::const_iterator it = e.m_variables.begin(); it != e.m_variables.end(); ++it)
 				s += " " + spell(it.get_key().c_str()) + "=" + value(it.get_value());
 			line(s);
@@ -555,6 +582,8 @@ int main(int, char** argv)
 		const pid_t child = fork();
 		if (child == 0)
 		{
+			const rlimit most = { 1ul << 30, 1ul << 30 };
+			setrlimit(RLIMIT_AS, &most);
 			start(mode != "bare");
 			if (mode == "movie")
 			{

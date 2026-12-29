@@ -94,7 +94,7 @@ fn execute<H: Storable>(mut m: Machine<H>, e: u32, p: u32, start: i32, stop: i32
     // The end action leaves the clip that "set target" chose; running off the end does not.
     if !run.ended { m.envs[e.to_u64()].target = clip }
     m.running = before
-    resize_stack(mut m, e, depth.to_i64())
+    resize_stack(mut m, e, depth)
 }
 
 fn number_at<H: Storable>(m: Machine<H>, e: u32, n: i32) -> f64 { number_of(m, top(m, e, n)) }
@@ -150,7 +150,10 @@ fn simple<H: Storable>(mut m: Machine<H>, mut run: Run, action: i32, mut result:
             let v = flag_of(m, top(m, e, 0))
             set_top(mut m, e, 0, .Flag(!v))
         },
-        0x13 => answer_two(mut m, e, .Flag(text_top(m, e, 1) == text_top(m, e, 0))),
+        0x13 => {
+            let right = text_top(m, e, 0)
+            answer_two(mut m, e, .Flag(text_top(m, e, 1) == right))
+        },
         0x14 => {
             let size = byte_len(text_top(m, e, 0))
             set_top(mut m, e, 0, .Number(size.to_f64()))
@@ -172,7 +175,10 @@ fn simple<H: Storable>(mut m: Machine<H>, mut run: Run, action: i32, mut result:
             write_name(mut m, e, text_top(m, e, 1), top(m, e, 0), run.withs)
             drop_operands(mut m, e, 2)
         },
-        0x21 => answer_two(mut m, e, .Text(join(text_top(m, e, 1), text_top(m, e, 0)))),
+        0x21 => {
+            let right = text_top(m, e, 0)
+            answer_two(mut m, e, .Text(join(text_top(m, e, 1), right)))
+        },
         0x22 => {
             let clip = find_target(mut m, e, top(m, e, 1))
             let v: Value = .Number(0.0)
@@ -204,7 +210,8 @@ fn simple<H: Storable>(mut m: Machine<H>, mut run: Run, action: i32, mut result:
         },
         // Both operands stay: the shipped action drops neither.
         0x29 => {
-            let less = order(text_top(m, e, 1), text_top(m, e, 0)) < 0
+            let right = text_top(m, e, 0)
+            let less = order(text_top(m, e, 1), right) < 0
             set_top(mut m, e, 1, .Flag(less))
         },
         0x30 => {
@@ -319,7 +326,10 @@ fn simple<H: Storable>(mut m: Machine<H>, mut run: Run, action: i32, mut result:
             let more = if is_text(left) { order(text_of(m, left), text_top(m, e, 0)) > 0 } else { number_of(m, left) > number_at(m, e, 0) }
             answer_two(mut m, e, .Flag(more))
         },
-        0x68 => answer_two(mut m, e, .Flag(order(text_top(m, e, 1), text_top(m, e, 0)) > 0)),
+        0x68 => {
+            let right = text_top(m, e, 0)
+            answer_two(mut m, e, .Flag(order(text_top(m, e, 1), right) > 0))
+        },
         0x69 => {
             let parent = pop_operand(mut m, e)
             let child = pop_operand(mut m, e)
@@ -448,7 +458,8 @@ fn sum<H: Storable>(m: Machine<H>, left: Value, right: Value) -> Value {
         if is_nothing(right) { return left.clone() }
     }
     if is_nothing(left) && tag(right) == 4 { return right.clone() }
-    .Text(join(text_of(m, left), text_of(m, right)))
+    let after = text_of(m, right)
+    .Text(join(text_of(m, left), after))
 }
 
 @overflow(wrap)
@@ -522,9 +533,10 @@ fn call_named<H: Storable>(mut m: Machine<H>, run: Run) {
     set_top(mut m, e, 0, answer)
 }
 
-/// Drops `nargs` operands and `more`.
+/// Drops `nargs` operands and `more`; the sum wraps.
+@overflow(wrap)
 fn drop_counted<H: Storable>(mut m: Machine<H>, e: u32, nargs: i32, more: i32) {
-    resize_stack(mut m, e, depth_of(m, e).to_i64() - nargs.to_i64() - more.to_i64())
+    drop_operands(mut m, e, nargs + more)
 }
 
 /// `new Name(...)`: a built-in, or an object with the function's prototype.
