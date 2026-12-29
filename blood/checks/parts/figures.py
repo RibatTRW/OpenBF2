@@ -21,7 +21,7 @@ BFMEME = ENGINE / "External/BFMeme"
 FLAGS = objects.FLAGS
 INCLUDES = objects.INCLUDES
 SOURCES = [
-    "Menu/HudBlinker.cpp", "Menu/HudColors.cpp", "Menu/HudWidescreen.cpp", "Menu/HudKitSelection.cpp", "Menu/HudAmmo.cpp", "Menu/HudVehicleInformation.cpp", "Core/StringUtil.cpp",
+    "Menu/HudBlinker.cpp", "Menu/HudColors.cpp", "Menu/HudWidescreen.cpp", "Menu/HudKitSelection.cpp", "Menu/HudAmmo.cpp", "Menu/HudVehicleInformation.cpp", "Menu/HudVehicleFrontiers.cpp", "Core/StringUtil.cpp",
     "Menu/BfOccupiedVehicleData.cpp", "Menu/BfOccupiedVehicleNode.cpp",
     *(f"External/BFMeme/{f}" for f in (
         "Object.cpp", "TypeDescriptor.cpp", "Node.cpp", "Quad.cpp", "Effect.cpp", "Data.cpp",
@@ -245,34 +245,85 @@ def ammo_script(seed, scenarios, steps):
     return "\n".join(lines) + "\n"
 
 
+PIN_BOOL = ["field244", "field2ac", "field293", "player_health_show", "has_player",
+            "has_soldier", "armor_present", "kit_present", "kit_hud_present", "pco_present",
+            "face_present", "sprinting", "can_fire", "player_commander", "player_leader",
+            "player_gasmask", "player_alive", "hud_commander_shown"]
+PIN_FLOAT = ["field0bc", "player_health", "player_stamina", "night_vision_gauge",
+             "armor_hp", "armor_max", "sprint_stamina", "player_nv_power"]
+
+
+def vehicle_set(r, near):
+    kind = r.random()
+    if kind < 0.45:
+        key = r.choice(PIN_BOOL)
+        val = r.randrange(2)
+        if key == "pco_present" and val:
+            return [f"set pco_present 1", "set face_present 1"]
+        if key == "face_present" and not val:
+            return ["set face_present 0", "set pco_present 0"]
+        return [f"set {key} {val}"]
+    if kind < 0.85:
+        key = r.choice(PIN_FLOAT)
+        if key in ("armor_max", "field0bc") and r.random() < 0.5:
+            v = bits(r.choice([0.0, 1.0, -1.0, 2.0, 0.3, 0.05, 0.7, 3.0, 1e9]))
+        elif key in ("armor_hp", "player_health", "player_stamina", "night_vision_gauge", "sprint_stamina", "player_nv_power") and r.random() < 0.5:
+            v = bits(r.choice([0.0, 0.05, 0.1, 0.3, 0.5, 0.7, 1.0, 1.5, 2.0, -1.0]))
+        else:
+            v = number(r)
+        return [f"set {key} {v}"]
+    if kind < 0.95:
+        return [f"set player_squad {r.choice([-1, 0, 1, 2, 7])}"]
+    return [f"set player_team {r.choice([0, 1, 2])}"]
+
+
 def vehicle_script(seed, scenarios, steps):
     r = random.Random(seed)
     lines = []
+    near = [-295.0, -137.0, 54.0, 0.0, 1.0, -1.0, 0.5, 0.25, 0.3, 0.7, 1e9, float("nan"), float("inf"), -float("inf"), 0.05]
     for _ in range(scenarios):
         lines.append("new")
         lines.append("world {} {} {} {} {} {} {}".format(
             r.randrange(2), r.choice([0, 1, 3, 4, 5, 9]), r.randrange(2), r.randrange(2),
             r.randrange(2), r.randrange(2), r.randrange(2)))
+        if r.random() < 0.5:
+            for _ in range(r.randint(4, 10)):
+                lines.extend(vehicle_set(r, near))
+            for _ in range(steps):
+                if r.random() < 0.45:
+                    lines.append("pinfo")
+                else:
+                    lines.extend(vehicle_set(r, near))
+            continue
         for _ in range(steps):
             op = r.random()
-            if op < 0.12:
+            if op < 0.30:
+                vals = [bits(r.choice(near)) for _ in range(11)]
+                lines.append("layout {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}".format(
+                    r.choice([-1, 0, 1, 2, 3]), r.choice([0, 1, 2]),*vals, r.choice([0, 1]),
+                    bits(r.choice(near))))
+            elif op < 0.45:
+                lines.append("timer {} {} {} {}".format(r.randrange(2), number(r), number(r), number(r)))
+            elif op < 0.62:
+                lines.append("pangles 1 {} {} {} {} {}".format(r.randrange(2), number(r), number(r), number(r), number(r)))
+            elif op < 0.82:
+                lines.append("varmor {} {} {} {} {} {} {} {}".format(
+                    r.randrange(2), number(r), number(r), r.randrange(2), r.randrange(2), number(r),
+                    r.randrange(2), r.choice(["-", "a", "b,c"])))
+            elif op < 0.86:
                 lines.append(f"warn {r.choice([0, 1, 2, 3, 7])}")
-            elif op < 0.22:
+            elif op < 0.90:
                 lines.append("clear")
-            elif op < 0.50:
+            elif op < 0.93:
                 lines.append(f"reset {r.randrange(2)}")
-            elif op < 0.64:
+            elif op < 0.95:
                 lines.append(f"medic {r.randrange(2)}")
-            elif op < 0.76:
+            elif op < 0.97:
                 lines.append(f"repair {r.randrange(2)}")
-            elif op < 0.88:
+            elif op < 0.99:
                 lines.append(f"ammo {r.randrange(2)}")
-            elif op < 0.96:
-                lines.append("gui")
             else:
-                lines.append("world {} {} {} {} {} {} {}".format(
-                    r.randrange(2), r.choice([0, 1, 3, 4, 5, 9]), r.randrange(2), r.randrange(2),
-                    r.randrange(2), r.randrange(2), r.randrange(2)))
+                lines.append("gui")
         lines.append("clear")
         lines.append("reset 0")
         lines.append("clear")

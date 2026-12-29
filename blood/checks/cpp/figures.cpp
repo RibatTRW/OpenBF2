@@ -22,6 +22,7 @@
 #include <set>
 #include <utility>
 #include <cwchar>
+#include <new>
 #define protected public
 #define private public
 #include "Core/BuildConfig.h"
@@ -43,7 +44,28 @@
 #include "Menu/HudAmmo.h"
 #include "Menu/HudVehicleInformation.h"
 #include "Game/Objects/Game/Kit.h"
+#include "Game/Objects/Game/KitTemplate.h"
+#include "Game/Objects/Game/Soldier.h"
+#include "Game/Objects/Game/RotationalBundle.h"
+#include "Game/Objects/RotationalBundleTemplate.h"
+#include "Game/Objects/GenericFireArmTemplate.h"
 #include "Game/Objects/IAbilityHudComp.h"
+#include "Game/Objects/ICameraObject.h"
+#include "Game/Objects/IObjectTemplate.h"
+#include "Game/Objects/ObjectLayoutAccess.h"
+#include "Game/Objects/IVehicleHudComp.h"
+#include "Game/Objects/IWeaponHudComp.h"
+#include "Game/Objects/VehicleHudCompTemplate.h"
+#include "Game/Objects/WeaponHudCompTemplate.h"
+#include "Game/Objects/WarningHudCompTemplate.h"
+#include "Game/Objects/IObjectComponent.h"
+#include "Game/Objects/GameLogicComp/IArmorGLComp.h"
+#include "Scene/Object/ObjectTypes/Game/IPlayerControlObject.h"
+#include "Physics/IPhysicsNode.h"
+#include "Physics/HeightmapCluster.h"
+#include "Math/Mat4.h"
+#include "Core/Ids.h"
+#include "Game/IGame.h"
 #include "External/BFMeme/Pointer.h"
 #include "Menu/BF2HudManager.h"
 #include "Menu/HudInformationAdapter.h"
@@ -57,11 +79,36 @@
 #endif
 #undef private
 #undef protected
+#define private public
 #define protected public
 static void setKitAbility(dice::hfe::world::Kit* kit, dice::hfe::world::IAbilityHudComp* ability) {
     kit->m_abilityHudComponent = ability;
 }
+static void setKitVehicleHud(dice::hfe::world::Kit* kit, dice::hfe::world::IObjectComponent* hud) {
+    kit->m_vehicleHudComponent = hud;
+}
+static void setKitAbilityGL(dice::hfe::world::Kit* kit, dice::hfe::world::IObjectComponent* ability) {
+    kit->m_abilityGLComponent = ability;
+}
+static void object_zero(dice::hfe::world::IObject* o) { std::memset(static_cast<void*>(o), 0, sizeof(dice::hfe::world::IObject)); }
+static void object_vtable(dice::hfe::world::IObject* o, void** table) { *reinterpret_cast<void***>(o) = table; }
+static void object_template(dice::hfe::world::IObject* o, const dice::hfe::world::IObjectTemplate* t) { o->m_template = t; }
+static void object_parent(dice::hfe::world::IObject* o, dice::hfe::world::IObject* p) { o->m_parent = p; }
+static void object_child(dice::hfe::world::IObject* o, dice::hfe::world::IObject* c) { o->m_child = c; }
+static void object_sibling(dice::hfe::world::IObject* o, dice::hfe::world::IObject* s) { o->m_sibling = s; }
+static void object_flags(dice::hfe::world::IObject* o, unsigned int f) { o->m_flags = f; }
+static void object_armor(dice::hfe::world::IObject* o, void* a) { o->m_armorComponent = static_cast<dice::hfe::world::IObjectComponent*>(a); }
+static void object_physics(dice::hfe::world::IObject* o, void* p) { o->m_physicsNode = p; }
+static void object_vehicle_hud(dice::hfe::world::IObject* o, void* c) { o->m_vehicleHudComponent = static_cast<dice::hfe::world::IObjectComponent*>(c); }
+static void object_weapon_hud(dice::hfe::world::IObject* o, void* c) { o->m_weaponHudComponent = static_cast<dice::hfe::world::IObjectComponent*>(c); }
+static void object_warning_hud(dice::hfe::world::IObject* o, void* c) { o->m_warningHudComponent = static_cast<dice::hfe::world::IObjectComponent*>(c); }
+static void* object_child_value(const dice::hfe::world::IObject* o) { return o->m_child; }
+static void setBundleTemplateMaxRotation(dice::hfe::world::RotationalBundleTemplate* t, float x) { t->m_maxRotation.x = x; }
+static void setWeaponTemplateFields(dice::hfe::world::GenericFireArmTemplate* t, int can, int cannot, float timer, float cross) {
+    t->m_canFireGuiIndex = can; t->m_cannotFireGuiIndex = cannot; t->m_cannotFireTimer = timer; t->m_crosshairFireTime = cross;
+}
 #undef protected
+#undef private
 using namespace dice::hfe::hud;
 #if !DEDICATED
 namespace dice { namespace hfe { namespace hud { class BF2HudManager; } } }
@@ -74,6 +121,7 @@ namespace world { PlayerManager* playerManager = nullptr; }
 }}
 namespace dice { namespace meme { TransformBoundsFilter transformBoundsFilter = nullptr; } }
 static std::string g_kit_trace;
+static std::string* g_player_trace = &g_kit_trace;
 static bool g_ammo_positioned = false;
 static std::string g_ammo_trace;
 static std::string g_vehicle_trace;
@@ -115,6 +163,24 @@ void HudInformationAdapter::setSelectedTeam(int team)
 void HudInformationAdapter::setTeam(int) { g_kit_trace += 'T'; }
 BF2HudManager::BF2HudManager() {}
 BF2HudManager::~BF2HudManager() {}
+void BF2HudManager::selectBoolColor(bool value, bool comparison,
+    float& r, float& g, float& b, float& a,
+    float unequalR, float unequalG, float unequalB, float unequalA,
+    float equalR, float equalG, float equalB, float equalA)
+{
+    g_vehicle_trace += 'c';
+    if (value == comparison) { r = equalR; g = equalG; b = equalB; a = equalA; }
+    else { r = unequalR; g = unequalG; b = unequalB; a = unequalA; }
+}
+void BF2HudManager::selectFloatColor(float value, float comparison,
+    float& r, float& g, float& b, float& a,
+    float otherR, float otherG, float otherB, float otherA,
+    float lessR, float lessG, float lessB, float lessA)
+{
+    g_vehicle_trace += 'C';
+    if (!(value < comparison)) { r = otherR; g = otherG; b = otherB; a = otherA; }
+    else { r = lessR; g = lessG; b = lessB; a = lessA; }
+}
 }
 }
 }
@@ -122,6 +188,36 @@ BF2HudManager::~BF2HudManager() {}
 static unsigned bits(float f) { unsigned u; std::memcpy(&u, &f, 4); return u; }
 static float at_bits(unsigned u) { float f; std::memcpy(&f, &u, 4); return f; }
 static std::string sb(float f) { char b[32]; std::snprintf(b, sizeof b, "%u", bits(f)); return b; }
+static std::string ctxt(const char* p) { return (p && *p) ? std::string(p) : std::string("-"); }
+static std::string wtxt(const wchar_t* p) {
+    if (!p || !*p) return "-";
+    std::string s;
+    for (; *p; ++p) s += (char)*p;
+    return s;
+}
+
+namespace dice { namespace hfe { namespace world {
+IBase* heightmapCluster = nullptr;
+IObject* getRootParent(const IObject* object)
+{
+    IObject* node = const_cast<IObject*>(object);
+    if (!node) return nullptr;
+    while (object_detail::LayoutAccess::parent(node)) node = object_detail::LayoutAccess::parent(node);
+    return node;
+}
+IObject* internalFindFirstChildOfCID(IObject* object, unsigned int firstCid, unsigned int secondCid)
+{
+    for (IObject* n = object; n; n = object_detail::LayoutAccess::sibling(n)) {
+        const IObjectTemplate* t = n->getTemplate();
+        if (t && (t->getClassID() == firstCid || t->getClassID() == secondCid)) return n;
+    }
+    for (IObject* n = object; n; n = object_detail::LayoutAccess::sibling(n)) {
+        IObject* found = internalFindFirstChildOfCID(n->getChild(), firstCid, secondCid);
+        if (found) return found;
+    }
+    return nullptr;
+}
+} } }
 
 #if !DEDICATED
 namespace {
@@ -502,14 +598,40 @@ struct KitLogic : LogicBoundary {
 struct KitPlayer : world::PlayerBoundary {
     bool alive = false, leader = false, unlocked = false;
     int kit = 2, chosen = 0, squad = 0, team = 1;
-    bool getIsAlive() const override { g_kit_trace += 'A'; return alive; }
-    bool getIsSquadLeader() const override { g_kit_trace += 'L'; return leader; }
-    int getKit() const override { g_kit_trace += 'K'; return kit; }
-    int getTeam() const override { g_kit_trace += 'T'; return team; }
-    int getSquadId() const override { g_kit_trace += 'S'; return squad; }
-    int getChosenUnlockLevel(int, int) const override { g_kit_trace += 'C'; return chosen; }
-    bool isUnlocked(int, int, int) override { g_kit_trace += 'U'; return unlocked; }
-    void setChosenUnlockLevel(int, int, int next) override { g_kit_trace += 'W'; chosen = next; }
+    bool commander = false, mandown = false, gasmask = false, free_camera = false, overhead_cam = false;
+    int id = 1;
+    float nv_power = 1.0f, crosshair_fade = 0.0f;
+    unsigned heal_tick = 0, ammo_tick = 0;
+    bool giving_ability = false, repairing = false, giving_replenish = false;
+    world::IObject* vehicle = nullptr;
+    world::IObject* default_vehicle = nullptr;
+    world::ICameraObject* camera = nullptr;
+    std::string name = "player";
+    bool getIsAlive() const override { *g_player_trace += 'A'; return alive; }
+    bool getIsSquadLeader() const override { *g_player_trace += 'L'; return leader; }
+    int getKit() const override { *g_player_trace += 'K'; return kit; }
+    int getTeam() const override { *g_player_trace += 'T'; return team; }
+    int getSquadId() const override { *g_player_trace += 'S'; return squad; }
+    int getChosenUnlockLevel(int, int) const override { *g_player_trace += 'C'; return chosen; }
+    bool isUnlocked(int, int, int) override { *g_player_trace += 'U'; return unlocked; }
+    void setChosenUnlockLevel(int, int, int next) override { *g_player_trace += 'W'; chosen = next; }
+    world::ICameraObject* getCamera() const override { *g_player_trace += 'c'; return camera; }
+    world::IObject* getVehicle() const override { *g_player_trace += 'v'; return vehicle; }
+    world::IObject* getDefaultVehicle() override { *g_player_trace += 'd'; return default_vehicle; }
+    int getId() const override { *g_player_trace += 'I'; return id; }
+    const std::string& getName() const override { *g_player_trace += 'N'; return name; }
+    bool getIsCommander() const override { *g_player_trace += 'M'; return commander; }
+    bool getIsManDown() override { *g_player_trace += 'D'; return mandown; }
+    bool getIsGasMaskOn() const override { *g_player_trace += 'G'; return gasmask; }
+    float getNormalizedNightVisionPower() override { *g_player_trace += 'n'; return nv_power; }
+    float getCrossHairFadeValue() const override { *g_player_trace += 'h'; return crosshair_fade; }
+    bool getFreeCameraEnabled() const override { *g_player_trace += 'F'; return free_camera; }
+    bool getOverheadCameraEnabled() const override { *g_player_trace += 'O'; return overhead_cam; }
+    unsigned int getHealRepairedAtTick() const override { *g_player_trace += 'E'; return heal_tick; }
+    unsigned int getGaveAmmoAtTick() const override { *g_player_trace += 'a'; return ammo_tick; }
+    bool getIsGivingAbility() const override { *g_player_trace += 'b'; return giving_ability; }
+    bool getIsRepairing() const override { *g_player_trace += 'r'; return repairing; }
+    bool getIsGivingReplenish() const override { *g_player_trace += 'p'; return giving_replenish; }
 };
 struct KitAdapter : HudInformationAdapter {
     bool spawn_show = false;
@@ -626,6 +748,13 @@ struct AmmoHud : BF2HudManager {
     bool unknown1E8() override { return unk1e8; }
 };
 struct AmmoEvents : EventManager {
+    unsigned int postEvent(EventCategory, EventNode*, float) override { return 0; }
+    unsigned int postEvent(EventCategory, unsigned int, void*, float) override { g_vehicle_trace += 'E'; return 0; }
+    unsigned int postEventNextUpdate(EventCategory, EventNode*) override { return 0; }
+    unsigned int postEventNextUpdate(EventCategory, unsigned int, void*) override { return 0; }
+    bool processEvents(float) override { return true; }
+    void removePendingEvents() override {}
+    bool removeEvent(unsigned int) override { return true; }
     bool registerEventHandler(EventCategory, IEventListener*, int) override { return true; }
     bool unregisterEventHandler(EventCategory, IEventListener*) override { return true; }
 };
@@ -697,6 +826,190 @@ void ammo(const char* path) {
     delete a;
 }
 
+namespace {
+static int64_t vnothing() { return 0; }
+template <class M> static size_t vslot(M method)
+{
+    ptrdiff_t raw[2];
+    static_assert(sizeof method == sizeof raw, "virtual method pointer is two words");
+    std::memcpy(raw, &method, sizeof raw);
+    return (raw[0] - 1) / 8;
+}
+struct VTable {
+    void* slots[400];
+    VTable() { for (int i = 0; i < 400; ++i) slots[i] = reinterpret_cast<void*>(&vnothing); }
+    template <class M, class F> VTable& on(M method, F* function)
+    {
+        slots[vslot(method)] = reinterpret_cast<void*>(function);
+        return *this;
+    }
+};
+struct FakeObj {
+    alignas(16) unsigned char raw[sizeof(world::IObject)];
+    Mat4 transform;
+    Vec3 position;
+    Vec3 velocity;
+    const std::string* name_ptr;
+    void* qi[8];
+    unsigned qi_iid[8];
+    int qi_count;
+};
+static FakeObj* fo(world::IObject* self) { return reinterpret_cast<FakeObj*>(self); }
+static VTable& object_table()
+{
+    static VTable t;
+    t.on(&world::IObject::queryInterface, +[](world::IObject* self, unsigned iid) -> void* {
+        FakeObj* o = fo(self);
+        for (int i = 0; i < o->qi_count; ++i) if (o->qi_iid[i] == iid) return o->qi[i];
+        return nullptr;
+    });
+    t.on(&world::IObject::getAbsoluteTransformation, +[](world::IObject* self) -> const Mat4* {
+        return &fo(self)->transform;
+    });
+    t.on(&world::IObject::getChild, +[](world::IObject* self) -> world::IObject* {
+        return static_cast<world::IObject*>(object_child_value(self));
+    });
+    t.on(&world::IObject::getName, +[](world::IObject* self) -> const std::string* {
+        return fo(self)->name_ptr;
+    });
+    return t;
+}
+static void fake_init(FakeObj* o)
+{
+    std::memset(static_cast<void*>(o), 0, sizeof(*o));
+    world::IObject* obj = reinterpret_cast<world::IObject*>(o->raw);
+    object_zero(obj);
+    object_vtable(obj, object_table().slots);
+    o->qi_count = 0;
+    o->transform = Mat4{};
+}
+static world::IObject* fake_obj(FakeObj* o) { return reinterpret_cast<world::IObject*>(o->raw); }
+static void fake_qi(FakeObj* o, unsigned iid, void* ptr)
+{
+    if (o->qi_count < 8) { o->qi_iid[o->qi_count] = iid; o->qi[o->qi_count] = ptr; ++o->qi_count; }
+}
+
+struct TemplateStub { void** table; unsigned cid; std::string name; };
+static VTable& template_table()
+{
+    static VTable t;
+    t.on(&world::IObjectTemplate::getClassID, +[](TemplateStub* s) -> unsigned { return s->cid; });
+    t.on(&world::IObjectTemplate::queryInterface, +[](TemplateStub* s, unsigned) -> void* { return nullptr; });
+    t.on(&world::IObjectTemplate::getName, +[](TemplateStub* s) -> const std::string* { return &s->name; });
+    return t;
+}
+static TemplateStub* make_template(unsigned cid, const char* name = "template")
+{
+    TemplateStub* t = new TemplateStub{template_table().slots, cid, name};
+    return t;
+}
+
+struct CameraStub { void** table; Mat4 m; int view_mode; bool toggle_mouse_look; };
+static VTable& camera_table()
+{
+    static VTable t;
+    t.on(&world::ICameraObject::getTransformation, +[](CameraStub* c, float) -> const Mat4* {
+        g_vehicle_trace += 't'; return &c->m;
+    });
+    t.on(&world::ICameraObject::getViewMode, +[](CameraStub* c) -> int { return c->view_mode; });
+    t.on(&world::ICameraObject::getToggleMouseLook, +[](CameraStub* c) -> bool { return c->toggle_mouse_look; });
+    return t;
+}
+
+struct ArmorStub { void** table; float hp; float max; };
+static VTable& armor_table()
+{
+    static VTable t;
+    t.on(&world::IArmorGLComp::getHitPoints, +[](ArmorStub* a) -> float { g_vehicle_trace += 'h'; return a->hp; });
+    t.on(&world::IArmorGLComp::getMaxHitPoints, +[](ArmorStub* a) -> float { g_vehicle_trace += 'm'; return a->max; });
+    return t;
+}
+
+struct VehicleHudStub {
+    void** table;
+    std::string icon;
+    world::VehicleHudInfo info;
+    world::VehicleHudIcons* icons;
+    int gui_true;
+    int gui_false;
+    bool injury;
+    bool panting;
+    void* post;
+};
+static VTable& vehicle_hud_table()
+{
+    static VTable t;
+    t.on(&world::IVehicleHudComp::getHudInfo, +[](VehicleHudStub* s) -> world::VehicleHudInfo* { g_vehicle_trace += 'd'; return &s->info; });
+    t.on(&world::IVehicleHudComp::getVehicleIcon, +[](std::string* out, VehicleHudStub* s, int) { g_vehicle_trace += 'v'; new (out) std::string(s->icon); });
+    t.on(&world::IVehicleHudComp::getGuiIndex, +[](VehicleHudStub* s, bool b) -> int { g_vehicle_trace += 'g'; return b ? s->gui_true : s->gui_false; });
+    t.on(&world::IVehicleHudComp::playInjurySound, +[](VehicleHudStub* s) { g_vehicle_trace += 'n'; s->injury = true; });
+    t.on(&world::IVehicleHudComp::playingPantingSound, +[](VehicleHudStub* s, bool v) { g_vehicle_trace += 'o'; s->panting = v; });
+    t.on(&world::IVehicleHudComp::getEnablePostProcessing, +[](VehicleHudStub* s, int) -> world::IPostProcessComp* { g_vehicle_trace += 'e'; return static_cast<world::IPostProcessComp*>(s->post); });
+    t.on(&world::IVehicleHudComp::getHudIcons, +[](VehicleHudStub* s) -> world::VehicleHudIcons* { return s->icons; });
+    return t;
+}
+
+struct SoldierFaceStub { void** table; bool can_fire; };
+static VTable& soldier_face_table()
+{
+    static VTable t;
+    t.on(&world::ISoldier::getCanFireWeapon, +[](SoldierFaceStub* s) -> bool { g_vehicle_trace += 'f'; return s->can_fire; });
+    return t;
+}
+struct PcoStub {
+    void** table;
+    bool occupied;
+    world::IPlayer* occupant;
+    std::map<int, world::IPlayerControlObject*> pcos;
+    world::IObject* weapons[4];
+    bool sprinting;
+    float stamina;
+    bool ducking;
+    void* soldier_face;
+    world::IObject* iobject;
+};
+static VTable& pco_table()
+{
+    static VTable t;
+    t.on(&world::IPlayerControlObject::queryInterface, +[](PcoStub* s, unsigned iid) -> void* {
+        if (iid == world::IID_ISoldier) return s->soldier_face;
+        if (iid == world::IID_IObject) return s->iobject;
+        return nullptr;
+    });
+    t.on(&world::IPlayerControlObject::isOccupied, +[](PcoStub* s) -> bool { g_vehicle_trace += 'o'; return s->occupied; });
+    t.on(&world::IPlayerControlObject::getOccupingPlayer, +[](PcoStub* s) -> world::IPlayer* { g_vehicle_trace += 'q'; return s->occupant; });
+    t.on(&world::IPlayerControlObject::getPcos, +[](PcoStub* s) -> std::map<int, world::IPlayerControlObject*>* { g_vehicle_trace += 'x'; return &s->pcos; });
+    t.on(&world::IPlayerControlObject::getActiveWeapon, +[](PcoStub* s, int i) -> world::IObject* { g_vehicle_trace += 'w'; return (i >= 0 && i < 4) ? s->weapons[i] : nullptr; });
+    t.on(&world::IPlayerControlObject::getIsSprinting, +[](PcoStub* s) -> bool { g_vehicle_trace += 'b'; return s->sprinting; });
+    t.on(&world::IPlayerControlObject::getSprintStamina, +[](PcoStub* s) -> float { g_vehicle_trace += 'n'; return s->stamina; });
+    t.on(&world::IPlayerControlObject::getIsDucking, +[](PcoStub* s) -> bool { g_vehicle_trace += 'u'; return s->ducking; });
+    return t;
+}
+
+struct VehicleRig {
+    bool soldier_present = false;
+    bool armor_present_flag = false;
+    bool kit_hud_present = false;
+    bool pco_present = false;
+    bool face_present = false;
+    bool hud_commander_shown = false;
+    PcoStub pco{};
+    SoldierFaceStub face{};
+    FakeObj soldier{};
+    bool adapter_present = true;
+    float adapter_alpha = 1.0f;
+    std::string adapter_key;
+    bool player_camera_present = false;
+    CameraStub camera{nullptr, Mat4{}, 0, false};
+    bool v_armor_present = false;
+    ArmorStub armor{nullptr, 0.0f, 1.0f};
+    bool vehicle_hud_present = false;
+    VehicleHudStub vhud{nullptr, "", world::VehicleHudInfo{}, nullptr, 0, 0, false, false, nullptr};
+    FakeObj vehicle{};
+    FakeObj root{};
+};
+} // namespace
+
 struct VehicleAbility : world::IAbilityHudComp {
     bool heal_active = false, repair_active = false, ammo_active = false;
     bool heal_sound = false, repair_sound = false, ammo_sound = false;
@@ -721,15 +1034,35 @@ struct VehicleAbility : world::IAbilityHudComp {
 struct VehicleAdapter : HudInformationAdapter {
     bool mine_value = false, mine_set = false;
     std::string mine_key;
+    std::string float_key; float float_value = 1.0f;
     bool setBool(std::string key, bool value) override {
         g_vehicle_trace += 'B'; mine_key = key; mine_value = value; mine_set = true; return true;
+    }
+    float getFloat(std::string key) override {
+        g_vehicle_trace += 'f'; float_key = key; return float_value;
+    }
+    bool setFloat(std::string key, float value) override {
+        g_vehicle_trace += 'F'; float_key = key; float_value = value; return true;
     }
 };
 struct VehicleHud : BF2HudManager {
     VehicleAdapter* adapter = nullptr;
     world::Kit* kit = nullptr;
+    std::string localized_key;
+    int help_id = -1;
+    bool commander_shown = false;
     world::Kit* getPlayerKit(world::IPlayer*) override { g_vehicle_trace += 'K'; return kit; }
     HudInformationAdapter* getInformationAdapter() override { return adapter; }
+    std::wstring getLocalizedString(std::string key) override {
+        g_vehicle_trace += 'N';
+        localized_key = key;
+        if (key == "HUD_HUD_SQUADINFO_COMMANDER") return L"commander";
+        if (key == "HUD_HUD_SQUADINFO_SQUADLEADER") return L"leader";
+        if (key == "HUD_HUD_SQUADINFO_SQUADMEMBER") return L"member";
+        return L"other";
+    }
+    void disableVOHelpMessage(int id) override { g_vehicle_trace += 'V'; help_id = id; }
+    bool isCommanderShown() override { g_vehicle_trace += 'Q'; return commander_shown; }
 };
 struct VehiclePlayers : world::PlayerManager {
     world::IPlayer* result = nullptr;
@@ -753,29 +1086,91 @@ void vehicle(const char* path) {
     VehicleAbility ability;
     VehicleHud hud;
     AmmoEvents events;
+    VehicleRig rig;
     world::playerManager = &players;
     gameLogic = &logic;
     hudManager = &hud;
     eventManager = &events;
     hud.adapter = &adapter;
+    g_player_trace = &g_vehicle_trace;
     std::vector<unsigned char> kitStorage(sizeof(world::Kit), 0);
     world::Kit* kit = reinterpret_cast<world::Kit*>(kitStorage.data());
     setKitAbility(kit, nullptr);
+    setKitVehicleHud(kit, nullptr);
     hud.kit = kit;
-    HudVehicleInformation* v = new HudVehicleInformation;
+    auto makeV = []() {
+        HudVehicleInformation* p = new HudVehicleInformation;
+        for (float& x : p->m_playerSprintColor) x = 0.0f;
+        for (float& x : p->m_vehicleSprintColor) x = 0.0f;
+        for (float& x : p->m_nightVisionColor) x = 0.0f;
+        p->m_bottomLeftHealthFadedAlpha = 0.0f;
+        p->m_bottomLeftVehicleFadedAlpha = 0.0f;
+        return p;
+    };
+    auto dropV = [](HudVehicleInformation* p) {
+        if (!p) return;
+        // The class frees operator-new strings with delete[] in its destructor; the check
+        // rebuilds with libstdc++, so skip the destructor and reclaim the storage only.
+        ::operator delete(p);
+    };
+    HudVehicleInformation* v = makeV();
+    rig.camera.table = camera_table().slots;
+    rig.armor.table = armor_table().slots;
+    rig.vhud.table = vehicle_hud_table().slots;
+    rig.pco.table = pco_table().slots;
+    rig.face.table = soldier_face_table().slots;
+    rig.face.can_fire = false;
+    fake_init(&rig.vehicle);
+    fake_init(&rig.root);
+    fake_init(&rig.soldier);
+    auto resetRig = [&]() {
+        rig.adapter_present = true; rig.adapter_alpha = 1.0f; rig.adapter_key.clear();
+        adapter.float_key.clear(); adapter.float_value = 1.0f;
+        rig.player_camera_present = false;
+        std::memset(rig.camera.m.m, 0, sizeof(rig.camera.m.m));
+        rig.camera.view_mode = 0; rig.camera.toggle_mouse_look = false;
+        rig.v_armor_present = false; rig.armor.hp = 0.0f; rig.armor.max = 1.0f;
+        rig.vehicle_hud_present = false;
+        rig.vhud.icon.clear(); rig.vhud.info = world::VehicleHudInfo{};
+        rig.vhud.icons = nullptr; rig.vhud.gui_true = 0; rig.vhud.gui_false = 0;
+        rig.vhud.injury = false; rig.vhud.panting = false; rig.vhud.post = nullptr;
+        rig.soldier_present = false; rig.armor_present_flag = false;
+        rig.kit_hud_present = false; rig.pco_present = false; rig.face_present = false;
+        rig.hud_commander_shown = false;
+        rig.pco.occupied = false; rig.pco.occupant = nullptr; rig.pco.pcos.clear();
+        for (world::IObject*& w : rig.pco.weapons) w = nullptr;
+        rig.pco.sprinting = false; rig.pco.stamina = 0.0f; rig.pco.ducking = false;
+        rig.pco.soldier_face = nullptr; rig.pco.iobject = nullptr;
+        rig.face.can_fire = false;
+        fake_init(&rig.vehicle); fake_init(&rig.root); fake_init(&rig.soldier);
+    };
     auto resetWorld = [&]() {
         players.result = nullptr; logic.status = 4; hud.kit = nullptr;
         setKitAbility(kit, nullptr);
+        setKitVehicleHud(kit, nullptr);
         ability.heal_active = ability.repair_active = ability.ammo_active = false;
         ability.heal_sound = ability.repair_sound = ability.ammo_sound = false;
         adapter.mine_value = false; adapter.mine_set = false; adapter.mine_key.clear();
+        player.alive = false; player.leader = false; player.unlocked = false;
+        player.kit = 2; player.chosen = 0; player.squad = 0; player.team = 1;
+        player.commander = false; player.mandown = false; player.gasmask = false;
+        player.free_camera = false; player.overhead_cam = false; player.id = 1;
+        player.nv_power = 1.0f; player.crosshair_fade = 0.0f; player.heal_tick = 0; player.ammo_tick = 0;
+        player.giving_ability = false; player.repairing = false; player.giving_replenish = false;
+        player.vehicle = nullptr; player.default_vehicle = nullptr; player.camera = nullptr;
+        player.name = "player";
+        hud.adapter = &adapter;
+        hud.localized_key.clear(); hud.help_id = -1; hud.commander_shown = false;
+        resetRig();
         g_vehicle_trace.clear();
     };
+    auto txt = [](const std::string& value) { return value.empty() ? std::string("-") : value; };
+    unsigned last_bits = 0;
     auto print = [&]() {
         std::string warns;
         for (int w : v->m_warningSources) warns += (warns.empty() ? "" : ",") + std::to_string(w);
         if (warns.empty()) warns = "-";
-        std::printf("vehicle gui=%d a4=%d f170=%d f294=%d killed=%d health=%s armor=%s pass=%d turret=%d para=%d f020=%d f01c=%s f018=%s | close=%d%d%d | active=%d%d%d | warnings=%zu:%s | adapter=%d:%d:%s | trace=%s\n",
+        std::printf("vehicle gui=%d a4=%d f170=%d f294=%d killed=%d health=%s armor=%s pass=%d turret=%d para=%d f020=%d f01c=%s f018=%s | close=%d%d%d | active=%d%d%d | warnings=%zu:%s | adapter=%d:%d:%s | trace=%s | L=%d %s %s %s %s %s %s %s %s %s %s %s | P=%s %s %s | A=%s:%s:%s,%s,%s,%s,%s,%s,%s,%s:%s:%s:%d:%d | R=%u | PI=%s:%d%d%d:%s:%s:%d%d%d:%s:%s:%d:%s,%s,%s,%s:%s,%s,%s,%s:%s,%s,%s,%s:%d%d%d:%s:%s\n",
             v->getGuiIndex(), v->m_field0a4, v->m_field170, v->m_field294 ? 1 : 0, v->m_killedState ? 1 : 0,
             sb(v->m_playerHealth).c_str(), sb(v->m_vehicleArmor).c_str(), v->m_vehiclePassengersShow ? 1 : 0,
             v->m_turretIconShow ? 1 : 0, v->m_usingParachute ? 1 : 0, v->m_field020 ? 1 : 0,
@@ -785,15 +1180,49 @@ void vehicle(const char* path) {
             v->m_warningSources.size(), warns.c_str(),
             adapter.mine_set ? 1 : 0, adapter.mine_value ? 1 : 0,
             adapter.mine_key.empty() ? "-" : adapter.mine_key.c_str(),
-            g_vehicle_trace.empty() ? "-" : g_vehicle_trace.c_str());
+            g_vehicle_trace.empty() ? "-" : g_vehicle_trace.c_str(),
+            v->m_field174,
+            sb(v->m_field178).c_str(), sb(v->m_field17c).c_str(), sb(v->m_field180).c_str(),
+            sb(v->m_field184).c_str(), sb(v->m_field188).c_str(), sb(v->m_field19c).c_str(),
+            sb(v->m_field1a0).c_str(), sb(v->m_bottomLeftHealthAlpha).c_str(),
+            sb(v->m_bottomLeftVehicleAlpha).c_str(), sb(v->m_bottomLeftHealthFadedAlpha).c_str(),
+            sb(v->m_bottomLeftVehicleFadedAlpha).c_str(),
+            sb(v->m_playerAngle).c_str(), sb(v->m_playerBanking).c_str(), sb(v->m_playerElevation).c_str(),
+            sb(v->m_vehicleArmor).c_str(), txt(v->m_vehicleArmorString).c_str(),
+            sb(v->m_vehicleArmorColor[0]).c_str(), sb(v->m_vehicleArmorColor[1]).c_str(),
+            sb(v->m_vehicleArmorColor[2]).c_str(), sb(v->m_vehicleArmorColor[3]).c_str(),
+            sb(v->m_vehicleSprintColor[0]).c_str(), sb(v->m_vehicleSprintColor[1]).c_str(),
+            sb(v->m_vehicleSprintColor[2]).c_str(), sb(v->m_vehicleSprintColor[3]).c_str(),
+            sb(v->m_vehicleStamina).c_str(),
+            txt(v->m_vehicleIconPath).c_str(),
+            v->m_vehicleArmorShow ? 1 : 0, v->m_vehicleStaminaShow ? 1 : 0,
+            last_bits,
+            sb(v->m_field0bc).c_str(),
+            v->m_field244 ? 1 : 0, v->m_field2ac ? 1 : 0, v->m_field293 ? 1 : 0,
+            sb(v->m_playerStamina).c_str(), sb(v->m_nightVisionGauge).c_str(),
+            v->m_playerStaminaShow ? 1 : 0, v->m_nightVisionGaugeShow ? 1 : 0,
+            v->m_playerHealthShow ? 1 : 0,
+            txt(v->m_playerHealthString).c_str(),
+            txt(hud.localized_key).c_str(), hud.help_id,
+            sb(v->m_playerHealthColor[0]).c_str(), sb(v->m_playerHealthColor[1]).c_str(),
+            sb(v->m_playerHealthColor[2]).c_str(), sb(v->m_playerHealthColor[3]).c_str(),
+            sb(v->m_playerSprintColor[0]).c_str(), sb(v->m_playerSprintColor[1]).c_str(),
+            sb(v->m_playerSprintColor[2]).c_str(), sb(v->m_playerSprintColor[3]).c_str(),
+            sb(v->m_nightVisionColor[0]).c_str(), sb(v->m_nightVisionColor[1]).c_str(),
+            sb(v->m_nightVisionColor[2]).c_str(), sb(v->m_nightVisionColor[3]).c_str(),
+            v->m_squadInfoBarShow ? 1 : 0, v->m_showCommanderIcon ? 1 : 0,
+            v->m_showSquadIcon ? 1 : 0,
+            wtxt(v->m_squadInfoText).c_str(), ctxt(v->m_squadInfoIconPath).c_str());
     };
+    (void)txt;
     while (std::getline(script, line)) {
         std::istringstream in(line);
         std::string op; in >> op;
         g_vehicle_trace.clear();
+        last_bits = 0;
         if (op == "new") {
-            delete v;
-            v = new HudVehicleInformation;
+            dropV(v);
+            v = makeV();
             resetWorld();
         } else if (op == "world") {
             int has, status, kitp, abp, hs, rs, as;
@@ -803,6 +1232,52 @@ void vehicle(const char* path) {
             hud.kit = kitp ? kit : nullptr;
             setKitAbility(kit, abp ? static_cast<world::IAbilityHudComp*>(&ability) : nullptr);
             ability.heal_sound = hs != 0; ability.repair_sound = rs != 0; ability.ammo_sound = as != 0;
+        } else if (op == "adapter") {
+            int present; in >> present; rig.adapter_present = present != 0;
+        } else if (op == "layout") {
+            int f170, f174; unsigned f178, f17c, f180, f184, f188, f19c, f1a0, blh, blv, blhf, blvf, alpha; int ap;
+            in >> f170 >> f174 >> f178 >> f17c >> f180 >> f184 >> f188 >> f19c >> f1a0 >> blh >> blv >> blhf >> blvf >> ap >> alpha;
+            v->m_field170 = f170; v->m_field174 = f174;
+            v->m_field178 = at_bits(f178); v->m_field17c = at_bits(f17c); v->m_field180 = at_bits(f180);
+            v->m_field184 = at_bits(f184); v->m_field188 = at_bits(f188); v->m_field19c = at_bits(f19c);
+            v->m_field1a0 = at_bits(f1a0);
+            v->m_bottomLeftHealthAlpha = at_bits(blh); v->m_bottomLeftVehicleAlpha = at_bits(blv);
+            v->m_bottomLeftHealthFadedAlpha = at_bits(blhf); v->m_bottomLeftVehicleFadedAlpha = at_bits(blvf);
+            rig.adapter_present = ap != 0; rig.adapter_alpha = at_bits(alpha); adapter.float_value = rig.adapter_alpha;
+            HudInformationAdapter* saved_adapter = hud.adapter;
+            hud.adapter = rig.adapter_present ? &adapter : nullptr;
+            v->updateLayout();
+            hud.adapter = saved_adapter;
+        } else if (op == "timer") {
+            int armed; unsigned elapsed, window, dt;
+            in >> armed >> elapsed >> window >> dt;
+            v->m_field020 = armed != 0; v->m_field018 = at_bits(elapsed); v->m_field01c = at_bits(window);
+            float r = v->advanceOccupantTimer(at_bits(dt));
+            last_bits = bits(r);
+        } else if (op == "pangles") {
+            int has_player, present; unsigned m1, m8, m9, m10;
+            in >> has_player >> present >> m1 >> m8 >> m9 >> m10;
+            rig.player_camera_present = present != 0;
+            world::IPlayer* saved = players.result;
+            players.result = has_player ? reinterpret_cast<world::IPlayer*>(&player) : nullptr;
+            player.camera = rig.player_camera_present ? reinterpret_cast<world::ICameraObject*>(&rig.camera) : nullptr;
+            std::memset(rig.camera.m.m, 0, sizeof(rig.camera.m.m));
+            rig.camera.m.m[1] = at_bits(m1); rig.camera.m.m[8] = at_bits(m8);
+            rig.camera.m.m[9] = at_bits(m9); rig.camera.m.m[10] = at_bits(m10);
+            v->updatePlayerAngles(players.result);
+            players.result = saved;
+        } else if (op == "varmor") {
+            int armor_present, show, stam_show, hud_present; unsigned hp, max, stamina; std::string icon;
+            in >> armor_present >> hp >> max >> show >> stam_show >> stamina >> hud_present >> icon;
+            fake_init(&rig.vehicle);
+            world::IObject* obj = fake_obj(&rig.vehicle);
+            rig.armor.hp = at_bits(hp); rig.armor.max = at_bits(max);
+            rig.vhud.icon = icon == "-" ? "" : icon;
+            object_armor(obj, armor_present ? &rig.armor : nullptr);
+            object_vehicle_hud(obj, hud_present ? &rig.vhud : nullptr);
+            v->m_vehicleArmorShow = show != 0; v->m_vehicleStaminaShow = stam_show != 0;
+            v->m_vehicleStamina = at_bits(stamina);
+            v->updateVehicleArmor(obj);
         } else if (op == "warn") {
             int id; in >> id; v->m_warningSources.insert(id);
         } else if (op == "clear") v->clear();
@@ -811,9 +1286,56 @@ void vehicle(const char* path) {
         else if (op == "repair") { int c; in >> c; v->setCloseToRepair(c != 0); }
         else if (op == "ammo") { int c; in >> c; v->setCloseToAmmo(c != 0); }
         else if (op == "gui") { (void)v->getGuiIndex(); }
+        else if (op == "set") {
+            std::string key, val; in >> key >> val;
+            auto b = [&]() { return val != "0"; };
+            auto iv = [&]() { return std::stoi(val); };
+            auto fl = [&]() { return at_bits((unsigned)std::stoul(val)); };
+            if (key == "field0bc") v->m_field0bc = fl();
+            else if (key == "field244") v->m_field244 = b();
+            else if (key == "field2ac") v->m_field2ac = b();
+            else if (key == "field293") v->m_field293 = b();
+            else if (key == "player_health") v->m_playerHealth = fl();
+            else if (key == "player_stamina") v->m_playerStamina = fl();
+            else if (key == "night_vision_gauge") v->m_nightVisionGauge = fl();
+            else if (key == "player_health_show") v->m_playerHealthShow = b();
+            else if (key == "player_stamina_show") v->m_playerStaminaShow = b();
+            else if (key == "night_vision_gauge_show") v->m_nightVisionGaugeShow = b();
+            else if (key == "has_player") players.result = b() ? reinterpret_cast<world::IPlayer*>(&player) : nullptr;
+            else if (key == "has_soldier") rig.soldier_present = b();
+            else if (key == "armor_present") rig.armor_present_flag = b();
+            else if (key == "armor_hp") rig.armor.hp = fl();
+            else if (key == "armor_max") rig.armor.max = fl();
+            else if (key == "kit_present") hud.kit = b() ? kit : nullptr;
+            else if (key == "kit_hud_present") rig.kit_hud_present = b();
+            else if (key == "pco_present") rig.pco_present = b();
+            else if (key == "face_present") rig.face_present = b();
+            else if (key == "sprinting") rig.pco.sprinting = b();
+            else if (key == "sprint_stamina") rig.pco.stamina = fl();
+            else if (key == "can_fire") rig.face.can_fire = b();
+            else if (key == "player_commander") player.commander = b();
+            else if (key == "player_leader") player.leader = b();
+            else if (key == "player_squad") player.squad = iv();
+            else if (key == "player_team") player.team = iv();
+            else if (key == "player_gasmask") player.gasmask = b();
+            else if (key == "player_nv_power") player.nv_power = fl();
+            else if (key == "player_alive") player.alive = b();
+            else if (key == "hud_commander_shown") rig.hud_commander_shown = hud.commander_shown = b();
+            else if (key == "ability_heal_active") ability.heal_active = b();
+            else if (key == "ability_repair_active") ability.repair_active = b();
+            else if (key == "ability_ammo_active") ability.ammo_active = b();
+        } else if (op == "pinfo") {
+            fake_init(&rig.soldier);
+            world::IObject* so = rig.soldier_present ? fake_obj(&rig.soldier) : nullptr;
+            if (so) object_armor(so, rig.armor_present_flag ? &rig.armor : nullptr);
+            if (so) fake_qi(&rig.soldier, world::IID_IPlayerControlObject, rig.pco_present ? &rig.pco : nullptr);
+            rig.pco.soldier_face = rig.face_present ? &rig.face : nullptr;
+            setKitVehicleHud(kit, rig.kit_hud_present ? reinterpret_cast<world::IObjectComponent*>(&rig.vhud) : nullptr);
+            v->updatePlayerInformation(so);
+        }
         print();
     }
-    delete v;
+    dropV(v);
 }
 } // namespace
 #endif
