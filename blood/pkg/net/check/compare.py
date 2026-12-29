@@ -3,7 +3,7 @@
 
     python3 compare.py ORACLE NET [--seeds 8] [--lines 6000] [--work FOLDER]
 
-ORACLE is oracle.cpp built with oracle.mk, NET is `blood build net.main`. Every line of a script is one
+ORACLE is oracle.cpp built with oracle.mk, NET is `blood build net_check.main`. Every line of a script is one
 call; both programs print every field of the class after it, and every field has to be equal. Each seed
 makes five scripts: bit streams, actions, memory streams, a healthy connection, and one whose messages
 come damaged, cut, repeated or made up. The exit code is 0 only when nothing differs.

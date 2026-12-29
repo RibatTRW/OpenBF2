@@ -82,7 +82,7 @@ and through `net script`, and compares every field after every call:
 
 ```
 make -f <repository>/blood/pkg/net/check/oracle.mk ROOT=<repository> oracle   # in a folder outside it; needs g++
-blood build net.main -o <folder>/net
+blood build net_check.main -o <folder>/net
 python3 pkg/net/check/compare.py <folder>/oracle <folder>/net --work <folder>/scripts
 BLOOD=<blood> python3 pkg/net/check/broken.py <folder>/oracle --work <folder>/broken
 ```
