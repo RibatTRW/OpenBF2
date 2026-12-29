@@ -74,11 +74,10 @@ LINES = re.compile(r"objecttemplate\.(create|active|setactive|getactive|activesa
                    r"|deletecomponent|addtemplate|cleartemplatelist|removetemplate|setactivetemplate|setposition|setrotation)"
                    r"|networkableinfo\..*|object\.create|sound\.addsound")
 
-# A child that a script names again is added twice.
+# A sound that a script names again is added twice.
 DAMAGE = ("pkg/game/objects/templates/reader/read.blood", "std.text.eq_ignore_ascii_case(entries[i].name, name)", "false")
-# A property that no family knows is not counted.
-TEST_DAMAGE = ("pkg/game/objects/templates/reader/read.blood", "unknown.insert(property.clone(), times + 1)",
-               "unknown.insert(property.clone(), times)")
+# A template without a name is found.
+TEST_DAMAGE = ("pkg/game/objects/templates/reader/read.blood", "    if name.is_empty() { return .None }\n", "")
 
 NAMES = ["Crate", "crate_top", "Barrel", "winch", "Winch_arm", "raft", "lamp", "kite", "S_horn", "S_Raft_Drip", "s_horn"]
 ODD_NAMES = ["", "", "", " ", "old crate", " raft", "raft ", "lamp\u00e9", "none"]
