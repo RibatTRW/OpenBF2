@@ -6,9 +6,10 @@
 //
 // A line of the script is `object.property`, the folder of the script it came from, and the words, with a tab between
 // them. The line `world` starts again from nothing; `steps` after it asks for the active template after every line.
+// The bindings that set the properties of each family of templates are here too, but the script leaves their lines out.
 //
-// [CHOSEN, not recovered] The sound engine is the game's own null engine. The script console and the object manager are
-// stand-ins, and Object.create makes no object: only what it does to the templates is compared.
+// [CHOSEN, not recovered] The sound engine is the game's own null engine, but for Sound.addSound. The script console
+// and the object manager are stand-ins, and Object.create makes no object: only what it does to the templates is compared.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -46,12 +47,8 @@ namespace dice { namespace hfe {
 extern ClassManager* classManager;
 extern EventManager* eventManager;
 bool isDedicated() { return false; }
-// The other bindings of these modules set properties. None of them has the name of a line played here.
-std::list<ConsoleObject*>& spawnSystemConsoleObjects() { static std::list<ConsoleObject*> none; return none; }
 namespace world {
-std::list<ConsoleObject*>& objTemplFxConsoleObjects() { static std::list<ConsoleObject*> none; return none; }
-std::list<ConsoleObject*>& objTemplVehicleConsoleObjects() { static std::list<ConsoleObject*> none; return none; }
-std::list<ConsoleObject*>& objTemplGameConsoleObjects() { static std::list<ConsoleObject*> none; return none; }
+// The names of the constants belong to the scripts' own reader.
 void addConstantHelper(const string&, unsigned) {}
 // The soldier's skeleton and poses are not part of the list of templates.
 void SoldierTemplate::initAnimation() {}
@@ -78,6 +75,23 @@ template <class T> static T* stand_in(void* method)
     return reinterpret_cast<T*>(&object);
 }
 
+// The null engine, but a line that adds a game sound goes to the real one, which makes a template for it. Starting the
+// real one would open the sound card, so it has only the two fields that this line needs.
+struct Sounds : BfSoundNull
+{
+    void addSound(const string& name) override
+    {
+        alignas(BfSound) static char memory[sizeof(BfSound)];
+        static BfSound* const real = [] {
+            BfSound* s = reinterpret_cast<BfSound*>(memory);
+            new (&s->m_soundIds) std::map<string, int>;
+            new (&s->m_sounds) std::vector<ISound*>;
+            return s;
+        }();
+        real->BfSound::addSound(name);
+    }
+};
+
 static io::INetworkableInfoManager* infos() { return reinterpret_cast<io::INetworkableInfoManager*>(io::networkableInfoManager); }
 
 static void start()
@@ -86,7 +100,7 @@ static void start()
     eventManager = new EventManager;
     io::mainConsole = stand_in<io::OldConsole>(reinterpret_cast<void*>(&no_text));
     objectManager = stand_in<ObjectManager>(reinterpret_cast<void*>(&nothing));
-    g_bfSound = new BfSoundNull;
+    g_bfSound = new Sounds;
     g_soundEngine = g_nullSoundEngine;
     objectTemplateManager = new ObjectTemplateManager;
     io::networkableInfoManager = reinterpret_cast<IBase*>(new io::NetworkableInfoManager);
@@ -110,7 +124,14 @@ static void start()
     (new GameLogicObjTemplBFModule)->init();
 }
 
-static unsigned bits(float f) { unsigned n; memcpy(&n, &f, 4); return n; }
+// Which of the values that are no number a sum gives is up to the compiler, so they all print the same.
+static unsigned bits(float f)
+{
+    if (f != f) return 0x7fc00000;
+    unsigned n;
+    memcpy(&n, &f, 4);
+    return n;
+}
 
 static string small(string s)
 {
@@ -176,6 +197,10 @@ struct NoObject
 // What IO/Console/Console.cpp checks before it calls a binding: that there is one, and the number of words.
 static bool play(const string& line, vector<string> words)
 {
+    // A decal has a rotation of its own, which is a property of the effects and not the place of a child.
+    const IObjectTemplate* active = objectTemplateManager->getActiveObjectTemplate();
+    if (line == "objecttemplate.setrotation" && active && static_cast<const ObjectTemplate*>(active)->getClassID() == CID_DecalTemplate)
+        return false;
     const size_t dot = line.find('.');
     ConsoleObject* binding = mainConsoleObjects->getConsoleObject(line.substr(0, dot), line.substr(dot + 1));
     const int n = static_cast<int>(words.size());
