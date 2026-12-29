@@ -656,6 +656,14 @@ struct KitAdapter : HudInformationAdapter {
     bool setBool(std::string, bool) override { g_kit_trace += 'B'; ++writes; return true; }
     bool getBool(std::string) override { g_kit_trace += 'b'; return spawn_show; }
 };
+struct InitLayer : HudInformationLayer {
+    std::vector<std::string> binds;
+    int registerBool(const std::string& n, bool*) override { binds.push_back("B:" + n); return 1; }
+    int registerInt(const std::string& n, int*) override { binds.push_back("I:" + n); return 1; }
+    int registerFloat(const std::string& n, float*) override { binds.push_back("F:" + n); return 1; }
+    int registerString(const std::string& n, const char**) override { binds.push_back("S:" + n); return 1; }
+    int registerWideString(const std::string& n, const wchar_t**) override { binds.push_back("W:" + n); return 1; }
+};
 struct KitInformation : HudInformationLayer {
     int updated_team = -1;
     std::string death;
@@ -1331,6 +1339,19 @@ struct VehicleLogic : LogicBoundary {
     int getGameStatus() override { return status; }
 };
 
+static void collect_registry(dice::meme::NameTreeNode* n, const std::string& prefix, std::vector<std::string>& out) {
+    for (; n; n = n->next) {
+        if (n->isContainer()) {
+            const char* nm = n->getName();
+            std::string p = prefix + (prefix.empty() ? "" : "/") + (nm ? nm : "");
+            collect_registry(n->getChildren(), p, out);
+        } else if (n->getObject()) {
+            const char* nm = n->getName();
+            out.push_back(prefix + "/" + (nm ? nm : ""));
+        }
+    }
+}
+
 void vehicle(const char* path) {
     std::ifstream script(path);
     std::string line;
@@ -1342,6 +1363,8 @@ void vehicle(const char* path) {
     VehicleHud hud;
     AmmoEvents events;
     VehicleRig rig;
+    RecordingSystem sys;
+    InitLayer layer;
     world::playerManager = &players;
     gameLogic = &logic;
     hudManager = &hud;
@@ -1374,6 +1397,9 @@ void vehicle(const char* path) {
     };
     HudVehicleInformation* v = makeV();
     hud.self = v;
+    unsigned init_occupied = 0, init_blinks = 0;
+    std::vector<std::string> init_sys;
+    std::vector<std::string> init_binds;
     rig.camera.table = camera_table().slots;
     rig.armor.table = armor_table().slots;
     rig.vhud.table = vehicle_hud_table().slots;
@@ -1522,6 +1548,7 @@ void vehicle(const char* path) {
         hud.mode_set = -1; hud.mode_set_prev = false;
         resetRig();
         g_vehicle_trace.clear();
+        init_occupied = 0; init_blinks = 0; init_sys.clear(); init_binds.clear();
     };
     auto txt = [](const std::string& value) { return value.empty() ? std::string("-") : value; };
     unsigned last_bits = 0;
@@ -1541,8 +1568,10 @@ void vehicle(const char* path) {
         auto map_saved = [&]() { HudMap* m = reinterpret_cast<HudMap*>(rig.map_buf); std::string s; for (int i = 0; i != 10; ++i) s += (i ? "," : "") + std::to_string(m->m_field69c[i]); return s; };
         std::string regs; for (int c : events.regs) regs += (regs.empty() ? "" : ",") + std::to_string(c); if (regs.empty()) regs = "-";
         std::string bkstr = std::string(v->m_vehicleIconShow ? "1" : "0") + (v->m_vehicleArmorShow ? "1" : "0") + (v->m_playerHealthShow ? "1" : "0") + ":" + (v->m_playerHealthBlink ? "1" : "0") + (v->m_vehicleArmorBlink ? "1" : "0") + (v->m_playerStaminaBlink ? "1" : "0") + (v->m_nightVisionGaugeBlink ? "1" : "0") + (v->m_vehicleStaminaBlink ? "1" : "0") + ":" + txt(v->m_localKitName) + ":" + std::to_string(rig.whud.lock_state) + ":" + regs;
+        auto joinc = [](const std::vector<std::string>& xs) { std::string r; for (const auto& x : xs) r += (r.empty() ? "" : ",") + x; return r.empty() ? std::string("-") : r; };
+        std::string initstr = std::to_string(init_occupied) + ":" + std::to_string(init_blinks) + ":" + joinc(init_sys) + ":" + joinc(init_binds);
         std::string gestr = std::string(reinterpret_cast<HudMap*>(rig.map_buf)->m_expandedMap ? "1" : "0") + ":" + std::to_string(reinterpret_cast<HudMap*>(rig.map_buf)->m_zoomLevel) + ":" + map_saved() + ":" + std::to_string(hud.vehicle_type) + ":" + std::to_string(events.post_category) + ":" + std::to_string(events.post_id) + ":" + std::string(events.post_null ? "1" : "0");
-        std::printf("vehicle gui=%d a4=%d f170=%d f294=%d killed=%d xh=%d health=%s armor=%s pass=%d turret=%d para=%d f020=%d f01c=%s f018=%s | close=%d%d%d | active=%d%d%d | warnings=%zu:%s | adapter=%d:%d:%s | trace=%s | L=%d %s %s %s %s %s %s %s %s %s %s %s | P=%s %s %s | A=%s:%s:%s,%s,%s,%s,%s,%s,%s,%s:%s:%s:%d:%d | R=%u | PI=%s:%d%d%d:%s:%s:%d%d%d:%s:%s:%d:%s,%s,%s,%s:%s,%s,%s,%s:%s,%s,%s,%s:%d%d%d:%s:%s | EV=%s | GE=%s | BK=%s | VA=%s | V=%s | O=%s\n",
+        std::printf("vehicle gui=%d a4=%d f170=%d f294=%d killed=%d xh=%d health=%s armor=%s pass=%d turret=%d para=%d f020=%d f01c=%s f018=%s | close=%d%d%d | active=%d%d%d | warnings=%zu:%s | adapter=%d:%d:%s | trace=%s | L=%d %s %s %s %s %s %s %s %s %s %s %s | P=%s %s %s | A=%s:%s:%s,%s,%s,%s,%s,%s,%s,%s:%s:%s:%d:%d | R=%u | PI=%s:%d%d%d:%s:%s:%d%d%d:%s:%s:%d:%s,%s,%s,%s:%s,%s,%s,%s:%s,%s,%s,%s:%d%d%d:%s:%s | EV=%s | GE=%s | BK=%s | IN=%s | VA=%s | V=%s | O=%s\n",
             v->getGuiIndex(), v->m_field0a4, v->m_field170, v->m_field294 ? 1 : 0, v->m_killedState ? 1 : 0, v->m_crossHairMode,
             sb(v->m_playerHealth).c_str(), sb(v->m_vehicleArmor).c_str(), v->m_vehiclePassengersShow ? 1 : 0,
             v->m_turretIconShow ? 1 : 0, v->m_usingParachute ? 1 : 0, v->m_field020 ? 1 : 0,
@@ -1585,7 +1614,7 @@ void vehicle(const char* path) {
             v->m_squadInfoBarShow ? 1 : 0, v->m_showCommanderIcon ? 1 : 0,
             v->m_showSquadIcon ? 1 : 0,
             wtxt(v->m_squadInfoText).c_str(), ctxt(v->m_squadInfoIconPath).c_str(),
-            evstr.c_str(), gestr.c_str(), bkstr.c_str(), astr.c_str(), vstr.c_str(), ostr.c_str());
+            evstr.c_str(), gestr.c_str(), bkstr.c_str(), initstr.c_str(), astr.c_str(), vstr.c_str(), ostr.c_str());
     };
     (void)txt;
     while (std::getline(script, line)) {
@@ -1942,6 +1971,18 @@ void vehicle(const char* path) {
             } else {
                 v->handleHudEvent(id, nullptr, nullptr);
             }
+        } else if (op == "init") {
+            layer.binds.clear(); sys.root.m_children = nullptr;
+            g_hudInformationLayer = &layer;
+            v->setSystem(&sys);
+            (void)v->init();
+            init_occupied = v->m_occupiedData ? 1 : 0;
+            init_blinks = v->m_blinkManager ? (unsigned)v->m_blinkManager->m_blinkers.size() : 0;
+            init_sys.clear();
+            collect_registry(sys.root.m_children, "", init_sys);
+            std::sort(init_sys.begin(), init_sys.end());
+            init_binds = layer.binds;
+            std::sort(init_binds.begin(), init_binds.end());
         } else if (op == "update") {
             unsigned dtbits; in >> dtbits;
             configureVehicle();

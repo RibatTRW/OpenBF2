@@ -279,9 +279,18 @@ pub struct Vehicle {
     night_vision_gauge_blink: bool
     vehicle_stamina_blink: bool
     blinkers_present: bool
+    blink_count: i32
     camera_view_mode: i32
     lock_state: i32
     event_regs: Vec<i32>
+    occupied_data: bool
+    init_sys: Vec<str>
+    init_layer: Vec<str>
+    blink_health: Blinker
+    blink_armor: Blinker
+    blink_sprint: Blinker
+    blink_nv: Blinker
+    blink_vehicle: Blinker
     trace: str
 }
 
@@ -362,8 +371,14 @@ pub fn Vehicle.new() -> Vehicle {
         giving_ability: false, repairing: false, giving_replenish: false, tick_count: 0u32,
         vehicle_icon_show: false, local_kit_name: "",
         player_health_blink: false, vehicle_armor_blink: false, player_stamina_blink: false,
-        night_vision_gauge_blink: false, vehicle_stamina_blink: false, blinkers_present: false,
+        night_vision_gauge_blink: false, vehicle_stamina_blink: false, blinkers_present: false, blink_count: 0,
         camera_view_mode: 0, lock_state: 0, event_regs: [1, 0, 2],
+        occupied_data: false, init_sys: [], init_layer: [],
+        blink_health: Blinker.new(0.0, true, true, 0.3, 0.0, 0.7, 0.15, true),
+        blink_armor: Blinker.new(0.0, true, true, 0.3, 0.0, 0.7, 0.15, true),
+        blink_sprint: Blinker.new(0.0, true, true, 0.3, 0.0, 0.7, 0.15, true),
+        blink_nv: Blinker.new(0.0, true, true, 0.3, 0.0, 0.7, 0.15, true),
+        blink_vehicle: Blinker.new(0.0, true, true, 0.3, 0.0, 0.7, 0.15, true),
         trace: "",
     }
 }
@@ -1373,6 +1388,85 @@ pub fn handle_hud_event(mut v: Vehicle, id: u32) {
     }
 }
 
+fn sort_strings(xs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in xs {
+        let at = out.len()
+        let j = 0u64
+        while j < out.len() {
+            if at == out.len() && x < out[j] { at = j }
+            j += 1u64
+        }
+        out.push("")
+        let k = out.len() - 1
+        while k > at {
+            out[k] = out[k - 1].clone()
+            k -= 1u64
+        }
+        out[at] = x.clone()
+    }
+    out
+}
+
+pub fn init(mut v: Vehicle) -> bool {
+    v.occupied_data = true
+    v.init_sys = sort_strings([
+        "BottomLeft/Alpha/BottomLeft_alpha1",
+        "BottomLeft/Alpha/BottomLeft_alpha2",
+        "BottomLeft/Alpha/BottomLeft_nextAlpha1",
+        "BottomLeft/Alpha/BottomLeft_nextAlpha2",
+        "BottomLeft/BottomLeft_nextXPos",
+        "BottomLeft/BottomLeft_XPos",
+    ])
+    let packs: Vec<str> = [
+        "F:BottomLeftHealthAlpha", "F:BottomLeftVehicleAlpha",
+        "F:BottomLeftHealthFadedAlpha", "F:BottomLeftVehicleFadedAlpha",
+        "B:UsingParachute", "F:PlayerStamina", "F:NightVisionGaugeValue",
+        "F:VehicleStamina", "F:PlayerHealth", "F:VehicleArmor",
+        "S:PlayerHealthString", "S:VehicleArmorString", "F:VehicleAngle",
+        "F:VehicleTurretAngle", "F:VehicleBanking", "F:VehicleElevation",
+        "F:VehicleElevationSpeedAngle", "F:PlayerAngle", "F:PlayerBanking",
+        "F:PlayerElevation", "S:AltitudeString", "S:SpeedString", "S:TorqueString",
+        "I:AngleOfAttack", "F:Torque", "F:TorqueAngle", "B:VehiclePassengersShow",
+        "B:VehicleIconShow", "S:VehicleIconPathString", "F:GunnerAngle",
+        "B:WarningIconShow", "S:WarningIconPath", "B:PlayerStaminaShow",
+        "B:VehicleStaminaShow", "B:PlayerHealthShow", "B:PlayerStaminaBlink",
+        "B:NightVisionGaugeBlink", "B:VehicleStaminaBlink", "B:PlayerHealthBlink",
+        "B:VehicleArmorShow", "B:VehicleArmorBlink", "B:TurretIconShow",
+        "B:NightVisionGaugeShow", "B:ReferenceCrossShow", "S:LocalKitNameString",
+        "S:VehicleNameString",
+        "F:PlayerHealthColorRed", "F:PlayerHealthColorGreen", "F:PlayerHealthColorBlue", "F:PlayerHealthColorAlpha",
+        "F:PlayerSprintColorRed", "F:PlayerSprintColorGreen", "F:PlayerSprintColorBlue", "F:PlayerSprintColorAlpha",
+        "F:NightVisionColorRed", "F:NightVisionColorGreen", "F:NightVisionColorBlue", "F:NightVisionColorAlpha",
+        "F:VehicleSprintColorRed", "F:VehicleSprintColorGreen", "F:VehicleSprintColorBlue", "F:VehicleSprintColorAlpha",
+        "F:VehicleArmorColorRed", "F:VehicleArmorColorGreen", "F:VehicleArmorColorBlue", "F:VehicleArmorColorAlpha",
+        "B:CloseToMedic", "B:CloseToRepair", "B:CloseToAmmo", "B:SquadInfoBarShow",
+        "B:ShowCommanderIcon", "B:ShowSquadIcon", "W:SquadInfoText", "S:SquadInfoIconPath",
+        "B:KilledState", "I:GuiIndex",
+    ]
+    let i: i32 = 1
+    while i <= 10 {
+        let p = "${i}"
+        packs.push("B:OccupyingPlayerName${p}Show")
+        packs.push("S:OccupyingPlayerName${p}String")
+        packs.push("I:OccupyingPlayerPos${p}X")
+        packs.push("I:OccupyingPlayerPos${p}Y")
+        packs.push("F:OccupyingPlayer${p}ColorRed")
+        packs.push("F:OccupyingPlayer${p}ColorGreen")
+        packs.push("F:OccupyingPlayer${p}ColorBlue")
+        i += 1
+    }
+    v.init_layer = sort_strings(packs)
+    v.blinkers_present = true
+    v.blink_count = v.blink_count + 5
+    v.blink_health = Blinker.new(v.player_health, true, true, 0.3, 0.0, 0.7, 0.15, true)
+    v.blink_armor = Blinker.new(v.vehicle_armor, true, true, 0.3, 0.0, 0.7, 0.15, true)
+    v.blink_sprint = Blinker.new(v.player_stamina, true, true, 0.3, 0.0, 0.7, 0.15, true)
+    v.blink_nv = Blinker.new(v.night_vision_gauge, true, true, 0.3, 0.0, 0.7, 0.15, true)
+    v.blink_vehicle = Blinker.new(v.vehicle_stamina, true, true, 0.3, 0.0, 0.7, 0.15, true)
+    true
+}
+
 pub fn update_vehicle_hud(mut v: Vehicle, dt: f32) {
     v.trace = "${v.trace}P"
     update_layout(mut v)
@@ -1384,11 +1478,19 @@ pub fn update_vehicle_hud(mut v: Vehicle, dt: f32) {
             if !v.hud_player_alive { active = true }
         }
         if active {
+            if v.blinkers_present {
+                v.player_health_blink = update_with_source(mut v.blink_health, v.player_health, dt)
+                v.vehicle_armor_blink = update_with_source(mut v.blink_armor, v.vehicle_armor, dt)
+                v.player_stamina_blink = update_with_source(mut v.blink_sprint, v.player_stamina, dt)
+                v.night_vision_gauge_blink = update_with_source(mut v.blink_nv, v.night_vision_gauge, dt)
+                v.vehicle_stamina_blink = update_with_source(mut v.blink_vehicle, v.vehicle_stamina, dt)
+            }
             let vehicle_visible = v.bottom_left_vehicle_alpha > 0.0
             v.player_health_show = true
             v.vehicle_icon_show = vehicle_visible
             v.vehicle_armor_show = vehicle_visible
             if !v.field294 { update_proximity(mut v) }
+            v.trace = "${v.trace}d"
             v.trace = "${v.trace}d"
             if v.is_default_vehicle {
                 if v.field0bc >= 0.0 { v.field0bc = (v.field0bc.to_f64() - dt.to_f64()).to_f32() }
@@ -1412,6 +1514,9 @@ pub fn update_vehicle_hud(mut v: Vehicle, dt: f32) {
                     v.local_kit_name = v.root_hud_name.clone()
                 }
             }
+            v.trace = "${v.trace}d"
+            v.trace = "${v.trace}v"
+            v.trace = "${v.trace}c"
             if v.has_vehicle != v.is_default_vehicle {
                 if v.has_vehicle {
                     let save_vinfo = v.vinfo_present

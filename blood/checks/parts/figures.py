@@ -461,7 +461,7 @@ def prox_set(r):
 
 
 def update_set(r):
-    pick = r.randrange(22)
+    pick = r.randrange(23)
     if pick == 0:
         return ["set has_player " + r.choice(["0", "1"]), "set player_alive " + r.choice(["0", "1"])]
     if pick == 1:
@@ -509,6 +509,8 @@ def update_set(r):
         return ["set player_gasmask " + r.choice(["0", "1"]), "set sprinting " + r.choice(["0", "1"]), "set sprint_stamina " + str(bits(r.choice([0.0, 0.5, 1.0])))]
     if pick == 20:
         return ["set hud_commander_shown " + r.choice(["0", "1"]), "set player_nv_power " + str(bits(r.choice([0.0, 0.5, 1.0])))]
+    if pick == 21:
+        return ["init"]
     return ["set player_health_show " + r.choice(["0", "1"]), "set field170 " + r.choice(["0", "1", "2"])]
 
 
@@ -631,11 +633,15 @@ def vehicle_script(seed, scenarios, steps):
             continue
         if kind < 0.90:
             lines.append("set template_present 1")
+            if r.random() < 0.6:
+                lines.append("init")
             for _ in range(r.randint(10, 20)):
                 lines.extend(update_set(r))
             for _ in range(steps):
                 if r.random() < 0.6:
                     lines.append(f"update {bits(r.choice([0.0, 0.01, 0.1, 0.5, 1.0, 2.0, -0.5]))}")
+                elif r.random() < 0.1:
+                    lines.append("init")
                 else:
                     lines.extend(update_set(r))
             continue
