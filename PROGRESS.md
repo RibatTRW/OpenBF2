@@ -32,8 +32,8 @@ Not yet, on December 29:
 
 ## How much of the client is in Blood
 
-OpenBF2's client is 362,390 lines of C++. The Blood code follows files that hold 97,570 of them:
-**27 percent**. A file counts in full even when only part of it is followed, so the true share is
+OpenBF2's client is 362,390 lines of C++. The Blood code follows files that hold 100,414 of them:
+**28 percent**. A file counts in full even when only part of it is followed, so the true share is
 lower. Some of this code is not used by the game yet. An area at 100 percent is not finished.
 
 | Area of the client | C++ lines | In Blood |
@@ -43,13 +43,13 @@ lower. Some of this code is not used by the game yet. An area at 100 percent is 
 | Ground, buildings and objects | 23,344 | 93% |
 | Plants | 6,923 | 77% |
 | Sound | 8,696 | 66% |
-| Your own soldier | 28,237 | 54% |
-| Objects, templates, events and maths | 22,852 | 39% |
+| Your own soldier | 28,237 | 57% |
+| Objects, templates, events and maths | 22,852 | 46% |
 | Weapons and shots | 22,659 | 25% |
 | Text and name tags | 5,395 | 19% |
 | Network | 27,998 | 19% |
+| Vehicles | 18,863 | 14% |
 | Light, water, weather, picture effects | 15,049 | 12% |
-| Vehicles | 18,863 | 10% |
 | Smoke, sparks, tracers, marks | 25,443 | 7% |
 | Menus and display | 60,330 | 7% |
 | Flash menus | 43,245 | 6% |
@@ -65,6 +65,10 @@ Blood code has named since.
 
 ### December 29
 
+- End the sea where the land has no height map.
+- Let only moving objects stop a climber or keep one on a ladder.
+- Climb ladders exactly as the C++ client does.
+- Touch things in the engine's order and push other soldiers.
 - The C++ client can record what it does, tick by tick, so the two clients can be compared.
 - Code for bullets, grenades and rockets: launch, flight, bounce, follow and blast. The game does not use it yet.
 - More of the Blood client's own game world: object classes, script settings and player order. The game does not use it yet.
@@ -111,7 +115,6 @@ Merged code is not always used by the game yet.
 - Write the check that says the client is complete.
 - Fire every weapon.
 - Fly every bullet, grenade and rocket.
-- Move your own soldier exactly as the C++ client does.
 - Read every object script into templates.
 - Show damage, wrecks, kits and supplies.
 - Add recoil, spread, zoom and lock-on.
