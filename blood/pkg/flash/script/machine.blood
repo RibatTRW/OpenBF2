@@ -71,6 +71,14 @@ pub struct Machine<H> {
     random: Random,
     /// The members every new object starts with.
     fresh: Members<Value>,
+    fresh_list: Members<Value>,
+    fresh_words: Members<Value>,
+    fresh_count: Members<Value>,
+    fresh_truth: Members<Value>,
+    fresh_paint: Members<Value>,
+    keys: Keys,
+    intervals: Members<Interval>,
+    next_interval: u32,
     pub natives: Vec<Native<H>>,
     modules: Members<Value>,
     constructors: Members<Value>,
@@ -99,7 +107,10 @@ fn start_machine<H: Storable>(
     let m = Machine {
         host: move host, answer, clip_side, objects: [], functions: [], programs: [],
         envs: [new_environment(no_object())], env: 0, running: 0, call_super: no_function(),
-        root: no_object(), lost: false, random: new_random(), fresh: no_members(), natives: [],
+        root: no_object(), lost: false, random: new_random(), fresh: no_members(),
+        fresh_list: no_members(), fresh_words: no_members(), fresh_count: no_members(),
+        fresh_truth: no_members(), fresh_paint: no_members(), keys: Keys { last: 0, listeners: [] },
+        intervals: no_members(), next_interval: 0, natives: [],
         modules: no_members(), constructors: no_members(), log: [],
         player: flash.natives.player.new_state(),
         game: flash.natives.game.new_state(),
@@ -185,11 +196,17 @@ pub fn new_object<H: Storable>(mut m: Machine<H>) -> ObjectId {
 }
 
 /// `create_array_object()`.
-pub fn new_list<H: Storable>(mut m: Machine<H>) -> ObjectId { make(mut m, .List) }
+pub fn new_list<H: Storable>(mut m: Machine<H>) -> ObjectId {
+    let id = make(mut m, .List)
+    m.objects[id.at.to_u64()].members = m.fresh_list.clone()
+    id
+}
 
 /// `create_dice_string_object(text, length)`: the wide text set and the narrow side empty.
 pub fn new_words<H: Storable>(mut m: Machine<H>, wide: str) -> ObjectId {
-    make(mut m, .Words { narrow: "", wide: wide.clone() })
+    let id = make(mut m, .Words { narrow: "", wide: wide.clone() })
+    m.objects[id.at.to_u64()].members = m.fresh_words.clone()
+    id
 }
 
 /// `array_object_push`.
@@ -205,9 +222,14 @@ fn offer_built_ins<H: Storable>(mut m: Machine<H>) {
     put(mut m.fresh, "addProperty", native_value(mut m, "addProperty", add_property))
     let global = make(mut m, .Plain)
     put(mut m.modules, "_global", .Object(global))
+    offer_strings(mut m)
     let class = make(mut m, .Plain)
     put(mut m.objects[class.at.to_u64()].members, "registerClass", register)
     put(mut m.modules, "Object", .Object(class))
     set_member(mut m, global, "ASSetPropFlags", native_value(mut m, "ASSetPropFlags", do_nothing))
     set_member(mut m, global, "MovieClip", native_value(mut m, "MovieClip", do_nothing))
+    offer_lists(mut m)
+    offer_plain(mut m)
+    offer_math(mut m)
+    offer_keys(mut m)
 }

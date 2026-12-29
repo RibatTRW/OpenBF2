@@ -51,15 +51,18 @@ pub fn same_name(a: str, b: str) -> bool {
 fn slot<T>(m: Members<T>, hash: u32) -> u64 { (hash & (m.table.len().to_u32() - 1)).to_u64() }
 
 fn place<T: Storable>(m: Members<T>, name: str) -> i32 {
+    if m.table.len() == 0 { -1 } else { place_hashed(m, hash_of(name), name) }
+}
+
+fn place_hashed<T: Storable>(m: Members<T>, hash: u32, name: str) -> i32 {
     if m.table.len() == 0 { return -1 }
-    let hash = hash_of(name)
     let at = slot(m, hash)
     if m.table[at].next == EMPTY { return -1 }
     if slot(m, m.table[at].hash) != at { return -1 }
     loop {
         if m.table[at].hash == hash && same_name(m.table[at].name, name) { return at.to_i32() }
         let next = m.table[at].next
-        if next == LAST { return -1 }
+        if next < 0 { return -1 }
         at = next.to_u64()
     }
 }
@@ -73,19 +76,20 @@ fn resize<T: Storable + Clone>(mut m: Members<T>, wanted: i32) {
     for _ in 0..size { m.table.push(Entry { next: EMPTY, hash: 0, name: "", value: .None }) }
     for e in old {
         if e.next != EMPTY {
-            if e.value is .Some(v) { add(mut m, e.name, v) }
+            if e.value is .Some(v) { add_hashed(mut m, e.hash, e.name, v) }
         }
     }
 }
 
-fn add<T: Storable + Clone>(mut m: Members<T>, name: str, value: T) {
+fn add<T: Storable + Clone>(mut m: Members<T>, name: str, value: T) { add_hashed(mut m, hash_of(name), name, value) }
+
+fn add_hashed<T: Storable + Clone>(mut m: Members<T>, hash: u32, name: str, value: T) {
     if m.table.len() == 0 {
         resize(mut m, 16)
     } else if m.count * 3 > m.table.len().to_i32() * 2 {
         resize(mut m, m.count * 2)
     }
     m.count += 1
-    let hash = hash_of(name)
     let at = slot(m, hash)
     let new = Entry { next: LAST, hash, name: name.clone(), value: Option.Some(value.clone()) }
     if m.table[at].next == EMPTY {
@@ -107,12 +111,21 @@ fn add<T: Storable + Clone>(mut m: Members<T>, name: str, value: T) {
     m.table[blank] = std.mem.replace(mut m.table[at], new)
 }
 
-pub fn put<T: Storable + Clone>(mut m: Members<T>, name: str, value: T) {
-    let at = place(m, name)
+pub fn put<T: Storable + Clone>(mut m: Members<T>, name: str, value: T) { put_hashed(mut m, hash_of(name), name, value) }
+
+/// Empties the place of a name without closing the chain over it or lowering the count, as the
+/// C++ `invalidate` does.
+fn forget<T: Storable + Clone>(mut m: Members<T>, hash: u32, name: str) {
+    let at = place_hashed(m, hash, name)
+    if at >= 0 { m.table[at.to_u64()] = Entry { next: EMPTY, hash: 0, name: "", value: .None } }
+}
+
+fn put_hashed<T: Storable + Clone>(mut m: Members<T>, hash: u32, name: str, value: T) {
+    let at = place_hashed(m, hash, name)
     if at >= 0 {
         m.table[at.to_u64()].value = Option.Some(value.clone())
     } else {
-        add(mut m, name, value)
+        add_hashed(mut m, hash, name, value)
     }
 }
 

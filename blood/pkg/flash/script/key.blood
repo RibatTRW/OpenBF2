@@ -1,0 +1,102 @@
+/// The `Key` module and the game's key presses. Follows gameswf_action.cpp.
+namespace flash.script
+
+struct Keys { last: i32, listeners: Vec<ObjectId> }
+
+fn key_add<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if call.args.len() < 1 {
+        log_line(mut m, "key_add_listener needs one argument (the listener object)")
+        return
+    }
+    let who = if call.args[0] is .Object(id) { id } else { no_object() }
+    if is_no_object(who) {
+        log_line(mut m, "key_add_listener passed a NULL object; ignored")
+        return
+    }
+    add_key_listener(mut m, who)
+}
+
+fn key_remove<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if call.args.len() < 1 {
+        log_line(mut m, "key_remove_listener needs one argument (the listener object)")
+        return
+    }
+    let who = if call.args[0] is .Object(id) { id } else { no_object() }
+    if is_no_object(who) {
+        log_line(mut m, "key_remove_listener passed a NULL object; ignored")
+        return
+    }
+    remove_key_listener(mut m, who)
+}
+
+/// `add_key_listener`: a listener is told once however often it is added.
+pub fn add_key_listener<H: Storable>(mut m: Machine<H>, who: ObjectId) {
+    for x in m.keys.listeners { if x == who { return } }
+    m.keys.listeners.push(who)
+}
+
+pub fn remove_key_listener<H: Storable>(mut m: Machine<H>, who: ObjectId) {
+    let kept: Vec<ObjectId> = []
+    for x in m.keys.listeners { if x != who { kept.push(x) } }
+    m.keys.listeners = kept
+}
+
+/// `get_last_key_pressed`.
+pub fn last_key<H: Storable>(m: Machine<H>) -> i32 { m.keys.last }
+
+fn key_ascii<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if m.keys.last > 0 { result = .Text(from_bytes([m.keys.last.to_u8()])) }
+}
+
+fn key_code<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) { result = .Number(m.keys.last.to_f64()) }
+
+/// Only Enter is ever down, and only where the game says it was pressed since the last question.
+fn key_is_down<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if call.args.len() < 1 {
+        log_line(mut m, "key_is_down needs one argument (the key code)")
+        return
+    }
+    let down = false
+    if arg_whole(m, call, 0) == 13 { down = data_whole(ask(mut m, "gameswf.asyncKeyState", [.Whole(13)])) == 0x8001 }
+    result = .Flag(down)
+}
+
+fn key_is_toggled<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) { result = .Flag(false) }
+
+/// `notify_key_event`: codes 0 to 223. The listeners added while others are told wait for the next key.
+pub fn key_event<H: Storable>(mut m: Machine<H>, code: i32, down: bool) {
+    if code < 0 || code >= 224 { return }
+    if down { m.keys.last = code }
+    let n = m.keys.listeners.len()
+    for i in 0..n {
+        if i >= m.keys.listeners.len() { break }
+        let who = m.keys.listeners[i]
+        if get_member(mut m, who, if down { "onKeyDown" } else { "onKeyUp" }) is .Some(method) {
+            // The C++ gives no environment, which a script function cannot run without.
+            let e = m.objects[who.at.to_u64()].env
+            if e == 0 && !is_no_object(m.root) { e = environment_of(m, m.root) }
+            let _ = call_method(mut m, method, e, who, 0, 0)
+        }
+    }
+}
+
+const KEY_NAMES: Vec<(str, i32)> = [
+    ("BACKSPACE", 8), ("CAPSLOCK", 20), ("CONTROL", 17), ("DELETEKEY", 46), ("DOWN", 40), ("END", 35),
+    ("ENTER", 13), ("ESCAPE", 27), ("HOME", 36), ("INSERT", 45), ("LEFT", 37), ("PGDN", 33),
+    ("PGUP", 34), ("RIGHT", 39), ("SHIFT", 16), ("SPACE", 32), ("TAB", 9), ("UP", 38), ("_0", 48),
+    ("_1", 49), ("_2", 50), ("_3", 51), ("_4", 52), ("_5", 53), ("_6", 54), ("_7", 55), ("_8", 56),
+    ("_9", 57),
+]
+
+fn offer_keys<H: Storable>(mut m: Machine<H>) {
+    let all = m.fresh.clone()
+    for k in KEY_NAMES { put(mut all, k.0, .Number(k.1.to_f64())) }
+    put(mut all, "addListener", native_value(mut m, "addListener", key_add))
+    put(mut all, "getAscii", native_value(mut m, "getAscii", key_ascii))
+    put(mut all, "getCode", native_value(mut m, "getCode", key_code))
+    put(mut all, "isDown", native_value(mut m, "isDown", key_is_down))
+    put(mut all, "isToggled", native_value(mut m, "isToggled", key_is_toggled))
+    put(mut all, "removeListener", native_value(mut m, "removeListener", key_remove))
+    let module = made_with(mut m, .Plain, all)
+    put(mut m.modules, "Key", module)
+}
