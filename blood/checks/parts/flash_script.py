@@ -564,11 +564,18 @@ def without_skipped(cases, answers):
     return kept, scripts, calls
 
 
+# What the C++ answered, for the damaged copy's run of the same cases.
+CPP_SIDE = {}
+
+
 def compare(oracle, program, cases, folder, seconds):
     """(compared, left out scripts, left out calls, [(case, line number, C++ line, Blood line)])"""
     folder.mkdir(parents=True, exist_ok=True)
-    cpp = run_cpp(oracle, cases, folder / "cpp.txt")
-    kept, scripts, calls = without_skipped(cases, cpp)
+    key = (cases[0][0], len(cases))
+    if key not in CPP_SIDE:
+        cpp = run_cpp(oracle, cases, folder / "cpp.txt")
+        CPP_SIDE[key] = (cpp, *without_skipped(cases, cpp))
+    cpp, kept, scripts, calls = CPP_SIDE[key]
     blood = run_blood(program, kept, folder / "blood.txt", seconds)
     different = []
     for name, _, _ in kept:

@@ -97,11 +97,12 @@ extern "C" void __wrap__ZNK7gameswf11ref_counted8drop_refEv(const gameswf::ref_c
 {
 	if (frees) __real__ZNK7gameswf11ref_counted8drop_refEv(o);
 }
-// Cutting a text to a length below -1 writes in front of the text's own memory; -1 only ends it.
+// Cutting a text to a length below -1 writes in front of the text's own memory. -1 only ends it, but
+// leaves one of 15 bytes or more without its end mark, so the engine reads on into other memory.
 extern "C" void __real__ZN9tu_string6resizeEi(tu_string*, int);
 extern "C" void __wrap__ZN9tu_string6resizeEi(tu_string* t, int size)
 {
-	if (size < -1) _exit(9);
+	if (size < -1 || (size == -1 && t->length() >= 15)) _exit(9);
 	__real__ZN9tu_string6resizeEi(t, size);
 }
 namespace tu_timer { uint64 get_profile_ticks() { return 0; } }
