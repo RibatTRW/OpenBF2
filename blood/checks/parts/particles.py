@@ -1,8 +1,10 @@
 """The particles of ten effects, and of settings drawn at random, against the C++ client's own particle classes.
 
 Both sides play one script: an emitter's settings, where it is, its ground, the wind and the ticks. Every number of
-every particle is compared after every tick, bit for bit: place, speed, age, size, colour and opacity by their share of
-life, turn and picture frame. The ten effects' settings are read from the installed game.
+every particle is compared after every tick, bit for bit: place, speed, age, turn and picture frame, and its size,
+opacity and colour. The game's shaders work the last three out for sprites, flat sprites and trails, and the colour of
+meshes too, so there the C++ side applies the shaders' formula to its own template's settings and the particle's own
+share of life. The ten effects' settings are read from the installed game.
 """
 import concurrent.futures
 import math
@@ -25,7 +27,7 @@ SOURCES = ["Geom/ParticleSystem/NSAParticleSystemTemplate.cpp", "Geom/ParticleSy
 DAMAGE = ("pkg/scene/particles.blood", "const STEP: f32 = 0.01\n", "const STEP: f32 = 0.0101\n")
 # The part's own tests also look at marks and tracers, which no particle damage touches.
 MARK_DAMAGE = ("pkg/scene/marks.blood", "const MOST_ON_GROUND: u64 = 63", "const MOST_ON_GROUND: u64 = 64")
-EFFECTS = ["ambient/staticfx/e_samb_bp2onlysmoke2", "damagestates/e_dstate_land_fire",
+EFFECTS = ["ambient/staticfx/e_samb_onlysmoke", "damagestates/e_dstate_land_fire",
            "damagestates/e_dstate_land_heavysmoke", "impacts/bhits/small/e_bhit_s_concrete",
            "impacts/bhits/small/e_bhit_s_metalsolid", "impacts/bhits/small/e_bhit_s_wood",
            "impacts/explosions/e_exp_grenade/e_exp_grenade", "vehicles/misc/e_flare_decoy/e_flare_decoy",
@@ -114,6 +116,10 @@ def drawn(seed, kind):
         "collisionenable": yes(0.4), "collisionspeedalongnormal": u(0, 1), "collisionspeedalongplane": u(0, 1),
         "emitprio": r.choice(["Low", "Medium", "High"]),
     }
+    # A series of its own keeps the motions of the other settings as they are without colours.
+    paint = random.Random(-1 - seed * 8 - kind)
+    shade = lambda: "/".join(number(paint.uniform(0, 1)) for _ in range(3))
+    settings |= {"color1": shade(), "color2": shade(), "colorblendgraph": "/".join(number(paint.uniform(-1, 1)) for _ in range(4))}
     if kind == 1:
         settings |= {"randomrotation": three(-180, 180), "randomrotationspeed": three(-300, 300),
                      "rotationspeed": three(-300, 300), "directionalscale": number(r.choice([0, 0, 0.1]))}
@@ -167,14 +173,16 @@ def compare(ctx, engine, port, folder, label, lines):
     return len(cpp) - ticks, unequal, int(a.stderr.split()[0]), int(b.stdout.split()[0]), ticks
 
 
-def row(ctx, engine, port, kind, scripts, note, tag):
+def row(ctx, engine, port, kind, scripts, groups, note, tag):
+    """One row over all scripts. Each group of them, by label, must give off particles."""
     folder = ctx.work / "particles" / f"{kind.replace(' ', '-')}-{tag}"
     folder.mkdir(parents=True, exist_ok=True)
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        got = list(pool.map(lambda s: compare(ctx, engine, port, folder, *s), scripts.items()))
-    if not got or any(particles <= 0 for particles, *_ in got) and tag == "effects":
-        raise common.Failed("an effect gave off no particle, so nothing was compared")
-    particles, unequal, cpp_ns, blood_ns, _ = (sum(column) for column in zip(*got))
+        got = dict(zip(scripts, pool.map(lambda s: compare(ctx, engine, port, folder, *s), scripts.items())))
+    for name, labels in groups.items():
+        if not sum(got[label][0] for label in labels):
+            raise common.Failed(f"{name} gave off no particle, so nothing of it was compared")
+    particles, unequal, cpp_ns, blood_ns, _ = (sum(column) for column in zip(*got.values()))
     return common.Row(NAME, kind, particles, unequal, cpp_ns / particles, blood_ns / particles, note)
 
 
@@ -188,15 +196,16 @@ def check(ctx, damaged):
     missing = common.unpack(common.mounted_files(ctx.data), files, scripts)
     if missing:
         raise common.Failed(f"not in the game's archives: {', '.join(missing)}")
-    effects = {}
+    effects, groups = {}, {}
     for file in files:
-        for name, (kind, settings) in systems((scripts / file).read_text(errors="replace")).items():
-            effects[name] = played(name, kind, settings)
+        found = systems((scripts / file).read_text(errors="replace"))
+        effects |= {name: played(name, kind, settings) for name, (kind, settings) in found.items()}
+        groups[file] = list(found)
     lots = {f"{seed}-{kind}": drawn(seed, kind) for seed in range(SEEDS) for kind in KINDS.values()}
     return [
-        row(ctx, engine, port, "ten effects", effects,
+        row(ctx, engine, port, "ten effects", effects, groups,
             f"every particle of the {len(effects)} emitters of ten effects after every tick for ten seconds; cases are particles", tag),
-        row(ctx, engine, port, "drawn settings", lots,
+        row(ctx, engine, port, "drawn settings", lots, {"every emitter": list(lots)},
             f"{len(lots)} emitters with settings by lot, moved, turned, stopped and ticked unevenly", tag),
         tests.run(ctx, NAME, "pkg/scene", MARK_DAMAGE if damaged else None,
                   "the part's own tests of smoke, marks, tracers and empty cases"),

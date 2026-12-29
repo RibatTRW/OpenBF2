@@ -125,7 +125,8 @@ static void take(IParticleSystemTemplate* t, int type, const std::string& c, con
     SPRITE("particlemaxsize", setParticleMaxSize, number(v)) SPRITE("randomsize", setRandomSize, number(v))
     SPRITE("randomintensity", setRandomIntensity, number(v)) SPRITE("sizegraph", setSizeGraph, vec4(v))
     SPRITE("alphacull", setAlphaCull, number(v)) SPRITE("directionalscale", setDirectionalScale, number(v))
-    SPRITE("isstaticsystem", setIsStaticSystem, truth(v))
+    SPRITE("isstaticsystem", setIsStaticSystem, truth(v)) SPRITE("color1", setColor1, vec3(v)) SPRITE("color2", setColor2, vec3(v))
+    SPRITE("colorblendgraph", setColorBlendGraph, vec4(v))
     if (c == "randomrotation") { if (t1) t1->setRandomRotation(vec3(v)); }
     if (c == "randomrotationspeed") { if (t1) t1->setRandomRotationSpeed(vec3(v)); }
     if (c == "rotationspeed") { if (t1) t1->setRotationSpeed(vec3(v)); }
@@ -142,10 +143,27 @@ static void take(IParticleSystemTemplate* t, int type, const std::string& c, con
     if (t2 && c == "mintrailvelocity") { t2->setMinTrailVelocity(number(v)); return; }
 }
 
-struct Run { int type; IParticleSystemInstance* instance; };
+struct Run { int type; IParticleSystemInstance* instance; IParticleSystemTemplate* shape; };
 
 static void words(const float* p, std::initializer_list<int> which)
 { for (int i : which) std::printf(" %08x", bits(p[i])); }
+
+static float curve(const Vec4& g, float t) { return ((g.x * t + g.y) * t + g.z) * t + g.w; }
+
+// The renderer hands these settings to the game's shaders as they are, and the shaders work the rest out like this.
+static void look(const Run& r, float share, float luck)
+{
+    const IParticleSpriteSystemTemplate* const t = static_cast<const IParticleSpriteSystemTemplate*>(r.shape);
+    if (r.type != 1)
+    {
+        const float size = std::min(curve(t->getSizeGraph(), share), 1.0f) * t->getParticleMaxSize() + luck;
+        const float alpha = std::min(std::max(curve(t->getTransparencyGraph(), share), 0.0f), 1.0f);
+        std::printf(" %08x %08x", bits(size), bits(alpha));
+    }
+    const float blend = std::min(curve(t->getColorBlendGraph(), share), 1.0f);
+    const Vec3 a = t->getColor1(), b = t->getColor2();
+    std::printf(" %08x %08x %08x", bits(a.x + (b.x - a.x) * blend), bits(a.y + (b.y - a.y) * blend), bits(a.z + (b.z - a.z) * blend));
+}
 
 static void show(const Run& r, ParticleSystemManager* m, float dt)
 {
@@ -162,6 +180,7 @@ static void show(const Run& r, ParticleSystemManager* m, float dt)
             const float* p = psmInstanceB<float**>(self, 0x14)[(psmInstanceB<unsigned int>(self, 0x178) + k) & mask];
             words(p, { 1, 2, 3, 4, 5, 6, 35, 36, 37, 38, 39, 40, 30, 29, 32, 34, 25, 26, 27 });
             for (unsigned int i = 0; i < 6 * psmDescriptor2<unsigned int>(descriptor, 0x220); ++i) std::printf(" %08x", bits(p[7 + i]));
+            look(r, p[30], 0.0f);
             std::printf("\n");
         }
         return;
@@ -178,6 +197,7 @@ static void show(const Run& r, ParticleSystemManager* m, float dt)
             psmSpriteField<float>(m->m_particleSystemRenderer, 0x1C3C) = dt;
             psmUpdateParticleDrawState(m->m_particleSystemRenderer, raw, d, self);
             words(p, { 18, 19, 20, 6, 7, 8, 24, 25, 26, 27, 28, 29, 9, 10, 4, 32, 31, 30, 12, 22 });
+            look(r, p[9], p[10]);
         }
         else if (r.type == 4)
         {
@@ -185,6 +205,7 @@ static void show(const Run& r, ParticleSystemManager* m, float dt)
             psmUpdateNsaDrawState(m->m_nsaParticleSystemRenderer, raw, d, self, view);
             words(p, { 1, 2, 3, 4, 5, 6, 23, 24, 25, 26, 27, 28, 29, 30, 31, 9, 12, 19, 34, 33, 32,
                        38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49 });
+            look(r, p[9], p[12]);
         }
         else
         {
@@ -196,6 +217,7 @@ static void show(const Run& r, ParticleSystemManager* m, float dt)
                 std::printf(" %08x", bits(psmDrawField<float>(raw, at)));
             const float* const matrix = psmDrawField<Mat4>(raw, 4).m;
             for (int k : { 0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14 }) std::printf(" %08x", bits(matrix[k]));
+            look(r, psmDrawField<float>(raw, 0x5C), 0.0f);
         }
         std::printf("\n");
     }
@@ -274,7 +296,7 @@ int main()
             IParticleSystemInstance* const made = psm_createInstance(m, shape);
             made->reserved13(reinterpret_cast<intptr_t>(&parent));
             made->reserved03(false);
-            runs.push_back(Run{ type, made });
+            runs.push_back(Run{ type, made, shape });
         }
         else if (op == "stop") runs.back().instance->reserved04();
         else if (op == "moving") { Vec3 d; float speed; rest >> speed >> d.x >> d.y >> d.z; runs.back().instance->reserved16(d); runs.back().instance->reserved19(speed); }
