@@ -129,7 +129,8 @@ static std::string* g_player_trace = &g_kit_trace;
 static bool g_ammo_positioned = false;
 static std::string g_ammo_trace;
 static std::string g_vehicle_trace;
-namespace dice { namespace meme { bool positionPointer(System*, Pointer*, float, float) { g_ammo_positioned = true; g_ammo_trace += 'P'; return true; } } }
+namespace dice { namespace meme { bool positionPointer(System*, Pointer*, float, float) { g_ammo_positioned = true; g_ammo_trace += 'P'; return true; }
+int& Bf2MenuMapNode::savedZoomSlot(int type) { return reinterpret_cast<int*>(m_field69c)[type]; } } }
 [[noreturn]] static void fixtureUnsupported(const char* name)
 {
     std::fprintf(stderr, "[FRAGMENT] unsupported %s\n", name);
@@ -762,8 +763,12 @@ struct AmmoHud : BF2HudManager {
     bool unknown1E8() override { return unk1e8; }
 };
 struct AmmoEvents : EventManager {
+    int post_category = -1, post_id = -1;
+    bool post_null = false;
     unsigned int postEvent(EventCategory, EventNode*, float) override { return 0; }
-    unsigned int postEvent(EventCategory, unsigned int, void*, float) override { g_vehicle_trace += 'E'; return 0; }
+    unsigned int postEvent(EventCategory c, unsigned int i, void* d, float) override {
+        g_vehicle_trace += 'E'; post_category = int(c); post_id = int(i); post_null = d == nullptr; return 0;
+    }
     unsigned int postEventNextUpdate(EventCategory, EventNode*) override { return 0; }
     unsigned int postEventNextUpdate(EventCategory, unsigned int, void*) override { return 0; }
     bool processEvents(float) override { return true; }
@@ -1211,6 +1216,9 @@ struct VehicleRig {
     unsigned msg_f08 = 0;
     unsigned msg_f0c = 0;
     int player_from_mode = 0;
+    int event_player_mode = 0;
+    int local_id = 1;
+    int other_id = 1;
     KitPlayer other_player;
 };
 static VehicleRig* g_vrig = nullptr;
@@ -1218,6 +1226,13 @@ static VTable& cross_parent_table()
 {
     static VTable t;
     t.on(&world::IPlayerControlObject::getOccupingPlayer, +[](FakeObj*) -> world::IPlayer* { g_vehicle_trace += 'q'; return g_vrig ? g_vrig->cross_occupant : nullptr; });
+    return t;
+}
+static VTable& map_table()
+{
+    static VTable t;
+    t.on(&dice::meme::Bf2MenuMapNode::updateViewBounds, +[](dice::meme::Bf2MenuMapNode*) { g_vehicle_trace += 'U'; });
+    t.on(&dice::meme::Bf2MenuMapNode::recenterOnPlayer, +[](dice::meme::Bf2MenuMapNode*) { g_vehicle_trace += 'R'; });
     return t;
 }
 } // namespace
@@ -1269,6 +1284,8 @@ struct VehicleHud : BF2HudManager {
     int hud_mode = 0;
     bool hud_commander_mode = false;
     bool hud_player_alive = false;
+    int vehicle_type = -1;
+    bool paint = false;
     HudVehicleInformation* self = nullptr;
     HudVehicleInformation* getVehicleInformation() override { return self; }
     dice::hfe::menu::Ref2System* getSystem() override { return nullptr; }
@@ -1291,6 +1308,9 @@ struct VehicleHud : BF2HudManager {
     int getMode() override { g_vehicle_trace += 'g'; return hud_mode; }
     bool isCommanderMode(int) override { g_vehicle_trace += 'm'; return hud_commander_mode; }
     bool isPlayerAlive(world::IPlayer*) override { g_vehicle_trace += 'a'; return hud_player_alive; }
+    int getPlayerVehicleType(world::IPlayer*) override { g_vehicle_trace += 'T'; return vehicle_type; }
+    void disablePointer() override { g_vehicle_trace += 'X'; }
+    bool getPaint() override { g_vehicle_trace += 'Y'; return paint; }
 };
 struct VehiclePlayers : world::PlayerManager {
     world::IPlayer* result = nullptr;
@@ -1387,6 +1407,16 @@ void vehicle(const char* path) {
         rig.weapon_present = false; rig.weapon_flags = 0; rig.weapon_hud_present = false;
         rig.adapter_float_value = 1.0f; adapter.float_key.clear(); adapter.float_value = 1.0f;
         rig.map_present = false; rig.overhead_zoom_active = false;
+        std::memset(rig.map_buf, 0, sizeof rig.map_buf);
+        {
+            HudMap* m = reinterpret_cast<HudMap*>(rig.map_buf);
+            static const int initial_saved[10] = {1, 1, 0, 1, 0, 1, 1, 1, 1, 1};
+            for (int i = 0; i != 10; ++i) m->m_field69c[i] = initial_saved[i];
+            m->m_zoomLevel = 1;
+        }
+        hud.paint = false; hud.vehicle_type = -1;
+        rig.event_player_mode = 0; rig.local_id = 1; rig.other_id = 1;
+        rig.other_player = KitPlayer();
         rig.framework_present = false; rig.post_present = false;
         rig.cam_present = false; rig.cam_hud_present = false;
         rig.game_present = false; rig.game_demo = false;
@@ -1447,6 +1477,7 @@ void vehicle(const char* path) {
         rig.vhud.info.useSelectionIcons = rig.use_selection_icons;
         rig.whud.info.displaySelectOnActivation = rig.weapon_display_select;
         rig.vhud.post = rig.post_present ? &rig.post : nullptr;
+        *reinterpret_cast<void***>(rig.map_buf) = map_table().slots;
         rig.map_present ? reinterpret_cast<HudMap*>(rig.map_buf)->m_overheadZoomActive = rig.overhead_zoom_active : false;
         hud.map = rig.map_present ? reinterpret_cast<HudMap*>(rig.map_buf) : nullptr;
         setKitVehicleHud(kit, rig.kit_hud_present ? reinterpret_cast<world::IObjectComponent*>(&rig.vhud) : nullptr);
@@ -1466,6 +1497,7 @@ void vehicle(const char* path) {
         ability.heal_active = ability.repair_active = ability.ammo_active = false;
         ability.heal_sound = ability.repair_sound = ability.ammo_sound = false;
         adapter.mine_value = false; adapter.mine_set = false; adapter.mine_key.clear();
+        events.post_category = -1; events.post_id = -1; events.post_null = false;
         player.alive = false; player.leader = false; player.unlocked = false;
         player.kit = 2; player.chosen = 0; player.squad = 0; player.team = 1;
         player.commander = false; player.mandown = false; player.gasmask = false;
@@ -1496,7 +1528,9 @@ void vehicle(const char* path) {
         std::string astr = sb(v->m_vehicleAngle) + ":" + sb(v->m_vehicleElevation) + ":" + sb(v->m_vehicleBanking) + ":" + std::to_string(v->m_angleOfAttack) + ":" + sb(v->m_gunnerAngle) + ":" + sb(v->m_vehicleTurretAngle) + ":" + sb(v->m_vehicleElevationSpeedAngle) + ":" + sb(v->m_unknown1dc) + ":" + txt(v->m_altitudeString) + ":" + txt(v->m_speedString);
         std::string vstr = txt(adapter.float_key) + ":" + sb(adapter.float_value) + ":" + sb(rig.framework.freq) + ":" + sb(rig.framework.roll) + ":" + sb(rig.framework.scale) + ":" + sb(rig.framework.interference) + ":" + std::string(ctxt(v->m_vehicleName)) + ":" + std::to_string(v->m_maxClimbSpeed) + ":" + sb(v->m_unknown28c) + ":" + sb(v->m_torque) + ":" + sb(v->m_field1e8) + ":" + ctxt(v->m_torqueString) + ":" + sb(v->m_torqueAngle) + ":" + sb(rig.msg->m_duration) + ":" + std::to_string(hud.mode_set) + ":" + (hud.mode_set_prev ? "1" : "0");
         std::string ostr = join_icons() + ":" + join_ixy(v->m_occupantX) + ":" + join_ixy(v->m_occupantY) + ":" + join_shows() + ":" + join_names() + ":" + join_col(0) + ":" + join_col(1) + ":" + join_col(2);
-        std::printf("vehicle gui=%d a4=%d f170=%d f294=%d killed=%d xh=%d health=%s armor=%s pass=%d turret=%d para=%d f020=%d f01c=%s f018=%s | close=%d%d%d | active=%d%d%d | warnings=%zu:%s | adapter=%d:%d:%s | trace=%s | L=%d %s %s %s %s %s %s %s %s %s %s %s | P=%s %s %s | A=%s:%s:%s,%s,%s,%s,%s,%s,%s,%s:%s:%s:%d:%d | R=%u | PI=%s:%d%d%d:%s:%s:%d%d%d:%s:%s:%d:%s,%s,%s,%s:%s,%s,%s,%s:%s,%s,%s,%s:%d%d%d:%s:%s | EV=%s | VA=%s | V=%s | O=%s\n",
+        auto map_saved = [&]() { HudMap* m = reinterpret_cast<HudMap*>(rig.map_buf); std::string s; for (int i = 0; i != 10; ++i) s += (i ? "," : "") + std::to_string(m->m_field69c[i]); return s; };
+        std::string gestr = std::string(reinterpret_cast<HudMap*>(rig.map_buf)->m_expandedMap ? "1" : "0") + ":" + std::to_string(reinterpret_cast<HudMap*>(rig.map_buf)->m_zoomLevel) + ":" + map_saved() + ":" + std::to_string(hud.vehicle_type) + ":" + std::to_string(events.post_category) + ":" + std::to_string(events.post_id) + ":" + std::string(events.post_null ? "1" : "0");
+        std::printf("vehicle gui=%d a4=%d f170=%d f294=%d killed=%d xh=%d health=%s armor=%s pass=%d turret=%d para=%d f020=%d f01c=%s f018=%s | close=%d%d%d | active=%d%d%d | warnings=%zu:%s | adapter=%d:%d:%s | trace=%s | L=%d %s %s %s %s %s %s %s %s %s %s %s | P=%s %s %s | A=%s:%s:%s,%s,%s,%s,%s,%s,%s,%s:%s:%s:%d:%d | R=%u | PI=%s:%d%d%d:%s:%s:%d%d%d:%s:%s:%d:%s,%s,%s,%s:%s,%s,%s,%s:%s,%s,%s,%s:%d%d%d:%s:%s | EV=%s | GE=%s | VA=%s | V=%s | O=%s\n",
             v->getGuiIndex(), v->m_field0a4, v->m_field170, v->m_field294 ? 1 : 0, v->m_killedState ? 1 : 0, v->m_crossHairMode,
             sb(v->m_playerHealth).c_str(), sb(v->m_vehicleArmor).c_str(), v->m_vehiclePassengersShow ? 1 : 0,
             v->m_turretIconShow ? 1 : 0, v->m_usingParachute ? 1 : 0, v->m_field020 ? 1 : 0,
@@ -1539,7 +1573,7 @@ void vehicle(const char* path) {
             v->m_squadInfoBarShow ? 1 : 0, v->m_showCommanderIcon ? 1 : 0,
             v->m_showSquadIcon ? 1 : 0,
             wtxt(v->m_squadInfoText).c_str(), ctxt(v->m_squadInfoIconPath).c_str(),
-            evstr.c_str(), astr.c_str(), vstr.c_str(), ostr.c_str());
+            evstr.c_str(), gestr.c_str(), astr.c_str(), vstr.c_str(), ostr.c_str());
     };
     (void)txt;
     while (std::getline(script, line)) {
@@ -1740,6 +1774,13 @@ void vehicle(const char* path) {
             else if (key == "field2a4") v->m_field2a4 = fl();
             else if (key == "field2a8") v->m_field2a8 = fl();
             else if (key == "gui_index") v->m_guiIndex = iv();
+            else if (key == "map_expanded") reinterpret_cast<HudMap*>(rig.map_buf)->m_expandedMap = b();
+            else if (key == "vehicle_type") hud.vehicle_type = iv();
+            else if (key == "paint") hud.paint = b();
+            else if (key == "local_id") rig.local_id = iv();
+            else if (key == "other_id") rig.other_id = iv();
+            else if (key == "event_player_mode") rig.event_player_mode = iv();
+            else if (key == "player_free_camera") player.free_camera = b();
         } else if (op == "seat_clear") {
             for (SeatEntry* se : rig.seats) delete se;
             rig.seats.clear(); rig.pco.pcos.clear();
@@ -1867,6 +1908,27 @@ void vehicle(const char* path) {
             } else {
                 v->handleHudEvent(id, nullptr, nullptr);
             }
+        } else if (op == "map_saved") {
+            int idx, val; in >> idx >> val;
+            reinterpret_cast<HudMap*>(rig.map_buf)->m_field69c[idx] = val;
+        } else if (op == "game_event") {
+            unsigned id; in >> id; configureVehicle();
+            players.from_id = rig.player_from_mode == 1 ? reinterpret_cast<world::IPlayer*>(&player)
+                            : rig.player_from_mode == 2 ? reinterpret_cast<world::IPlayer*>(&rig.other_player) : nullptr;
+            player.id = rig.local_id; rig.other_player.id = rig.other_id;
+            if (id == 8) {
+                int dropped; in >> dropped;
+                v->handleGameEvent(id, nullptr, &dropped);
+            } else {
+                world::IPlayer* p = rig.event_player_mode == 1 ? reinterpret_cast<world::IPlayer*>(&player)
+                                  : rig.event_player_mode == 2 ? reinterpret_cast<world::IPlayer*>(&rig.other_player) : nullptr;
+                v->handleGameEvent(id, nullptr, p);
+            }
+        } else if (op == "handle_event") {
+            int cat; unsigned id; in >> cat >> id; configureVehicle();
+            player.id = rig.local_id; rig.other_player.id = rig.other_id;
+            players.from_id = nullptr;
+            v->handleEvent(static_cast<EventCategory>(cat), id, nullptr, nullptr);
         } else if (op == "refresh" || op == "postproc") {
             configureVehicle();
             if (op == "refresh") v->refreshVehicle();

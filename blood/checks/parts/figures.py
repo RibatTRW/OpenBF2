@@ -419,6 +419,37 @@ def event_set(r):
     return [f"set {key} {r.randrange(2)}"]
 
 
+def game_set(r):
+    pick = r.randrange(14)
+    if pick == 0:
+        return ["set map_present " + r.choice(["0", "1"])]
+    if pick == 1:
+        return ["set map_expanded " + r.choice(["0", "1"])]
+    if pick == 2:
+        return [f"map_saved {r.randrange(10)} {r.choice([-1, 0, 1, 2, 5])}"]
+    if pick == 3:
+        return ["set vehicle_type " + str(r.choice([-2, -1, 0, 1, 2, 3, 5, 9, 40, 41]))]
+    if pick == 4:
+        return ["set paint " + r.choice(["0", "1"]), "set player_free_camera " + r.choice(["0", "1"])]
+    if pick == 5:
+        return [f"set local_id {r.choice([1, 2])}", f"set other_id {r.choice([1, 2])}"]
+    if pick == 6:
+        return [f"set event_player_mode {r.choice([0, 1, 1, 2])}"]
+    if pick == 7:
+        return [f"set player_from_mode {r.choice([0, 1, 1, 2])}"]
+    if pick == 8:
+        return ["set has_player " + r.choice(["0", "1"]), "set has_vehicle " + r.choice(["0", "1"])]
+    if pick == 9:
+        return ["set is_default_vehicle " + r.choice(["0", "1"]), "set template_present " + r.choice(["0", "1"])]
+    if pick == 10:
+        return ["set vehicle_hud_present " + r.choice(["0", "1"]), "set show_info " + r.choice(["0", "1"])]
+    if pick == 11:
+        return ["set warning_present " + r.choice(["0", "1"])]
+    if pick == 12:
+        return ["set hud_commander_shown " + r.choice(["0", "1"]), "set hud_commander_mode " + r.choice(["0", "1"])]
+    return ["set field170 " + r.choice(["0", "1", "2"]), "set gui_index " + r.choice(["-1", "0", "1", "2"])]
+
+
 def vehicle_script(seed, scenarios, steps):
     r = random.Random(seed)
     lines = []
@@ -478,30 +509,53 @@ def vehicle_script(seed, scenarios, steps):
             continue
         if kind < 0.82:
             lines.append("set template_present 1")
-            for _ in range(r.randint(6, 14)):
-                lines.extend(event_set(r))
-            for _ in range(steps):
-                x = r.random()
-                if x < 0.55:
-                    eid = r.choice([2, 3, 31, 44, 57, 58, 69, 79, 80, 81, 4, 50, 70])
-                    if eid == 57 or eid == 58:
-                        lines.append(f"hud_event {eid} {r.choice([1, 2, 3, -1])}")
-                    elif eid == 69:
-                        dropped = r.choice([-1, 1, 2])
-                        if dropped != -1:
-                            lines.append("set has_player 1")
-                        lines.append(f"hud_event 69 {dropped}")
-                    elif eid == 44:
-                        present = 1 if r.random() < 0.85 else 0
-                        f00 = r.choice([0, 1, 65536, 0x10000])
-                        f04 = r.choice([0, 7, 4294967295])
-                        f08 = r.choice([0, 1, 2, 7])
-                        f0c = r.choice([0, 1, 3, 4])
-                        lines.append(f"hud_event 44 {present} {f00} {f04} {f08} {f0c}")
-                    else:
-                        lines.append(f"hud_event {eid}")
-                else:
+            if r.random() < 0.45:
+                for _ in range(r.randint(6, 14)):
                     lines.extend(event_set(r))
+                for _ in range(steps):
+                    x = r.random()
+                    if x < 0.55:
+                        eid = r.choice([2, 3, 31, 44, 57, 58, 69, 79, 80, 81, 4, 50, 70])
+                        if eid == 57 or eid == 58:
+                            lines.append(f"hud_event {eid} {r.choice([1, 2, 3, -1])}")
+                        elif eid == 69:
+                            dropped = r.choice([-1, 1, 2])
+                            if dropped != -1:
+                                lines.append("set has_player 1")
+                            lines.append(f"hud_event 69 {dropped}")
+                        elif eid == 44:
+                            present = 1 if r.random() < 0.85 else 0
+                            f00 = r.choice([0, 1, 65536, 0x10000])
+                            f04 = r.choice([0, 7, 4294967295])
+                            f08 = r.choice([0, 1, 2, 7])
+                            f0c = r.choice([0, 1, 3, 4])
+                            lines.append(f"hud_event 44 {present} {f00} {f04} {f08} {f0c}")
+                        else:
+                            lines.append(f"hud_event {eid}")
+                    else:
+                        lines.extend(event_set(r))
+            else:
+                for _ in range(r.randint(8, 18)):
+                    lines.extend(game_set(r))
+                for _ in range(steps):
+                    x = r.random()
+                    if x < 0.12:
+                        cat = r.choice([0, 0, 1, 2])
+                        if cat == 0:
+                            eid = r.choice([5, 4, 6])
+                        elif cat == 1:
+                            eid = r.choice([7, 10, 12])
+                        else:
+                            eid = r.choice([2, 3, 4, 31, 70])
+                        lines.append(f"handle_event {cat} {eid}")
+                    elif x < 0.62:
+                        gid = r.choice([6, 8, 9, 11, 7, 10, 12])
+                        if gid == 8:
+                            lines.append(f"game_event 8 {r.choice([-1, 0, 1, 2])}")
+                        else:
+                            lines.append(f"game_event {gid}")
+                    else:
+                        lines.extend(game_set(r))
             continue
         if kind < 0.90:
             lines.append("seat_clear")

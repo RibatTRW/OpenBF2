@@ -628,11 +628,19 @@ priv fn vehicle_line(v: menu.figures.Vehicle, res: u32) -> str {
     let spd_text = if v.speed_string.len() == 0 { "-".clone() } else { v.speed_string.clone() }
     let wpath = if v.warning_icon_path.len() == 0 { "-".clone() } else { v.warning_icon_path.clone() }
     let evstr = "EV=${yes(v.warning_icon_show)}:${wpath}:${v.field0a8}:${v.field0ac}:${v.field0b0}:${bits(v.field0b4)}:${bits(v.field2a4)}:${bits(v.field2a8)}"
+    let mstr = ""
+    let mi = 0u64
+    while mi < 10u64 {
+        if mi > 0u64 { mstr = "${mstr}," }
+        mstr = "${mstr}${v.map_saved[mi]}"
+        mi += 1u64
+    }
+    let gestr = "GE=${yes(v.map_expanded)}:${v.map_zoom_level}:${mstr}:${v.vehicle_type}:${v.post_category}:${v.post_id}:${yes(v.post_null)}"
     let aastr = "VA=${bits(v.vehicle_angle)}:${bits(v.vehicle_elevation)}:${bits(v.vehicle_banking)}:${v.angle_of_attack}:${bits(v.gunner_angle)}:${bits(v.vehicle_turret_angle)}:${bits(v.vehicle_elevation_speed_angle)}:${bits(v.unknown1dc)}:${alt_text}:${spd_text}"
     let float_key = if v.adapter_float_key.len() == 0 { "-".clone() } else { v.adapter_float_key.clone() }
     let vstr = "V=${float_key}:${bits(v.adapter_float_value)}:${bits(v.framework_freq)}:${bits(v.framework_roll)}:${bits(v.framework_scale)}:${bits(v.framework_interference)}:${if v.vehicle_name.len() == 0 { "-".clone() } else { v.vehicle_name }}:${v.max_climb_speed}:${bits(v.unknown28c)}:${bits(v.torque)}:${bits(v.field1e8)}:${if v.torque_string.len() == 0 { "-".clone() } else { v.torque_string }}:${bits(v.torque_angle)}:${bits(v.messages_duration)}:${v.hud_mode_set}:${yes(v.hud_mode_set_prev)}"
     let ostr = "O=${icons}:${ix}:${iy}:${shows}:${names}:${cr}:${cg}:${cb}"
-    "vehicle gui=${v.gui_index} a4=${v.field0a4} f170=${v.field170} f294=${yes(v.field294)} killed=${yes(v.killed_state)} xh=${v.cross_hair_mode} health=${health} armor=${armor} pass=${yes(v.vehicle_passengers_show)} turret=${yes(v.turret_icon_show)} para=${yes(v.using_parachute)} f020=${yes(v.field020)} f01c=${f01c} f018=${f018} | close=${yes(v.close_to_medic)}${yes(v.close_to_repair)}${yes(v.close_to_ammo)} | active=${yes(v.ability_heal_active)}${yes(v.ability_repair_active)}${yes(v.ability_ammo_active)} | warnings=${wcount}:${warns} | adapter=${yes(v.adapter_mine_set)}:${yes(v.adapter_mine_value)}:${mine_key} | trace=${trace} | ${l} | ${pp} | ${aa} | R=${res} | ${pi} | ${evstr} | ${aastr} | ${vstr} | ${ostr}"
+    "vehicle gui=${v.gui_index} a4=${v.field0a4} f170=${v.field170} f294=${yes(v.field294)} killed=${yes(v.killed_state)} xh=${v.cross_hair_mode} health=${health} armor=${armor} pass=${yes(v.vehicle_passengers_show)} turret=${yes(v.turret_icon_show)} para=${yes(v.using_parachute)} f020=${yes(v.field020)} f01c=${f01c} f018=${f018} | close=${yes(v.close_to_medic)}${yes(v.close_to_repair)}${yes(v.close_to_ammo)} | active=${yes(v.ability_heal_active)}${yes(v.ability_repair_active)}${yes(v.ability_ammo_active)} | warnings=${wcount}:${warns} | adapter=${yes(v.adapter_mine_set)}:${yes(v.adapter_mine_value)}:${mine_key} | trace=${trace} | ${l} | ${pp} | ${aa} | R=${res} | ${pi} | ${evstr} | ${gestr} | ${aastr} | ${vstr} | ${ostr}"
 }
 
 priv fn add_warning(mut v: menu.figures.Vehicle, id: i32) {
@@ -856,6 +864,13 @@ priv fn vehicle_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             else if key == "field2a4" { v.field2a4 = real(val) }
             else if key == "field2a8" { v.field2a8 = real(val) }
             else if key == "gui_index" { v.gui_index = num(val) }
+            else if key == "map_expanded" { v.map_expanded = num(val) != 0 }
+            else if key == "vehicle_type" { v.vehicle_type = num(val) }
+            else if key == "paint" { v.paint = num(val) != 0 }
+            else if key == "local_id" { v.local_id = num(val) }
+            else if key == "other_id" { v.other_id = num(val) }
+            else if key == "event_player_mode" { v.event_player_mode = num(val) }
+            else if key == "player_free_camera" { v.free_camera = num(val) != 0 }
         } else if op == "seat_clear" {
             v.seats.clear()
         } else if op == "seat_add" {
@@ -911,6 +926,18 @@ priv fn vehicle_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
                 v.event_val = num(f[2])
             }
             menu.figures.handle_hud_event(mut v, id)
+        } else if op == "map_saved" {
+            let workset = num(f[1])
+            let saveval = num(f[2])
+            if workset >= 0 && workset < 10 { v.map_saved[workset.to_u64()] = saveval }
+        } else if op == "game_event" {
+            let id = word(f[1])
+            if id == 8u32 { v.event_val = num(f[2]) }
+            menu.figures.handle_game_event(mut v, id)
+        } else if op == "handle_event" {
+            let cat = num(f[1])
+            let id = word(f[2])
+            menu.figures.handle_event(mut v, cat, id)
         } else if op == "refresh" {
             menu.figures.refresh_vehicle(mut v)
         } else if op == "postproc" {

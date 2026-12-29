@@ -253,6 +253,18 @@ pub struct Vehicle {
     msg_f0c: u32
     player_from_mode: i32
     event_val: i32
+    map_expanded: bool
+    map_zoom_level: i32
+    map_saved: Vec<i32>
+    vehicle_type: i32
+    paint: bool
+    free_camera: bool
+    event_player_mode: i32
+    local_id: i32
+    other_id: i32
+    post_category: i32
+    post_id: i32
+    post_null: bool
     trace: str
 }
 
@@ -326,6 +338,9 @@ pub fn Vehicle.new() -> Vehicle {
         cross_can: 0, cross_cannot: 0, cross_timer: 0.0, cross_cross: 0.0,
         msg_present: false, msg_f00: 0, msg_f04: 0, msg_f08: 0, msg_f0c: 0,
         player_from_mode: 0, event_val: 0,
+        map_expanded: false, map_zoom_level: 1, map_saved: [1, 1, 0, 1, 0, 1, 1, 1, 1, 1],
+        vehicle_type: -1, paint: false, free_camera: false, event_player_mode: 0, local_id: 1, other_id: 1,
+        post_category: -1, post_id: -1, post_null: false,
         trace: "",
     }
 }
@@ -1312,7 +1327,7 @@ pub fn handle_hud_event(mut v: Vehicle, id: u32) {
         let dropped = v.event_val
         if dropped == -1 { return }
         v.trace = "${v.trace}I"
-        if dropped != 1 { return }
+        if dropped != v.local_id { return }
         set_close_to_medic(mut v, false)
         set_close_to_repair(mut v, false)
         set_close_to_ammo(mut v, false)
@@ -1332,5 +1347,139 @@ pub fn handle_hud_event(mut v: Vehicle, id: u32) {
     if id == 80u32 || id == 81u32 {
         handle_cross_hair(mut v, id)
         return
+    }
+}
+
+pub fn dispatch_map_apply_vehicle_zoom(mut v: Vehicle) {
+    if v.map_expanded { return }
+    v.trace = "${v.trace}P"
+    v.trace = "${v.trace}T"
+    let t = v.vehicle_type
+    if t < 0 || t >= 40 { return }
+    let saved = if t < 10 { v.map_saved[t.to_u64()] } else { 0 }
+    v.trace = "${v.trace}U"
+    v.trace = "${v.trace}R"
+    v.map_zoom_level = saved
+}
+
+pub fn handle_game_event(mut v: Vehicle, id: u32) {
+    v.trace = "${v.trace}P"
+    if id == 6u32 {
+        let role = v.event_player_mode
+        if !v.has_player || role == 0 { return }
+        v.trace = "${v.trace}I"
+        let pid = if role == 1 { v.local_id } else { v.other_id }
+        v.trace = "${v.trace}I"
+        if pid != v.local_id { return }
+        update_hud_mode(mut v)
+        update_gui_index(mut v)
+        return
+    }
+    if id == 8u32 {
+        if !v.has_player { return }
+        v.trace = "${v.trace}F"
+        if v.free_camera { return }
+        v.trace = "${v.trace}I"
+        let victim_role = v.player_from_mode
+        if victim_role == 0 { return }
+        v.trace = "${v.trace}Y"
+        if !v.paint { return }
+        v.trace = "${v.trace}I"
+        v.trace = "${v.trace}I"
+        let vid = if victim_role == 1 { v.local_id } else { v.other_id }
+        if vid != v.local_id { return }
+        reset_vehicle(mut v, false)
+        v.trace = "${v.trace}X"
+        v.trace = "${v.trace}E"
+        v.post_category = 2
+        v.post_id = 2
+        v.post_null = true
+        v.trace = "${v.trace}v"
+        if !v.has_vehicle { return }
+        v.trace = "${v.trace}v"
+        if !v.warning_present { return }
+        v.trace = "${v.trace}w"
+        v.warning_state = 0
+        v.warning_icon_show = false
+        return
+    }
+    if id == 9u32 {
+        let role = v.event_player_mode
+        if !v.has_player || role == 0 { return }
+        if role == 1 {
+            v.trace = "${v.trace}y"
+            if v.map_present {
+                v.trace = "${v.trace}y"
+                dispatch_map_apply_vehicle_zoom(mut v)
+            }
+        }
+        v.trace = "${v.trace}d"
+        v.trace = "${v.trace}v"
+        let same_vehicle = if role == 1 { v.has_vehicle == v.is_default_vehicle } else { true }
+        if same_vehicle { return }
+        v.trace = "${v.trace}I"
+        let pid = if role == 1 { v.local_id } else { v.other_id }
+        v.trace = "${v.trace}I"
+        if pid == v.local_id {
+            update_gui_index(mut v)
+            v.trace = "${v.trace}v"
+            let has_player_vehicle = role == 1 && v.has_vehicle
+            if has_player_vehicle && v.vehicle_hud_present && v.show_info {
+                v.field170 = 2
+                v.trace = "${v.trace}V"
+                v.help_id = 0x43
+            }
+        }
+        v.trace = "${v.trace}v"
+        let local_root_nonnull = v.has_vehicle
+        v.trace = "${v.trace}v"
+        let player_root_nonnull = role == 1 && v.has_vehicle
+        if local_root_nonnull != player_root_nonnull { return }
+        v.trace = "${v.trace}I"
+        v.trace = "${v.trace}I"
+        let same_as_local = pid == v.local_id
+        v.trace = "${v.trace}v"
+        v.is_local_player = same_as_local
+        v.vinfo_present = role == 1 && v.has_vehicle
+        setup_occupied_vehicle(mut v)
+        return
+    }
+    if id == 11u32 {
+        let role = v.event_player_mode
+        if !v.has_player || role == 0 { return }
+        v.trace = "${v.trace}I"
+        let pid = if role == 1 { v.local_id } else { v.other_id }
+        v.trace = "${v.trace}I"
+        if pid != v.local_id { return }
+        v.trace = "${v.trace}d"
+        v.trace = "${v.trace}v"
+        let same_vehicle = if role == 1 { v.has_vehicle == v.is_default_vehicle } else { true }
+        if !same_vehicle { return }
+        update_hud_mode(mut v)
+        clear(mut v)
+        v.warning_icon_show = false
+        v.trace = "${v.trace}V"
+        v.help_id = 0x44
+        v.trace = "${v.trace}y"
+        if !v.map_present { return }
+        v.trace = "${v.trace}y"
+        dispatch_map_apply_vehicle_zoom(mut v)
+        return
+    }
+}
+
+pub fn handle_event(mut v: Vehicle, category: i32, id: u32) {
+    if category == 0 {
+        v.trace = "${v.trace}P"
+        if id == 5u32 {
+            refresh_vehicle(mut v)
+            v.field020 = true
+            v.field01c = 5.0
+            v.field018 = 0.0
+        }
+    } else if category == 1 {
+        handle_game_event(mut v, id)
+    } else if category == 2 {
+        handle_hud_event(mut v, id)
     }
 }
