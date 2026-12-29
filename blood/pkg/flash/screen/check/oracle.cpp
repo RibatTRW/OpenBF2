@@ -62,12 +62,7 @@ struct ParamOwner : dice::hfe::dx9rend::ParameterOwner {
         unsigned n = (name == "TRANSFORM") ? 16u : 4u;
         out.resize(n);
         std::memcpy(out.data(), data, n * sizeof(float));
-        if (name == "TRANSFORM" && std::getenv("F6DEBUG")) {
-            const float* f = (const float*)data;
-            std::fprintf(stderr, "SET TRANSFORM:");
-            for (unsigned i = 0; i < n; ++i) { unsigned b; std::memcpy(&b,&f[i],4); std::fprintf(stderr, " %08x", b); }
-            std::fprintf(stderr, "\n");
-        }
+
     }
     void setBool(unsigned char) override {}
     void setInt(int) override {}
@@ -327,6 +322,7 @@ Debug::~Debug() {}
 EngineFileData readEngineFile(const char* path) {
     EngineFileData f;
     std::string rel = lowerStr(path ? path : "");
+    if (rel.compare(0, 6, "fonts/") == 0) rel = rel.substr(6);
     std::string full = g_fonts_root + "/" + rel;
     std::ifstream in(full, std::ios::binary);
     if (!in) return f;
@@ -399,8 +395,7 @@ void printTris(const FakeVB* vb, unsigned firstVertex, unsigned vertexCount) {
         const float* p = (const float*)((const char*)vb->data + (size_t)(firstVertex + i) * 16);
         unsigned col;
         std::memcpy(&col, (const char*)p + 12, 4);
-        printBits(p[0]); std::printf(","); printBits(p[1]); std::printf(","); printBits(p[2]);
-        std::printf(",%08x", col);
+        std::printf(" %08x,%08x,%08x,%08x", *(const unsigned*)(p + 0), *(const unsigned*)(p + 1), *(const unsigned*)(p + 2), col);
         (void)v;
     }
     std::printf("\n");
@@ -414,8 +409,7 @@ void printGlyphs(const FakeVB* vb, unsigned firstVertex, unsigned vertexCount) {
         std::memcpy(&x, p, 4); std::memcpy(&y, p + 4, 4); std::memcpy(&z, p + 8, 4);
         std::memcpy(&col, p + 12, 4);
         std::memcpy(&u, p + 16, 4); std::memcpy(&v, p + 20, 4);
-        printBits(x); std::printf(","); printBits(y); std::printf(","); printBits(z);
-        std::printf(",%08x,", col); printBits(u); std::printf(","); printBits(v);
+        std::printf(" %08x,%08x,%08x,%08x,%08x,%08x", *(const unsigned*)p, *(const unsigned*)(p + 4), *(const unsigned*)(p + 8), col, *(const unsigned*)(p + 16), *(const unsigned*)(p + 20));
     }
     std::printf("\n");
 }
@@ -432,7 +426,7 @@ void printLinesUP(const void* data, unsigned vertexCount, unsigned stride) {
         const char* p = (const char*)data + (size_t)i * stride;
         float x, y, z;
         std::memcpy(&x, p, 4); std::memcpy(&y, p + 4, 4); std::memcpy(&z, p + 8, 4);
-        printBits(x); std::printf(","); printBits(y); std::printf(","); printBits(z);
+        std::printf(" %08x,%08x,%08x", *(const unsigned*)p, *(const unsigned*)(p + 4), *(const unsigned*)(p + 8));
     }
     std::printf("\n");
 }
@@ -576,6 +570,12 @@ int main(int argc, char** argv) {
             unsigned wbits; std::memcpy(&wbits, &width, 4);
             sr_lineStyleWidth(s, wbits);
             sr_drawLineStrip(s, coords.data(), (unsigned)n);
+        } else if (cmd == "MASK_BEGIN") {
+            sr_beginMask(s);
+        } else if (cmd == "MASK_END") {
+            sr_endMask(s);
+        } else if (cmd == "MASK_DISABLE") {
+            sr_disableMask(s);
         } else if (cmd == "TEXT") {
             std::string tok, px, size, color, align, font; std::string mktok, texthex;
             ss >> px >> size >> color >> align >> font >> mktok;

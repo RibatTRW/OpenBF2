@@ -169,12 +169,14 @@ pub fn mat4_identity() -> Vec<f32> {
 pub fn mat4_mul(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
     let r = mat4_zero()
     for i in 0..4 {
+        let i4 = i * 4
         for j in 0..4 {
-            r[i * 4 + j] =
-                a[i * 4] * b[j]
-                + a[i * 4 + 1] * b[4 + j]
-                + a[i * 4 + 2] * b[8 + j]
-                + a[i * 4 + 3] * b[12 + j]
+            // One binary32 rounding per product and sum, like D3DXMatrixMultiply's scalar path.
+            let idx = i * 4 + j
+            r[idx] = a[i4] * b[j]
+            r[idx] = r[idx] + a[i4 + 1] * b[4 + j]
+            r[idx] = r[idx] + a[i4 + 2] * b[8 + j]
+            r[idx] = r[idx] + a[i4 + 3] * b[12 + j]
         }
     }
     r
@@ -299,9 +301,12 @@ pub fn style_set_texture(mut st: Style, tex_id: i32, w: i32, h: i32, matrix: Vec
 
 priv fn transform_coordinate(x: f64, y: f64, m: Vec<f32>, column: i32) -> f32 {
     let c = column.to_u64()
-    (y * m[(4 + column).to_u64()].to_f64()
-        + x * m[c].to_f64()
-        + m[(12 + column).to_u64()].to_f64()).to_f32()
+    // Match the binary32 client rounding order of the engine's transformCoordinate:
+    // each product rounds to f32, then the sum, then the translation.
+    let a: f32 = y.to_f32() * m[(4 + column).to_u64()]
+    let b: f32 = x.to_f32() * m[c]
+    let sum: f32 = a + b
+    sum + m[(12 + column).to_u64()]
 }
 
 pub fn record_geometry(mut rec: Vec<Drawn>, s: RenderState, technique: str, verts: Vec<SwiffVertex>, textured: bool) {
@@ -486,45 +491,58 @@ pub fn render_begin_display(
     s.vp_h = vp_h
     s.stencil_ref = 1
 
-    let inv_w = (1.0f64 / s.movie_width.to_f64()).to_f32()
+    let inv_w: f32 = (1.0 / s.movie_width.to_f64()).to_f32()
     let movie_h_u = if s.movie_height < 0 { s.movie_height.to_u64() } else { s.movie_height.to_u64() }
-    let inv_h = (1.0f64 / movie_h_u.to_f64()).to_f32()
+    let inv_h: f32 = (1.0 / movie_h_u.to_f64()).to_f32()
 
     // M616: orthographic projection over the movie twips bounds.
     let tw = mat4_zero()
     tw[10] = 1.0; tw[15] = 1.0
-    let width = (x_max.to_f64() - x_min.to_f64())
-    let height = (y_max.to_f64() - y_min.to_f64())
-    tw[0] = (2.0 / width).to_f32()
-    tw[5] = (-2.0 / height).to_f32()
-    tw[12] = (-(x_min.to_f64() + x_max.to_f64()) / width).to_f32()
-    tw[13] = ((y_min.to_f64() + y_max.to_f64()) / height).to_f32()
+    let width: f32 = (x_max.to_f64() - x_min.to_f64()).to_f32()
+    let height: f32 = (y_max.to_f64() - y_min.to_f64()).to_f32()
+    tw[0] = (2.0 / width.to_f64()).to_f32()
+    tw[5] = (-2.0 / height.to_f64()).to_f32()
+    let xsum: f32 = (x_min.to_f64() + x_max.to_f64()).to_f32()
+    let ysum: f32 = (y_min.to_f64() + y_max.to_f64()).to_f32()
+    tw[12] = (-(xsum.to_f64() / width.to_f64())).to_f32()
+    tw[13] = (ysum.to_f64() / height.to_f64()).to_f32()
     s.mtx_ortho_twips = tw
 
-    // M680: the same bounds in pixels (twips x 0.05).
-    let px_min_x = (x_min.to_f64() * 0.05).to_f32()
-    let px_max_x = (x_max.to_f64() * 0.05).to_f32()
-    let px_max_y = (y_max.to_f64() * 0.05).to_f32()
-    let px_min_y = (y_min.to_f64() * 0.05).to_f32()
-    let px_w = (px_max_x.to_f64() - px_min_x.to_f64())
-    let px_h = (px_max_y.to_f64() - px_min_y.to_f64())
+    // M680: the same bounds in pixels (twips x 0.05), each engine multiply rounded to f32.
+    let px_min_x: f32 = (x_min.to_f64() * 0.05f32.to_f64()).to_f32()
+    let px_max_x: f32 = (x_max.to_f64() * 0.05f32.to_f64()).to_f32()
+    let px_min_y: f32 = (y_min.to_f64() * 0.05f32.to_f64()).to_f32()
+    let px_max_y: f32 = (y_max.to_f64() * 0.05f32.to_f64()).to_f32()
+    let px_w: f32 = (px_max_x.to_f64() - px_min_x.to_f64()).to_f32()
+    let px_h: f32 = (px_max_y.to_f64() - px_min_y.to_f64()).to_f32()
     let px = mat4_zero()
     px[10] = 1.0; px[15] = 1.0
-    px[0] = (2.0 / px_w).to_f32()
-    px[5] = (-2.0 / px_h).to_f32()
-    px[12] = (-(px_min_x.to_f64() + px_max_x.to_f64()) / px_w).to_f32()
-    px[13] = ((px_min_y.to_f64() + px_max_y.to_f64()) / px_h).to_f32()
+    px[0] = (2.0 / px_w.to_f64()).to_f32()
+    px[5] = (-2.0 / px_h.to_f64()).to_f32()
+    let px_xsum: f32 = (px_min_x.to_f64() + px_max_x.to_f64()).to_f32()
+    let px_ysum: f32 = (px_min_y.to_f64() + px_max_y.to_f64()).to_f32()
+    px[12] = (-(px_xsum.to_f64() / px_w.to_f64())).to_f32()
+    px[13] = (px_ysum.to_f64() / px_h.to_f64()).to_f32()
     s.mtx_ortho_pixels = px
 
-    // M552: movie-space -> viewport-subrect NDC remap.
+    // M552: movie-space -> viewport-subrect NDC remap; each operation rounds to f32.
     let rm = mat4_zero()
     rm[10] = 1.0; rm[15] = 1.0
-    let remap_y = (vp_h.to_f64() * inv_h.to_f64()).to_f32()
-    rm[0] = (vp_w.to_f64() * inv_w.to_f64()).to_f32()
+    let vpw_f: f32 = vp_w.to_f32()
+    let vph_f: f32 = vp_h.to_f32()
+    let vpx_f: f32 = vp_x.to_f32()
+    let vpy_f: f32 = vp_y.to_f32()
+    let remap_y: f32 = (vph_f.to_f64() * inv_h.to_f64()).to_f32()
+    rm[0] = (vpw_f.to_f64() * inv_w.to_f64()).to_f32()
     rm[5] = remap_y
-    rm[12] = (((vp_x.to_f64() + vp_x.to_f64()) + vp_w.to_f64()) * inv_w.to_f64() - 1.0).to_f32()
-    let remap_vp_y = (vp_y.to_f64() * inv_h.to_f64())
-    rm[13] = (1.0 - (remap_vp_y + remap_vp_y) - remap_y.to_f64()).to_f32()
+    let vpx2: f32 = (vpx_f.to_f64() + vpx_f.to_f64()).to_f32()
+    let vpx3: f32 = (vpx2.to_f64() + vpw_f.to_f64()).to_f32()
+    let remap_scaled: f32 = (vpx3.to_f64() * inv_w.to_f64()).to_f32()
+    rm[12] = (remap_scaled.to_f64() - 1.0).to_f32()
+    let remap_vpy: f32 = (vpy_f.to_f64() * inv_h.to_f64()).to_f32()
+    let vpy2: f32 = (remap_vpy.to_f64() + remap_vpy.to_f64()).to_f32()
+    let one_minus_vpy: f32 = (1.0 - vpy2.to_f64()).to_f32()
+    rm[13] = (one_minus_vpy.to_f64() - remap_y.to_f64()).to_f32()
     s.mtx_remap = rm
 
     let combined = mat4_mul(s.mtx_ortho_twips, s.mtx_remap)
