@@ -65,14 +65,16 @@ pub fn add_object(mut w: game.World, id: game.objects.ObjectId, wanted: u32) -> 
     game.objects.get(w, id).net ?? 0
 }
 
-/// Takes the ids of an object, and of everything below it that a player can control, out of the look-up.
-/// The objects keep their number, as shipped.
+/// Takes the ids of an object, and of everything below it that a player can control, back: the look-up forgets them,
+/// and the objects can be given others.
 pub fn remove(mut w: game.World, net: u32) {
     let .Some(id) = object_of(w, net) else { return }
     for o in seats(w, id) {
-        let gone = game.objects.get(w, o).net ?? 0
+        let .Some(gone) = game.objects.get(w, o).net else { continue }
         let i = place_of(w, gone)
-        if i < w.network.known.len() && w.network.known[i].net == gone { let _ = w.network.known.remove(i) catch { e => return } }
+        if i == w.network.known.len() || w.network.known[i].net != gone { continue }
+        let known = w.network.known.remove(i) catch { e => return }
+        if game.objects.is_there(w, known.id) && game.objects.get(w, known.id).net.is_some() { game.objects.set_net(mut w, known.id, .Some(0)) }
     }
 }
 
