@@ -26,11 +26,6 @@ fn words_value<H: Storable>(mut m: flash.script.Machine<H>, wide: str) -> flash.
     .Object(flash.script.new_words(mut m, wide))
 }
 
-fn localise_key<H: Storable>(mut m: flash.script.Machine<H>, key: str) -> str {
-    let ans = host(mut m, "ISwiffHost.getLocalizedString", [.Text(key.clone())])
-    flash.script.data_text(out_of(ans, 1))
-}
-
 fn profile_id<H: Storable>(mut m: flash.script.Machine<H>) -> i32 {
     let ans = host(mut m, "IProfileManager.getProfileId", [])
     if flash.script.data_flag(out_of(ans, 0)) { flash.script.data_whole(out_of(ans, 1)).to_i32() } else { 0 }
@@ -203,7 +198,9 @@ fn profile_set_active_player<H: Storable>(mut m: flash.script.Machine<H>, call: 
         let chosen = host(mut m, "IProfileManager.selectProfile", [.Text(nick.clone())])
         if flash.script.data_flag(chosen) {
             let cur = host(mut m, "ILocalProfileManager.getCurrentProfile", [])
-            let _ = cur
+            if !(cur is .Nothing) {
+                let _ = host(mut m, "ILocalProfileManager.setGamespyNick", [.Text(nick.clone())])
+            }
             let _ = host(mut m, "ILocalProfileManager.saveCurrentProfile", [])
             ok = true
         }
@@ -475,20 +472,23 @@ fn weapon_key(i: i32) -> str {
 }
 
 fn generalsettings_set_bot_skill<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    let _ = f32n(flash.script.arg_number(m, call, 0))
+    let value = f32n(flash.script.arg_number(m, call, 0))
+    let _ = host(mut m, "IGeneralSettings.setBotSkill", [.Number(value)])
 }
 
 fn generalsettings_set_use_bots<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let ans = host(mut m, "IGeneralSettings.getUseBots", [])
+    let old = flash.script.data_flag(ans)
     let flag = flash.script.arg_flag(m, call, 0)
-    let old = m.game.use_bots
-    m.game.use_bots = flag
+    let _ = host(mut m, "IGeneralSettings.setUseBots", [.Flag(flag)])
     if old != flag {
         let _ = host(mut m, "ISwiffHost.clearServerEntries", [])
     }
 }
 
 fn generalsettings_set_max_bots_include_humans<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
-    let _ = flash.script.arg_flag(m, call, 0)
+    let value = flash.script.arg_flag(m, call, 0)
+    let _ = host(mut m, "IGeneralSettings.setMaxBotsIncludeHumans", [.Flag(value)])
 }
 
 fn generalsettings_set_auto_ready<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
@@ -1174,7 +1174,6 @@ pub fn offer_all<H: Storable>(mut m: flash.script.Machine<H>) {
     flash.script.offer(mut m, "bf2.Profile", "setSelectedUnlockEquipment", profile_set_selected_unlock_equipment)
     flash.script.offer(mut m, "bf2.Multiplay", "getBrowser", multiplay_get_browser)
     flash.script.offer(mut m, "General", "setEquipmentIndex", general_set_equipment_index)
-    flash.script.offer(mut m, "General", "getListEntries", general_get_list_entries)
     flash.script.offer(mut m, "bf2.PlayerStats", "getNumUnlockableItems", playerstats_get_num_unlockable_items)
     flash.script.offer(mut m, "bf2.PlayerStats", "getRankNotification", playerstats_get_rank_notification)
     flash.script.offer(mut m, "bf2.PlayerStats", "getFavouriteName", playerstats_get_favourite_name)

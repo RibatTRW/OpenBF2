@@ -8,6 +8,10 @@
 #include <fstream>
 #include <sstream>
 #include <iostream>
+#include <map>
+#include <typeinfo>
+#include <algorithm>
+#include <ctime>
 #include "fake_bases.h"
 #include "Core/ClassManager.h"
 #include "External/gameswf/SwiffPlayer/SwiffPlayer.h"
@@ -24,6 +28,8 @@ unsigned short ClientHost::consumeAsyncEnterState() { return 0; }
 } }
 extern void* g_swiff_player_raw asm("_ZN4dice3hfe2uiL21g_swiffPlayerInstanceE");
 static std::string g_out;
+static bool g_birth_year_query = false;
+static bool g_active_player_call = false;
 static int g_disc = 1, g_online = 1, g_create = 1, g_select = 1, g_unlock = 1, g_fav = 1, g_hist = 1, g_mods = 2, g_mod_at = 1;
 static ISwiffHost* g_host = 0;
 static IBase* g_p_unlocks = 0;
@@ -194,6 +200,8 @@ struct FakeProfile : NullIProfileManager {
     }
 };
 struct FakeLocalProfile : NullILocalProfileManager {
+    LocalProfile lp;
+    std::string last_nick;
     int getNumTimesLoggedIn() override { log_call("ILocalProfileManager.getNumTimesLoggedIn", {}); return 3; }
     std::string getNick() override { log_call("ILocalProfileManager.getNick", {}); return "localNick"; }
     bool createProfile(const std::string& name, const std::string& nick) override {
@@ -201,41 +209,77 @@ struct FakeLocalProfile : NullILocalProfileManager {
         return g_create != 0;
     }
     void setEmail(const std::string& v) override { log_call("ILocalProfileManager.setEmail", {dS(v)}); }
-    void setGamespyNick(const std::string& v) override { log_call("ILocalProfileManager.setGamespyNick", {dS(v)}); }
+    void setGamespyNick(const std::string& v) override {
+        log_call("ILocalProfileManager.setGamespyNick", {dS(v)});
+        lp.gamespyNick = v; last_nick = v;
+    }
     void setPassword(const std::string& v, bool enc) override { log_call("ILocalProfileManager.setPassword", {dS(v), dB(enc)}); }
-    bool saveCurrentProfile() override { log_call("ILocalProfileManager.saveCurrentProfile", {}); return true; }
+    bool saveCurrentProfile() override {
+        // setActivePlayer writes rec->gamespyNick directly instead of calling setGamespyNick; report
+        // that write as the interface call the Blood host sees before the save, so the comparison
+        // covers the nick that reaches the file. createOnlineAccount calls setGamespyNick itself.
+        if (g_active_player_call) {
+            log_call("ILocalProfileManager.setGamespyNick", {dS(lp.gamespyNick)});
+            last_nick = lp.gamespyNick;
+        }
+        log_call("ILocalProfileManager.saveCurrentProfile", {});
+        return true;
+    }
     bool saveVoiceSettings() override { log_call("ILocalProfileManager.saveVoiceSettings", {}); return true; }
-    LocalProfile* getCurrentProfile() override { log_call("ILocalProfileManager.getCurrentProfile", {}); static LocalProfile lp; return &lp; }
+    LocalProfile* getCurrentProfile() override { log_call("ILocalProfileManager.getCurrentProfile", {}); return &lp; }
+    void note_saved_nick() { last_nick = lp.gamespyNick; }
 };
 struct FakeTeam : NullIMenuTeamManager {
-    int getTeamCount() override { log_call("IMenuTeamManager.getTeamCount", {}); return 2; }
-    MenuTeam* getTeam(unsigned index) override {
-        log_call("IMenuTeamManager.getTeam", {dW(index)});
-        static MenuTeam t[2];
-        static bool init = false;
-        if (!init) {
-            init = true;
-            for (int i = 0; i < 2; ++i) {
-                t[i].teamId = i; t[i].index = i; t[i].name = i == 0 ? "US" : "MEC";
-                MenuKit k; k.index = 0; k.templateName = "kit0"; k.hudName = "Kit HUD";
+    MenuTeam teams[2];
+    bool ready;
+    FakeTeam() : ready(false) {}
+    bool init() override {
+        if (ready) return true;
+        ready = true;
+        const int ids[2] = {7, 3};
+        const char* names[2] = {"US", "MEC"};
+        const char* kitids[2] = {"kit_us", "kit_mec"};
+        const char* huds[2] = {"Kit US", "Kit MEC"};
+        for (int i = 0; i < 2; ++i) {
+            teams[i].teamId = ids[i]; teams[i].index = i; teams[i].name = names[i];
+            for (int j = 0; j < 3; ++j) {
+                MenuKit k; k.index = j; k.templateName = std::string(kitids[i]) + "_" + char('0' + j); k.hudName = huds[i];
                 MenuEquipment e0; e0.tweakFile = "t"; e0.templateName = "weapon_a"; e0.displayName = "Weapon A"; e0.description = "Desc A"; e0.stat70 = 11; e0.stat74 = 22; e0.stat78 = 33; e0.unlockLevel = 0; e0.itemIndex = 1; e0.equipmentType = 0;
                 MenuEquipment e1; e1.tweakFile = "t"; e1.templateName = "unlock_x"; e1.displayName = "Unlock X"; e1.description = "Desc X"; e1.stat70 = 44; e1.stat74 = 55; e1.stat78 = 66; e1.unlockLevel = 1; e1.itemIndex = 2; e1.equipmentType = 1;
                 k.equipment.push_back(e0); k.equipment.push_back(e1);
-                t[i].kits.push_back(k);
+                teams[i].kits.push_back(k);
             }
         }
-        return index < 2 ? &t[index] : nullptr;
+        return true;
+    }
+    int getTeamCount() override { log_call("IMenuTeamManager.getTeamCount", {}); init(); return 2; }
+    MenuTeam* getTeam(unsigned index) override {
+        log_call("IMenuTeamManager.getTeam", {dW(index)});
+        init();
+        return index < 2 ? &teams[index] : nullptr;
     }
     MenuTeam* findTeamById(int id) override {
         log_call("IMenuTeamManager.findTeamById", {dW(id)});
-        if (id == 0) return getTeam(0);
-        if (id == 1) return getTeam(1);
+        init();
+        if (id == 7) return &teams[0];
+        if (id == 3) return &teams[1];
         return nullptr;
     }
     MenuEquipment* findEquipment(const std::string& name) override {
         log_call("IMenuTeamManager.findEquipment", {dS(name)});
-        static MenuEquipment e; e.templateName = "weapon_a"; e.displayName = "Weapon A"; e.description = "Desc A"; e.stat70 = 11; e.stat74 = 22; e.stat78 = 33; e.unlockLevel = 0; e.itemIndex = 1; e.equipmentType = 0;
-        if (name == "weapon_a" || name == "Unlock X" || name == "unlock_x") { if (name == "Unlock X" || name == "unlock_x") { e.templateName = "unlock_x"; e.displayName = "Unlock X"; } else { e.templateName = "weapon_a"; e.displayName = "Weapon A"; } return &e; }
+        static MenuEquipment e;
+        e = MenuEquipment();
+        e.tweakFile = "t"; e.description = "Desc A";
+        if (name == "weapon_a" || name == "Unlock X" || name == "unlock_x") {
+            if (name == "Unlock X" || name == "unlock_x") {
+                e.templateName = "unlock_x"; e.displayName = "Unlock X"; e.description = "Desc X";
+                e.stat70 = 44; e.stat74 = 55; e.stat78 = 66; e.unlockLevel = 1; e.itemIndex = 2; e.equipmentType = 1;
+            } else {
+                e.templateName = "weapon_a"; e.displayName = "Weapon A";
+                e.stat70 = 11; e.stat74 = 22; e.stat78 = 33; e.unlockLevel = 0; e.itemIndex = 1; e.equipmentType = 0;
+            }
+            return &e;
+        }
         return nullptr;
     }
 };
@@ -336,6 +380,18 @@ struct FakeGeneral : NullIGeneralSettings {
     GeneralServerEntry* findServerHistory(const std::string& a, int p) override { log_call("IGeneralSettings.findServerHistory", {dS(a), dW(p)}); return g_hist ? reinterpret_cast<GeneralServerEntry*>(1) : nullptr; }
     bool removeServerHistory(const std::string& a, int p) override { log_call("IGeneralSettings.removeServerHistory", {dS(a), dW(p)}); return true; }
 };
+// SwiffPlayer.cpp casts the singleton to the final GeneralSettings class, whose inline overrides
+// write its private fields directly. Define those out-of-line symbols here so the stand-in host
+// observes the same three settings calls the Blood natives make through IGeneralSettings.
+extern "C" bool gs_getUseBots(void*) asm("_ZNK4dice3hfe15GeneralSettings10getUseBotsEv");
+extern "C" void gs_setUseBots(void*, bool) asm("_ZN4dice3hfe15GeneralSettings10setUseBotsEb");
+extern "C" void gs_setMaxBotsIncludeHumans(void*, bool) asm("_ZN4dice3hfe15GeneralSettings23setMaxBotsIncludeHumansEb");
+extern "C" void gs_setBotSkill(void*, float) asm("_ZN4dice3hfe15GeneralSettings11setBotSkillEf");
+extern "C" bool gs_getUseBots(void*) { log_call("IGeneralSettings.getUseBots", {}); return true; }
+extern "C" void gs_setUseBots(void*, bool v) { log_call("IGeneralSettings.setUseBots", {dB(v)}); }
+extern "C" void gs_setMaxBotsIncludeHumans(void*, bool v) { log_call("IGeneralSettings.setMaxBotsIncludeHumans", {dB(v)}); }
+extern "C" void gs_setBotSkill(void*, float v) { log_call("IGeneralSettings.setBotSkill", {dF(v)}); }
+
 struct FakeControl : NullIControlSettings {
     std::string getActiveControlMapName() override { log_call("IControlSettings.getActiveControlMapName", {}); return "activeMap"; }
     bool selectControlMap(const std::string& n) override { log_call("IControlSettings.selectControlMap", {dS(n)}); return true; }
@@ -710,6 +766,56 @@ static void call_by_name(const char* name, const gameswf::fn_call& fn) {
   if (std::strcmp(name, "General.getListEntries") == 0) { fn_as_general_getListEntries(fn); return; }
   std::fprintf(stderr, "unknown function %s\n", name); std::exit(3);
 }
+extern "C" time_t __wrap_time(time_t* t) {
+    const time_t fixed = 1800000000; // 2027-01-15 UTC, the same fixed clock the Blood host answers
+    if (t) *t = fixed;
+    if (g_birth_year_query) log_call("ISwiffHost.getCurrentYear", {});
+    return fixed;
+}
+
+static std::string enc_inner(const gameswf::as_value& v) {
+    switch (v.m_type) {
+    case gameswf::as_value::UNDEFINED: return "U";
+    case gameswf::as_value::NULLTYPE: return "0";
+    case gameswf::as_value::BOOLEAN: return std::string("B:") + (v.to_bool() ? "1" : "0");
+    case gameswf::as_value::NUMBER: { char b[64]; std::snprintf(b, sizeof b, "%.17g", v.to_number()); return std::string("F:") + b; }
+    case gameswf::as_value::STRING: return "T:\"" + esc(v.to_string()) + "\"";
+    case gameswf::as_value::OBJECT: {
+        gameswf::as_object_interface* o = v.to_object();
+        if (!o) return "O:null";
+        const char* n = o->get_text_value();
+        const unsigned short* w = o->get_wide_text_value();
+        if (n || w) {
+            std::string ww;
+            if (w) for (; *w; ++w) ww += (*w < 128) ? (char)*w : '?';
+            return "S:\"" + esc(n ? n : "") + "\"|\"" + esc(ww) + "\"";
+        }
+        gameswf::as_object* oa = o->cast_to_as_object();
+        if (oa && std::string(typeid(*oa).name()).find("as_array_object") != std::string::npos) {
+            const array<gameswf::as_value>& elems = gameswf::array_object_values(o);
+            std::string out = "A:[";
+            for (int i = 0; i < elems.size(); ++i) { if (i) out += ","; out += enc_inner(elems[i]); }
+            out += "]";
+            return out;
+        }
+        if (oa && !oa->m_members.is_empty()) {
+            std::vector<std::pair<std::string, std::string>> fields;
+            for (auto it = oa->m_members.begin(); it != oa->m_members.end(); ++it) {
+                tu_stringi key = it.get_key();
+                gameswf::as_member member = it.get_value();
+                fields.push_back(std::make_pair(std::string(key.c_str()), enc_inner(member.get_member_value())));
+            }
+            std::sort(fields.begin(), fields.end(), [](const std::pair<std::string, std::string>& a, const std::pair<std::string, std::string>& b) { return a.first < b.first; });
+            std::string out = "O{";
+            for (size_t i = 0; i < fields.size(); ++i) { if (i) out += ","; out += fields[i].first + "=" + fields[i].second; }
+            out += "}";
+            return out;
+        }
+        return "O:?";
+    }
+    default: return "?";
+    }
+}
 static std::string enc_value(const gameswf::as_value& v) {
     switch (v.m_type) {
     case gameswf::as_value::UNDEFINED: return "R:U";
@@ -717,15 +823,7 @@ static std::string enc_value(const gameswf::as_value& v) {
     case gameswf::as_value::BOOLEAN: return std::string("R:B:") + (v.to_bool() ? "1" : "0");
     case gameswf::as_value::NUMBER: { char b[64]; std::snprintf(b, sizeof b, "R:N:%.17g", v.to_number()); return b; }
     case gameswf::as_value::STRING: return "R:T:\"" + esc(v.to_string()) + "\"";
-    case gameswf::as_value::OBJECT: {
-        gameswf::as_object_interface* o = v.to_object();
-        if (!o) return "R:O:null";
-        const char* n = o->get_text_value();
-        const unsigned short* w = o->get_wide_text_value();
-        std::string ww;
-        if (w) for (; *w; ++w) ww += (*w < 128) ? (char)*w : '?';
-        return "R:S:\"" + esc(n ? n : "") + "\"|\"" + esc(ww) + "\"";
-    }
+    case gameswf::as_value::OBJECT: return "R:" + enc_inner(v);
     default: return "R:?";
     }
 }
@@ -775,7 +873,12 @@ int main(int argc, char** argv) {
         for (int i = n - 1; i >= 0; --i) env.push_val(vals[i]);
         gameswf::as_value result;
         gameswf::fn_call fn(&result, 0, &env, n, n ? n - 1 : 0);
-        call_by_name(path.rfind("dice.", 0) == 0 ? path.c_str() + 5 : path.c_str(), fn);
+        std::string clean_path = path.rfind("dice.", 0) == 0 ? path.substr(5) : path;
+        g_birth_year_query = clean_path == "General.getListEntries" && !toks.empty() && toks[0].rfind("t:dateOfBirth", 0) == 0;
+        g_active_player_call = clean_path == "bf2.Profile.setActivePlayer";
+        call_by_name(clean_path.c_str(), fn);
+        g_birth_year_query = false;
+        g_active_player_call = false;
         std::printf("RESULT %s\n", enc_value(result).c_str());
         std::fputs(g_out.c_str(), stdout);
     }

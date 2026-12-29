@@ -1,6 +1,7 @@
-/// The dice.General.getListEntries rows for the map, kit and statistics lists.
+/// The nine map, kit and statistics lists that BF-124's General.getListEntries calls.
 /// Follows Code/BF2/External/gameswf/SwiffPlayer/SwiffPlayer.cpp lines 5264-6190.
 namespace flash.natives.game
+
 
 fn in_window(i: i64, start: i32, end: i32) -> bool {
     if start < 0 { return false }
@@ -19,11 +20,6 @@ fn push_localised<H: Storable>(mut m: flash.script.Machine<H>, r: flash.script.R
 fn finish_list<H: Storable>(mut m: flash.script.Machine<H>, r: flash.script.Rows, total: i32, mut result: flash.script.Value) {
     flash.script.set_total(mut m, r, total)
     result = .Object(r.list)
-}
-
-fn empty_list<H: Storable>(mut m: flash.script.Machine<H>, mut result: flash.script.Value) {
-    let r = flash.script.begin_rows(mut m)
-    finish_list(mut m, r, 0, mut result)
 }
 
 fn team_ref<H: Storable>(mut m: flash.script.Machine<H>, index: i64) -> flash.script.Data {
@@ -53,10 +49,6 @@ fn record_i(rec: flash.script.Data, idx: u64) -> i32 {
 
 fn record_s(rec: flash.script.Data, idx: u64) -> str {
     flash.script.data_text(out_of(rec, idx))
-}
-
-fn equipment_field(rec: flash.script.Data, idx: u64) -> i32 {
-    record_i(rec, idx)
 }
 
 pub fn list_player_stats<H: Storable>(
@@ -224,7 +216,7 @@ pub fn list_player_stats<H: Storable>(
                 let map = host(mut m, "IModInfo.getMapFromGameSpyId", [.Whole(map_id.to_i64())])
                 if !(map is .Nothing) {
                     if in_window(known.to_i64(), start, end) {
-                        flash.script.begin_row(mut m, mut r, record_i(map, 5))
+                        flash.script.begin_row(mut m, mut r, record_i(map, 6))
                         flash.script.push_text(mut m, r, record_s(map, 1))
                         flash.script.push_whole(mut m, r, record_i(row, 1))
                         flash.script.push_whole(mut m, r, record_i(row, 2))
@@ -249,6 +241,32 @@ pub fn list_player_stats<H: Storable>(
     finish_list(mut m, r, total, mut result)
     let _ = host(mut m, "ISwiffHost.getCursor", [.Whole(0)])
     let _ = host(mut m, "ISwiffHost.clearBusy", [])
+}
+
+pub fn list_weapon_stats<H: Storable>(
+    mut m: flash.script.Machine<H>, which: str, mut result: flash.script.Value,
+) {
+    let r = flash.script.begin_rows(mut m)
+    let name = if which == "wpunlockstats" { m.game.selected_unlock_equipment.clone() }
+        else if which == "wpuunlockstats" { m.game.selected_unlock.clone() }
+        else { m.game.selected_equipment.clone() }
+    let total: i32 = 0
+    if name.len() != 0 {
+        let e = host(mut m, "IMenuTeamManager.findEquipment", [.Text(name.clone())])
+        if !(e is .Nothing) {
+            let labels = ["Damage", "Accuracy", "Rate of fire"]
+            let k: i32 = 0
+            while k < 3 {
+                flash.script.begin_row(mut m, mut r, k)
+                flash.script.push_text(mut m, r, labels[k.to_u64()].clone())
+                flash.script.push_whole(mut m, r, record_i(e, 4 + k.to_u64()))
+                flash.script.set_whole(mut m, r, "available", 1)
+                k += 1
+            }
+            total = 3
+        }
+    }
+    finish_list(mut m, r, total, mut result)
 }
 
 pub fn list_profile_selection<H: Storable>(
@@ -295,217 +313,6 @@ pub fn list_profile_selection<H: Storable>(
     result = .Object(r.list)
 }
 
-pub fn list_missions<H: Storable>(
-    mut m: flash.script.Machine<H>, start: i32, end: i32, mut result: flash.script.Value,
-) {
-    let ans = host(mut m, "ISwiffHost.getSinglePlayerLevels", [])
-    if !flash.script.data_flag(out_of(ans, 0)) {
-        result = .Number(0.0)
-        return
-    }
-    let levels = out_of(ans, 1)
-    let r = flash.script.begin_rows(mut m)
-    let total: i32 = 0
-    let n = flash.script.data_len(levels)
-    let i: u64 = 0
-    while i < n {
-        if in_window(i.to_i64(), start, end) {
-            let lv = out_of(levels, i)
-            flash.script.begin_row_text(mut m, mut r, int_text(record_i(lv, 0)))
-            flash.script.push_text(mut m, r, record_s(lv, 1))
-            flash.script.push_text(mut m, r, record_s(lv, 3))
-        }
-        total += 1
-        i += 1
-    }
-    finish_list(mut m, r, total, mut result)
-}
-
-pub fn list_profile_search<H: Storable>(
-    mut m: flash.script.Machine<H>, start: i32, end: i32, mut result: flash.script.Value,
-) {
-    let r = flash.script.begin_rows(mut m)
-    let obj = host(mut m, "ISwiffHost.getSearchForPlayer", [])
-    let mut_players = flash.script.Data.Nothing
-    if !(obj is .Nothing) {
-        let ans = host(mut m, "ISearchForPlayer.getPlayers", [])
-        mut_players = out_of(ans, 1)
-    }
-    let players = mut_players
-    let total: i32 = 0
-    let n = flash.script.data_len(players)
-    let i: u64 = 0
-    while i < n {
-        if in_window(i.to_i64(), start, end) {
-            let p = out_of(players, i)
-            if record_s(p, 1).len() != 0 {
-                flash.script.begin_row(mut m, mut r, record_i(p, 0))
-                flash.script.push_whole(mut m, r, i.to_i32() + 1)
-                flash.script.push_text(mut m, r, record_s(p, 1))
-                total += 1
-            }
-        } else {
-            total += 1
-        }
-        i += 1
-    }
-    finish_list(mut m, r, total, mut result)
-}
-
-pub fn list_mods<H: Storable>(
-    mut m: flash.script.Machine<H>, start: i32, end: i32, mut result: flash.script.Value,
-) {
-    let r = flash.script.begin_rows(mut m)
-    let cnt_ans = host(mut m, "ISwiffHost.getModCount", [])
-    let count = flash.script.data_whole(out_of(cnt_ans, 1)).to_i32()
-    let total: i32 = 0
-    let i: i32 = 0
-    while i < count {
-        if in_window(i.to_i64(), start, end) {
-            let ans = host(mut m, "ISwiffHost.getModAt", [.Whole(i.to_i64())])
-            if flash.script.data_flag(out_of(ans, 0)) {
-                let mod = out_of(ans, 1)
-                let path = record_s(mod, 0)
-                flash.script.begin_row(mut m, mut r, i)
-                flash.script.set_text(mut m, r, "path", path)
-                flash.script.set_text(mut m, r, "logo", record_s(mod, 6))
-                flash.script.set_text(mut m, r, "url", record_s(mod, 4))
-                let folder = ""
-                let slash = false
-                for ci in 0..path.len() {
-                    let ch = path.byte(ci)
-                    if slash { folder.push(path[ci .. ci + 1]) }
-                    else if ch == '/' || ch == '\\' { slash = true }
-                }
-                flash.script.push_text(mut m, r, folder)
-                push_localised(mut m, r, record_s(mod, 2))
-                flash.script.push_text(mut m, r, record_s(mod, 8))
-            }
-        }
-        total += 1
-        i += 1
-    }
-    finish_list(mut m, r, total, mut result)
-}
-
-pub fn list_teams<H: Storable>(
-    mut m: flash.script.Machine<H>, start: i32, end: i32, mut result: flash.script.Value,
-) {
-    let r = flash.script.begin_rows(mut m)
-    let total: i32 = 0
-    let k: i64 = 0
-    while true {
-        let cnt = flash.script.data_whole(host(mut m, "IMenuTeamManager.getTeamCount", []))
-        if k >= cnt { break }
-        if in_window(k, start, end) {
-            let team = team_ref(mut m, k)
-            if !(team is .Nothing) {
-                flash.script.begin_row(mut m, mut r, record_i(team, 0))
-                push_localised(mut m, r, record_s(team, 2))
-            }
-        }
-        total += 1
-        k += 1
-    }
-    finish_list(mut m, r, total, mut result)
-}
-
-pub fn list_kits<H: Storable>(
-    mut m: flash.script.Machine<H>, word1: str, word2: str, start: i32, end: i32, mut result: flash.script.Value,
-) {
-    let r = flash.script.begin_rows(mut m)
-    let id = parse_whole(word1)
-    let selected = parse_whole(word2)
-    let found = host(mut m, "IMenuTeamManager.findTeamById", [.Whole(id.to_i64())])
-    let total: i32 = 0
-    if !(found is .Nothing) {
-        let team = team_ref(mut m, id.to_i64())
-        let kits = out_of(team, 4)
-        let count = flash.script.data_len(kits)
-        let k: u64 = 0
-        while k < count {
-            if in_window(k.to_i64(), start, end) {
-                let kit = out_of(kits, k)
-                flash.script.begin_row(mut m, mut r, record_i(kit, 0))
-                push_localised(mut m, r, record_s(kit, 3))
-                flash.script.set_text(mut m, r, "kitid", record_s(kit, 2))
-                if k.to_i32() == selected { flash.script.set_whole(mut m, r, "selected", 1) }
-            }
-            total += 1
-            k += 1
-        }
-    }
-    finish_list(mut m, r, total, mut result)
-}
-
-pub fn list_equipments<H: Storable>(
-    mut m: flash.script.Machine<H>, word1: str, word2: str, start: i32, end: i32, mut result: flash.script.Value,
-) {
-    let r = flash.script.begin_rows(mut m)
-    let team_index = parse_whole(word1)
-    let kit_pos = parse_whole(word2)
-    let team = team_ref(mut m, team_index.to_i64())
-    let total: i32 = 0
-    if !(team is .Nothing) {
-        let kits = out_of(team, 4)
-        if kit_pos >= 0 && kit_pos.to_u64() < flash.script.data_len(kits) {
-            let kit = out_of(kits, kit_pos.to_u64())
-            let eq = out_of(kit, 5)
-            let n = flash.script.data_len(eq)
-            let k: u64 = 0
-            while k < n {
-                if in_window(k.to_i64(), start, end) {
-                    let e = out_of(eq, k)
-                    flash.script.begin_row(mut m, mut r, k.to_i32())
-                    push_localised(mut m, r, record_s(e, 2))
-                }
-                total += 1
-                k += 1
-            }
-        }
-    }
-    finish_list(mut m, r, total, mut result)
-}
-
-pub fn list_equip_slots<H: Storable>(
-    mut m: flash.script.Machine<H>, word1: str, word2: str, mut result: flash.script.Value,
-) {
-    let r = flash.script.begin_rows(mut m)
-    let id = parse_whole(word1)
-    let kit_pos = parse_whole(word2)
-    let found = host(mut m, "IMenuTeamManager.findTeamById", [.Whole(id.to_i64())])
-    let total: i32 = 0
-    if !(found is .Nothing) {
-        let team = team_ref(mut m, id.to_i64())
-        let kits = out_of(team, 4)
-        if kit_pos >= 0 && kit_pos.to_u64() < flash.script.data_len(kits) {
-            let kit = out_of(kits, kit_pos.to_u64())
-            let eq = out_of(kit, 5)
-            let count = flash.script.data_len(eq)
-            let slot: i32 = 0
-            while slot < 8 {
-                let k: u64 = 0
-                while k < count {
-                    let e = out_of(eq, k)
-                    if record_i(e, 8) == slot + 1 && record_i(e, 7) == 0 {
-                        flash.script.begin_row_text(mut m, mut r, record_s(e, 1))
-                        push_localised(mut m, r, record_s(e, 2))
-                        flash.script.set_whole(mut m, r, "slot", slot)
-                        flash.script.set_whole(mut m, r, "available", 1)
-                        flash.script.set_whole(mut m, r, "weapon", if record_i(e, 9) == 0 { 1 } else { 0 })
-                        flash.script.set_whole(mut m, r, "selected", if m.game.equipment_index == record_i(e, 8) { 1 } else { 0 })
-                        total += 1
-                        break
-                    }
-                    k += 1
-                }
-                slot += 1
-            }
-        }
-    }
-    finish_list(mut m, r, total, mut result)
-}
-
 pub fn list_unlock_equipment<H: Storable>(
     mut m: flash.script.Machine<H>, word1: str, word2: str, start: i32, end: i32, mut result: flash.script.Value,
 ) {
@@ -546,8 +353,7 @@ pub fn list_unlock_equipment<H: Storable>(
     let found = host(mut m, "IMenuTeamManager.findTeamById", [.Whole(team_id.to_i64())])
     let total: i32 = 0
     if !(found is .Nothing) {
-        let team = team_ref(mut m, team_id.to_i64())
-        let kits = out_of(team, 4)
+        let kits = out_of(found, 4)
         if kit_pos >= 0 && kit_pos.to_u64() < flash.script.data_len(kits) {
             let kit = out_of(kits, kit_pos.to_u64())
             let eq = out_of(kit, 5)
@@ -585,166 +391,6 @@ pub fn list_unlock_equipment<H: Storable>(
                 k += 1
             }
         }
-    }
-    finish_list(mut m, r, total, mut result)
-}
-
-pub fn list_weapon_stats<H: Storable>(
-    mut m: flash.script.Machine<H>, which: str, mut result: flash.script.Value,
-) {
-    let r = flash.script.begin_rows(mut m)
-    let name = if which == "wpunlockstats" { m.game.selected_unlock_equipment.clone() }
-        else if which == "wpuunlockstats" { m.game.selected_unlock.clone() }
-        else { m.game.selected_equipment.clone() }
-    let total: i32 = 0
-    if name.len() != 0 {
-        let e = host(mut m, "IMenuTeamManager.findEquipment", [.Text(name.clone())])
-        if !(e is .Nothing) {
-            let labels = ["Damage", "Accuracy", "Rate of fire"]
-            let k: i32 = 0
-            while k < 3 {
-                flash.script.begin_row(mut m, mut r, k)
-                flash.script.push_text(mut m, r, labels[k.to_u64()].clone())
-                flash.script.push_whole(mut m, r, record_i(e, 4 + k.to_u64()))
-                flash.script.set_whole(mut m, r, "available", 1)
-                k += 1
-            }
-            total = 3
-        }
-    }
-    finish_list(mut m, r, total, mut result)
-}
-
-pub fn list_team_summary<H: Storable>(
-    mut m: flash.script.Machine<H>, word1: str, mut result: flash.script.Value,
-) {
-    let r = flash.script.begin_rows(mut m)
-    let team = parse_whole(word1)
-    let ans = host(mut m, "ISwiffHost.getEndOfRoundSummary", [])
-    if !flash.script.data_flag(out_of(ans, 0)) {
-        finish_list(mut m, r, 0, mut result)
-        return
-    }
-    let summary = out_of(ans, 1)
-    let teams = out_of(summary, 0)
-    let team_row = out_of(teams, team.to_u64())
-    let players = out_of(team_row, 1)
-    let n = flash.script.data_len(players).to_i32()
-    flash.script.begin_row(mut m, mut r, n)
-    let score: i32 = 0
-    let team_score: i32 = 0
-    let kills: i32 = 0
-    let deaths: i32 = 0
-    let field48: i32 = 0
-    let i: u64 = 0
-    while i < n.to_u64() {
-        let p = out_of(players, i)
-        score += record_i(p, 2)
-        team_score += record_i(p, 3)
-        kills += record_i(p, 4)
-        deaths += record_i(p, 5)
-        field48 += record_i(p, 6)
-        i += 1
-    }
-    flash.script.push_whole(mut m, r, score)
-    flash.script.push_whole(mut m, r, team_score)
-    flash.script.push_whole(mut m, r, kills)
-    flash.script.push_whole(mut m, r, deaths)
-    flash.script.push_whole(mut m, r, field48)
-    finish_list(mut m, r, 1, mut result)
-}
-
-pub fn list_date_of_birth<H: Storable>(
-    mut m: flash.script.Machine<H>, word1: str, start: i32, end: i32, mut result: flash.script.Value,
-) {
-    let r = flash.script.begin_rows(mut m)
-    let part = parse_whole(word1)
-    let total: i32 = 0
-    if part == 0 {
-        // [CHOSEN, not recovered] A native callback cannot read std.sys.Clock; the year is pinned to 2026.
-        let year: i32 = 2026
-        let i: i32 = 0
-        while i < 90 {
-            if in_window(i.to_i64(), start, end) {
-                let value = year + i - 90
-                flash.script.begin_row(mut m, mut r, value)
-                flash.script.push_text(mut m, r, int_text(value))
-                if total == 0 { flash.script.set_whole(mut m, r, "selected", 1) }
-            }
-            total += 1
-            i += 1
-        }
-    } else if part == 1 {
-        let months = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]
-        let i: i32 = 0
-        while i < 12 {
-            if in_window(i.to_i64(), start, end) {
-                flash.script.begin_row(mut m, mut r, i + 1)
-                flash.script.push_text(mut m, r, months[i.to_u64()].clone())
-                if total == 0 { flash.script.set_whole(mut m, r, "selected", 1) }
-            }
-            total += 1
-            i += 1
-        }
-    } else if part == 2 {
-        let i: i32 = 0
-        while i < 31 {
-            if in_window(i.to_i64(), start, end) {
-                flash.script.begin_row(mut m, mut r, i)
-                flash.script.push_text(mut m, r, int_text(i + 1))
-                if total == 0 { flash.script.set_whole(mut m, r, "selected", 1) }
-            }
-            total += 1
-            i += 1
-        }
-    }
-    finish_list(mut m, r, total, mut result)
-}
-
-pub fn list_gender<H: Storable>(
-    mut m: flash.script.Machine<H>, mut result: flash.script.Value,
-) {
-    let r = flash.script.begin_rows(mut m)
-    flash.script.begin_row(mut m, mut r, 0x500)
-    flash.script.push_text(mut m, r, "Male")
-    flash.script.set_whole(mut m, r, "selected", 1)
-    flash.script.begin_row(mut m, mut r, 0x501)
-    flash.script.push_text(mut m, r, "Female")
-    finish_list(mut m, r, 2, mut result)
-}
-
-pub fn list_mod_filter<H: Storable>(
-    mut m: flash.script.Machine<H>, mut result: flash.script.Value,
-) {
-    let r = flash.script.begin_rows(mut m)
-    flash.script.begin_row_text(mut m, mut r, "bf2")
-    push_localised(mut m, r, "MODDESC_BF2_TITLE")
-    let total: i32 = 1
-    let dir_ans = host(mut m, "ISwiffHost.getModDirectorySetting", [])
-    if lower_ascii(flash.script.data_text(dir_ans)) == "mods/xpack" {
-        flash.script.begin_row_text(mut m, mut r, "xpack")
-        push_localised(mut m, r, "MODDESC_XP_TITLE")
-        total = 2
-    }
-    finish_list(mut m, r, total, mut result)
-}
-
-pub fn list_suggested_nicks<H: Storable>(
-    mut m: flash.script.Machine<H>, start: i32, end: i32, mut result: flash.script.Value,
-) {
-    let r = flash.script.begin_rows(mut m)
-    let ans = host(mut m, "IProfileManager.getNickSuggestions", [])
-    let nicks = out_of(ans, 1)
-    let total: i32 = 0
-    let i: u64 = 0
-    while i < flash.script.data_len(nicks) {
-        if in_window(total.to_i64(), start, end) {
-            let nick = flash.script.data_text(out_of(nicks, i))
-            flash.script.begin_row_text(mut m, mut r, nick)
-            flash.script.push_text(mut m, r, nick)
-        }
-        total += 1
-        i += 1
     }
     finish_list(mut m, r, total, mut result)
 }
@@ -875,102 +521,49 @@ pub fn list_current_unlock_stats<H: Storable>(
     finish_list(mut m, r, total, mut result)
 }
 
-pub fn list_credits<H: Storable>(
-    mut m: flash.script.Machine<H>, start: i32, end: i32, mut result: flash.script.Value,
+pub fn list_date_of_birth<H: Storable>(
+    mut m: flash.script.Machine<H>, word1: str, start: i32, end: i32, mut result: flash.script.Value,
 ) {
     let r = flash.script.begin_rows(mut m)
-    let ptr = host(mut m, "ISwiffHost.getEntriesEC8", [])
-    let entries = if ptr is .Nothing { flash.script.Data.List([]) } else { ptr }
+    let part = parse_whole(word1)
     let total: i32 = 0
-    let i: u64 = 0
-    while i < flash.script.data_len(entries) {
-        if in_window(total.to_i64(), start, end) {
-            let row = out_of(entries, i)
-            flash.script.begin_row(mut m, mut r, 0)
-            push_localised(mut m, r, record_s(row, 0))
-            flash.script.set_whole(mut m, r, "size", record_i(row, 1))
+    if part == 0 {
+        let asked = host(mut m, "ISwiffHost.getCurrentYear", [])
+        let year: i32 = if asked is .Whole(v) { v.to_i32() } else { 0 }
+        let i: i32 = 0
+        while i < 90 {
+            if in_window(i.to_i64(), start, end) {
+                let value = year + i - 90
+                flash.script.begin_row(mut m, mut r, value)
+                flash.script.push_text(mut m, r, int_text(value))
+                if total == 0 { flash.script.set_whole(mut m, r, "selected", 1) }
+            }
+            total += 1
+            i += 1
         }
-        total += 1
-        i += 1
+    } else if part == 1 {
+        let months = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]
+        let i: i32 = 0
+        while i < 12 {
+            if in_window(i.to_i64(), start, end) {
+                flash.script.begin_row(mut m, mut r, i + 1)
+                flash.script.push_text(mut m, r, months[i.to_u64()].clone())
+                if total == 0 { flash.script.set_whole(mut m, r, "selected", 1) }
+            }
+            total += 1
+            i += 1
+        }
+    } else if part == 2 {
+        let i: i32 = 0
+        while i < 31 {
+            if in_window(i.to_i64(), start, end) {
+                flash.script.begin_row(mut m, mut r, i)
+                flash.script.push_text(mut m, r, int_text(i + 1))
+                if total == 0 { flash.script.set_whole(mut m, r, "selected", 1) }
+            }
+            total += 1
+            i += 1
+        }
     }
     finish_list(mut m, r, total, mut result)
-}
-
-pub fn list_ages<H: Storable>(
-    mut m: flash.script.Machine<H>, start: i32, end: i32, mut result: flash.script.Value,
-) {
-    let r = flash.script.begin_rows(mut m)
-    let i: i32 = 0
-    while i < 89 {
-        if in_window(i.to_i64(), start, end) {
-            flash.script.begin_row(mut m, mut r, i + 10)
-            flash.script.push_whole(mut m, r, i + 10)
-        }
-        i += 1
-    }
-    finish_list(mut m, r, 89, mut result)
-}
-
-pub fn list_ranks<H: Storable>(
-    mut m: flash.script.Machine<H>, start: i32, end: i32, mut result: flash.script.Value,
-) {
-    let r = flash.script.begin_rows(mut m)
-    let pid = selected_player(mut m)
-    let stats_ans = host(mut m, "ISwiffHost.getPlayerStatsRecord", [.Whole(pid)])
-    let rec = out_of(stats_ans, 1)
-    let rank = record_i(rec, 19)
-    let total: i32 = 0
-    let i: i64 = 0
-    while true {
-        let count = flash.script.data_whole(host(mut m, "ISwiffHost.getRankCount", []))
-        if i >= count { break }
-        if in_window(i, start, end) {
-            flash.script.begin_row(mut m, mut r, i.to_i32())
-            let name = host(mut m, "ISwiffHost.getRankName", [.Whole(i)])
-            push_localised(mut m, r, flash.script.data_text(name))
-            if i.to_i32() == rank { flash.script.set_whole(mut m, r, "selected", 1) }
-        }
-        total += 1
-        i += 1
-    }
-    finish_list(mut m, r, total, mut result)
-}
-
-pub fn general_get_list_entries<H: Storable>(
-    mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value,
-) {
-    let _ = host(mut m, "ISwiffHost.getStorageString", [.Text("SelectedModFilter"), .Text("bf2")])
-    let raw = flash.script.arg_text(m, call, 0)
-    let parts = raw.split(" ")
-    let toks: Vec<str> = []
-    for p in parts { if p.len() != 0 && toks.len() < 4 { toks.push(p.clone()) } }
-    let tok0 = if toks.len() >= 1 { toks[0].clone() } else { "" }
-    let tok1 = if toks.len() >= 2 { toks[1].clone() } else { "" }
-    let tok2 = if toks.len() >= 3 { toks[2].clone() } else { "" }
-    let start = flash.script.arg_whole(m, call, 1)
-    let count = flash.script.arg_whole(m, call, 2)
-    let end = if count == -1 { start + 99999 } else { start + count }
-    if tok0 == "playerStats" { list_player_stats(mut m, tok1.clone(), start, end, mut result); return }
-    if tok0 == "wpstats" || tok0 == "wpunlockstats" || tok0 == "wpuunlockstats" { list_weapon_stats(mut m, tok0.clone(), mut result); return }
-    if tok0 == "profileSelection" { list_profile_selection(mut m, start, end, mut result); return }
-    if tok0 == "teams" { list_teams(mut m, start, end, mut result); return }
-    if tok0 == "kits" { list_kits(mut m, tok1.clone(), tok2.clone(), start, end, mut result); return }
-    if tok0 == "equipments" { list_equipments(mut m, tok1.clone(), tok2.clone(), start, end, mut result); return }
-    if tok0 == "equipslots" { list_equip_slots(mut m, tok1.clone(), tok2.clone(), mut result); return }
-    if tok0 == "unlockeq" { list_unlock_equipment(mut m, tok1.clone(), tok2.clone(), start, end, mut result); return }
-    if tok0 == "missionList" { list_missions(mut m, start, end, mut result); return }
-    if tok0 == "profileSearch" { list_profile_search(mut m, start, end, mut result); return }
-    if tok0 == "mods" { list_mods(mut m, start, end, mut result); return }
-    if tok0 == "teamSummary" { list_team_summary(mut m, tok1.clone(), mut result); return }
-    if tok0 == "dateOfBirth" { list_date_of_birth(mut m, tok1.clone(), start, end, mut result); return }
-    if tok0 == "gender" { list_gender(mut m, mut result); return }
-    if tok0 == "modfilter" { list_mod_filter(mut m, mut result); return }
-    if tok0 == "suggestNicks" { list_suggested_nicks(mut m, start, end, mut result); return }
-    if tok0 == "uweapons" { list_unlock_weapons(mut m, start, end, mut result); return }
-    if tok0 == "custats" { list_current_unlock_stats(mut m, mut result); return }
-    if tok0 == "credits" { list_credits(mut m, start, end, mut result); return }
-    if tok0 == "age" { list_ages(mut m, start, end, mut result); return }
-    if tok0 == "ranklist" { list_ranks(mut m, start, end, mut result); return }
-    if tok0 == "serverHistory" { return }
-    empty_list(mut m, mut result)
 }

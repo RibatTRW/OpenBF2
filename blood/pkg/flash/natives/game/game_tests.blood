@@ -111,6 +111,16 @@ fn record_fields() -> Vec<flash.script.Data> {
     out
 }
 
+fn team_answer(team_id: i64, position: i64, name: str, kit_id: str, kit_hud: str, kit_index: i64) -> flash.script.Data {
+    let e0 = L([T("t"), T("weapon_a"), T("Weapon A"), T("Desc A"), W(11), W(22), W(33), W(0), W(1), W(0)])
+    let e1 = L([T("t"), T("unlock_x"), T("Unlock X"), T("Desc X"), W(44), W(55), W(66), W(1), W(2), W(1)])
+    let k0 = L([W(0), T(""), T(kit_id.clone()), T(kit_hud.clone()), .Number(0.0), L([e0.clone(), e1.clone()])])
+    let k1 = L([W(1), T(""), T(kit_id.clone()), T(kit_hud.clone()), .Number(0.0), L([e0.clone(), e1.clone()])])
+    let k2 = L([W(2), T(""), T(kit_id.clone()), T(kit_hud.clone()), .Number(0.0), L([e0, e1])])
+    let _ = kit_index
+    L([W(team_id), W(position), T(name), T(""), L([k0, k1, k2])])
+}
+
 fn answer(mut m: flash.script.Machine<Fixture>, what: str, args: Vec<flash.script.Data>, mut ans: flash.script.Data) {
     rec(mut m, what, args)
     if what == "ISwiffHost.getServerMod" { ans = T("pbmod"); return }
@@ -172,27 +182,19 @@ fn answer(mut m: flash.script.Machine<Fixture>, what: str, args: Vec<flash.scrip
     if what == "ILocalProfileManager.getNick" { ans = T("localNick"); return }
     if what == "ILocalProfileManager.createProfile" { ans = B(m.host.create != 0); return }
     if what == "ILocalProfileManager.getCurrentProfile" { ans = L([.Nothing]); return }
+    if what == "ILocalProfileManager.setGamespyNick" { ans = .Nothing; return }
     if what == "ILocalProfileManager.saveCurrentProfile" || what == "ILocalProfileManager.saveVoiceSettings" { ans = B(true); return }
+    if what == "ISwiffHost.getCurrentYear" { ans = W(2027); return }
     if what == "IMenuTeamManager.getTeamCount" { ans = W(2); return }
     if what == "IMenuTeamManager.getTeam" {
         let idx = flash.script.data_whole(flash.script.data_at(.List(args.clone()), 0))
-        let name = if idx == 0 { "US" } else { "MEC" }
-        let e0 = L([T("t"), T("weapon_a"), T("Weapon A"), T("Desc A"), W(11), W(22), W(33), W(0), W(1), W(0)])
-        let e1 = L([T("t"), T("unlock_x"), T("Unlock X"), T("Desc X"), W(44), W(55), W(66), W(1), W(2), W(1)])
-        let k = L([W(0), T(""), T("kit0"), T("Kit HUD"), .Number(0.0), L([e0, e1])])
-        let team = L([W(idx), W(idx), T(name), T(""), L([k])])
-        ans = if idx == 0 || idx == 1 { team } else { .Nothing }
+        ans = if idx == 0 { team_answer(7, 0, "US", "kit_us", "Kit US", 0) } else if idx == 1 { team_answer(3, 1, "MEC", "kit_mec", "Kit MEC", 1) } else { .Nothing }
         return
     }
     if what == "IMenuTeamManager.findTeamById" {
         let id = flash.script.data_whole(flash.script.data_at(.List(args.clone()), 0))
-        if id != 0 && id != 1 { ans = .Nothing; return }
-        let idx = id
-        let name = if idx == 0 { "US" } else { "MEC" }
-        let e0 = L([T("t"), T("weapon_a"), T("Weapon A"), T("Desc A"), W(11), W(22), W(33), W(0), W(1), W(0)])
-        let e1 = L([T("t"), T("unlock_x"), T("Unlock X"), T("Desc X"), W(44), W(55), W(66), W(1), W(2), W(1)])
-        let k = L([W(0), T(""), T("kit0"), T("Kit HUD"), .Number(0.0), L([e0, e1])])
-        ans = L([W(id), W(idx), T(name), T(""), L([k])]); return
+        ans = if id == 7 { team_answer(7, 0, "US", "kit_us", "Kit US", 0) } else if id == 3 { team_answer(3, 1, "MEC", "kit_mec", "Kit MEC", 1) } else { .Nothing }
+        return
     }
     if what == "IMenuTeamManager.findEquipment" {
         let name = flash.script.data_text(flash.script.data_at(.List(args.clone()), 0))
@@ -206,7 +208,7 @@ fn answer(mut m: flash.script.Machine<Fixture>, what: str, args: Vec<flash.scrip
     if what == "IPlayerUnlocks.setUnlocks" { ans = B(m.host.unlock != 0); return }
     if what == "IModInfo.getMapFromGameSpyId" {
         let id = flash.script.data_whole(flash.script.data_at(.List(args.clone()), 0))
-        if id == 5 { ans = L([T("map_path"), T("Map Name")]); return }
+        if id == 5 { ans = L([T("map_path"), T("Map Name"), T(""), T(""), T(""), L([]), W(5), B(false), B(false)]); return }
         ans = .Nothing; return
     }
     if what == "ISearchForPlayer.getPlayers" { ans = L([B(true), L([L([W(1), T("one"), W(10)]), L([W(2), T(""), W(20)]), L([W(3), T("three"), W(30)])])]); return }
@@ -296,6 +298,53 @@ fn call_path(mut m: flash.script.Machine<Fixture>, path: str, args: Vec<flash.sc
     .Undefined
 }
 
+fn enc_inner(mut m: flash.script.Machine<Fixture>, v: flash.script.Value) -> str {
+    match v {
+        .Undefined => { "U" }
+        .Null => { "0" }
+        .Flag(b) => { if b { "B:1" } else { "B:0" } }
+        .Text(s) => { "T:\"${esc(s)}\"" }
+        .Number(n) => { "F:$n" }
+        .Object(id) => {
+            if id.at >= m.objects.len() { return "O:null" }
+            match m.objects[id.at.to_u64()].kind.clone() {
+                .Words { narrow, wide } => { "S:\"${esc(narrow)}\"|\"${esc(wide)}\"" }
+                .List => {
+                    let items = m.objects[id.at.to_u64()].items.clone()
+                    let out = "A:["
+                    let i: u64 = 0
+                    while i < items.len() {
+                        if i != 0 { out.push(",") }
+                        out.push(enc_inner(mut m, items[i].clone()))
+                        i += 1
+                    }
+                    out.push("]")
+                    out
+                }
+                .Plain => {
+                    let members = m.objects[id.at.to_u64()].members.clone()
+                    let names = flash.script.names(members.clone())
+                    std.slice.sort(mut names)
+                    let out = "O{"
+                    let i: u64 = 0
+                    while i < names.len() {
+                        if i != 0 { out.push(",") }
+                        out.push(names[i].clone())
+                        out.push("=")
+                        let value = if flash.script.find(members.clone(), names[i].clone()) is .Some(found) { found } else { flash.script.Value.Undefined }
+                        out.push(enc_inner(mut m, value))
+                        i += 1
+                    }
+                    out.push("}")
+                    out
+                }
+                _ => { "O:?" }
+            }
+        }
+        _ => { "?" }
+    }
+}
+
 fn enc_result(mut m: flash.script.Machine<Fixture>, v: flash.script.Value) -> str {
     match v {
         .Undefined => { "R:U" }
@@ -303,14 +352,7 @@ fn enc_result(mut m: flash.script.Machine<Fixture>, v: flash.script.Value) -> st
         .Flag(b) => { if b { "R:B:1" } else { "R:B:0" } }
         .Number(n) => { "R:N:$n" }
         .Text(s) => { "R:T:\"${esc(s)}\"" }
-        .Object(id) => {
-            if id.at < m.objects.len() {
-                match m.objects[id.at.to_u64()].kind.clone() {
-                    .Words { narrow, wide } => { "R:S:\"${esc(narrow)}\"|\"${esc(wide)}\"" }
-                    _ => { "R:S:\"\"|\"\"" }
-                }
-            } else { "R:O:null" }
-        }
+        .Object(id) => { "R:${enc_inner(mut m, .Object(id))}" }
         _ => { "R:?" }
     }
 }
@@ -323,7 +365,31 @@ fn decode_token(tok: str) -> flash.script.Value {
     .Undefined
 }
 
-fn drive(script: str) -> str needs { std.sys.Fs } {
+/// Test-only route for the nine lists this folder hands to BF-124; production offers only BF-124's
+/// single General.getListEntries, so the comparison reaches these builders without shadowing it.
+fn test_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+    let _ = flash.script.ask(mut m, "ISwiffHost.getStorageString", [.Text("SelectedModFilter"), .Text("bf2")])
+    let raw = flash.script.arg_text(m, call, 0)
+    let parts = raw.split(" ")
+    let toks: Vec<str> = []
+    for p in parts { if p.len() != 0 && toks.len() < 4 { toks.push(p.clone()) } }
+    let tok0 = if toks.len() >= 1 { toks[0].clone() } else { "" }
+    let tok1 = if toks.len() >= 2 { toks[1].clone() } else { "" }
+    let tok2 = if toks.len() >= 3 { toks[2].clone() } else { "" }
+    let start = flash.script.arg_whole(m, call, 1)
+    let count = flash.script.arg_whole(m, call, 2)
+    let end = if count == -1 { start + 99999 } else { start + count }
+    if tok0 == "playerStats" { list_player_stats(mut m, tok1.clone(), start, end, mut result); return }
+    if tok0 == "wpstats" || tok0 == "wpunlockstats" || tok0 == "wpuunlockstats" { list_weapon_stats(mut m, tok0.clone(), mut result); return }
+    if tok0 == "profileSelection" { list_profile_selection(mut m, start, end, mut result); return }
+    if tok0 == "unlockeq" { list_unlock_equipment(mut m, tok1.clone(), tok2.clone(), start, end, mut result); return }
+    if tok0 == "dateOfBirth" { list_date_of_birth(mut m, tok1.clone(), start, end, mut result); return }
+    if tok0 == "uweapons" { list_unlock_weapons(mut m, start, end, mut result); return }
+    if tok0 == "custats" { list_current_unlock_stats(mut m, mut result); return }
+    assert false
+}
+
+fn drive_script(script: str) -> str {
     let m = flash.script.new_machine(new_fixture(), answer)
     let out = ""
     let lines = script.lines()
@@ -354,7 +420,14 @@ fn drive(script: str) -> str needs { std.sys.Fs } {
                 args.push(decode_token(toks[i].clone()))
                 i += 1
             }
-            let r = call_path(mut m, path, args)
+            let r = if path == "dice.General.getListEntries" || path == "General.getListEntries" {
+                let res: flash.script.Value = .Undefined
+                let call = flash.script.Call { this: flash.script.no_object(), args: args.clone() }
+                test_list_entries(mut m, call, mut res)
+                res
+            } else {
+                call_path(mut m, path, args)
+            }
             out.push(enc_result(mut m, r))
             out.push("\n")
             let logs = std.mem.replace(mut m.host.log, [])
@@ -364,15 +437,30 @@ fn drive(script: str) -> str needs { std.sys.Fs } {
     out
 }
 
-test "F3 natives drive the scripted host like the C++ oracle" {
+test "General.setEquipmentIndex stores the equipment index" {
+    provide { std.sys.Host } {
+        let m = flash.script.new_machine(new_fixture(), answer)
+        let args: Vec<flash.script.Value> = Vec.new()
+        args.push(.Number(5.0))
+        let _ = call_path(mut m, "dice.General.setEquipmentIndex", args)
+        assert m.game.equipment_index == 5
+    }
+}
+
+test "F3 natives match the committed C++ fixture" {
     provide { std.sys.Host } {
         if std.sys.Env.var("F3_SCRIPT") is .Some(path) {
-            let script = std.sys.Fs.read_text(path) ?? ""
-            let out = drive(script)
+            let full = std.sys.Fs.read_text(path) ?? ""
+            let out = drive_script(full)
             if std.sys.Env.var("F3_OUT") is .Some(dest) {
                 std.sys.Fs.write(dest, std.bytes.of_str(out)) catch { std.sys.IoError { .. } => { } }
             }
+        } else {
+            let script = std.sys.Fs.read_text("pkg/flash/natives/game/check/game_script.txt") ?? ""
+            let expected = std.sys.Fs.read_text("pkg/flash/natives/game/check/game_fixture.txt") ?? ""
+            assert script.len() > 0 && expected.len() > 0
+            let got = drive_script(script)
+            assert got == expected
         }
     }
-    assert true
 }

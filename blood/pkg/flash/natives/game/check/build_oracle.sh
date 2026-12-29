@@ -43,7 +43,7 @@ build "$ROOT/Code/SwiffPlayerAbi/SwiffMemory.cpp" SwiffMemory.o
 build "$ROOT/Code/RendDX9Abi/BfMemory.cpp" BfMemory.o
 build "$ROOT/Code/RendDX9Abi/Frontier.cpp" Frontier.o
 build "$HERE/cpp/oracle.cpp" oracle.o
-"$CXX" -no-pie -pthread -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all -o "$OUT/oracle" \
+"$CXX" -no-pie -pthread -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all -Wl,--wrap=time -o "$OUT/oracle" \
   "$OUT/oracle.o" "$OUT/SwiffPlayer.o" "$OUT/gameswf_log.o" "$OUT/SwiffMemory.o" \
   "$OUT/BfMemory.o" "$OUT/gameswf_impl.o" "$OUT/Frontier.o" "$OUT/gameswf_action.o" \
   "$OUT/gameswf_string.o" "$OUT/container.o" "$OUT/gameswf_types.o" "$OUT/tu_random.o" \
