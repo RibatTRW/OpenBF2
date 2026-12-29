@@ -277,6 +277,51 @@ def vehicle_set(r, near):
     return [f"set player_team {r.choice([0, 1, 2])}"]
 
 
+def vinfo_set(r, near):
+    kind = r.random()
+    if kind < 0.45:
+        key = r.choice(["is_default_vehicle", "root_pco_present", "arg_has_turret", "template_present",
+                        "is_local_player", "display_selection_on_enter", "messages_present",
+                        "vehicle_hud_present", "v_armor_present", "armor_show", "stamina_show",
+                        "field020", "has_player", "field244", "field293", "sprinting"])
+        if key == "template_present" and r.random() < 0.7:
+            return ["set template_present 1"]
+        return [f"set {key} {r.randrange(2)}"]
+    if kind < 0.62:
+        key = r.choice(["unknown28c", "armor_hp", "armor_max", "vehicle_stamina", "field018", "field01c", "sprint_stamina"])
+        if key in ("armor_hp", "armor_max", "vehicle_stamina", "sprint_stamina") and r.random() < 0.6:
+            v = bits(r.choice([0.0, 0.0, 0.05, 0.3, 0.5, 0.7, 1.0, 2.0, -0.5]))
+        else:
+            v = number(r)
+        return [f"set {key} {v}"]
+    if kind < 0.78:
+        return ["set root_hud_name " + r.choice(["-", "tank", "jeep", "heli"])]
+    if kind < 0.88:
+        return ["set root_max_climb_speed " + str(r.choice([0, 1, 5, 10, 20, -3]))]
+    if kind < 0.94:
+        return ["set vehicle_icon " + r.choice(["-", "tank_icon", "a,b"])]
+    return [f"set player_squad {r.choice([-1, 0, 1, 2])}", f"set player_team {r.choice([0, 1, 2])}"]
+
+
+def vinfo_seats(r, near):
+    lines = ["seat_clear"]
+    for _ in range(r.randint(0, 4)):
+        occupied = r.randrange(2)
+        has_player = r.randrange(2) if occupied else 0
+        is_local = r.randrange(2) if has_player else 0
+        name = "-" if is_local else r.choice(["a", "bob", "carol"])
+        squad = 0 if is_local else r.choice([0, 1, 2, 7])
+        team = 0 if is_local else r.choice([0, 1, 2])
+        ridden = r.randrange(2) if (has_player and r.random() < 0.5) else 0
+        para = r.randrange(2) if ridden else 0
+        has_obj = r.randrange(2)
+        hud = r.randrange(2) if has_obj else 0
+        ix = bits(r.choice([0.0, 1.0, 2.5, -1.5, 4.0]))
+        iy = bits(r.choice([0.0, 0.0, 3.0, -2.0, 7.0]))
+        lines.append(f"seat_add {occupied} {has_player} {is_local} {name} {squad} {team} {ridden} {para} {has_obj} {hud} {ix} {iy}")
+    return lines
+
+
 def vehicle_script(seed, scenarios, steps):
     r = random.Random(seed)
     lines = []
@@ -286,7 +331,26 @@ def vehicle_script(seed, scenarios, steps):
         lines.append("world {} {} {} {} {} {} {}".format(
             r.randrange(2), r.choice([0, 1, 3, 4, 5, 9]), r.randrange(2), r.randrange(2),
             r.randrange(2), r.randrange(2), r.randrange(2)))
-        if r.random() < 0.5:
+        kind = r.random()
+        if kind < 0.30:
+            lines.extend(vinfo_seats(r, near))
+            for _ in range(r.randint(5, 12)):
+                lines.extend(vinfo_set(r, near))
+            vk = r.random()
+            for _ in range(steps):
+                x = r.random()
+                if vk < 0.5:
+                    if x < 0.45:
+                        lines.append("vinfo {} {}".format(r.randrange(2), bits(r.choice([0.0, 0.1, 1.0, 5.0, 0.5, -2.0]))))
+                    else:
+                        lines.extend(vinfo_set(r, near))
+                else:
+                    if x < 0.45:
+                        lines.append("soccupied")
+                    else:
+                        lines.extend(vinfo_set(r, near))
+            continue
+        if kind < 0.65:
             for _ in range(r.randint(4, 10)):
                 lines.extend(vehicle_set(r, near))
             for _ in range(steps):

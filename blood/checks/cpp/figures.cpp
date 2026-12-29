@@ -68,6 +68,7 @@
 #include "Game/IGame.h"
 #include "External/BFMeme/Pointer.h"
 #include "Menu/BF2HudManager.h"
+#include "Menu/HudMessages.h"
 #include "Menu/HudInformationAdapter.h"
 #include "Menu/HudQuestionManager.h"
 #include "Menu/Bf2MenuMapNode.h"
@@ -844,12 +845,14 @@ struct VTable {
         return *this;
     }
 };
+struct TemplateStub;
 struct FakeObj {
     alignas(16) unsigned char raw[sizeof(world::IObject)];
     Mat4 transform;
     Vec3 position;
     Vec3 velocity;
     const std::string* name_ptr;
+    TemplateStub* tpl;
     void* qi[8];
     unsigned qi_iid[8];
     int qi_count;
@@ -883,6 +886,10 @@ static void fake_init(FakeObj* o)
     o->qi_count = 0;
     o->transform = Mat4{};
 }
+static void fake_template(FakeObj* o, TemplateStub* t) {
+    o->tpl = t;
+    object_template(reinterpret_cast<world::IObject*>(o->raw), reinterpret_cast<const world::IObjectTemplate*>(t));
+}
 static world::IObject* fake_obj(FakeObj* o) { return reinterpret_cast<world::IObject*>(o->raw); }
 static void fake_qi(FakeObj* o, unsigned iid, void* ptr)
 {
@@ -893,8 +900,8 @@ struct TemplateStub { void** table; unsigned cid; std::string name; };
 static VTable& template_table()
 {
     static VTable t;
-    t.on(&world::IObjectTemplate::getClassID, +[](TemplateStub* s) -> unsigned { return s->cid; });
-    t.on(&world::IObjectTemplate::queryInterface, +[](TemplateStub* s, unsigned) -> void* { return nullptr; });
+    t.on(&world::IObjectTemplate::getClassID, +[](TemplateStub* s) -> unsigned { g_vehicle_trace += 'D'; return s->cid; });
+    t.on(&world::IObjectTemplate::queryInterface, +[](TemplateStub* s, unsigned) -> void* { g_vehicle_trace += 'Q'; return nullptr; });
     t.on(&world::IObjectTemplate::getName, +[](TemplateStub* s) -> const std::string* { return &s->name; });
     return t;
 }
@@ -986,7 +993,32 @@ static VTable& pco_table()
     return t;
 }
 
+struct SeatEntry {
+    PcoStub pco{};
+    FakeObj obj{};
+    TemplateStub tpl{};
+    FakeObj ridden{};
+    TemplateStub ridden_tpl{};
+    VehicleHudStub vhud{};
+    KitPlayer occupant;
+};
+
 struct VehicleRig {
+    bool vinfo_present = false;
+    bool is_default_vehicle = false;
+    bool root_pco_present = false;
+    std::string root_hud_name;
+    int root_max_climb_speed = 10;
+    TemplateStub vtpl{};
+    bool arg_has_turret = false;
+    float unknown28c = 0.0f;
+    bool template_present = true;
+    bool is_local_player = false;
+    bool display_selection_on_enter = false;
+    bool messages_present = false;
+    alignas(16) unsigned char messages_buf[sizeof(HudMessages)];
+    HudMessages* msg = nullptr;
+    std::vector<SeatEntry*> seats;
     bool soldier_present = false;
     bool armor_present_flag = false;
     bool kit_hud_present = false;
@@ -1048,9 +1080,17 @@ struct VehicleAdapter : HudInformationAdapter {
 struct VehicleHud : BF2HudManager {
     VehicleAdapter* adapter = nullptr;
     world::Kit* kit = nullptr;
+    HudMessages* messages = nullptr;
+    int mode_set = -1;
+    bool mode_set_prev = false;
     std::string localized_key;
     int help_id = -1;
     bool commander_shown = false;
+    HudVehicleInformation* self = nullptr;
+    HudVehicleInformation* getVehicleInformation() override { return self; }
+    dice::hfe::menu::Ref2System* getSystem() override { return nullptr; }
+    HudMessages* getMessages() override { g_vehicle_trace += 'M'; return messages; }
+    void setMode(int mode, bool prev) override { g_vehicle_trace += 'Z'; mode_set = mode; mode_set_prev = prev; }
     world::Kit* getPlayerKit(world::IPlayer*) override { g_vehicle_trace += 'K'; return kit; }
     HudInformationAdapter* getInformationAdapter() override { return adapter; }
     std::wstring getLocalizedString(std::string key) override {
@@ -1105,6 +1145,10 @@ void vehicle(const char* path) {
         for (float& x : p->m_nightVisionColor) x = 0.0f;
         p->m_bottomLeftHealthFadedAlpha = 0.0f;
         p->m_bottomLeftVehicleFadedAlpha = 0.0f;
+        p->m_unknown28c = 0.0f;
+        p->m_field01c = 0.0f;
+        p->m_occupiedData = new dice::meme::BfOccupiedVehicleData("OccupiedData");
+        for (int i = 0; i < 10; ++i) { p->m_occupantX[i] = 0; p->m_occupantY[i] = 0; }
         return p;
     };
     auto dropV = [](HudVehicleInformation* p) {
@@ -1114,6 +1158,7 @@ void vehicle(const char* path) {
         ::operator delete(p);
     };
     HudVehicleInformation* v = makeV();
+    hud.self = v;
     rig.camera.table = camera_table().slots;
     rig.armor.table = armor_table().slots;
     rig.vhud.table = vehicle_hud_table().slots;
@@ -1137,6 +1182,15 @@ void vehicle(const char* path) {
         rig.soldier_present = false; rig.armor_present_flag = false;
         rig.kit_hud_present = false; rig.pco_present = false; rig.face_present = false;
         rig.hud_commander_shown = false;
+        for (SeatEntry* se : rig.seats) delete se;
+        rig.seats.clear();
+        rig.vinfo_present = false; rig.is_default_vehicle = false; rig.root_pco_present = false;
+        rig.root_hud_name.clear(); rig.root_max_climb_speed = 10; rig.arg_has_turret = false;
+        rig.unknown28c = 0.0f; rig.template_present = true; rig.is_local_player = false;
+        rig.display_selection_on_enter = false; rig.messages_present = false;
+        std::memset(rig.messages_buf, 0, sizeof(rig.messages_buf));
+        rig.msg = reinterpret_cast<HudMessages*>(rig.messages_buf);
+        hud.messages = nullptr; hud.mode_set = -1; hud.mode_set_prev = false; rig.pco.pcos.clear();
         rig.pco.occupied = false; rig.pco.occupant = nullptr; rig.pco.pcos.clear();
         for (world::IObject*& w : rig.pco.weapons) w = nullptr;
         rig.pco.sprinting = false; rig.pco.stamina = 0.0f; rig.pco.ducking = false;
@@ -1161,6 +1215,7 @@ void vehicle(const char* path) {
         player.name = "player";
         hud.adapter = &adapter;
         hud.localized_key.clear(); hud.help_id = -1; hud.commander_shown = false;
+        hud.mode_set = -1; hud.mode_set_prev = false;
         resetRig();
         g_vehicle_trace.clear();
     };
@@ -1170,7 +1225,14 @@ void vehicle(const char* path) {
         std::string warns;
         for (int w : v->m_warningSources) warns += (warns.empty() ? "" : ",") + std::to_string(w);
         if (warns.empty()) warns = "-";
-        std::printf("vehicle gui=%d a4=%d f170=%d f294=%d killed=%d health=%s armor=%s pass=%d turret=%d para=%d f020=%d f01c=%s f018=%s | close=%d%d%d | active=%d%d%d | warnings=%zu:%s | adapter=%d:%d:%s | trace=%s | L=%d %s %s %s %s %s %s %s %s %s %s %s | P=%s %s %s | A=%s:%s:%s,%s,%s,%s,%s,%s,%s,%s:%s:%s:%d:%d | R=%u | PI=%s:%d%d%d:%s:%s:%d%d%d:%s:%s:%d:%s,%s,%s,%s:%s,%s,%s,%s:%s,%s,%s,%s:%d%d%d:%s:%s\n",
+        auto join_icons = [&]() { std::string s; for (int i = 0; i < 10; ++i) { int vv = 0; if (v->m_occupiedData) { auto it = v->m_occupiedData->m_occupantIcons.find(i); if (it != v->m_occupiedData->m_occupantIcons.end()) vv = it->second; } s += (s.empty() ? "" : ",") + std::to_string(vv); } return s; };
+        auto join_ixy = [&](const int* arr) { std::string s; for (int i = 0; i < 10; ++i) s += (s.empty() ? "" : ",") + std::to_string(arr[i]); return s; };
+        auto join_shows = [&]() { std::string s; for (int i = 0; i < 10; ++i) s += v->m_occupantShow[i] ? "1" : "0"; return s; };
+        auto join_names = [&]() { std::string s; for (int i = 0; i < 10; ++i) s += (s.empty() ? "" : ",") + ctxt(v->m_occupantNames[i]); return s; };
+        auto join_col = [&](int k) { std::string s; for (int i = 0; i < 10; ++i) s += (s.empty() ? "" : ",") + sb(v->m_occupantColors[i][k]); return s; };
+        std::string vstr = std::string(ctxt(v->m_vehicleName)) + ":" + std::to_string(v->m_maxClimbSpeed) + ":" + sb(v->m_unknown28c) + ":" + sb(v->m_torque) + ":" + sb(v->m_field1e8) + ":" + ctxt(v->m_torqueString) + ":" + sb(v->m_torqueAngle) + ":" + sb(rig.msg->m_duration) + ":" + std::to_string(hud.mode_set) + ":" + (hud.mode_set_prev ? "1" : "0");
+        std::string ostr = join_icons() + ":" + join_ixy(v->m_occupantX) + ":" + join_ixy(v->m_occupantY) + ":" + join_shows() + ":" + join_names() + ":" + join_col(0) + ":" + join_col(1) + ":" + join_col(2);
+        std::printf("vehicle gui=%d a4=%d f170=%d f294=%d killed=%d health=%s armor=%s pass=%d turret=%d para=%d f020=%d f01c=%s f018=%s | close=%d%d%d | active=%d%d%d | warnings=%zu:%s | adapter=%d:%d:%s | trace=%s | L=%d %s %s %s %s %s %s %s %s %s %s %s | P=%s %s %s | A=%s:%s:%s,%s,%s,%s,%s,%s,%s,%s:%s:%s:%d:%d | R=%u | PI=%s:%d%d%d:%s:%s:%d%d%d:%s:%s:%d:%s,%s,%s,%s:%s,%s,%s,%s:%s,%s,%s,%s:%d%d%d:%s:%s | V=%s | O=%s\n",
             v->getGuiIndex(), v->m_field0a4, v->m_field170, v->m_field294 ? 1 : 0, v->m_killedState ? 1 : 0,
             sb(v->m_playerHealth).c_str(), sb(v->m_vehicleArmor).c_str(), v->m_vehiclePassengersShow ? 1 : 0,
             v->m_turretIconShow ? 1 : 0, v->m_usingParachute ? 1 : 0, v->m_field020 ? 1 : 0,
@@ -1212,7 +1274,8 @@ void vehicle(const char* path) {
             sb(v->m_nightVisionColor[2]).c_str(), sb(v->m_nightVisionColor[3]).c_str(),
             v->m_squadInfoBarShow ? 1 : 0, v->m_showCommanderIcon ? 1 : 0,
             v->m_showSquadIcon ? 1 : 0,
-            wtxt(v->m_squadInfoText).c_str(), ctxt(v->m_squadInfoIconPath).c_str());
+            wtxt(v->m_squadInfoText).c_str(), ctxt(v->m_squadInfoIconPath).c_str(),
+            vstr.c_str(), ostr.c_str());
     };
     (void)txt;
     while (std::getline(script, line)) {
@@ -1223,6 +1286,7 @@ void vehicle(const char* path) {
         if (op == "new") {
             dropV(v);
             v = makeV();
+            hud.self = v;
             resetWorld();
         } else if (op == "world") {
             int has, status, kitp, abp, hs, rs, as;
@@ -1324,6 +1388,79 @@ void vehicle(const char* path) {
             else if (key == "ability_heal_active") ability.heal_active = b();
             else if (key == "ability_repair_active") ability.repair_active = b();
             else if (key == "ability_ammo_active") ability.ammo_active = b();
+            else if (key == "vinfo_present") rig.vinfo_present = b();
+            else if (key == "is_default_vehicle") rig.is_default_vehicle = b();
+            else if (key == "root_pco_present") rig.root_pco_present = b();
+            else if (key == "root_hud_name") rig.root_hud_name = val == "-" ? "" : val;
+            else if (key == "root_max_climb_speed") rig.root_max_climb_speed = iv();
+            else if (key == "arg_has_turret") rig.arg_has_turret = b();
+            else if (key == "unknown28c") v->m_unknown28c = fl();
+            else if (key == "template_present") rig.template_present = b();
+            else if (key == "is_local_player") rig.is_local_player = b();
+            else if (key == "display_selection_on_enter") rig.display_selection_on_enter = b();
+            else if (key == "messages_present") rig.messages_present = b();
+            else if (key == "vehicle_hud_present") rig.vehicle_hud_present = b();
+            else if (key == "vehicle_icon") rig.vhud.icon = val == "-" ? "" : val;
+            else if (key == "v_armor_present") rig.v_armor_present = b();
+            else if (key == "armor_show") v->m_vehicleArmorShow = b();
+            else if (key == "stamina_show") v->m_vehicleStaminaShow = b();
+            else if (key == "vehicle_stamina") v->m_vehicleStamina = fl();
+            else if (key == "field020") v->m_field020 = b();
+            else if (key == "field018") v->m_field018 = fl();
+            else if (key == "field01c") v->m_field01c = fl();
+        } else if (op == "seat_clear") {
+            for (SeatEntry* se : rig.seats) delete se;
+            rig.seats.clear(); rig.pco.pcos.clear();
+        } else if (op == "seat_add") {
+            int occupied, has_player, is_local, squad, team, ridden, para, has_obj, hud;
+            unsigned ix, iy; std::string name;
+            in >> occupied >> has_player >> is_local >> name >> squad >> team >> ridden >> para >> has_obj >> hud >> ix >> iy;
+            SeatEntry* se = new SeatEntry;
+            se->pco.table = pco_table().slots;
+            fake_init(&se->obj); fake_init(&se->ridden);
+            se->tpl.table = template_table().slots; se->tpl.cid = 12345; se->tpl.name = "tpl";
+            se->ridden_tpl.table = template_table().slots;
+            se->ridden_tpl.cid = para ? world::CID_ParachuteTemplate : 54321; se->ridden_tpl.name = "ridden";
+            se->vhud.table = vehicle_hud_table().slots;
+            se->vhud.info.vehicleIconPos.x = at_bits(ix); se->vhud.info.vehicleIconPos.y = at_bits(iy);
+            object_vehicle_hud(fake_obj(&se->obj), hud ? &se->vhud : nullptr);
+            se->pco.occupied = occupied != 0;
+            se->pco.sprinting = false; se->pco.stamina = 0.0f; se->pco.ducking = false;
+            se->pco.soldier_face = nullptr; se->pco.iobject = has_obj ? fake_obj(&se->obj) : nullptr;
+            se->pco.occupant = has_player ? (is_local ? reinterpret_cast<world::IPlayer*>(&player) : reinterpret_cast<world::IPlayer*>(&se->occupant)) : nullptr;
+            if (has_player && !is_local) { se->occupant.name = name == "-" ? "" : name; se->occupant.team = team; se->occupant.squad = squad; se->occupant.alive = true; }
+            if (has_player) {
+                KitPlayer* occ = is_local ? &player : &se->occupant;
+                occ->vehicle = ridden ? fake_obj(&se->ridden) : nullptr;
+            }
+            if (ridden) fake_template(&se->ridden, &se->ridden_tpl);
+            rig.pco.pcos[static_cast<int>(rig.seats.size())] = reinterpret_cast<world::IPlayerControlObject*>(&se->pco);
+            rig.seats.push_back(se);
+        } else if (op == "vinfo") {
+            int present; unsigned delta; in >> present >> delta;
+            fake_init(&rig.vehicle);
+            world::IObject* obj = fake_obj(&rig.vehicle);
+            rig.vinfo_present = present != 0;
+            rig.vhud.info.hudName = rig.root_hud_name;
+            rig.vhud.info.maxClimbSpeed = rig.root_max_climb_speed;
+            rig.vhud.info.hasTurretIcon = rig.arg_has_turret;
+            object_armor(obj, rig.v_armor_present ? &rig.armor : nullptr);
+            object_vehicle_hud(obj, rig.vehicle_hud_present ? &rig.vhud : nullptr);
+            fake_qi(&rig.vehicle, world::IID_IPlayerControlObject, rig.root_pco_present ? &rig.pco : nullptr);
+            rig.pco.sprinting = rig.pco.sprinting;
+            player.default_vehicle = rig.is_default_vehicle ? obj : nullptr;
+            hud.messages = rig.messages_present ? rig.msg : nullptr;
+            v->updateVehicleInformation(present ? obj : nullptr, at_bits(delta));
+        } else if (op == "soccupied") {
+            fake_init(&rig.vehicle);
+            world::IObject* obj = fake_obj(&rig.vehicle);
+            rig.vtpl.table = template_table().slots; rig.vtpl.cid = 777; rig.vtpl.name = "veh";
+            fake_template(&rig.vehicle, rig.template_present ? &rig.vtpl : nullptr);
+            rig.vhud.info.displaySelectionOnEnter = rig.display_selection_on_enter;
+            object_vehicle_hud(obj, rig.vehicle_hud_present ? &rig.vhud : nullptr);
+            fake_qi(&rig.vehicle, world::IID_IPlayerControlObject, rig.root_pco_present ? &rig.pco : nullptr);
+            hud.messages = rig.messages_present ? rig.msg : nullptr;
+            v->setupOccupiedVehicle(obj, rig.is_local_player);
         } else if (op == "pinfo") {
             fake_init(&rig.soldier);
             world::IObject* so = rig.soldier_present ? fake_obj(&rig.soldier) : nullptr;

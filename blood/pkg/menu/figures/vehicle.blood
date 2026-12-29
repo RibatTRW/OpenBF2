@@ -4,6 +4,27 @@
 /// beside the fields so one script can compare every written field and call with the C++ class.
 namespace menu.figures
 
+pub struct Seat {
+    pub occupied: bool
+    pub has_player: bool
+    pub name: str
+    pub squad: i32
+    pub team: i32
+    pub is_local: bool
+    pub ridden_present: bool
+    pub ridden_parachute: bool
+    pub has_object: bool
+    pub hud_present: bool
+    pub icon_x: f32
+    pub icon_y: f32
+}
+
+pub fn Seat.new() -> Seat {
+    Seat { occupied: false, has_player: false, name: "".clone(), squad: 0, team: 1,
+        is_local: false, ridden_present: false, ridden_parachute: false,
+        has_object: false, hud_present: false, icon_x: 0.0, icon_y: 0.0 }
+}
+
 pub struct Vehicle {
     field170: i32
     field294: bool
@@ -99,6 +120,36 @@ pub struct Vehicle {
     player_nv_power: f32
     player_alive: bool
     hud_commander_shown: bool
+    // Vehicle information, occupant icons and setup.
+    root_hud_name: str
+    root_max_climb_speed: i32
+    arg_has_turret: bool
+    unknown28c: f32
+    torque: f32
+    field1e8: f32
+    torque_string: str
+    torque_angle: f32
+    vehicle_name: str
+    max_climb_speed: i32
+    vinfo_present: bool
+    is_default_vehicle: bool
+    root_pco_present: bool
+    seats: Vec<Seat>
+    occupied_icons: [i32; 10]
+    occupant_x: [i32; 10]
+    occupant_y: [i32; 10]
+    occupant_names: Vec<str>
+    occupant_r: [f32; 10]
+    occupant_g: [f32; 10]
+    occupant_b: [f32; 10]
+    occupant_show: [bool; 10]
+    template_present: bool
+    is_local_player: bool
+    display_selection_on_enter: bool
+    messages_present: bool
+    messages_duration: f32
+    hud_mode_set: i32
+    hud_mode_set_prev: bool
     has_player: bool
     game_status: i32
     kit_present: bool
@@ -144,6 +195,19 @@ pub fn Vehicle.new() -> Vehicle {
         sprint_stamina: 0.0, can_fire: false, player_commander: false, player_leader: false,
         player_squad: 0, player_team: 1, player_gasmask: false, player_nv_power: 1.0,
         player_alive: false, hud_commander_shown: false,
+        root_hud_name: "", root_max_climb_speed: 10, arg_has_turret: false,
+        unknown28c: 0.0, torque: 0.0, field1e8: 0.0, torque_string: "", torque_angle: 0.0,
+        vehicle_name: "", max_climb_speed: 10, vinfo_present: false, is_default_vehicle: false,
+        root_pco_present: false, seats: [], occupied_icons: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        occupant_x: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        occupant_y: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        occupant_names: ["".clone(), "".clone(), "".clone(), "".clone(), "".clone(), "".clone(), "".clone(), "".clone(), "".clone(), "".clone()],
+        occupant_r: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        occupant_g: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        occupant_b: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        occupant_show: [false, false, false, false, false, false, false, false, false, false],
+        template_present: true, is_local_player: false, display_selection_on_enter: false,
+        messages_present: false, messages_duration: 0.0, hud_mode_set: -1, hud_mode_set_prev: false,
         has_player: false, game_status: 4, kit_present: false,
         ability_present: false, heal_sound: false, repair_sound: false, ammo_sound: false,
         ability_heal_active: false, ability_repair_active: false, ability_ammo_active: false,
@@ -496,4 +560,233 @@ pub fn update_player_information(mut v: Vehicle) {
     v.show_squad_icon = false
     v.squad_info_text = ""
     v.squad_info_icon_path = ""
+}
+
+fn f32_to_i32_x86(x: f32) -> i32 { to_i32_x86(x.to_f64()) }
+
+pub fn update_occupant_icons(mut v: Vehicle) {
+    v.trace = "${v.trace}P"
+    if !v.vinfo_present { return }
+    if !v.root_pco_present { return }
+    v.trace = "${v.trace}x"
+    let z = 0u64
+    while z < 10u64 {
+        v.occupied_icons[z] = 0
+        z += 1u64
+    }
+    let count = v.seats.len()
+    let si = 0u64
+    while si < count {
+        let occupied = v.seats[si].occupied
+        let has_player = v.seats[si].has_player
+        let is_local = v.seats[si].is_local
+        let squad = v.seats[si].squad
+        let team = v.seats[si].team
+        let ridden_present = v.seats[si].ridden_present
+        let ridden_parachute = v.seats[si].ridden_parachute
+        let has_object = v.seats[si].has_object
+        let hud_present = v.seats[si].hud_present
+        let icon_x = v.seats[si].icon_x
+        let icon_y = v.seats[si].icon_y
+        let icon: i32 = 0
+        v.trace = "${v.trace}o"
+        if !occupied {
+            icon = 4
+        } else {
+            v.trace = "${v.trace}q"
+            if has_player && v.has_player {
+                if is_local {
+                    v.trace = "${v.trace}S"
+                    icon = if v.player_squad != 0 { 1 } else { 2 }
+                } else {
+                    v.trace = "${v.trace}S"
+                    let same_squad: bool = false
+                    if squad != 0 {
+                        v.trace = "${v.trace}SS"
+                        same_squad = squad == v.player_squad
+                    }
+                    if same_squad {
+                        icon = 7
+                    } else {
+                        v.trace = "${v.trace}TT"
+                        icon = if team != v.player_team { 6 } else { 5 }
+                    }
+                }
+                v.trace = "${v.trace}v"
+                if ridden_present {
+                    v.trace = "${v.trace}QD"
+                    v.using_parachute = ridden_parachute
+                }
+            }
+        }
+        if si < 10u64 { v.occupied_icons[si] = icon }
+        if has_object {
+            if hud_present {
+                v.trace = "${v.trace}d"
+                let ix = f32_to_i32_x86(icon_x)
+                let iy = f32_to_i32_x86(icon_y)
+                if si < 10u64 {
+                    v.occupant_x[si] = ix
+                    v.occupant_y[si] = iy
+                    if ix == 0 && iy == 0 { v.occupied_icons[si] = 0 }
+                }
+            }
+        }
+        si += 1u64
+    }
+}
+
+pub fn setup_vehicle(mut v: Vehicle) {
+    let names: Vec<str> = []
+    let colors_r: [f32; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let colors_g: [f32; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let colors_b: [f32; 10] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let ci = 0u64
+    while ci < 10u64 {
+        v.occupant_names[ci] = "".clone()
+        ci += 1u64
+    }
+    if !v.vinfo_present { return }
+    if !v.root_pco_present { return }
+    v.trace = "${v.trace}x"
+    let occupied_count: i32 = 0
+    let label: i32 = 1
+    let slot: u64 = 0u64
+    let count = v.seats.len()
+    let si = 0u64
+    while si < count {
+        let occupied = v.seats[si].occupied
+        let has_player = v.seats[si].has_player
+        let is_local = v.seats[si].is_local
+        let occupant_name = if is_local { "player".clone() } else { v.seats[si].name.clone() }
+        let occupant_team = if is_local { v.player_team } else { v.seats[si].team }
+        let occupant_squad = if is_local { v.player_squad } else { v.seats[si].squad }
+        let color_r: f32 = 0.0
+        let color_g: f32 = 0.0
+        let color_b: f32 = 0.0
+        if occupied && has_player {
+            let text = "${label}. ${occupant_name}"
+            names.push(text)
+            v.trace = "${v.trace}P"
+            if v.has_player {
+                v.trace = "${v.trace}TT"
+                let tone: i32 = if occupant_team == v.player_team { 2 } else { 1 }
+                let tints = textColors()
+                let tint: menu.Color = tints[tone.to_u64()]
+                v.trace = "${v.trace}SS"
+                if occupant_squad == v.player_squad {
+                    if tone == 2 {
+                        v.trace = "${v.trace}S"
+                        if occupant_squad > 0 {
+                            tint = squadChatColors()[2u64]
+                        }
+                    }
+                }
+                color_r = tint.r
+                color_g = tint.g
+                color_b = tint.b
+            }
+            let slot_index = slot
+            if slot_index < 10u64 {
+                colors_r[slot_index] = color_r
+                colors_g[slot_index] = color_g
+                colors_b[slot_index] = color_b
+            }
+            occupied_count += 1
+        } else {
+            names.push("".clone())
+        }
+        label += 1
+        slot += 1u64
+        si += 1u64
+    }
+    let showi = 0u64
+    while showi < 10u64 {
+        v.occupant_show[showi] = false
+        showi += 1u64
+    }
+    let target = occupied_count - 1
+    let i = 0u64
+    while i < 10u64 && target >= 0 {
+        let nm = if i < names.len() { names[i].clone() } else { "".clone() }
+        if nm.len() != 0 {
+            let t = target.to_u64()
+            v.occupant_r[t] = colors_r[i]
+            v.occupant_g[t] = colors_g[i]
+            v.occupant_b[t] = colors_b[i]
+            v.occupant_names[t] = nm
+            v.occupant_show[t] = true
+            target -= 1
+        }
+        i += 1u64
+    }
+}
+
+pub fn setup_occupied_vehicle(mut v: Vehicle) {
+    if !v.vinfo_present || !v.template_present { return }
+    if v.is_local_player {
+        v.warnings.clear()
+        if v.vehicle_hud_present {
+            v.trace = "${v.trace}d"
+            if v.display_selection_on_enter {
+                v.trace = "${v.trace}M"
+                if v.messages_present {
+                    v.messages_duration = 2.0
+                    v.trace = "${v.trace}Z"
+                    v.hud_mode_set = 10
+                    v.hud_mode_set_prev = true
+                }
+            }
+        }
+    }
+    setup_vehicle(mut v)
+    update_occupant_icons(mut v)
+    v.field020 = true
+    v.field01c = 5.0
+    v.field018 = 0.0
+}
+
+pub fn update_vehicle_information(mut v: Vehicle, delta: f32) {
+    if !v.vinfo_present { return }
+    update_vehicle_armor(mut v, v.v_armor_present)
+    if v.vehicle_hud_present {
+        v.trace = "${v.trace}dd"
+        v.vehicle_name = v.root_hud_name.clone()
+        v.max_climb_speed = v.root_max_climb_speed
+    }
+    let target = if v.unknown28c > 0.0 { v.unknown28c } else { 0.0 }
+    v.torque = v.torque + (target - v.field1e8) * 0.01
+    v.field1e8 = v.torque
+    let pct = std.f32.ceil(v.torque * 100.0).to_f64()
+    v.torque_string = "${to_i32_x86(pct)}"
+    v.torque_angle = (v.torque.to_f64() * 6.2831854820251465).to_f32()
+    if v.vehicle_hud_present {
+        v.trace = "${v.trace}d"
+        v.turret_icon_show = v.arg_has_turret
+    } else {
+        v.turret_icon_show = false
+    }
+    v.trace = "${v.trace}P"
+    if !v.has_player {
+        v.vehicle_passengers_show = false
+        return
+    }
+    v.trace = "${v.trace}d"
+    if v.is_default_vehicle {
+        v.vehicle_passengers_show = false
+        return
+    }
+    update_occupant_icons(mut v)
+    let timer = advance_occupant_timer(mut v, delta)
+    v.vehicle_passengers_show = timer > 0.0
+    if !v.root_pco_present { return }
+    v.trace = "${v.trace}b"
+    if v.field244 != v.sprinting {
+        v.trace = "${v.trace}b"
+        v.field244 = v.sprinting
+        v.trace = "${v.trace}E"
+    }
+    let stamina = if v.field293 { v.trace = "${v.trace}n"; v.sprint_stamina } else { 1.0 }
+    v.vehicle_stamina = stamina
+    v.vehicle_stamina_show = v.field244 || stamina < 1.0
 }
