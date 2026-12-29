@@ -7,158 +7,6 @@
 /// run_lists.blood drives these through the same operations as the C++ oracle.
 namespace menu
 
-/// Shared script lab: pointer position, pointer owner identity, lock count, mouse
-/// button, named data values, edit-data objects, action/sound log and draw log.
-pub struct Lab {
-    ptr_x: f32
-    ptr_y: f32
-    owner: i32
-    lock: i32
-    mouse_down: bool
-    acted: i32
-    sounds: Vec<i32>
-    draws: Vec<str>
-    datas: Vec<NamedDatum>
-    editdatas: Vec<EditDataCtl>
-}
-
-pub struct NamedDatum {
-    name: str
-    is_string: bool
-    f: f32
-    s: str
-    set_count: i32
-}
-
-pub fn Lab.new() -> Lab {
-    Lab {
-        ptr_x: 0.0
-        ptr_y: 0.0
-        owner: 0
-        lock: 0
-        mouse_down: false
-        acted: 0
-        sounds: []
-        draws: []
-        datas: []
-        editdatas: []
-    }
-}
-
-pub fn Lab.clear_op(mut lab: Lab) {
-    lab.acted = 0
-    lab.sounds = []
-    lab.draws = []
-}
-
-pub fn Lab.find_data(lab: Lab, name: str) -> i32 {
-    let i = 0u64
-    while i < lab.datas.len() {
-        if lab.datas[i].name == name { return i.to_i32() }
-        i += 1
-    }
-    -1
-}
-
-pub fn Lab.set_float_data(mut lab: Lab, name: str, v: f32) {
-    let idx = lab.find_data(name.clone())
-    if idx >= 0 {
-        let u = idx.to_u64()
-        lab.datas[u].is_string = false
-        lab.datas[u].f = v
-        lab.datas[u].set_count += 1
-        return
-    }
-    lab.datas.push(NamedDatum { name: name.clone(), is_string: false, f: v, s: "", set_count: 1 })
-}
-
-pub fn Lab.set_string_data(mut lab: Lab, name: str, v: str) {
-    let idx = lab.find_data(name.clone())
-    if idx >= 0 {
-        let u = idx.to_u64()
-        lab.datas[u].is_string = true
-        lab.datas[u].s = v.clone()
-        lab.datas[u].set_count += 1
-        return
-    }
-    lab.datas.push(NamedDatum { name: name.clone(), is_string: true, f: 0.0, s: v.clone(), set_count: 1 })
-}
-
-pub fn Lab.get_float(lab: Lab, name: str) -> f32 {
-    let idx = lab.find_data(name.clone())
-    if idx < 0 { return 0.0 }
-    let d = lab.datas[idx.to_u64()]
-    if d.is_string {
-        // StringData::getFloat at 0x00829270 parses with atof.
-        return parse_f32_atof(d.s.clone())
-    }
-    d.f
-}
-
-pub fn Lab.get_string(lab: Lab, name: str) -> str {
-    let idx = lab.find_data(name.clone())
-    if idx < 0 { return "" }
-    let d = lab.datas[idx.to_u64()]
-    if d.is_string { return d.s.clone() }
-    format_f32_text(d.f)
-}
-
-pub fn Lab.get_string_len(lab: Lab, name: str) -> i32 {
-    lab.get_string(name.clone()).len().to_i32()
-}
-
-pub fn Lab.get_char(lab: Lab, name: str, index: i32) -> i32 {
-    let s = lab.get_string(name.clone())
-    if index < 0 { return 0 }
-    let u = index.to_u64()
-    if u >= s.len() { return 0 }
-    // StringData::getCharacter (829290) reads movzx: an unsigned byte.
-    s.byte(u).to_i32()
-}
-
-/// Writes a string datum and reports its count of value writes (one per setString).
-pub fn Lab.store_string(mut lab: Lab, name: str, v: str) {
-    let idx = lab.find_data(name.clone())
-    if idx < 0 {
-        lab.set_string_data(name, v)
-        return
-    }
-    let u = idx.to_u64()
-    lab.datas[u].is_string = true
-    lab.datas[u].s = v.clone()
-    lab.datas[u].set_count += 1
-}
-
-pub fn Lab.store_float(mut lab: Lab, name: str, v: f32) {
-    lab.set_float_data(name, v)
-}
-
-/// C atof: leading whitespace, optional sign, digits with one decimal point, then stop.
-pub fn parse_f32_atof(s: str) -> f32 {
-    let n = s.len()
-    let i = 0u64
-    while i < n && (s.byte(i) == 32 || s.byte(i) == 9 || s.byte(i) == 10 || s.byte(i) == 13) { i += 1 }
-    if i >= n { return 0.0 }
-    let neg = false
-    if s.byte(i) == 45 { neg = true; i += 1 }
-    else if s.byte(i) == 43 { i += 1 }
-    let acc = 0.0f64
-    while i < n && s.byte(i) >= 48 && s.byte(i) <= 57 {
-        acc = acc * 10.0 + (s.byte(i) - 48).to_f64()
-        i += 1
-    }
-    if i < n && s.byte(i) == 46 {
-        i += 1
-        let scale = 0.1f64
-        while i < n && s.byte(i) >= 48 && s.byte(i) <= 57 {
-            acc = acc + (s.byte(i) - 48).to_f64() * scale
-            scale = scale * 0.1
-            i += 1
-        }
-    }
-    if neg { (-acc).to_f32() } else { acc.to_f32() }
-}
-
 /// formatStringDataFloat(value, buffer, 9) from Data.cpp: signed integer part
 /// followed by exactly nine truncated decimal digits.
 pub fn format_f32_text(v: f32) -> str {
@@ -206,7 +54,7 @@ pub fn format_f32_text(v: f32) -> str {
 
 pub struct ButtonCtl {
     kind: i32 // 0 BfButtonNode, 1 BfNavigationButtonNode, 2 BfSelectButtonNode
-    self_id: i32
+    self_id: Id
     // Shared button block. The navigation and select classes repeat the whole
     // block after BfButtonNode's storage; only their own block is observed.
     picture: u32
@@ -230,7 +78,7 @@ pub struct ButtonCtl {
     field44: bool
 }
 
-pub fn button_new(kind: i32, self_id: i32) -> ButtonCtl {
+pub fn button_new(kind: i32, self_id: Id) -> ButtonCtl {
     // All three constructors default width and height to 20.
     ButtonCtl {
         kind
@@ -256,9 +104,9 @@ pub fn button_new(kind: i32, self_id: i32) -> ButtonCtl {
 }
 
 /// The strict pointer test in BfButtonNode.cpp 0x007D2290: edges are outside.
-pub fn inside_button(lab: Lab, bounds: Rect, width: f32, height: f32) -> bool {
-    let x = lab.ptr_x
-    let y = lab.ptr_y
+pub fn inside_button(sys: System, bounds: Rect, width: f32, height: f32) -> bool {
+    let x = sys.pointer_x
+    let y = sys.pointer_y
     if !(x > bounds.x) { return false }
     if !((width.to_f64() + bounds.x.to_f64()).to_f32() > x) { return false }
     if !(y > bounds.y) { return false }
@@ -266,21 +114,12 @@ pub fn inside_button(lab: Lab, bounds: Rect, width: f32, height: f32) -> bool {
     true
 }
 
-pub fn Lab.act(mut lab: Lab, id: i32) {
-    if id != 0 { lab.acted = id }
-}
-
-pub fn Lab.play_sound(mut lab: Lab, sound: i32, volume: f32) {
-    if sound != 0 { lab.sounds.push(sound) }
-    let _ = volume
-}
-
 /// BfButtonNode::updateSelf 0x007D2290.
-pub fn button_update(mut lab: Lab, mut c: ButtonCtl, bounds: Rect) -> bool {
+pub fn button_update(mut sys: System, mut c: ButtonCtl, bounds: Rect) -> bool {
     if c.kind == 0 {
         // BfButtonNode::updateSelf 0x007D2290.
         if c.current_picture == 0 { c.current_picture = c.picture }
-        if inside_button(lab, bounds, c.width, c.height) { c.current_picture = c.over_picture; return true }
+        if inside_button(sys, bounds, c.width, c.height) { c.current_picture = c.over_picture; return true }
         c.current_picture = c.picture
         return true
     }
@@ -288,10 +127,10 @@ pub fn button_update(mut lab: Lab, mut c: ButtonCtl, bounds: Rect) -> bool {
         // BfSelectButtonNode::updateSelf 0x007D29A0.
         if c.current_picture == 0 { c.current_picture = c.picture }
         if c.clicked_index.len() > 0 {
-            let value = lab.get_float(c.clicked_index.clone())
+            let value = sys.get_data_float(c.clicked_index.clone())
             if c.index == f32_trunc_i32(value) { c.current_picture = c.clicked_picture; return true }
         }
-        if inside_button(lab, bounds, c.width, c.height) {
+        if inside_button(sys, bounds, c.width, c.height) {
             c.current_picture = c.over_picture
             c.inside = true
             return true
@@ -302,24 +141,24 @@ pub fn button_update(mut lab: Lab, mut c: ButtonCtl, bounds: Rect) -> bool {
     }
     // BfNavigationButtonNode::updateSelf 0x007D2570.
     if c.current_picture == 0 { c.current_picture = c.picture }
-    if inside_button(lab, bounds, c.width, c.height) {
+    if inside_button(sys, bounds, c.width, c.height) {
         c.inside = true
-        if c.over_active.len() > 0 { lab.store_float(c.over_active.clone(), 1.0) }
-        if c.over_index.len() > 0 { lab.store_float(c.over_index.clone(), c.index.to_f32()) }
+        if c.over_active.len() > 0 { sys.store_float_data(c.over_active.clone(), 1.0) }
+        if c.over_index.len() > 0 { sys.store_float_data(c.over_index.clone(), c.index.to_f32()) }
         c.was_over = true
         c.current_picture = c.over_picture
     } else {
         c.inside = false
-        if c.over_active.len() > 0 { lab.store_float(c.over_active.clone(), 0.0) }
+        if c.over_active.len() > 0 { sys.store_float_data(c.over_active.clone(), 0.0) }
         if c.over_index.len() > 0 && c.was_over {
-            let value = lab.get_float(c.over_index.clone())
-            if c.index.to_f32() == value { lab.store_float(c.over_index.clone(), 0.0) }
+            let value = sys.get_data_float(c.over_index.clone())
+            if c.index.to_f32() == value { sys.store_float_data(c.over_index.clone(), 0.0) }
         }
         c.was_over = false
         c.current_picture = c.picture
     }
     if c.over_index.len() > 0 && c.over_active.len() > 0 {
-        let value = lab.get_float(c.over_index.clone())
+        let value = sys.get_data_float(c.over_index.clone())
         if c.index == f32_trunc_i32(value) {
             if c.over_button {
                 c.current_picture = c.over_picture
@@ -333,7 +172,7 @@ pub fn button_update(mut lab: Lab, mut c: ButtonCtl, bounds: Rect) -> bool {
         }
     }
     if c.clicked_index.len() > 0 {
-        let value = lab.get_float(c.clicked_index.clone())
+        let value = sys.get_data_float(c.clicked_index.clone())
         if c.index == f32_trunc_i32(value) {
             if !c.over_button {
                 c.current_picture = c.clicked_picture
@@ -349,11 +188,11 @@ pub fn button_update(mut lab: Lab, mut c: ButtonCtl, bounds: Rect) -> bool {
 }
 
 /// BfButtonNode::onEvent1 0x007D2310.
-pub fn button_e1(mut lab: Lab, mut c: ButtonCtl, bounds: Rect, first: i32, index: i32, second: i32) -> bool {
+pub fn button_e1(mut sys: System, mut c: ButtonCtl, bounds: Rect, first: i32, index: i32, second: i32) -> bool {
     if c.kind == 0 {
         if c.action != 0 {
-            if first == 1 && inside_button(lab, bounds, c.width, c.height) {
-                lab.act(c.action)
+            if first == 1 && inside_button(sys, bounds, c.width, c.height) {
+                sys.act(c.action)
             }
         }
         return true
@@ -361,15 +200,15 @@ pub fn button_e1(mut lab: Lab, mut c: ButtonCtl, bounds: Rect, first: i32, index
     if c.kind == 2 {
         // BfSelectButtonNode::onEvent1 0x007D2A70.
         if first != 1 { return true }
-        if inside_button(lab, bounds, c.width, c.height) {
+        if inside_button(sys, bounds, c.width, c.height) {
             if c.clicked_index.len() > 0 {
                 let selected = c.index
-                let value = lab.get_float(c.clicked_index.clone())
+                let value = sys.get_data_float(c.clicked_index.clone())
                 if f32_trunc_i32(value) == selected { return true }
-                lab.store_float(c.clicked_index.clone(), selected.to_f32())
+                sys.store_float_data(c.clicked_index.clone(), selected.to_f32())
             }
             if c.action != 0 {
-                lab.act(c.action)
+                sys.act(c.action)
                 return true
             }
         }
@@ -380,15 +219,15 @@ pub fn button_e1(mut lab: Lab, mut c: ButtonCtl, bounds: Rect, first: i32, index
         // Forwards to BfButtonNode::onEvent1, which acts only on first == 1; always false.
         return false
     }
-    if inside_button(lab, bounds, c.width, c.height) {
+    if inside_button(sys, bounds, c.width, c.height) {
         if c.clicked_index.len() > 0 {
             let selected = c.index
-            let value = lab.get_float(c.clicked_index.clone())
+            let value = sys.get_data_float(c.clicked_index.clone())
             if f32_trunc_i32(value) == selected { return true }
-            lab.store_float(c.clicked_index.clone(), selected.to_f32())
+            sys.store_float_data(c.clicked_index.clone(), selected.to_f32())
         }
         if c.action != 0 {
-            lab.act(c.action)
+            sys.act(c.action)
             return true
         }
     }
@@ -396,27 +235,27 @@ pub fn button_e1(mut lab: Lab, mut c: ButtonCtl, bounds: Rect, first: i32, index
 }
 
 /// BfButtonNode::paintSelf 0x007D2CB0; Nav 0x007D2D00; Select 0x007D2DB0.
-pub fn button_paint(mut lab: Lab, c: ButtonCtl, bounds: Rect) {
+pub fn button_paint(mut sys: System, c: ButtonCtl, bounds: Rect) {
     let _ = bounds
     if c.kind == 2 {
-        if c.current_picture != 0 { lab.draws.push("t${c.current_picture}") }
+        if c.current_picture != 0 { sys.draws.push("t${c.current_picture}") }
         return
     }
     if c.kind == 1 {
         if c.current_picture == 0 { return }
         if c.over_button {
             if (c.inside || c.status == 2) && c.status != 1 {
-                lab.draws.push("t${c.current_picture}")
+                sys.draws.push("t${c.current_picture}")
                 return
             }
             return
         }
         if (!c.inside && c.status == 0) || c.status == 3 {
-            lab.draws.push("t${c.current_picture}")
+            sys.draws.push("t${c.current_picture}")
         }
         return
     }
-    if c.current_picture != 0 { lab.draws.push("t${c.current_picture}") }
+    if c.current_picture != 0 { sys.draws.push("t${c.current_picture}") }
 }
 
 // ---------------------------------------------------------------------------
@@ -424,7 +263,7 @@ pub fn button_paint(mut lab: Lab, c: ButtonCtl, bounds: Rect) {
 // ---------------------------------------------------------------------------
 
 pub struct Bf2ButtonCtl {
-    self_id: i32
+    self_id: Id
     name: str
     picture: u32
     normal_texture: u32
@@ -445,7 +284,7 @@ pub struct Bf2ButtonCtl {
     field_bc: bool
 }
 
-pub fn bf2_button_new(self_id: i32, name: str, width: i32, height: i32, normal_texture: u32, pressed_texture: u32, highlight_texture: u32) -> Bf2ButtonCtl {
+pub fn bf2_button_new(self_id: Id, name: str, width: i32, height: i32, normal_texture: u32, pressed_texture: u32, highlight_texture: u32) -> Bf2ButtonCtl {
     Bf2ButtonCtl {
         self_id
         name: name.clone()
@@ -482,31 +321,31 @@ pub fn bf2_button_set_texture(mut c: Bf2ButtonCtl, index: i32, texture: u32) -> 
     false
 }
 
-pub fn bf2_button_e1(mut lab: Lab, mut c: Bf2ButtonCtl, bounds: Rect, first: i32, index: i32, second: i32) -> bool {
+pub fn bf2_button_e1(mut sys: System, mut c: Bf2ButtonCtl, bounds: Rect, first: i32, index: i32, second: i32) -> bool {
     // 0x007D0840.
-    if lab.owner != c.self_id { return false }
+    if !sys.pointer_owned_by(c.self_id) { return false }
     if first == 1 {
         let id = c.actions[0]
-        if id != 0 { lab.act(id) }
+        if id != 0 { sys.act(id) }
         if c.highlight_texture != 0 { c.current_texture = c.highlight_texture }
         return true
     }
     if first == 21 {
         let id = c.alt_actions[0]
-        if id != 0 { lab.act(id) }
+        if id != 0 { sys.act(id) }
         return true
     }
     false
 }
 
 /// 0x007D0910.
-pub fn bf2_button_e2(mut lab: Lab, mut c: Bf2ButtonCtl, first: i32) -> bool {
-    if lab.owner != c.self_id { return false }
+pub fn bf2_button_e2(mut sys: System, mut c: Bf2ButtonCtl, first: i32) -> bool {
+    if !sys.pointer_owned_by(c.self_id) { return false }
     if first == 1 {
         if c.pressed_texture != 0 { c.current_texture = c.pressed_texture }
-        if c.actions[3] != 0 { lab.act(c.actions[3]) }
+        if c.actions[3] != 0 { sys.act(c.actions[3]) }
     } else if first == 21 {
-        if c.alt_actions[3] != 0 { lab.act(c.alt_actions[3]) }
+        if c.alt_actions[3] != 0 { sys.act(c.alt_actions[3]) }
     }
     // Node::onEvent2 returns false.
     false
@@ -519,19 +358,19 @@ pub fn bf2_button_e3(mut c: Bf2ButtonCtl, first: i32) -> bool {
 }
 
 /// 0x007D06C0.
-pub fn bf2_button_update(mut lab: Lab, mut c: Bf2ButtonCtl, bounds: Rect) -> bool {
+pub fn bf2_button_update(mut sys: System, mut c: Bf2ButtonCtl, bounds: Rect) -> bool {
     if c.current_texture == 0 { c.current_texture = c.normal_texture }
-    let px = lab.ptr_x
-    let py = lab.ptr_y
+    let px = sys.pointer_x
+    let py = sys.pointer_y
     if px > bounds.x && px < bounds.x + bounds.w && py > bounds.y && py < bounds.y + bounds.h {
         if c.pressed_texture != 0 && c.current_texture != c.pressed_texture && c.current_texture != c.highlight_texture {
             c.current_texture = c.pressed_texture
         }
-        lab.owner = c.self_id
+        sys.set_pointer_owner(c.self_id)
         if !c.pointer_held {
-            lab.owner = c.self_id
+            sys.set_pointer_owner(c.self_id)
             if c.actions[1] != 0 {
-                lab.act(c.actions[1])
+                sys.act(c.actions[1])
                 c.pointer_held = true
             }
         }
@@ -540,7 +379,7 @@ pub fn bf2_button_update(mut lab: Lab, mut c: Bf2ButtonCtl, bounds: Rect) -> boo
     }
     if c.current_texture == c.pressed_texture || c.current_texture == c.highlight_texture || !c.pointer_released {
         if c.actions[2] != 0 && !c.pointer_released {
-            lab.act(c.actions[2])
+            sys.act(c.actions[2])
         }
         c.pointer_held = false
         c.pointer_released = true
@@ -550,13 +389,13 @@ pub fn bf2_button_update(mut lab: Lab, mut c: Bf2ButtonCtl, bounds: Rect) -> boo
 }
 
 /// 0x007D0D20: debug overlay then the button picture.
-pub fn bf2_button_paint(mut lab: Lab, c: Bf2ButtonCtl, bounds: Rect) {
+pub fn bf2_button_paint(mut sys: System, c: Bf2ButtonCtl, bounds: Rect) {
     if c.debug {
         // The debug quad is drawn with texture 0 through an effect holding the tint.
-        lab.draws.push("t0")
+        sys.draws.push("t0")
     }
     if c.current_texture != 0 {
-        lab.draws.push("t${c.current_texture}")
+        sys.draws.push("t${c.current_texture}")
     }
     let _ = bounds
 }
@@ -568,7 +407,7 @@ pub fn bf2_button_paint(mut lab: Lab, c: Bf2ButtonCtl, bounds: Rect) {
 
 pub struct SliderCtl {
     kind: i32 // 0 BfSliderNode, 1 BfFixedSliderNode, 2 Bf2SliderNode, 3 Bf2FixedSliderNode
-    self_id: i32
+    self_id: Id
     name: str
     grab_offset: f32
     thumb_offset: f32
@@ -582,7 +421,7 @@ pub struct SliderCtl {
     release_timer: f32
 }
 
-pub fn slider_new(kind: i32, self_id: i32, name: str) -> SliderCtl {
+pub fn slider_new(kind: i32, self_id: Id, name: str) -> SliderCtl {
     // Base constructors: BfSliderNode {0,0,0,1,1} + state {1,1}; BfFixedSliderNode
     // {0,0,0,1,1,1} + state {1,1}. Bf2SliderNode overwrites min/max/span with 0;
     // Bf2FixedSliderNode overwrites min/max/span/step from its constructor arguments.
@@ -626,33 +465,32 @@ pub fn slider_thumb_extent(c: SliderCtl, width: f32) -> f32 {
 /// BfSliderNode thumbWidth = (count / span) * width (Real arithmetic).
 pub fn slider_thumb_width_real(c: SliderCtl, width: f32) -> f32 {
     let sp = slider_ordered_span(c.minimum, c.maximum)
-    if sp == 0.0 { return width }
     (c.thumb_span.to_f64() / sp * width.to_f64()).to_f32()
 }
 
 /// BfSliderNode::syncFromData 0x007D3CA0.
-pub fn slider_sync_from_data(mut lab: Lab, mut c: SliderCtl, width: f32) {
+pub fn slider_sync_from_data(mut sys: System, mut c: SliderCtl, width: f32) {
     if c.data.len() == 0 { return }
     if slider_is_fixed(c) {
         // 0x007D3E40.
         let thumb = c.thumb_span.to_f64() / slider_span(c) * width.to_f64()
         let scale = ((width.to_f64() - thumb) / (c.maximum.to_f64() - c.minimum.to_f64())).to_f32()
-        c.thumb_offset = ((lab.get_float(c.data.clone()).to_f64() - c.minimum.to_f64()) * scale.to_f64()).to_f32()
+        c.thumb_offset = ((sys.get_data_float(c.data.clone()).to_f64() - c.minimum.to_f64()) * scale.to_f64()).to_f32()
         return
     }
     let sp = slider_ordered_span(c.minimum, c.maximum)
     let thumb = (c.thumb_span.to_f64() / sp) * width.to_f64()
     let scale = ((width.to_f64() - thumb) / (c.maximum.to_f64() - c.minimum.to_f64())).to_f32()
-    let value = lab.get_float(c.data.clone())
+    let value = sys.get_data_float(c.data.clone())
     c.thumb_offset = ((value.to_f64() - c.minimum.to_f64()) * scale.to_f64()).to_f32()
 }
 
 /// slider::pressHeld 0x00838EF0: the pointer is locked and the state's current is negative.
-pub fn slider_press_held(lab: Lab, st: NodeState) -> bool {
-    lab.lock > 0 && st.current < 0.0
+pub fn slider_press_held(sys: System, st: NodeState) -> bool {
+    sys.lock_count != 0 && st.current < 0.0
 }
 
-pub fn clamp_point(lab: Lab, bounds: Rect, pos: [f32; 2]) -> [f32; 2] {
+pub fn clamp_point(sys: System, bounds: Rect, pos: [f32; 2]) -> [f32; 2] {
     let p = pos
     if p[0] < bounds.x { p[0] = bounds.x } else {
         let right = (bounds.w.to_f64() + bounds.x.to_f64()).to_f32()
@@ -666,11 +504,11 @@ pub fn clamp_point(lab: Lab, bounds: Rect, pos: [f32; 2]) -> [f32; 2] {
 }
 
 /// BfSliderNode::updateSelf 0x007D3F10 and BfFixedSliderNode::updateSelf 0x007D4250.
-pub fn slider_update_self(mut lab: Lab, mut c: SliderCtl, bounds: Rect, delta: f32, st: NodeState) -> bool {
+pub fn slider_update_self(mut sys: System, mut c: SliderCtl, bounds: Rect, delta: f32, st: NodeState) -> bool {
     if c.data.len() == 0 { return true }
     let fixed = slider_is_fixed(c)
-    if slider_press_held(lab, st) {
-        let pos = clamp_point(lab, bounds, [lab.ptr_x, lab.ptr_y])
+    if slider_press_held(sys, st) {
+        let pos = clamp_point(sys, bounds, [sys.pointer_x, sys.pointer_y])
         let local = (pos[0].to_f64() - bounds.x.to_f64()).to_f32()
         if fixed {
             let thumb = c.thumb_span.to_f64() / slider_span(c) * bounds.w.to_f64()
@@ -682,8 +520,8 @@ pub fn slider_update_self(mut lab: Lab, mut c: SliderCtl, bounds: Rect, delta: f
                 c.thumb_offset = limit.to_f32()
             }
             let denom = (bounds.w.to_f64() - thumb) / (c.maximum.to_f64() - c.minimum.to_f64())
-            lab.store_float(c.data.clone(), (c.thumb_offset.to_f64() / denom + c.minimum.to_f64()).to_f32())
-            let value = lab.get_float(c.data.clone()).to_f64()
+            sys.store_float_data(c.data.clone(), (c.thumb_offset.to_f64() / denom + c.minimum.to_f64()).to_f32())
+            let value = sys.get_data_float(c.data.clone()).to_f64()
             let steps = 0i32
             if value > 0.0 {
                 loop {
@@ -692,7 +530,7 @@ pub fn slider_update_self(mut lab: Lab, mut c: SliderCtl, bounds: Rect, delta: f
                     if !(value > 0.0) { break }
                 }
             }
-            lab.store_float(c.data.clone(), (steps.to_f64() * c.step.to_f64()).to_f32())
+            sys.store_float_data(c.data.clone(), (steps.to_f64() * c.step.to_f64()).to_f32())
         } else {
             let thumb = (c.thumb_span.to_f64() / slider_ordered_span(c.minimum, c.maximum)) * bounds.w.to_f64()
             let offset = (local.to_f64() - c.grab_offset.to_f64()).to_f32()
@@ -702,22 +540,22 @@ pub fn slider_update_self(mut lab: Lab, mut c: SliderCtl, bounds: Rect, delta: f
             if limit <= c.thumb_offset { c.thumb_offset = limit }
             let denom = (bounds.w.to_f64() - thumb) / (c.maximum.to_f64() - c.minimum.to_f64())
             let value = (c.thumb_offset.to_f64() / denom + c.minimum.to_f64()).to_f32()
-            lab.store_float(c.data.clone(), value)
+            sys.store_float_data(c.data.clone(), value)
         }
     } else {
-        slider_sync_from_data(mut lab, mut c, bounds.w)
+        slider_sync_from_data(mut sys, mut c, bounds.w)
     }
-    let sampled = lab.get_float(c.data.clone())
+    let sampled = sys.get_data_float(c.data.clone())
     let value = sampled
     if sampled > c.maximum { value = c.maximum }
     if value < c.minimum { value = c.minimum }
-    lab.store_float(c.data.clone(), value)
-    if slider_press_held(lab, st) {
+    sys.store_float_data(c.data.clone(), value)
+    if slider_press_held(sys, st) {
         let elapsed = (delta.to_f64() + c.release_timer.to_f64()).to_f32()
         c.release_timer = elapsed
         if elapsed > 0.25 {
-            if !lab.mouse_down && lab.lock > 0 {
-                let _ = slider_e3(mut lab, mut c, bounds, st, 1, 1)
+            if !sys.mouse_down && sys.lock_count > 0 {
+                let _ = slider_e3(mut sys, mut c, bounds, st, 1, 1)
             }
             c.release_timer = 0.0
         }
@@ -726,11 +564,11 @@ pub fn slider_update_self(mut lab: Lab, mut c: SliderCtl, bounds: Rect, delta: f
 }
 
 /// BfSliderNode::onEvent1 0x007D40A0 / BfFixedSliderNode::onEvent1 0x007D40A0.
-pub fn slider_e1(mut lab: Lab, mut c: SliderCtl, bounds: Rect, st: NodeState, first: i32, second: i32) -> bool {
-    if slider_press_held(lab, st) || first != 1 || second != 1 { return false }
-    lab.lock += 1
+pub fn slider_e1(mut sys: System, mut c: SliderCtl, bounds: Rect, st: NodeState, first: i32, second: i32) -> bool {
+    if slider_press_held(sys, st) || first != 1 || second != 1 { return false }
+    sys.lock_count += 1
     let fixed = slider_is_fixed(c)
-    let local = (lab.ptr_x.to_f64() - bounds.x.to_f64()).to_f32()
+    let local = (sys.pointer_x.to_f64() - bounds.x.to_f64()).to_f32()
     let grab = (local.to_f64() - c.thumb_offset.to_f64()).to_f32()
     c.grab_offset = grab
     let page = if fixed { slider_thumb_extent(c, bounds.w) } else { slider_thumb_width_real(c, bounds.w) }
@@ -764,43 +602,42 @@ pub fn slider_e1(mut lab: Lab, mut c: SliderCtl, bounds: Rect, st: NodeState, fi
             }
         }
     }
-    let _ = slider_update_self(mut lab, mut c, bounds, 0.0, st)
+    let _ = slider_update_self(mut sys, mut c, bounds, 0.0, st)
     true
 }
 
 /// BfSliderNode::onEvent2 / onEvent3 0x007D41D0 and fixed 0x007D4430.
-pub fn slider_e2(mut lab: Lab, mut c: SliderCtl, bounds: Rect, first: i32) -> bool {
-    if first == 1 && lab.lock > 0 {
-        lab.lock -= 1
-        if lab.lock < 0 { lab.lock = 0 }
-        slider_sync_from_data(mut lab, mut c, bounds.w)
+pub fn slider_e2(mut sys: System, mut c: SliderCtl, bounds: Rect, first: i32) -> bool {
+    if first == 1 && sys.lock_count > 0 {
+        sys.lock_count -= 1
+        slider_sync_from_data(mut sys, mut c, bounds.w)
     }
     false
 }
 
-pub fn slider_e3(mut lab: Lab, mut c: SliderCtl, bounds: Rect, st: NodeState, first: i32, index: i32) -> bool {
-    slider_e2(mut lab, mut c, bounds, first)
+pub fn slider_e3(mut sys: System, mut c: SliderCtl, bounds: Rect, st: NodeState, first: i32, index: i32) -> bool {
+    slider_e2(mut sys, mut c, bounds, first)
 }
 
 /// BfSliderNode::update 0x007D4700 / BfFixedSliderNode::update 0x007D4A30:
-/// the state advance and the thumb's update call (no child node in this lab).
-pub fn slider_update(mut lab: Lab, mut c: SliderCtl, bounds: Rect, st: NodeState, delta: f32) -> bool {
+/// the state advance and the thumb's update call (no child node in this sys).
+pub fn slider_update(mut sys: System, mut c: SliderCtl, bounds: Rect, st: NodeState, delta: f32) -> bool {
     let thumb_x = (bounds.x.to_f64() + c.thumb_offset.to_f64()).to_f32()
     let thumb_w = if slider_is_fixed(c) {
         (c.thumb_span.to_f64() / slider_span(c) * bounds.w.to_f64()).to_f32()
     } else {
         let sp = slider_ordered_span(c.minimum, c.maximum)
-        if sp == 0.0 { bounds.w } else { (c.thumb_span.to_f64() / sp * bounds.w.to_f64()).to_f32() }
+        (c.thumb_span.to_f64() / sp * bounds.w.to_f64()).to_f32()
     }
     let inside = false
     if st.target < 0.0 {
-        inside = !(lab.ptr_x < thumb_x) && !(lab.ptr_y < bounds.y)
-            && !((thumb_w.to_f64() + thumb_x.to_f64()).to_f32() < lab.ptr_x)
-            && !((bounds.h.to_f64() + bounds.y.to_f64()).to_f32() < lab.ptr_y)
+        inside = !(sys.pointer_x < thumb_x) && !(sys.pointer_y < bounds.y)
+            && !((thumb_w.to_f64() + thumb_x.to_f64()).to_f32() < sys.pointer_x)
+            && !((bounds.h.to_f64() + bounds.y.to_f64()).to_f32() < sys.pointer_y)
     }
     let enabled = !(decoded_state(st.target) < 1.0)
-    c.state = update_node_state(c.state, lab.lock, delta, inside, enabled)
-    slider_update_self(mut lab, mut c, bounds, delta, st)
+    c.state = update_node_state(c.state, sys.lock_count, delta, inside, enabled)
+    slider_update_self(mut sys, mut c, bounds, delta, st)
 }
 
 // ---------------------------------------------------------------------------
@@ -808,36 +645,9 @@ pub fn slider_update(mut lab: Lab, mut c: SliderCtl, bounds: Rect, st: NodeState
 // (0x007ABB10), Bf2EditNode (0x007D0EE0).
 // ---------------------------------------------------------------------------
 
-pub struct EditDataCtl {
-    name: str
-    nodes: Vec<i32>
-    active_node: i32
-    focus_locked: bool
-    hide_text: bool
-}
-
-pub fn edit_data_new(name: str) -> EditDataCtl {
-    EditDataCtl { name: name.clone(), nodes: [], active_node: 0, focus_locked: false, hide_text: false }
-}
-
-pub fn Lab.find_edit_data(lab: Lab, name: str) -> i32 {
-    let i = 0u64
-    while i < lab.editdatas.len() {
-        if lab.editdatas[i].name == name { return i.to_i32() }
-        i += 1
-    }
-    -1
-}
-
-pub fn Lab.ensure_edit_data(mut lab: Lab, name: str) {
-    if lab.find_edit_data(name.clone()) < 0 {
-        lab.editdatas.push(edit_data_new(name.clone()))
-    }
-}
-
 pub struct EditCtl {
     kind: i32 // 0 BfEditNode, 1 BfEditNodeInt, 2 Bf2EditNode
-    self_id: i32
+    self_id: Id
     name: str
     edit_data: str
     string_data: str
@@ -882,7 +692,7 @@ pub struct EditCtl {
     int_cached: f32
 }
 
-pub fn edit_new(kind: i32, self_id: i32, name: str) -> EditCtl {
+pub fn edit_new(kind: i32, self_id: Id, name: str) -> EditCtl {
     EditCtl {
         kind
         self_id
@@ -930,29 +740,25 @@ pub fn edit_new(kind: i32, self_id: i32, name: str) -> EditCtl {
     }
 }
 
-/// The lab's font metrics, matching the default fixed 8x12 monospace: space is
-/// 4 wide with no right bearing; every other byte is 7 wide with right bearing 1.
-pub fn glyph_metrics_for(ch: i32) -> GlyphMetrics {
-    if ch == 32 {
-        return GlyphMetrics { left_bearing: 0.0, width: 4.0, right_bearing: 0.0, height: 12.0, vertical_offset: -10.0 }
-    }
-    GlyphMetrics { left_bearing: 0.0, width: 7.0, right_bearing: 1.0, height: 12.0, vertical_offset: -10.0 }
+/// Metrics of one character in the font assigned to an edit field.
+pub fn glyph_metrics_for(sys: System, font: u32, ch: i32) -> GlyphMetrics {
+    sys.get_glyph_metrics(font, ch)
 }
 
-pub fn edit_glyph_width(ch: i32) -> f64 {
-    let m = glyph_metrics_for(ch)
+pub fn edit_glyph_width(sys: System, font: u32, ch: i32) -> f64 {
+    let m = glyph_metrics_for(sys, font, ch)
     (m.right_bearing.to_f64() + m.width.to_f64()) + m.left_bearing.to_f64()
 }
 
 /// BfEditNode::updateVisibleStart 0x007AA910.
-pub fn edit_update_visible_start(mut lab: Lab, mut c: EditCtl, bounds: Rect) {
+pub fn edit_update_visible_start(mut sys: System, mut c: EditCtl, bounds: Rect) {
     if c.string_data.len() == 0 { return }
     if c.cursor <= c.first_visible { c.first_visible = c.cursor; return }
     let remaining = bounds.w
     let index = c.cursor - 1
     while index >= c.first_visible {
-        let ch = lab.get_char(c.string_data.clone(), index)
-        let width = edit_glyph_width(ch)
+        let ch = sys.get_data_char(c.string_data.clone(), index)
+        let width = edit_glyph_width(sys, c.font, ch)
         let next = remaining.to_f64() - width
         remaining = next.to_f32()
         if next <= 0.0 { c.first_visible = index + 1; return }
@@ -961,7 +767,7 @@ pub fn edit_update_visible_start(mut lab: Lab, mut c: EditCtl, bounds: Rect) {
 }
 
 /// BfEditNode::updateSelf 0x007AA850.
-pub fn edit_update_self(mut lab: Lab, mut c: EditCtl, bounds: Rect, st: NodeState, delta: f32) -> bool {
+pub fn edit_update_self(mut sys: System, mut c: EditCtl, bounds: Rect, st: NodeState, delta: f32) -> bool {
     let time = delta.to_f64() + c.blink_time.to_f64()
     c.blink_time = time.to_f32()
     if !c.slow_blink {
@@ -969,109 +775,104 @@ pub fn edit_update_self(mut lab: Lab, mut c: EditCtl, bounds: Rect, st: NodeStat
     } else if time >= 0.8 { c.blink_time = -0.8 }
     if c.pending_input == 1 {
         let key = c.pending_key
-        let _ = edit_e1(mut lab, mut c, bounds, st, key, 1, 1)
+        let _ = edit_e1(mut sys, mut c, bounds, st, key, 1, 1)
         c.pending_input = 0
         return true
     }
     if c.pending_input == 2 {
         let ch = c.pending_char
-        let _ = edit_e4(mut c, mut lab, bounds, ch, 1, 1)
+        let _ = edit_e4(mut c, mut sys, bounds, ch, 1, 1)
         c.pending_input = 0
     }
     true
 }
 
 /// BfEditNode::onEvent4 0x007AB9B0.
-pub fn edit_e4(mut c: EditCtl, mut lab: Lab, bounds: Rect, character: i32, index: i32, second: i32) -> bool {
+pub fn edit_e4(mut c: EditCtl, mut sys: System, bounds: Rect, character: i32, index: i32, second: i32) -> bool {
     if !c.focused || c.string_data.len() == 0 || character == 13 || character == 27 || character > 256 || character == 22 {
         return false
     }
     if c.slow_blink && c.skip_char { c.skip_char = false; return false }
     c.skip_char = !c.skip_char
-    let length = lab.get_string_len(c.string_data.clone())
+    let length = sys.get_data_string_len(c.string_data.clone())
     if c.max_chars > 0 && length + 1 > c.max_chars { return false }
-    let current = lab.get_string(c.string_data.clone())
-    let buf: Vec<u8> = []
-    let i = 0u64
-    while i < current.len() { buf.push(current.byte(i)); i += 1 }
+    let current = sys.get_data_bytes(c.string_data.clone())
     let cursor_u = if c.cursor < 0 { 0u64 } else { c.cursor.to_u64() }
     let ch_byte = (character & 255).to_u8()
-    buf = bytes_insert_at(buf, cursor_u, ch_byte)
+    let buf = bytes_insert_at(current, cursor_u, ch_byte)
     if c.limit_width {
         let remaining = bounds.w
         let k = 0u64
         while k < buf.len() {
             let b = buf[k].to_i32()
             let signed = if b >= 128 { b - 256 } else { b }
-            let width = edit_glyph_width(signed)
+            let width = edit_glyph_width(sys, c.font, signed)
             let next = remaining.to_f64() - width
             remaining = next.to_f32()
             if next <= 0.0 { return false }
             k += 1
         }
     }
-    let new_s = std.text.from_utf8_lossy(std.bytes.Bytes.from_vec(buf))
-    lab.store_string(c.string_data.clone(), new_s.clone())
-    if length != lab.get_string_len(c.string_data.clone()) {
+    sys.set_string_bytes_data(c.string_data.clone(), buf.clone())
+    if length != sys.get_data_string_len(c.string_data.clone()) {
         c.cursor += 1
-        edit_update_visible_start(mut lab, mut c, bounds)
+        edit_update_visible_start(mut sys, mut c, bounds)
     }
     true
 }
 
 /// BfEditNode::onEvent1 0x007AB5F0.
-pub fn edit_e1(mut lab: Lab, mut c: EditCtl, bounds: Rect, st: NodeState, key: i32, index: i32, second: i32) -> bool {
+pub fn edit_e1(mut sys: System, mut c: EditCtl, bounds: Rect, st: NodeState, key: i32, index: i32, second: i32) -> bool {
     if index != 1 { return false }
     if key == 18 {
         if c.select_action != 0 {
-            lab.act(c.select_action)
+            sys.act(c.select_action)
             if !c.focused { return false }
             c.focused = false
-            lab.lock -= 1
+            sys.lock_count -= 1
         }
     } else if key == 1 && !c.ignore_click {
-        let x = lab.ptr_x
-        let y = lab.ptr_y
+        let x = sys.pointer_x
+        let y = sys.pointer_y
         let right = (bounds.w.to_f64() + bounds.x.to_f64()).to_f32()
         let bottom = (bounds.h.to_f64() + bounds.y.to_f64()).to_f32()
         if x > bounds.x && x < right && y > bounds.y && y < bottom {
             if !c.focused {
                 c.focused = true
-                lab.lock += 1
+                sys.lock_count += 1
             }
         } else {
             c.focused = false
-            lab.lock -= 1
-            // System::pointerEvent1(1, 1, second) is observable only through its
-            // argument, which has no lab state in this comparison.
+            sys.unlock_pointer()
+            let _ = sys.pointer_event1(1, 1, second)
             return false
         }
     }
     if !c.focused || c.string_data.len() == 0 { return false }
-    let length = lab.get_string_len(c.string_data.clone())
+    let length = sys.get_data_string_len(c.string_data.clone())
     if key == 1 {
         if c.ignore_click {
             c.ignore_click = false
         } else {
-            let offset = (bounds.x.to_f64() - lab.ptr_x.to_f64()).to_f32()
+            let offset = (bounds.x.to_f64() - sys.pointer_x.to_f64()).to_f32()
             if offset < 0.0 { offset = offset * -1.0 }
             let remaining = bounds.w
             let position = 0i32
             while position < length {
-                let ch = lab.get_char(c.string_data.clone(), position)
-                let width = edit_glyph_width(ch)
+                let ch = sys.get_data_char(c.string_data.clone(), position)
+                let width = edit_glyph_width(sys, c.font, ch)
                 let next = remaining.to_f64() - width
                 remaining = next.to_f32()
                 if next <= bounds.w.to_f64() - offset.to_f64() {
                     c.cursor = position
-                    edit_update_visible_start(mut lab, mut c, bounds)
+                    edit_update_visible_start(mut sys, mut c, bounds)
                     break
                 }
                 position += 1
             }
             if position == length {
                 c.cursor = position
-                edit_update_visible_start(mut lab, mut c, bounds)
+                edit_update_visible_start(mut sys, mut c, bounds)
             }
         }
     } else if key == 5 {
@@ -1080,31 +881,23 @@ pub fn edit_e1(mut lab: Lab, mut c: EditCtl, bounds: Rect, st: NodeState, key: i
         if c.cursor < length { c.cursor += 1 }
     } else if key == 9 {
         c.cursor = 0
-        edit_update_visible_start(mut lab, mut c, bounds)
+        edit_update_visible_start(mut sys, mut c, bounds)
     } else if key == 10 {
         c.cursor = length - 1
-        edit_update_visible_start(mut lab, mut c, bounds)
+        edit_update_visible_start(mut sys, mut c, bounds)
     } else if key == 14 {
         if c.cursor < length {
-            let s = lab.get_string(c.string_data.clone())
-            let buf: Vec<u8> = []
-            let i = 0u64
-            while i < s.len() { buf.push(s.byte(i)); i += 1 }
+            let buf = sys.get_data_bytes(c.string_data.clone())
             let cu = c.cursor.to_u64()
             if cu < buf.len() { buf = bytes_remove_at(buf, cu) }
-            let ns = std.text.from_utf8_lossy(std.bytes.Bytes.from_vec(buf))
-            lab.store_string(c.string_data.clone(), ns)
+            sys.set_string_bytes_data(c.string_data.clone(), buf.clone())
         }
     } else if key == 15 {
         if c.cursor > 0 {
-            let s = lab.get_string(c.string_data.clone())
-            let buf: Vec<u8> = []
-            let i = 0u64
-            while i < s.len() { buf.push(s.byte(i)); i += 1 }
+            let buf = sys.get_data_bytes(c.string_data.clone())
             let cu = (c.cursor - 1).to_u64()
             if cu < buf.len() { buf = bytes_remove_at(buf, cu) }
-            let ns = std.text.from_utf8_lossy(std.bytes.Bytes.from_vec(buf))
-            lab.store_string(c.string_data.clone(), ns)
+            sys.set_string_bytes_data(c.string_data.clone(), buf.clone())
             c.cursor -= 1
         }
     } else if key == 16 {
@@ -1112,33 +905,33 @@ pub fn edit_e1(mut lab: Lab, mut c: EditCtl, bounds: Rect, st: NodeState, key: i
     } else if key == 17 {
         if c.ignore_click { c.ignore_click = false }
     }
-    edit_update_visible_start(mut lab, mut c, bounds)
+    edit_update_visible_start(mut sys, mut c, bounds)
     true
 }
 
 /// BfEditData::clear 0x007AAD70, setFocus 0x007AADB0, setCursorPosition.
-pub fn edit_data_clear(mut lab: Lab, mut d: EditDataCtl, mut c: EditCtl) {
-    if d.active_node != 0 {
+pub fn edit_data_clear(mut sys: System, mut d: EditDataCtl, mut c: EditCtl) {
+    if d.active_node.is_some() {
         // getStringLength is observable through the datum's read state only; string cleared.
-        let _ = lab.get_string_len(c.string_data.clone())
-        lab.store_string(c.string_data.clone(), "")
+        let _ = sys.get_data_string_len(c.string_data.clone())
+        sys.store_string_data(c.string_data.clone(), "")
         c.cursor = 0
     }
 }
 
 pub fn edit_data_set_focus(mut d: EditDataCtl, mut c: EditCtl, focus: bool) {
-    if !d.focus_locked && d.active_node != 0 { c.focused = focus }
+    if !d.focus_locked && d.active_node.is_some() { c.focused = focus }
 }
 
 pub fn edit_data_queue_key(mut d: EditDataCtl, mut c: EditCtl, key: i32) {
-    if d.active_node != 0 {
+    if d.active_node.is_some() {
         c.pending_input = 1
         c.pending_key = key
     }
 }
 
 pub fn edit_data_queue_char(mut d: EditDataCtl, mut c: EditCtl, character: i32) {
-    if d.active_node != 0 {
+    if d.active_node.is_some() {
         c.pending_input = 2
         c.pending_char = character
     }
@@ -1149,7 +942,7 @@ pub fn edit_data_set_cursor(mut d: EditDataCtl, mut c: EditCtl, cursor: i32) {
 }
 
 /// BfEditNodeInt::updateSelf 0x007AA9F0.
-pub fn editint_update_self(mut lab: Lab, mut c: EditCtl, bounds: Rect, st: NodeState, delta: f32) -> bool {
+pub fn editint_update_self(mut sys: System, mut c: EditCtl, bounds: Rect, st: NodeState, delta: f32) -> bool {
     let time = (delta.to_f64() + c.int_blink_time.to_f64()).to_f32()
     c.int_blink_time = time
     if !c.int_slow_blink {
@@ -1157,38 +950,38 @@ pub fn editint_update_self(mut lab: Lab, mut c: EditCtl, bounds: Rect, st: NodeS
     } else if time >= 0.8 { c.int_blink_time = -0.8 }
     if c.int_pending_input == 1 {
         let key = c.int_pending_key
-        let _ = editint_e1(mut lab, mut c, bounds, st, key, 1, 1)
+        let _ = editint_e1(mut sys, mut c, bounds, st, key, 1, 1)
         c.int_pending_input = 0
     } else if c.int_pending_input == 2 {
         let ch = c.int_pending_char
-        let _ = editint_e4(mut lab, mut c, bounds, ch, 1, 1)
+        let _ = editint_e4(mut sys, mut c, bounds, ch, 1, 1)
         c.int_pending_input = 0
     }
     if c.int_value.len() == 0 || c.int_string.len() == 0 { return true }
     let text = ""
     if c.int_refresh {
-        let value = f32_trunc_i32(lab.get_float(c.int_value.clone()))
+        let value = f32_trunc_i32(sys.get_data_float(c.int_value.clone()))
         text = "${value}"
-        lab.store_string(c.int_string.clone(), text)
+        sys.store_string_data(c.int_string.clone(), text)
         c.int_refresh = false
     }
     if !c.int_focused {
-        if c.int_cached != lab.get_float(c.int_value.clone()) {
-            let value = f32_trunc_i32(lab.get_float(c.int_value.clone()))
+        if c.int_cached != sys.get_data_float(c.int_value.clone()) {
+            let value = f32_trunc_i32(sys.get_data_float(c.int_value.clone()))
             text = "${value}"
-            lab.store_string(c.int_string.clone(), text)
+            sys.store_string_data(c.int_string.clone(), text)
         }
-        c.int_cached = lab.get_float(c.int_value.clone())
+        c.int_cached = sys.get_data_float(c.int_value.clone())
         if c.int_max != -1 || c.int_min != -1 {
-            let value = lab.get_float(c.int_value.clone())
+            let value = sys.get_data_float(c.int_value.clone())
             if value > c.int_max.to_f32() { value = c.int_max.to_f32() }
             if value < c.int_min.to_f32() { value = c.int_min.to_f32() }
-            lab.store_float(c.int_value.clone(), value)
-            let parsed = lab.get_float(c.int_string.clone())
+            sys.store_float_data(c.int_value.clone(), value)
+            let parsed = sys.get_data_float(c.int_string.clone())
             let maximum = c.int_max
             if maximum != -1 && parsed > maximum.to_f32() {
                 text = "${maximum}"
-                lab.store_string(c.int_string.clone(), text)
+                sys.store_string_data(c.int_string.clone(), text)
             }
         }
     }
@@ -1196,14 +989,14 @@ pub fn editint_update_self(mut lab: Lab, mut c: EditCtl, bounds: Rect, st: NodeS
 }
 
 /// BfEditNodeInt::updateVisibleStart 0x007AAC50.
-pub fn editint_update_visible_start(mut lab: Lab, mut c: EditCtl, bounds: Rect) {
+pub fn editint_update_visible_start(mut sys: System, mut c: EditCtl, bounds: Rect) {
     if c.int_string.len() == 0 { return }
     if c.int_cursor <= c.int_first_visible { c.int_first_visible = c.int_cursor; return }
     let remaining = bounds.w
     let index = c.int_cursor - 1
     while index >= c.int_first_visible {
-        let ch = lab.get_char(c.int_string.clone(), index)
-        let width = edit_glyph_width(ch)
+        let ch = sys.get_data_char(c.int_string.clone(), index)
+        let width = edit_glyph_width(sys, c.int_font, ch)
         let next = remaining.to_f64() - width
         remaining = next.to_f32()
         if next <= 0.0 { c.int_first_visible = index + 1; return }
@@ -1212,61 +1005,62 @@ pub fn editint_update_visible_start(mut lab: Lab, mut c: EditCtl, bounds: Rect) 
 }
 
 /// BfEditNodeInt::onEvent1 0x007ABD60.
-pub fn editint_e1(mut lab: Lab, mut c: EditCtl, bounds: Rect, st: NodeState, key: i32, index: i32, second: i32) -> bool {
+pub fn editint_e1(mut sys: System, mut c: EditCtl, bounds: Rect, st: NodeState, key: i32, index: i32, second: i32) -> bool {
     if index != 1 { return false }
     if key == 18 {
         if c.int_action != 0 {
-            lab.act(c.int_action)
+            sys.act(c.int_action)
             if !c.int_focused { return false }
             c.int_focused = false
-            lab.lock -= 1
+            sys.lock_count -= 1
         }
     } else if key == 1 && !c.int_ignore_click {
-        let x = lab.ptr_x
-        let y = lab.ptr_y
+        let x = sys.pointer_x
+        let y = sys.pointer_y
         let right = (bounds.w.to_f64() + bounds.x.to_f64()).to_f32()
         let bottom = (bounds.h.to_f64() + bounds.y.to_f64()).to_f32()
         let was_focused = c.int_focused
         if x > bounds.x && x < right && y > bounds.y && y < bottom {
             if !was_focused {
                 c.int_focused = true
-                lab.lock += 1
+                sys.lock_count += 1
             }
         } else {
             c.int_focused = false
-            lab.lock -= 1
-            if was_focused && c.int_string.len() > 0 && lab.get_string_len(c.int_string.clone()) == 0 {
+            sys.unlock_pointer()
+            if was_focused && c.int_string.len() > 0 && sys.get_data_string_len(c.int_string.clone()) == 0 {
                 let value = if c.int_min != -1 { c.int_min } else { 0 }
-                lab.store_string(c.int_string.clone(), "${value}")
+                sys.store_string_data(c.int_string.clone(), "${value}")
             }
+            let _ = sys.pointer_event1(1, 1, second)
             return false
         }
     }
     if !c.int_focused || c.int_string.len() == 0 || c.int_value.len() == 0 { return false }
-    let length = lab.get_string_len(c.int_string.clone())
+    let length = sys.get_data_string_len(c.int_string.clone())
     if key == 1 {
         if c.int_ignore_click {
             c.int_ignore_click = false
         } else {
-            let offset = (bounds.x.to_f64() - lab.ptr_x.to_f64()).to_f32()
+            let offset = (bounds.x.to_f64() - sys.pointer_x.to_f64()).to_f32()
             if offset < 0.0 { offset = (offset.to_f64() * -1.0).to_f32() }
             let remaining = bounds.w
             let position = 0i32
             while position < length {
-                let ch = lab.get_char(c.int_string.clone(), position)
-                let width = edit_glyph_width(ch)
+                let ch = sys.get_data_char(c.int_string.clone(), position)
+                let width = edit_glyph_width(sys, c.int_font, ch)
                 let next = remaining.to_f64() - width
                 remaining = next.to_f32()
                 if next <= (bounds.w.to_f64() - offset.to_f64()).to_f32().to_f64() {
                     c.int_cursor = position
-                    editint_update_visible_start(mut lab, mut c, bounds)
+                    editint_update_visible_start(mut sys, mut c, bounds)
                     break
                 }
                 position += 1
             }
             if position == length {
                 c.int_cursor = position
-                editint_update_visible_start(mut lab, mut c, bounds)
+                editint_update_visible_start(mut sys, mut c, bounds)
             }
         }
     } else if key == 5 {
@@ -1275,60 +1069,52 @@ pub fn editint_e1(mut lab: Lab, mut c: EditCtl, bounds: Rect, st: NodeState, key
         if c.int_cursor < length { c.int_cursor += 1 }
     } else if key == 9 {
         c.int_cursor = 0
-        editint_update_visible_start(mut lab, mut c, bounds)
+        editint_update_visible_start(mut sys, mut c, bounds)
     } else if key == 10 {
         c.int_cursor = length - 1
-        editint_update_visible_start(mut lab, mut c, bounds)
+        editint_update_visible_start(mut sys, mut c, bounds)
     } else if key == 14 || key == 15 {
         if (key == 14 && c.int_cursor < length) || (key == 15 && c.int_cursor > 0) {
-            let s = lab.get_string(c.int_string.clone())
-            let buf: Vec<u8> = []
-            let i = 0u64
-            while i < s.len() { buf.push(s.byte(i)); i += 1 }
+            let buf = sys.get_data_bytes(c.int_string.clone())
             let cu = if key == 14 { c.int_cursor.to_u64() } else { (c.int_cursor - 1).to_u64() }
             if cu < buf.len() { buf = bytes_remove_at(buf, cu) }
-            let ns = std.text.from_utf8_lossy(std.bytes.Bytes.from_vec(buf))
-            lab.store_string(c.int_string.clone(), ns.clone())
+            sys.set_string_bytes_data(c.int_string.clone(), buf.clone())
             if key == 15 { c.int_cursor -= 1 }
-            let value = lab.get_float(c.int_string.clone())
-            if lab.get_string_len(c.int_string.clone()) == 0 {
+            let value = sys.get_data_float(c.int_string.clone())
+            if sys.get_data_string_len(c.int_string.clone()) == 0 {
                 value = if c.int_min == -1 { 0.0 } else { c.int_min.to_f32() }
             }
-            lab.store_float(c.int_value.clone(), value)
-            c.int_cached = lab.get_float(c.int_value.clone())
+            sys.store_float_data(c.int_value.clone(), value)
+            c.int_cached = sys.get_data_float(c.int_value.clone())
         }
     } else if key == 16 {
         return true
     } else if key == 17 {
         if c.int_ignore_click { c.int_ignore_click = false }
     }
-    editint_update_visible_start(mut lab, mut c, bounds)
+    editint_update_visible_start(mut sys, mut c, bounds)
     true
 }
 
 /// BfEditNodeInt::onEvent4 0x007AC1D0: only ASCII decimal digits.
-pub fn editint_e4(mut lab: Lab, mut c: EditCtl, bounds: Rect, character: i32, index: i32, second: i32) -> bool {
+pub fn editint_e4(mut sys: System, mut c: EditCtl, bounds: Rect, character: i32, index: i32, second: i32) -> bool {
     if !c.int_focused || c.int_string.len() == 0 || c.int_value.len() == 0 || character == 13 || character == 27 || character < 48 || character > 57 {
         return false
     }
     if c.int_slow_blink && c.int_skip_char { c.int_skip_char = false; return false }
     c.int_skip_char = !c.int_skip_char
-    let length = lab.get_string_len(c.int_string.clone())
+    let length = sys.get_data_string_len(c.int_string.clone())
     if c.int_max_chars > 0 && length + 1 > c.int_max_chars { return false }
-    let current = lab.get_string(c.int_string.clone())
-    let buf: Vec<u8> = []
-    let i = 0u64
-    while i < current.len() { buf.push(current.byte(i)); i += 1 }
+    let current = sys.get_data_bytes(c.int_string.clone())
     let cu = if c.int_cursor < 0 { 0u64 } else { c.int_cursor.to_u64() }
-    if cu <= buf.len() { buf = bytes_insert_at(buf, cu, (character & 255).to_u8()) }
-    let ns = std.text.from_utf8_lossy(std.bytes.Bytes.from_vec(buf))
-    lab.store_string(c.int_string.clone(), ns)
-    let value = lab.get_float(c.int_string.clone())
-    lab.store_float(c.int_value.clone(), value)
-    c.int_cached = lab.get_float(c.int_value.clone())
-    if length != lab.get_string_len(c.int_string.clone()) {
+    let buf = if cu <= current.len() { bytes_insert_at(current, cu, (character & 255).to_u8()) } else { current.clone() }
+    sys.set_string_bytes_data(c.int_string.clone(), buf.clone())
+    let value = sys.get_data_float(c.int_string.clone())
+    sys.store_float_data(c.int_value.clone(), value)
+    c.int_cached = sys.get_data_float(c.int_value.clone())
+    if length != sys.get_data_string_len(c.int_string.clone()) {
         c.int_cursor += 1
-        editint_update_visible_start(mut lab, mut c, bounds)
+        editint_update_visible_start(mut sys, mut c, bounds)
     }
     true
 }
@@ -1376,6 +1162,14 @@ pub fn f32_trunc_i32(v: f32) -> i32 {
     t.to_i32()
 }
 
+pub fn f64_trunc_i32(v: f64) -> i32 {
+    if v != v { return -2147483648 }
+    let t = if v < 0.0 { -((-v).floor()) } else { v.floor() }
+    if t > 2147483647.0 { return -2147483648 }
+    if t < -2147483648.0 { return -2147483648 }
+    t.to_i32()
+}
+
 pub fn floor_f32_i32(v: f32) -> i32 {
     let d = v.to_f64().floor()
     if d != d { return -2147483648 }
@@ -1390,8 +1184,8 @@ pub fn floor_f32_i32(v: f32) -> i32 {
 // ---------------------------------------------------------------------------
 
 pub struct ListCell {
-    narrow: str
-    wide: str
+    narrow: Vec<u8>
+    wide: Vec<i32>
     is_wide: bool
     color: Color
     texture: u32
@@ -1424,8 +1218,8 @@ pub struct ListColumn {
 
 pub fn list_cell_text(text: str, r: f32, g: f32, b: f32, a: f32, value: i32) -> ListCell {
     ListCell {
-        narrow: text.clone()
-        wide: ""
+        narrow: std.bytes.of_str(text)
+        wide: []
         is_wide: false
         color: Color { r, g, b, a }
         texture: 0
@@ -1453,6 +1247,17 @@ pub fn list_cell_positioned(text: str, x: f32, y: f32, r: f32, g: f32, b: f32, a
     c
 }
 
+pub fn wide_chars(text: str) -> Vec<i32> {
+    let out: Vec<i32> = []
+    let bytes = std.bytes.of_str(text)
+    let i = 0u64
+    while i < bytes.len() {
+        out.push(bytes[i].to_i32())
+        i += 1
+    }
+    out
+}
+
 pub fn list_cell_image(texture: u32, w: f32, h: f32, x: f32, y: f32, r: f32, g: f32, b: f32, a: f32) -> ListCell {
     let c = list_cell_text("", r, g, b, a, 0)
     c.texture = texture
@@ -1470,7 +1275,7 @@ pub struct ListDataCtl {
     name: str
     row: i32
     column: i32
-    m_node: i32
+    m_node: Id
     create_action: i32
     outline: bool
     field021: bool
@@ -1497,7 +1302,7 @@ pub fn list_data_new(name: str) -> ListDataCtl {
         name: name.clone()
         row: -1
         column: 0
-        m_node: 0
+        m_node: NONE_ID
         create_action: 0
         outline: false
         field021: true
@@ -1606,7 +1411,8 @@ pub fn list_data_set_cell(mut d: ListDataCtl, index: i32, row: i32, text: str, r
             let cell = d.columns[col].cells[ru]
             // setWideCell 0x007C86A0 compares the wide string first; the narrow
             // cell's wide is empty, so it compares equal and is left untouched.
-            if cell.wide != text { d.columns[col].cells[ru].wide = text.clone() }
+            let wtext = wide_chars(text)
+            if cell.wide != wtext { d.columns[col].cells[ru].wide = wtext.clone() }
             d.columns[col].cells[ru].color = Color { r, g, b, a }
             d.columns[col].cells[ru].field064 = value
             d.columns[col].cells[ru].is_image = false
@@ -1620,7 +1426,7 @@ pub fn list_data_set_cell(mut d: ListDataCtl, index: i32, row: i32, text: str, r
         // Append to column index as wide cell (appendWideCell).
         if index >= 0 && index.to_u64() < d.columns.len() {
             let cell = list_cell_text("", r, g, b, a, value)
-            cell.wide = text.clone()
+            cell.wide = wide_chars(text)
             cell.is_wide = true
             d.columns[index.to_u64()].cells.push(cell)
         }
@@ -1634,7 +1440,8 @@ pub fn list_data_set_positioned_cell(mut d: ListDataCtl, index: i32, row: i32, t
         let col = index.to_u64()
         if row >= 0 && row.to_u64() < d.columns[col].cells.len() {
             let ru = row.to_u64()
-            if d.columns[col].cells[ru].narrow != text { d.columns[col].cells[ru].narrow = text.clone() }
+            let ntext = std.bytes.of_str(text)
+            if d.columns[col].cells[ru].narrow != ntext { d.columns[col].cells[ru].narrow = ntext.clone() }
             d.columns[col].cells[ru].color = Color { r, g, b, a }
             d.columns[col].cells[ru].image_x = x
             d.columns[col].cells[ru].image_y = y
@@ -1717,8 +1524,8 @@ pub fn list_data_clear_cell(mut d: ListDataCtl, index: i32, row: i32) -> bool {
             let ru = row.to_u64()
             d.columns[col].cells[ru].texture = 0
             d.columns[col].cells[ru].is_image = false
-            d.columns[col].cells[ru].narrow = ""
-            d.columns[col].cells[ru].wide = ""
+            d.columns[col].cells[ru].narrow = []
+            d.columns[col].cells[ru].wide = []
             d.columns[col].cells[ru].color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
             d.columns[col].cells[ru].image_w = 0.0
             d.columns[col].cells[ru].image_h = 0.0
@@ -1818,7 +1625,7 @@ pub fn list_data_get_selected_string(d: ListDataCtl, index: i32) -> str {
     if index >= 0 && index.to_u64() < d.columns.len() {
         let col = index.to_u64()
         if d.row >= 0 && d.row.to_u64() < d.columns[col].cells.len() {
-            return d.columns[col].cells[d.row.to_u64()].narrow.clone()
+            return std.text.from_utf8_lossy(std.bytes.Bytes.from_vec(d.columns[col].cells[d.row.to_u64()].narrow.clone()))
         }
     }
     ""
@@ -1828,10 +1635,30 @@ pub fn list_data_get_wide_cell(d: ListDataCtl, index: i32, row: i32) -> str {
     if index >= 0 && index.to_u64() < d.columns.len() {
         let col = index.to_u64()
         if row >= 0 && row.to_u64() < d.columns[col].cells.len() {
-            return d.columns[col].cells[row.to_u64()].wide.clone()
+            let w = d.columns[col].cells[row.to_u64()].wide
+            let bytes: Vec<u8> = []
+            let i = 0u64
+            while i < w.len() {
+                bytes.push((w[i] & 255).to_u8())
+                i += 1
+            }
+            return std.text.from_utf8_lossy(std.bytes.Bytes.from_vec(bytes))
         }
     }
     ""
+}
+
+pub fn list_data_get_wide_char(d: ListDataCtl, index: i32, row: i32, character: i32) -> i32 {
+    if index >= 0 && index.to_u64() < d.columns.len() {
+        let col = index.to_u64()
+        if row >= 0 && row.to_u64() < d.columns[col].cells.len() {
+            let w = d.columns[col].cells[row.to_u64()].wide
+            if character >= 0 && character.to_u64() < w.len() {
+                return w[character.to_u64()]
+            }
+        }
+    }
+    0
 }
 
 pub fn list_data_get_cell_color(d: ListDataCtl, col: i32, row: i32) -> [f32; 4] {
@@ -1894,17 +1721,17 @@ pub fn list_data_get_character_element(d: ListDataCtl, row: i32, character: i32)
     if cell.is_wide {
         let s = cell.wide
         if character < 0 || character.to_u64() >= s.len() { return 0 }
-        return s.byte(character.to_u64()).to_i32()
+        return s[character.to_u64()]
     }
     let s = cell.narrow
     if character < 0 || character.to_u64() >= s.len() { return 0 }
-    let b = s.byte(character.to_u64()).to_i32()
+    let b = s[character.to_u64()].to_i32()
     if b >= 128 { b - 256 } else { b }
 }
 
-pub fn list_data_activate_selection(mut lab: Lab, d: ListDataCtl) -> bool {
+pub fn list_data_activate_selection(mut sys: System, d: ListDataCtl) -> bool {
     if d.row != 0 { return false }
-    if d.create_action != 0 { lab.act(d.create_action) }
+    if d.create_action != 0 { sys.act(d.create_action) }
     true
 }
 
@@ -1918,12 +1745,12 @@ pub fn list_data_update_selection(mut d: ListDataCtl) -> bool {
 pub fn list_data_select_row(mut d: ListDataCtl, row: i32, notify: bool) -> bool {
     let emit = (row != d.row || !d.field023) && notify
     d.row = row
-    d.m_node != 0 && emit
+    d.m_node.is_some() && emit
 }
 
 /// BfNewListBoxNode state.
 pub struct ListCtl {
-    self_id: i32
+    self_id: Id
     name: str
     data: str
     first_row: i32
@@ -1975,7 +1802,7 @@ pub struct ListCtl {
     field128: bool
 }
 
-pub fn list_node_new(self_id: i32, name: str) -> ListCtl {
+pub fn list_node_new(self_id: Id, name: str) -> ListCtl {
     ListCtl {
         self_id
         name: name.clone()
@@ -2030,7 +1857,7 @@ pub fn list_node_new(self_id: i32, name: str) -> ListCtl {
     }
 }
 
-pub fn list_node_ensure_selection_visible(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, bounds: Rect, st: NodeState) -> bool {
+pub fn list_node_ensure_selection_visible(mut sys: System, mut n: ListCtl, mut d: ListDataCtl, bounds: Rect, st: NodeState) -> bool {
     n.width = bounds.w
     if n.data.len() == 0 { return false }
     let result = list_data_update_selection(mut d)
@@ -2040,10 +1867,10 @@ pub fn list_node_ensure_selection_visible(mut lab: Lab, mut n: ListCtl, mut d: L
         n.first_row = row
     } else {
         let borders = n.bottom + n.top
-        let rows = ((bounds.h.to_f64() - borders.to_f64()) / (n.spacing.to_f64() + n.row_height.to_f64())).to_f32()
-        let last = (first.to_f64() + rows.to_f64() - 2.0).to_f32()
-        if last <= row.to_f32() {
-            let offset = std.f64.floor((rows.to_f64() - 3.0)).to_i32()
+        let rows = (bounds.h.to_f64() - borders.to_f64()) / (n.spacing.to_f64() + n.row_height.to_f64())
+        let last = first.to_f64() + rows - 2.0
+        if last <= row.to_f64() {
+            let offset = f64_trunc_i32(rows - 3.0)
             row = row - offset
             n.first_row = row
         }
@@ -2051,7 +1878,7 @@ pub fn list_node_ensure_selection_visible(mut lab: Lab, mut n: ListCtl, mut d: L
     result
 }
 
-pub fn list_node_select_previous(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl) -> bool {
+pub fn list_node_select_previous(mut sys: System, mut n: ListCtl, mut d: ListDataCtl) -> bool {
     let row = d.row
     if row > 0 {
         let previous = row - 1
@@ -2061,10 +1888,10 @@ pub fn list_node_select_previous(mut lab: Lab, mut n: ListCtl, mut d: ListDataCt
     true
 }
 
-pub fn list_node_select_next(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, bounds: Rect) -> bool {
+pub fn list_node_select_next(mut sys: System, mut n: ListCtl, mut d: ListDataCtl, bounds: Rect) -> bool {
     let row = d.row
     if row >= list_data_element_count(d) - 1 { return true }
-    lab.play_sound(n.sound068, 1.0)
+    sys.play_sound(n.sound068, 1.0)
     let next = row + 1
     if list_data_select_row(mut d, next, true) { n.pending.push(7) }
     let step = n.spacing + n.row_height
@@ -2091,7 +1918,7 @@ pub fn list_node_scroll_down_one(mut n: ListCtl) -> bool {
 }
 
 /// BfNewListBoxNode::updateSelf 0x007C39C0.
-pub fn list_node_update_self(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, bounds: Rect, st: NodeState, delta: f32) -> bool {
+pub fn list_node_update_self(mut sys: System, mut n: ListCtl, mut d: ListDataCtl, bounds: Rect, st: NodeState, delta: f32) -> bool {
     n.field058 += delta
     n.width = bounds.w
     if n.field064 != -1 && (n.field058 - n.field060) > 1.0 { n.field064 = -1 }
@@ -2104,9 +1931,9 @@ pub fn list_node_update_self(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, b
     while idx < n.pending.len() {
         let ev = n.pending[idx]
         if ev == 1 {
-            let _ = list_node_select_previous(mut lab, mut n, mut d)
+            let _ = list_node_select_previous(mut sys, mut n, mut d)
         } else if ev == 2 {
-            let _ = list_node_select_next(mut lab, mut n, mut d, bounds)
+            let _ = list_node_select_next(mut sys, mut n, mut d, bounds)
         } else if ev == 3 {
             n.first_row -= 1
             if n.first_row < 0 { n.first_row = 0 }
@@ -2121,7 +1948,7 @@ pub fn list_node_update_self(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, b
             let _ = list_node_advance_visible_page(mut n, d)
         } else if ev == 7 {
             if n.selectable {
-                if n.focus_action != 0 { lab.act(n.focus_action) }
+                if n.focus_action != 0 { sys.act(n.focus_action) }
             }
         } else if ev == 8 {
             n.field128 = true
@@ -2131,11 +1958,11 @@ pub fn list_node_update_self(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, b
     n.pending = []
 
     if n.field074 {
-        let pointer_y = lab.ptr_y
-        if n.selectable { lab.owner = n.self_id }
+        let pointer_y = sys.pointer_y
+        if n.selectable { sys.set_pointer_owner(n.self_id) }
         n.field078 += delta
         if n.field078 > 0.25 {
-            if !lab.mouse_down { n.field074 = false }
+            if !sys.mouse_down { n.field074 = false }
             n.field078 = 0.0
         }
         if !n.field074 { return true }
@@ -2168,9 +1995,9 @@ pub fn list_node_update_self(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, b
     }
 
     if n.field07c {
-        let pointer_x = lab.ptr_x
+        let pointer_x = sys.pointer_x
         let distance = floor_f32_i32(abs_f32(n.field028 - pointer_x))
-        if n.selectable { lab.owner = n.self_id }
+        if n.selectable { sys.set_pointer_owner(n.self_id) }
         if distance != 0 {
             let shrinking = pointer_x < n.field028 && pointer_x > bounds.x
             let index = n.field080
@@ -2194,13 +2021,13 @@ pub fn list_node_update_self(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, b
         return true
     }
 
-    let px = lab.ptr_x
-    let py = lab.ptr_y
+    let px = sys.pointer_x
+    let py = sys.pointer_y
     if !(px > bounds.x && px < bounds.x + bounds.w && py > bounds.y && py < bounds.y + bounds.h) {
         n.field108 = false
         return true
     }
-    if n.selectable { lab.owner = n.self_id }
+    if n.selectable { sys.set_pointer_owner(n.self_id) }
     if px == n.field100 && py == n.field104 {
         n.field0fc += delta
     } else {
@@ -2246,10 +2073,10 @@ pub fn abs_f32(v: f32) -> f32 {
 }
 
 /// BfNewListBoxNode::onEvent1 0x007C40A0.
-pub fn list_node_e1(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, bounds: Rect, st: NodeState, first: i32) -> bool {
+pub fn list_node_e1(mut sys: System, mut n: ListCtl, mut d: ListDataCtl, bounds: Rect, st: NodeState, first: i32) -> bool {
     if n.data.len() == 0 { return false }
-    if first == 6 { let _ = list_node_select_previous(mut lab, mut n, mut d); return false }
-    if first == 8 { let _ = list_node_select_next(mut lab, mut n, mut d, bounds); return false }
+    if first == 6 { let _ = list_node_select_previous(mut sys, mut n, mut d); return false }
+    if first == 8 { let _ = list_node_select_next(mut sys, mut n, mut d, bounds); return false }
     if first == 18 { return false }
     if first == 19 {
         n.first_row -= 1
@@ -2265,8 +2092,8 @@ pub fn list_node_e1(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, bounds: Re
     if first == 12 { let _ = list_node_advance_visible_page(mut n, d); return false }
     if first != 1 && first != 21 { return false }
 
-    let px = lab.ptr_x
-    let py = lab.ptr_y
+    let px = sys.pointer_x
+    let py = sys.pointer_y
     let right_edge = (bounds.w.to_f64() + bounds.x.to_f64()).to_f32()
     let scroll_left = (right_edge.to_f64() - (n.scroll_width.to_f64() + n.scroll_offset.to_f64())).to_f32()
     let left_inset = (bounds.x.to_f64() - n.left.to_f64()).to_f32()
@@ -2274,7 +2101,7 @@ pub fn list_node_e1(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, bounds: Re
     let bottom_inset = ((bounds.h.to_f64() + bounds.y.to_f64()) - n.bottom.to_f64()).to_f32()
 
     if px >= scroll_left && (right_edge.to_f64() - n.scroll_offset.to_f64()).to_f32() >= px
-            && py <= bottom_inset && py >= top_inset && lab.owner == n.self_id {
+            && py <= bottom_inset && py >= top_inset && sys.pointer_owned_by(n.self_id) {
         if py >= n.field02c && (n.field030.to_f64() + n.field02c.to_f64()).to_f32() >= py {
             n.field074 = true
             n.field028 = py
@@ -2292,7 +2119,7 @@ pub fn list_node_e1(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, bounds: Re
     }
 
     if px > left_inset && (scroll_left.to_f64() - n.scroll_offset.to_f64()).to_f32() > px
-            && py > top_inset && py < bottom_inset && n.selectable && lab.owner == n.self_id {
+            && py > top_inset && py < bottom_inset && n.selectable && sys.pointer_owned_by(n.self_id) {
         n.field060 = n.field058
         let pitch = n.spacing.to_f64() + n.row_height.to_f64()
         let dist = abs_f32((n.top.to_f64() + bounds.y.to_f64()).to_f32() - py).to_f64()
@@ -2325,31 +2152,31 @@ pub fn list_node_e1(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, bounds: Re
         d.column = selected_column
         if first == 21 {
             let _ = list_data_select_row(mut d, row, false)
-            if n.field04c != 0 { lab.act(n.field04c) }
+            if n.field04c != 0 { sys.act(n.field04c) }
         } else {
             if list_data_select_row(mut d, row, true) { n.pending.push(7) }
         }
-        if list_data_activate_selection(mut lab, d) {
-            lab.play_sound(n.sound070, 1.0)
+        if list_data_activate_selection(mut sys, d) {
+            sys.play_sound(n.sound070, 1.0)
         } else {
-            lab.play_sound(n.sound06c, 1.0)
+            sys.play_sound(n.sound06c, 1.0)
         }
         return false
     }
 
-    if n.field054 != 0 { lab.act(n.field054) }
+    if n.field054 != 0 { sys.act(n.field054) }
     false
 }
 
 /// BfNewListBoxNode::onEvent2 0x007C4530.
-pub fn list_node_e2(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, bounds: Rect, st: NodeState, first: i32) -> bool {
+pub fn list_node_e2(mut sys: System, mut n: ListCtl, mut d: ListDataCtl, bounds: Rect, st: NodeState, first: i32) -> bool {
     n.field074 = false
     n.field07c = false
     n.field080 = -1
     if first != 1 && first != 21 { return true }
     if !n.selectable { return true }
-    let px = lab.ptr_x
-    let py = lab.ptr_y
+    let px = sys.pointer_x
+    let py = sys.pointer_y
     let scroll_left = ((bounds.w.to_f64() + bounds.x.to_f64()).to_f32().to_f64()
         - (n.scroll_width.to_f64() + n.scroll_offset.to_f64())).to_f32()
     if !(px < (scroll_left.to_f64() - n.scroll_offset.to_f64()).to_f32()) { return true }
@@ -2357,7 +2184,7 @@ pub fn list_node_e2(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, bounds: Re
     if !(top_inset < py) { return true }
     let bottom_inset = ((bounds.h.to_f64() + bounds.y.to_f64()) - n.bottom.to_f64()).to_f32()
     if !(bottom_inset > py) { return true }
-    if lab.owner != n.self_id { return true }
+    if !sys.pointer_owned_by(n.self_id) { return true }
     let row = d.row
     if row < 0 { return true }
     if list_data_row_count(d) <= 0 { return true }
@@ -2367,7 +2194,7 @@ pub fn list_node_e2(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, bounds: Re
     if !(n.field058 - n.field05c < 1.0) { n.field05c = n.field058; return true }
     if !(st.current < 0.0) { n.field05c = n.field058; return true }
     if n.field064 != row { n.field05c = n.field058; return true }
-    if first == 1 && n.select_action != 0 { lab.act(n.select_action) }
+    if first == 1 && n.select_action != 0 { sys.act(n.select_action) }
     n.field060 = 0.0
     n.field05c = 0.0
     n.field058 = 0.0
@@ -2376,13 +2203,13 @@ pub fn list_node_e2(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, bounds: Re
 }
 
 /// BfNewListBoxNode::onEvent3 0x007C46D0.
-pub fn list_node_e3(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, bounds: Rect, st: NodeState, first: i32) -> bool {
+pub fn list_node_e3(mut sys: System, mut n: ListCtl, mut d: ListDataCtl, bounds: Rect, st: NodeState, first: i32) -> bool {
     n.field074 = false
     n.field07c = false
     n.field080 = -1
     if first != 1 { return true }
-    let px = lab.ptr_x
-    let py = lab.ptr_y
+    let px = sys.pointer_x
+    let py = sys.pointer_y
     let scroll_left = ((bounds.w.to_f64() + bounds.x.to_f64()).to_f32().to_f64()
         - (n.scroll_width.to_f64() + n.scroll_offset.to_f64())).to_f32()
     if !(px < (scroll_left.to_f64() - n.scroll_offset.to_f64()).to_f32()) { return true }
@@ -2396,7 +2223,7 @@ pub fn list_node_e3(mut lab: Lab, mut n: ListCtl, mut d: ListDataCtl, bounds: Re
     if !n.selectable { n.field05c = n.field058; return true }
     if !(st.current < 0.0) { n.field05c = n.field058; return true }
     if n.field064 != row { n.field05c = n.field058; return true }
-    if n.select_action != 0 { lab.act(n.select_action) }
+    if n.select_action != 0 { sys.act(n.select_action) }
     n.field060 = 0.0
     n.field05c = 0.0
     n.field058 = 0.0
