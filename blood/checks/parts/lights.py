@@ -128,7 +128,8 @@ def play(ctx, part, damaged, damage, sources, text, repeat, cases, note):
 def sources():
     return [ENGINE / path for path in (
         "Geom/LightMerger.cpp", "Game/Objects/Visual/LightSource.cpp", "Game/Objects/Visual/LightSourceTemplate.cpp",
-        "Game/Objects/ObjectTemplate.cpp", "Scene/Object/Object.cpp", "Math/Frustum.cpp", "Math/Mat4.cpp", "Platform/Gfx/Metal/D3DXMath.cpp")]
+        "Game/Objects/ObjectTemplate.cpp", "Scene/Object/Object.cpp", "Math/Frustum.cpp", "Math/Mat4.cpp",
+        "Platform/Gfx/Metal/D3DXMath.cpp")]
 
 
 def check(ctx, damaged):

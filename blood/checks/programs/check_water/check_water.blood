@@ -1,0 +1,129 @@
+/// The Blood side of parts/water.py: plays its script through scene.Water.
+/// usage: check_water SCRIPT OUT REPEAT, with the same script and output as cpp/water.cpp.
+namespace check_water
+
+struct Script {
+    raw: Vec<u8>
+    at: u64 = 0
+}
+
+fn Script.word(mut s: Script) -> u32 {
+    let i = s.at
+    s.at = i + 4
+    s.raw[i].to_u32() | (s.raw[i + 1].to_u32() << 8) | (s.raw[i + 2].to_u32() << 16) | (s.raw[i + 3].to_u32() << 24)
+}
+
+fn Script.count(mut s: Script) -> u64 { s.word().to_u64() }
+fn Script.number(mut s: Script) -> f32 { std.f32.from_bits(s.word()) }
+
+fn Script.matrix(mut s: Script) -> [f32; 16] {
+    let out: [f32; 16] = [0.0; 16]
+    for i in 0..16 { out[i] = s.number() }
+    out
+}
+
+fn tell(mut out: std.bytes.Bytes, v: f32) { out.push_u32_le(std.f32.to_bits(v)) }
+
+/// The number parts/water.py's C++ side gives a shader's name.
+fn shader_number(name: str) -> u32 {
+    let names = ["Water2D", "WaterDistant2D", "WaterSurrounding2D", "Water3D", "WaterHighEnd3D", "WaterDistant3D", "WaterSurrounding3D"]
+    for i in 0..names.len() {
+        if names[i] == name { return i.to_u32() }
+    }
+    99
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 3 { return 2 }
+    try {
+        run(args[0], args[1], std.num.parse_u64(args[2])?)?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("check_water: the script is missing or damaged")
+            return 2
+        }
+    }
+    0
+}
+
+fn Script.water(mut s: Script) -> scene.Water {
+    let quality = s.word()
+    let frames = s.count()
+    let level = s.number()
+    let speed = s.number()
+    let scroll_x = s.number()
+    let scroll_z = s.number()
+    let r = s.number()
+    let g = s.number()
+    let b = s.number()
+    let shore_climb = s.number()
+    let shore = s.number()
+    let cull_height = s.number()
+    let size = s.word()
+    let wide = s.number()
+    let deep = s.number()
+    let side = s.count()
+    let lowest: Vec<f32> = Vec.with_capacity(side * side)
+    for _ in 0..side * side { lowest.push(s.number()) }
+    scene.Water {
+        quality, frames, level, speed, scroll_x, scroll_z, color: scene.V3 { x: r, y: g, z: b }, shore_climb, shore,
+        cull_height, width: size.to_f32() * wide, depth: size.to_f32() * deep, side, lowest,
+    }
+}
+
+fn run(script_path: str, out_path: str, repeat: u64) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let s = Script { raw: std.sys.Fs.read(script_path)? }
+    let out = std.bytes.Bytes.with_capacity(1 << 20)
+    let spent: u64 = 0
+    let asked: u64 = 0
+    let levels = s.count()
+    for _ in 0..levels {
+        let water = s.water()
+        let frames = s.count()
+        for _ in 0..frames {
+            let first = s.word().to_u64()
+            let clock = std.f64.from_bits(first | (s.word().to_u64() << 32))
+            let fov = s.number()
+            let aspect = s.number()
+            let near = s.number()
+            let far = s.number()
+            let camera = scene.Volume.lens(fov, aspect, near, far, s.matrix())
+            let shadows_on = s.word() != 0
+            let shadows: Vec<scene.Volume> = Vec.new()
+            let count = s.count()
+            for _ in 0..count {
+                let width = s.number()
+                let height = s.number()
+                let from = s.number()
+                let to = s.number()
+                shadows.push(scene.Volume.box(width, height, from, to, s.matrix()))
+            }
+            if !shadows_on { shadows = Vec.new() }
+
+            let cells = water.cells(camera, shadows)
+            let timer = std.time.Timer.start()
+            for _ in 1..repeat { cells = water.cells(camera, shadows) }
+            spent += timer.elapsed_ns()
+            asked += 1
+
+            let waves = water.waves(clock)
+            for v in [waves.time, water.scroll_x, water.scroll_z, 0.3, 0.5, water.level, water.color.x, water.color.y, water.color.z] {
+                tell(mut out, v)
+            }
+            out.push_u32_le(waves.frame.to_u32())
+            out.push_u32_le(waves.next.to_u32())
+            tell(mut out, water.shore_alpha(camera.place[13]))
+            out.push_u32_le(cells.len().to_u32())
+            for c in cells {
+                out.push_u32_le(shader_number(scene.water_shader(water.quality, c.kind)))
+                out.push_u32_le(match c.patch { .Some(p) => p.to_u32(), .None => 0xFFFFFFFF })
+                for v in [c.x, water.level, c.z, c.width, c.depth] { tell(mut out, v) }
+            }
+        }
+    }
+    let words = out.len() / 4
+    std.sys.Fs.write(out_path, out.into_vec())?
+    let each = if asked > 0 && repeat > 1 { spent.to_f64() / asked.to_f64() / (repeat - 1).to_f64() } else { 0.0 }
+    std.sys.Stdio.write_out(std.bytes.of_str("${words} ${each}\n"))?
+}

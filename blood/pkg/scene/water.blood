@@ -1,0 +1,173 @@
+/// The water: which cells of the sheet are drawn, with which of the game's shaders, how its waves move and how clear
+/// it is; then drawing it.
+///
+/// Follows Terrain::setupWater, updateWaterConstants, pickWaterTechnique and drawWaterGrid of
+/// Code/BF2/Geom/{Terrain,TerrainDraw}.cpp, step by step in f32 as they are.
+namespace scene
+
+/// How near a cell must be to the camera to take moving shadows, in metres.
+const NEAR_MARGIN: f32 = 40.0
+/// The C++ client keeps room for this many cells a frame and leaves out the rest.
+const MOST_CELLS: u64 = 256
+
+/// The water of a level and the player's settings for it.
+pub struct Water {
+    /// Video option 0: 0 and 1 blend flat pictures of waves, 2 to 4 move through a block of them.
+    quality: u32
+    /// How many wave pictures there are.
+    frames: u64
+    /// Where the sheet lies.
+    level: f32
+    /// Renderer.waterAnimSpeed and Renderer.waterScroll.
+    speed: f32
+    scroll_x: f32
+    scroll_z: f32
+    color: V3
+    /// How far 20 metres nearer to the sheet add to its opacity, and the opacity 20 metres above it.
+    shore_climb: f32 = 0.0
+    shore: f32 = 0.32
+    /// Raises the sheet when it is held against the ground, to leave out cells under the ground.
+    cull_height: f32 = 0.0
+    /// One ground patch in metres, and how many of them lie along each side of the ground.
+    width: f32
+    depth: f32
+    side: u64
+    /// The lowest ground of each patch, row by row.
+    lowest: Vec<f32>
+}
+
+@derive(Copy, Eq)
+pub enum WaterKind { Shaded, Plain, Outside }
+
+/// The game's name of the shader that draws a kind of cell.
+pub fn water_shader(quality: u32, kind: WaterKind) -> str {
+    let flat = quality < 2
+    match kind {
+        .Shaded => if flat { "Water2D" } else if quality == 2 { "Water3D" } else { "WaterHighEnd3D" },
+        .Plain => if flat { "WaterDistant2D" } else { "WaterDistant3D" },
+        .Outside => if flat { "WaterSurrounding2D" } else { "WaterSurrounding3D" },
+    }
+}
+
+/// Where the waves are: the place in the block of waves, or two pictures and how far the first has turned into the second.
+@derive(Copy)
+pub struct Waves {
+    time: f32
+    frame: u64
+    next: u64
+}
+
+/// `clock` is the seconds of play the renderer has counted.
+pub fn Water.waves(w: Water, clock: f64) -> Waves {
+    if w.quality > 1 {
+        // The C++ client starts again after 1000 rounds, where every whole-numbered offset is back at its place.
+        let rounds = clock / w.speed.to_f64()
+        return Waves { time: (rounds % 1000.0).to_f32(), frame: 0, next: 0 }
+    }
+    let rounds = clock.to_f32() / (w.speed * 0.2)
+    let through = w.frames.to_f32() * (rounds - no_fraction(rounds))
+    let frame = through.to_u64()
+    Waves { time: through - no_fraction(through), frame, next: (frame + 1) % w.frames }
+}
+
+priv fn no_fraction(x: f32) -> f32 { x.to_i64().to_f32() }
+
+/// The sheet's opacity before the ground's lightmap adds the shore's.
+pub fn Water.shore_alpha(w: Water, camera_height: f32) -> f32 {
+    (((20.0 - camera_height) + w.level) * 0.05) * w.shore_climb + w.shore
+}
+
+/// One cell of the sheet, from its low corner. `patch` is the ground patch above or below it, whose lightmap it takes.
+@derive(Copy)
+pub struct WaterCell {
+    x: f32
+    z: f32
+    width: f32
+    depth: f32
+    kind: WaterKind
+    patch: Option<u64>
+}
+
+/// The cells the camera sees, row by row. `shadows` are the volumes of this frame's moving shadows.
+pub fn Water.cells(w: Water, camera: Volume, shadows: Vec<Volume>) -> Vec<WaterCell> {
+    let out: Vec<WaterCell> = Vec.new()
+    let eye = v3(camera.place[12], camera.place[13], camera.place[14])
+    if camera.high.y - camera.low.y > 100000.0 || camera.high.z - camera.low.z > 100000.0 { return out }
+    let per_x: f32 = 1.0 / w.width
+    let per_z: f32 = 1.0 / w.depth
+    let first = (per_x * camera.low.x).to_i64() - 1
+    let last = (per_x * camera.high.x).to_i64()
+    let first_row = (camera.low.z / w.depth).to_i64() - 1
+    let last_row = (per_z * camera.high.z).to_i64()
+    let half = (w.side / 2).to_i64()
+    let side = w.side.to_i64()
+    let under = (w.level.to_f64() - 0.1).to_f32()
+    let over = (w.level.to_f64() + 0.1).to_f32()
+    for row in first_row..=last_row {
+        let z = row.to_f32() * w.depth
+        for column in first..=last {
+            let x = column.to_f32() * w.width
+            let low = v3(x, under, z)
+            let high = v3((column + 1).to_f32() * w.width, over, (row + 1).to_f32() * w.depth)
+            let ball = ball_around(low, high)
+            if !camera.touches(ball.centre, ball.radius) || !camera.reaches(low, high) { continue }
+            let c = half + (per_x * x).to_i64()
+            let r = half + (per_z * z).to_i64()
+            let kind: WaterKind = .Outside
+            let patch: Option<u64> = .None
+            if c >= 0 && c < side && r >= 0 && r < side {
+                let i = (c + r * side).to_u64()
+                if w.level + w.cull_height < w.lowest[i] { continue }
+                patch = .Some(i)
+                kind = if near(low, high, eye) && touched(shadows, low, high) { .Shaded } else { .Plain }
+            }
+            if out.len() == MOST_CELLS { return out }
+            out.push(WaterCell { x, z, width: high.x - x, depth: high.z - z, kind, patch })
+        }
+    }
+    out
+}
+
+priv fn near(low: V3, high: V3, eye: V3) -> bool {
+    !(low.x - NEAR_MARGIN >= eye.x || high.x + NEAR_MARGIN <= eye.x
+        || low.y - NEAR_MARGIN >= eye.y || high.y + NEAR_MARGIN <= eye.y
+        || low.z - NEAR_MARGIN >= eye.z || high.z + NEAR_MARGIN <= eye.z)
+}
+
+priv fn touched(shadows: Vec<Volume>, low: V3, high: V3) -> bool {
+    for s in shadows {
+        if s.reaches(low, high) { return true }
+    }
+    false
+}
+
+@derive(Copy)
+priv struct Ball { centre: V3, radius: f32 }
+
+priv fn ball_around(low: V3, high: V3) -> Ball {
+    let centre = v3((high.x + low.x) * 0.5, (high.y + low.y) * 0.5, (high.z + low.z) * 0.5)
+    let square: f32 = 0.0
+    let corners = box_corners(low, high)
+    for i in 0..8 {
+        let d = sub(corners[i], centre)
+        let far = (d.z * d.z + d.y * d.y) + d.x * d.x
+        if far > square { square = far }
+    }
+    Ball { centre, radius: std.f32.sqrt(square) }
+}
+
+/// Whether the corner of the box furthest inside each plane is not outside it, as terrainFrustumIntersectsBox asks.
+fn Volume.reaches(v: Volume, low: V3, high: V3) -> bool {
+    for i in 0..6 {
+        let p = v.planes[i]
+        let x = if back(p.n.x) { high.x } else { low.x }
+        let y = if back(p.n.y) { high.y } else { low.y }
+        let z = if back(p.n.z) { high.z } else { low.z }
+        let sum = (z.to_f64() * p.n.z.to_f64() + x.to_f64() * p.n.x.to_f64()) + y.to_f64() * p.n.y.to_f64()
+        if sum + p.d.to_f64() > 0.0 { return false }
+    }
+    true
+}
+
+/// The sign bit, which -0 has too.
+priv fn back(x: f32) -> bool { std.f32.to_bits(x) >> 31 == 1 }
