@@ -51,7 +51,8 @@ pub fn arg_text(args: Vec<flash.script.Data>, i: u64) -> str {
 }
 
 
-/// C `atoi`: leading white space, one optional sign, digits until the first non-digit.
+/// The C library `atoi` on this platform: `strtol` clamped to a 64-bit long, then
+/// narrowed to 32-bit `int`. Digits past the long limit saturate instead of trapping.
 pub fn c_atoi(text: str) -> i32 {
     let b = std.bytes.of_str(text)
     let n = b.len()
@@ -64,13 +65,36 @@ pub fn c_atoi(text: str) -> i32 {
         neg = b[i] == '-'
         i += 1
     }
-    let value = 0i64
+    let limit = if neg { 9223372036854775808u64 } else { 9223372036854775807u64 }
+    let value = 0u64
+    let saturated = false
     while i < n && b[i] >= '0' && b[i] <= '9' {
-        value = value * 10 + (b[i] - '0').to_i64()
+        let digit = (b[i] - '0').to_u64()
+        if !saturated {
+            if value > limit / 10u64 || (value == limit / 10u64 && digit > limit % 10u64) {
+                value = limit
+                saturated = true
+            } else {
+                value = value * 10u64 + digit
+            }
+        }
         i += 1
     }
-    let out = if neg { -value } else { value }
-    if out > 2147483647 { 2147483647 } else if out < -2147483648 { -2147483648 } else { out.to_i32() }
+    let out = if neg {
+        if value == 9223372036854775808u64 { -9223372036854775808i64 } else { -value.to_i64() }
+    } else if saturated && value == 9223372036854775807u64 { 9223372036854775807i64 } else {
+        value.to_i64()
+    }
+    out.to_i32()
+}
+
+/// A menu host method with no recovered body stops visibly and names itself.
+/// [TEMP] [CHOSEN, not recovered]. [RETIRE-WHEN: menu-host] Remove this stop for a method when
+/// its C++ SwiffHost/SwiffHostEndOfRound body is answered here and the script walk covers it.
+pub fn unbuilt(what: str) {
+    let method = what.clone()
+    let _ = dbg("[FRONTIER] SwiffHost::$method reached [TEMP] [CHOSEN, not recovered] [RETIRE-WHEN: menu-host]")
+    assert method.len() > 1000000
 }
 
 pub fn lower_ascii(text: str) -> str {
@@ -94,8 +118,7 @@ fn two_digits(v: i32) -> str {
     if v < 10 { "0$v" } else { "$v" }
 }
 
-/// Local broken-down time for the machine's time zone (Asia/Singapore, UTC+08:00).
-/// `localtime` in the C++ oracle sees the same zone when TZ is set by the check.
+/// Broken-down local time for a UTC timestamp and the process's local offset.
 pub fn local_parts(stamp: i64, tz_seconds: i64) -> (i32, i32, i32, i32, i32) {
     let t = stamp + tz_seconds
     let days = floor_div(t, 86400)
@@ -121,10 +144,10 @@ fn floor_div(a: i64, b: i64) -> i64 {
     if r != 0 && (r < 0) != (b < 0) { q - 1 } else { q }
 }
 
-/// `formatDate` (0x487F70): "%d-%s-%.2d", or "-" for a zero time.
-pub fn format_date(stamp: i64) -> str {
+/// `formatDate` (0x487F70): "%d-%s-%.2d" in local time, or "-" for a zero time.
+pub fn format_date(stamp: i64, utc_offset_seconds: i32) -> str {
     if stamp == 0 { return "-" }
-    let (year, month, day, _hour, _minute) = local_parts(stamp, 8 * 3600)
+    let (year, month, day, _hour, _minute) = local_parts(stamp, utc_offset_seconds.to_i64())
     let out = "$year"
     out.push("-")
     out.push(month_name(month))
@@ -133,17 +156,24 @@ pub fn format_date(stamp: i64) -> str {
     out
 }
 
-/// `formatDuration` (0x4888A0): "%d:%.2d:%.2d" of hours, minutes and seconds.
+fn signed_two_digits(v: i32) -> str {
+    if v < 0 {
+        let a = -v
+        let digits = if a < 10 { "0$a" } else { "$a" }
+        "-$digits"
+    } else if v < 10 { "0$v" } else { "$v" }
+}
+
+/// `formatDuration` (0x4888A0): "%d:%.2d:%.2d" of hours, minutes and seconds; each part keeps
+/// its own sign so a negative minute with zero seconds formats as "0:-01:00".
 pub fn format_duration(seconds: i32) -> str {
     let hours = seconds / 60 / 60
     let rest = seconds - hours * 3600
     let minutes = rest / 60
     let secs = rest % 60
-    let m = if minutes < 0 { -minutes } else { minutes }
-    let s = if secs < 0 { -secs } else { secs }
-    let ms = if m < 10 { "0$m" } else { "$m" }
-    let ss = if s < 10 { "0$s" } else { "$s" }
-    if minutes < 0 { "$hours:-$ms:-$ss" } else if secs < 0 { "$hours:$ms:-$ss" } else { "$hours:$ms:$ss" }
+    let mtext = signed_two_digits(minutes)
+    let stext = signed_two_digits(secs)
+    "$hours:$mtext:$stext"
 }
 
 pub fn Host.set_flag28(mut host: Host, value: bool) { host.flag28 = value }
@@ -151,8 +181,24 @@ pub fn Host.get_flag28(host: Host) -> bool { host.flag28 }
 
 pub fn Host.set_loading_progress(mut host: Host, value: f32) { host.loading_progress = value }
 
-/// `getLoadingProgress` (0x486FF0) without a live load record returns the cached value.
-pub fn Host.get_loading_progress(host: Host) -> f32 { host.loading_progress }
+/// `getLoadingProgress` (0x486FF0): a live load record is converted to 0..1; without one the
+/// cached value is returned.
+pub fn Host.get_loading_progress(mut host: Host) -> f32 {
+    if !host.load_present { return host.loading_progress }
+    let percent = if host.load_unknown0b {
+        100.0f32
+    } else if host.load_unknown24 != 0 {
+        if host.load_counter.to_u32() >= host.load_unknown24.to_u32() {
+            host.load_counter = host.load_unknown24
+        }
+        let fraction = host.load_counter.to_u32().to_f32() / host.load_unknown24.to_u32().to_f32()
+        (host.load_fraction_start
+            + fraction * (host.load_fraction_end - host.load_fraction_start)) * 100.0f32
+    } else {
+        100.0f32 * host.load_fraction_start
+    }
+    percent * 0.01f32
+}
 
 pub fn Host.set_message_id(mut host: Host, id: i32) { host.message_id = id }
 pub fn Host.get_message_id(host: Host) -> i32 { host.message_id }
@@ -283,21 +329,6 @@ pub fn Host.set_pending_record(mut host: Host, code: i32, text: str) {
 
 pub fn Host.get_selected_player_id(host: Host) -> i32 { host.selected_player_id }
 pub fn Host.get_selected_player_name(host: Host) -> str { host.selected_player_name.clone() }
-
-pub fn Host.set_selected_player_id(mut host: Host, id: i32) {
-    host.selected_player_id = id
-    if id == 0 {
-        host.selected_player_name = ""
-        return
-    }
-    let nick = ""
-    for row in host.players_by_name {
-        if row.id == id {
-            nick = row.name.clone()
-        }
-    }
-    host.selected_player_name = nick
-}
 
 pub fn Host.set_selected_server(mut host: Host, address: str, query_port: i32, host_port: i32) {
     host.selected_server_address = address.clone()
@@ -472,10 +503,24 @@ pub fn Host.request_browse_mod_homepage(mut host: Host, url: Option<str>) -> boo
         false
     }
 }
-pub fn Host.handle_profile_transition(mut host: Host, name: str) {
-    if !host.profile_manager_present { return }
-    host.clear_messages()
-    let _ = host.push_event(14, [name.clone()])
+pub fn Host.handle_profile_transition(host: Host, name: str) {
+    let _ = name
+    if host.profile_manager_present {
+        unbuilt("ISwiffHost.handleProfileTransition")
+    }
+}
+
+pub fn Host.init(mut host: Host) -> bool {
+    if host.server_lists_created { return true }
+    if !host.server_browser_present { return false }
+    unbuilt("ISwiffHost.init")
+    false
+}
+
+pub fn Host.update(host: Host) {
+    if host.demo_library_present || host.server_browser_present {
+        unbuilt("ISwiffHost.update")
+    }
 }
 
 pub fn Host.clear_server_entries(mut host: Host) -> bool { host.server_entries = []; true }
@@ -624,43 +669,136 @@ pub fn Host.get_time_until_restart_map(host: Host) -> f32 {
 }
 pub fn Host.get_loading_record_string(host: Host) -> str { host.loading_record_string.clone() }
 
-pub fn Host.get_render_flag(host: Host) -> bool { host.render_present && host.render_flag }
-pub fn Host.set_render_flag(mut host: Host, value: bool) {
-    if host.render_present { host.render_flag = value }
+pub fn Host.get_render_flag(mut host: Host) -> bool {
+    if !host.render_present { return false }
+    host.effects.push("render.getFlag")
+    host.render_flag
 }
-pub fn Host.preload_texture(host: Host) -> bool { host.render_present }
+pub fn Host.set_render_flag(mut host: Host, value: bool) {
+    if host.render_present {
+        host.render_flag = value
+        if value { host.effects.push("render.setFlag:1") } else { host.effects.push("render.setFlag:0") }
+    }
+}
+pub fn Host.preload_texture(host: Host, name: str) -> bool {
+    let _ = name
+    if host.game_present { return true }
+    if !host.render_present { return false }
+    unbuilt("ISwiffHost.preloadTexture")
+    false
+}
 pub fn Host.set_player_render_capability0(host: Host, value: i32) -> bool {
     let _ = value
+    if !host.swiff_player_present { return false }
+    unbuilt("ISwiffHost.setPlayerRenderCapability0")
     false
 }
 pub fn Host.set_player_render_capability1(host: Host, value: i32) -> bool {
     let _ = value
+    if !host.swiff_player_present { return false }
+    unbuilt("ISwiffHost.setPlayerRenderCapability1")
     false
 }
-pub fn Host.load_ranks(host: Host) -> bool { true }
+pub fn Host.is_running_with_unsupported_drivers(mut host: Host) -> bool {
+    if !host.render_present { return false }
+    host.effects.push("render.isNvidia")
+    if !host.render_nvidia { return false }
+    host.effects.push("render.getDriverVersion")
+    host.render_driver_version < 663051
+}
+
+fn parse_inet_number(b: Vec<u8>, start: u64, end: u64) -> Option<u32> {
+    if start >= end { return .None }
+    let base = 10u32
+    let i = start
+    if b[i] == '0' && start + 1 < end {
+        if b[i + 1] == 'x' || b[i + 1] == 'X' {
+            base = 16
+            i += 2
+            if i >= end { return .None }
+        } else {
+            base = 8
+            i += 1
+        }
+    }
+    let value = 0u64
+    while i < end {
+        let c = b[i]
+        let d = if c >= '0' && c <= '9' { (c - '0').to_u32() }
+            else if base == 16u32 && c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10u32 }
+            else if base == 16u32 && c >= 'A' && c <= 'F' { (c - 'A').to_u32() + 10u32 }
+            else { return .None }
+        if d >= base { return .None }
+        value = value * base.to_u64() + d.to_u64()
+        if value > 0xffffffffu64 { return .None }
+        i += 1
+    }
+    .Some(value.to_u32())
+}
+
+/// `inet_addr`'s numeric forms: one to four dot-separated parts in decimal, octal (leading 0)
+/// or hex (0x); the last part fills the remaining bytes. A name is left to the resolver.
+fn parse_inet_addr(address: str) -> Option<u32> {
+    let b = std.bytes.of_str(address)
+    if b.len() == 0 { return .None }
+    let parts: Vec<u32> = []
+    let start = 0u64
+    let i = 0u64
+    while i <= b.len() {
+        if i == b.len() || b[i] == '.' {
+            match parse_inet_number(b.clone(), start, i) {
+                .Some(v) => parts.push(v),
+                .None => return .None,
+            }
+            if parts.len() > 4 || (i == b.len() && b[i - 1] == '.') { return .None }
+            start = i + 1
+        }
+        i += 1
+    }
+    if parts.len() == 0 || parts.len() > 4 { return .None }
+    let n = parts.len()
+    let max_last = if n == 1 { 0xffffffffu32 }
+        else if n == 2 { 0x00ffffffu32 }
+        else if n == 3 { 0x0000ffffu32 }
+        else { 0x000000ffu32 }
+    if parts[n - 1] > max_last { return .None }
+    for k in 0..n - 1 {
+        if parts[k] > 255u32 { return .None }
+    }
+    if n == 1 { return .Some(parts[0]) }
+    let word = if n == 2 {
+        (parts[0] << 24u32) | parts[1]
+    } else if n == 3 {
+        (parts[0] << 24u32) | (parts[1] << 16u32) | parts[2]
+    } else {
+        (parts[0] << 24u32) | (parts[1] << 16u32) | (parts[2] << 8u32) | parts[3]
+    }
+    .Some(word)
+}
 
 pub fn is_private_address(address: str) -> bool {
-    if !is_dotted_quad(address) { return true }
-    let parts = address.split(".")
-    let b0 = c_atoi(parts[0].clone())
-    let b1 = c_atoi(parts[1].clone())
-    if b0 == 10 { return true }
-    if b0 == 172 && b1 >= 16 && b1 <= 31 { return true }
-    if b0 == 192 && b1 == 168 { return true }
+    let word = match parse_inet_addr(address) {
+        .Some(w) => w,
+        .None => {
+            unbuilt("ISwiffHost.isPrivateAddress")
+            0
+        },
+    }
+    let b0 = (word >> 24u32) & 0xffu32
+    let b1 = (word >> 16u32) & 0xffu32
+    if b0 == 10u32 { return true }
+    if b0 == 172u32 && b1 >= 16u32 && b1 <= 31u32 { return true }
+    if b0 == 192u32 && b1 == 168u32 { return true }
     false
 }
 
 pub fn Host.get_sp_startup_map(mut host: Host) -> (bool, str) {
-    let out = host.startup_map.clone()
+    let out = ""
+    for m in host.mod_list {
+        if m.path == host.mod_directory { out = m.startup_map.clone() }
+    }
     if out.len() != 0 { return (true, out) }
     (false, "gulf_of_oman".clone())
-}
-
-pub fn Host.get_localized_string(host: Host, key: str) -> str {
-    for e in host.text_settings {
-        if e.key == key && e.key.starts_with("loc:") { return e.value.clone() }
-    }
-    key.clone()
 }
 
 pub fn Host.is_game_running(host: Host) -> bool { host.game_present }
@@ -732,37 +870,7 @@ pub fn qa_single_player_levels() -> Vec<SinglePlayerLevel> {
 
 pub fn Host.get_mod_count(host: Host) -> i32 { host.mod_list.len().to_i32() }
 
-pub fn Host.get_rank_name(host: Host, id: i32) -> str {
-    for r in host.ranks {
-        if r.id == id { return r.name.clone() }
-    }
-    "-".clone()
-}
-pub fn Host.get_rank_b(host: Host, id: i32) -> i32 {
-    for r in host.ranks {
-        if r.id == id { return r.b }
-    }
-    0
-}
-pub fn Host.get_rank_c(host: Host, id: i32) -> i32 {
-    for r in host.ranks {
-        if r.id == id { return r.c }
-    }
-    0
-}
 pub fn Host.get_rank_count(host: Host) -> i32 { host.ranks.len().to_i32() }
-pub fn Host.add_rank(mut host: Host, id: i32, a: i32, b: i32, c: i32, name: str) {
-    for i in 0..host.ranks.len() {
-        if host.ranks[i].id == id {
-            host.ranks[i].a = a
-            host.ranks[i].b = b
-            host.ranks[i].c = c
-            host.ranks[i].name = name.clone()
-            return
-        }
-    }
-    host.ranks.push(RankRow { id, a, b, c, name: name.clone() })
-}
 
 /// `validateProfileName` (0x4886C0).
 pub fn validate_profile_name(name: str) -> (bool, str) {
@@ -775,7 +883,7 @@ pub fn validate_profile_name(name: str) -> (bool, str) {
     for i in 0..end {
         if b[i] == 0 { break }
         let c = b[i].to_i32()
-        if c < 34 || c == 127 || b[i] == '\\' {
+        if b[i] >= 0x80 || c < 34 || c == 127 || b[i] == '\\' {
             return (false, "invalidnamecharacter".clone())
         }
         if i < 3 && (b[i] == '@' || b[i] == '+' || b[i] == '#') {
@@ -814,41 +922,20 @@ pub fn is_dotted_quad(address: str) -> bool {
             which += 1
             digits = 0
         } else {
-            octets[which] = octets[which] * 10 + (c - '0').to_i32()
+            let before = octets[which]
+            if before > 0x100 { return false }
+            octets[which] = before * 10 + (c - '0').to_i32()
+            if octets[which] >= 0x100 { return false }
             digits += 1
         }
     }
     if digits == 0 || which != 3 { return false }
-    for k in 0..4 {
-        if octets[k] >= 0x100 { return false }
-    }
     true
 }
 
-/// `parseResolution` (0x489210): tokens split on the bytes 'x', '@', 'H' and 'z'.
+/// `parseResolution` (0x489210): the first three non-empty runs split on 'x', '@', 'H', 'z'.
 pub fn parse_resolution(text: str) -> (i32, i32, i32) {
     let b = std.bytes.of_str(text)
-    let tokens: Vec<str> = []
-    let start = 0u64
-    let i = 0u64
-    while i < b.len() {
-        let c = b[i]
-        if c == 'x' || c == '@' || c == 'H' || c == 'z' {
-            tokens.push(std.text.from_utf8_lossy(b[start..i]))
-            start = i + 1
-        }
-        i += 1
-    }
-    tokens.push(std.text.from_utf8_lossy(b[start..b.len()]))
-    // StringTokenizer skips leading delimiters and leaves an empty token at the end.
-    let nonempty: Vec<str> = []
-    let began = false
-    for t in tokens {
-        if !began && t.len() == 0 { continue }
-        // emulate skipping runs: after a delimiter, next token starts at first non-delimiter.
-        nonempty.push(t.clone())
-    }
-    // Recompute faithfully: find first three runs of non-delimiters.
     let width = 0i32
     let height = 0i32
     let hz = 0i32
