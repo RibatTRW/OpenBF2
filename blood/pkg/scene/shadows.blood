@@ -49,7 +49,8 @@ fn straight(v: V3) -> V3 {
     scaled(v, 1.0 / std.f32.sqrt(square))
 }
 
-/// A viewing volume `fov` high and `aspect` as wide, looking along row 2 of `place`.
+/// A viewing volume looking along row 2 of `place`, its angle `fov` high and `fov / aspect` wide: the C++ keeps the
+/// height of the picture over its width as its aspect.
 pub fn Volume.lens(fov: f32, aspect: f32, near: f32, far: f32, place: [f32; 16]) -> Volume {
     let half = fov * 0.5
     let sin_a = wide_sin(half / aspect)
@@ -828,15 +829,17 @@ pub struct ShadowPass {
     camera: Volume
     reach: Volume
     sweep: Sweep
-    /// Who casts, as places in the list of movers. Nothing is drawn when it is empty.
+    /// Who casts, as places in the list of movers. Nothing is drawn when it is empty. The player's own vehicle and
+    /// soldier in first person are chosen too and count for the map's place, but the C++ client does not draw them.
     chosen: Vec<u64>
     /// Each caster's own shadow box, and the box around all casters.
     boxes: Vec<ShadowBox>
     cover: Volume
-    /// World to the shadow map: clip space for drawing the casters, and texture coordinates with y down for
-    /// looking a place up.
+    /// World to a place on the shadow map: clip space for drawing the casters, and texture coordinates with y down
+    /// for looking a place up. The depth of both comes from `to_depth` instead, along the light through `cover`.
     to_clip: [f32; 16]
     to_map: [f32; 16]
+    to_depth: [f32; 16]
     pulled: Volume
 }
 
@@ -848,7 +851,7 @@ pub fn shadow_pass(movers: Vec<Mover>, sky: V3, sun: V3, camera: Volume, view: [
     let reach = Volume.box(1.0, 1.0, 0.01, 1.0, light_place(sky, eye)).around(near.corners, false)
     let out = ShadowPass {
         camera: near, reach, sweep: sweep(near, sky), chosen: Vec.new(), boxes: Vec.new(), cover: reach,
-        to_clip: unchanged(), to_map: unchanged(), pulled: reach.pulled_back(SHADOW_PULLBACK),
+        to_clip: unchanged(), to_map: unchanged(), to_depth: unchanged(), pulled: reach.pulled_back(SHADOW_PULLBACK),
     }
     let bodies: Vec<Caster> = Vec.with_capacity(movers.len())
     for i in 0..movers.len() {
@@ -868,6 +871,7 @@ pub fn shadow_pass(movers: Vec<Mover>, sky: V3, sun: V3, camera: Volume, view: [
     bias[13] = 0.5
     out.to_map = product(out.to_clip, bias)
     out.cover = casters_cover(bodies, out.chosen, sky)
+    out.to_depth = out.cover.view_projection()
     for i in 0..out.chosen.len() {
         let one = movers[out.chosen[i]]
         if !one.body.bare { out.boxes.push(shadow_box(one.body, one.parts, sky)) }
@@ -880,21 +884,22 @@ pub fn ShadowPass.falls_on(s: ShadowPass, centre: V3, radius: f32) -> bool {
     s.boxes.len() > 0 && s.pulled.touches(centre, radius) && s.sweep.keeps(centre, radius)
 }
 
-/// World to OpenGL's clip space of the shadow map. Any program that takes a view-projection matrix can draw its
-/// things into the map with it, such as soldiers with their own bones.
-pub fn ShadowPass.view_projection(s: ShadowPass) -> [f32; 16] {
-    let out = s.to_clip
-    // Direct3D's depth runs from 0 to 1, OpenGL's from -1 to 1.
-    for i in 0..4 { out[i * 4 + 2] = out[i * 4 + 2] * 2.0 - out[i * 4 + 3] }
-    out
-}
+/// For the vertex shaders that draw into the shadow map: `gl_Position = shadow_place(world place)`.
+pub const CAST_SHADOWS: str = """
+    uniform mat4 to_shadow_clip;
+    uniform mat4 to_shadow_depth;
+    vec4 shadow_place(vec4 world) {
+        vec4 place = to_shadow_clip * world;
+        // Direct3D's depth runs from 0 to 1, OpenGL's from -1 to 1.
+        place.z = ((to_shadow_depth * world).z * 2.0 - 1.0) * place.w;
+        return place;
+    }
+    """
 
 const CAST_VERTEX: str = """
-    #version 330 core
     layout(location = 0) in vec3 position;
-    uniform mat4 view_projection;
     uniform mat4 world;
-    void main() { gl_Position = view_projection * (world * vec4(position, 1.0)); }
+    void main() { gl_Position = shadow_place(world * vec4(position, 1.0)); }
     """
 
 const CAST_FRAGMENT: str = """
@@ -906,22 +911,25 @@ const CAST_FRAGMENT: str = """
 /// `moving_shadow(world place)`, which is 0 in full shadow and 1 in the sun. The game's shaders multiply the sun's
 /// part of a mesh's or the water's lightmap by it, and take the smaller of the two on the ground.
 ///
-/// Four lookups one screen pixel apart, each counted as light or shadow, as the game's shaders do.
+/// This is the game's rule for NVIDIA cards, which keep the map as a depth texture as OpenGL does. Such a lookup
+/// answers how much of the place is lit, and the shader then compares that answer with the depth once more.
 pub const RECEIVE_SHADOWS: str = """
     uniform sampler2DShadow shadow_map;
     uniform mat4 to_shadow_map;
+    uniform mat4 to_shadow_depth;
     uniform float shadows_fall;
     float moving_shadow(vec3 world) {
-        vec3 at = (to_shadow_map * vec4(world, 1.0)).xyz;
+        vec4 at = to_shadow_map * vec4(world, 1.0);
+        at.z = (to_shadow_depth * vec4(world, 1.0)).z * at.w;
         vec2 pixel = fwidth(at.xy);
         float steep = max(abs(dFdx(at.z)), abs(dFdy(at.z)));
         float depth = clamp(at.z - (0.003 + steep * 0.00001), 0.0, 1.0);
-        at.y = 1.0 - at.y;
+        at.y = at.w - at.y;
         vec4 light = vec4(
-            texture(shadow_map, at + vec3(pixel.x, pixel.y, 0.0)),
-            texture(shadow_map, at + vec3(-pixel.x, -pixel.y, 0.0)),
-            texture(shadow_map, at + vec3(-pixel.x, pixel.y, 0.0)),
-            texture(shadow_map, at + vec3(pixel.x, -pixel.y, 0.0)));
+            textureProj(shadow_map, at + vec4(pixel.x, pixel.y, 0.0, 0.0)),
+            textureProj(shadow_map, at + vec4(-pixel.x, -pixel.y, 0.0, 0.0)),
+            textureProj(shadow_map, at + vec4(-pixel.x, pixel.y, 0.0, 0.0)),
+            textureProj(shadow_map, at + vec4(pixel.x, -pixel.y, 0.0, 0.0)));
         return mix(1.0, dot(step(vec4(depth), light), vec4(0.25)), shadows_fall);
     }
     """
@@ -930,16 +938,34 @@ pub const RECEIVE_SHADOWS: str = """
 pub struct ShadowMap {
     priv map: window.DepthMap
     priv program: window.Program
-    priv view: i32
+    priv casting: CastUniforms
     priv world: i32
+}
+
+/// Where a program with CAST_SHADOWS keeps its uniforms.
+@derive(Copy)
+pub struct CastUniforms {
+    priv to_clip: i32
+    priv to_depth: i32
+}
+
+/// Looks the uniforms up once, while loading.
+pub fn cast_uniforms(program: window.Program) -> CastUniforms needs { window.Gl } fails { window.Error } {
+    CastUniforms { to_clip: program.location("to_shadow_clip")?, to_depth: program.location("to_shadow_depth")? }
+}
+
+/// Hands this frame's shadow map to the bound program, which draws casters into it.
+pub fn ShadowPass.cast_with(s: ShadowPass, u: CastUniforms) needs { window.Gl } {
+    window.Gl.uniform_matrices(u.to_clip, 1, 0, s.to_clip)
+    window.Gl.uniform_matrices(u.to_depth, 1, 0, s.to_depth)
 }
 
 pub fn ShadowMap.new() -> ShadowMap needs { window.Gl, window.Frames } fails { window.Error } {
     let map = window.depth_map(SHADOW_MAP_SIDE)?
     errdefer { let _ = try window.free_depth_map(map) }
-    let program = window.program(CAST_VERTEX, CAST_FRAGMENT)?
+    let program = window.program("#version 330 core\n$CAST_SHADOWS$CAST_VERTEX", CAST_FRAGMENT)?
     errdefer { let _ = try window.free_program(program) }
-    ShadowMap { map, program, view: program.location("view_projection")?, world: program.location("world")? }
+    ShadowMap { map, program, casting: cast_uniforms(program)?, world: program.location("world")? }
 }
 
 pub fn ShadowMap.free(m: ShadowMap) needs { window.Gl, window.Frames } fails { window.Error } {
@@ -953,7 +979,7 @@ pub fn ShadowMap.begin(m: ShadowMap, s: ShadowPass) needs { window.Gl, window.Fr
     // Three pixels of light around the map, and the C++ client's shadowSlopeScaleDepthBias and shadowDepthBias.
     m.map.begin(3, 1.0, 0.005)
     m.program.use_now()
-    window.Gl.uniform_matrices(m.view, 1, 0, s.view_projection())
+    s.cast_with(m.casting)
 }
 
 /// Draws `count` indices from `first` of a mesh whose attribute 0 is the place, moved by `world`.
@@ -970,13 +996,14 @@ pub fn ShadowMap.end(m: ShadowMap, width: i32, height: i32) needs { window.Gl, w
 pub struct ShadowUniforms {
     priv program: window.Program
     priv to_map: i32
+    priv to_depth: i32
     priv fall: i32
 }
 
 /// Looks the uniforms up once, while loading, and gives the shadow map's sampler its texture unit.
 pub fn shadow_uniforms(program: window.Program, unit: i32) -> ShadowUniforms needs { window.Gl } fails { window.Error } {
     program.set_i32(program.location("shadow_map")?, unit)?
-    ShadowUniforms { program, to_map: program.location("to_shadow_map")?, fall: program.location("shadows_fall")? }
+    ShadowUniforms { program, to_map: program.location("to_shadow_map")?, to_depth: program.location("to_shadow_depth")?, fall: program.location("shadows_fall")? }
 }
 
 /// Hands this frame's shadows to a receiving program and binds it. Without casters everything is in the sun.
@@ -984,6 +1011,7 @@ pub fn ShadowMap.receive(m: ShadowMap, s: ShadowPass, u: ShadowUniforms, unit: u
     u.program.use_now()
     m.map.bind(unit)
     window.Gl.uniform_matrices(u.to_map, 1, 0, s.to_map)
+    window.Gl.uniform_matrices(u.to_depth, 1, 0, s.to_depth)
     window.Gl.uniform_1f(u.fall, if s.chosen.len() > 0 { 1.0 } else { 0.0 })
 }
 

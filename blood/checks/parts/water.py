@@ -11,7 +11,7 @@ from parts import lights
 from parts.lights import ENGINE, PLACES, place, words
 
 NAME = "water"
-DAMAGE = ("pkg/scene/water.blood", "low.x - NEAR_MARGIN >= eye.x", "low.x - NEAR_MARGIN * 2.0 >= eye.x")
+DAMAGE = ("pkg/scene/water.blood", "near(low, high, eye) && touched(shadows, low, high)", "near(low, high, eye)")
 
 
 def sources():
@@ -22,7 +22,7 @@ def level(r, quality, own):
     """gaza_2's own numbers, or any others."""
     if own:
         numbers = [17.5, 75.0, -0.5, -0.5, 0.184314, 0.247059, 0.333333, 0.0, 0.32, 0.0]
-        size, wide, deep, count = 128, 2.0, 2.0, 8
+        size, wide, deep, count = 128, 2.0, 2.0, 4
     else:
         numbers = [r.uniform(-5, 40), r.uniform(5, 200), r.uniform(-1, 1), r.uniform(-1, 1), r.random(), r.random(), r.random(),
                    r.choice([0.0, r.uniform(-0.5, 0.5)]), r.uniform(0, 1), r.choice([0.0, r.uniform(-3, 3)])]
@@ -35,7 +35,7 @@ def frame(r, sea, x, y, z, yaw, pitch):
     if r.random() < 0.2:
         y = sea + r.uniform(-4, 1)
     out = [struct.pack("<d", r.choice([0.0, r.uniform(0, 60), r.uniform(0, 7200), r.uniform(0, 2e6)])),
-           words(r.choice([1.0, 0.9, 1.2217305]), r.choice([1.7777778, 1.3333334]), 0.1, r.choice([600.0, 1000.0, 1800.0]),
+           words(r.choice([1.0, 0.9, 1.2217305]), r.choice([0.5625, 0.75, 0.625]), 0.1, r.choice([600.0, 1000.0, 1800.0]),
                  *place(x, y, z, yaw, pitch, r.choice([0.0, 0.0, 6.0])))]
     count = r.choice([0, 1, 2, 6, 12])
     # Some lie past the 40 metres within which the water takes them.

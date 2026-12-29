@@ -71,7 +71,7 @@ def script(seed=4156, rounds=6):
             # The engine keeps the sky light and the sun apart; on most levels they shine the same way.
             sun = sky if r.random() < 0.7 else r.choice(SUNS)
             camera = place(x, y, z, yaw, pitch, r.choice([0.0, 0.0, 5.0]))
-            out.append(words(*sky, *sun, r.choice([1.0, 0.9, 1.2217305]), r.choice([1.7777778, 1.3333334, 0.75]), 0.1,
+            out.append(words(*sky, *sun, r.choice([1.0, 0.9, 1.2217305]), r.choice([0.5625, 0.75, 0.625]), 0.1,
                              r.choice([600.0, 1000.0]), *camera, *to_camera(camera)))
             count = r.choice([0, 1, 5, 20, 40])
             out += [words(count), *(mover(r, x, y, z) for _ in range(count))]

@@ -55,7 +55,9 @@ pub fn depth_map(side: i32) -> DepthMap needs { Gl, Frames } fails { Error } {
 }
 
 /// Empties the map and makes it the drawing target. Nothing is drawn within `edge` pixels of its sides, so a
-/// lookup past them finds light. Depths are moved back by `slope` times their steepness plus `lift` (0 to 1).
+/// lookup past them finds light. Depths are moved back by `slope` times their steepness plus `lift` (0 to 1). Faces
+/// whose corners run clockwise as the light sees them are left out, as the game's shadow shaders do: these are its
+/// meshes' outsides, so the map holds the far sides of things.
 pub fn DepthMap.begin(d: DepthMap, edge: i32, slope: f32, lift: f32) needs { Gl, Frames } {
     Frames.bind_frame(0x8D40, d.frame)
     Gl.viewport(0, 0, d.side, d.side)
@@ -65,14 +67,18 @@ pub fn DepthMap.begin(d: DepthMap, edge: i32, slope: f32, lift: f32) needs { Gl,
     Gl.clear(0x0100)
     Gl.enable(0x0C11)
     Frames.scissor(edge, edge, d.side - edge * 2, d.side - edge * 2)
+    Gl.enable(0x0B44)
+    Gl.front_face(0x0900)
+    Gl.cull_face(0x0404)
     Gl.enable(0x8037)
     // OpenGL counts the lift in steps of the 24-bit depth.
     Frames.polygon_offset(slope, lift * 16777216.0)
 }
 
-/// Makes the window the drawing target again, `width` by `height` pixels.
+/// Makes the window the drawing target again, `width` by `height` pixels, with both sides of faces drawn.
 pub fn DepthMap.end(d: DepthMap, width: i32, height: i32) needs { Gl, Frames } {
     Gl.disable(0x8037)
+    Gl.disable(0x0B44)
     Gl.disable(0x0C11)
     Frames.bind_frame(0x8D40, 0)
     Gl.viewport(0, 0, width, height)

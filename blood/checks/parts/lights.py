@@ -90,7 +90,7 @@ def script(seed=4155, levels=6, lights=70):
                 if what == 3:
                     changes[-1] += words(x + r.uniform(-9, 9), y + r.uniform(-2, 2), z + r.uniform(-9, 9))
             out += [words(len(changes)), *changes]
-            out.append(words(r.choice([300.0, 300.0, 80.0, 0.0]), r.choice([1.0, 0.9, 1.2217305]), r.choice([1.7777778, 1.3333334, 0.75]),
+            out.append(words(r.choice([300.0, 300.0, 80.0, 0.0]), r.choice([1.0, 0.9, 1.2217305]), r.choice([0.5625, 0.75, 0.625]),
                              0.1, r.choice([600.0, 1000.0, 1500.0]), *place(x, y, z, yaw, pitch, r.choice([0.0, 0.0, 7.0]))))
             asked = [question(r, x, y, z) for _ in range(12)]
             out += [words(len(asked)), *asked]
