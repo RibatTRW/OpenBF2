@@ -146,6 +146,10 @@ pub struct RenderState {
     pub background_set: bool = false,
     pub flag: i32 = 0,
     pub selection_quad: Vec<f32>,
+    pub stat_prev: i32 = 0,
+    pub stat_cur: i32 = 0,
+    pub stat_min: i32 = 0,
+    pub stat_max: i32 = 0,
 }
 
 pub fn mat4_zero() -> Vec<f32> {
@@ -256,6 +260,10 @@ pub fn render_new() -> RenderState {
         background_set: false,
         flag: 0,
         selection_quad: vec4_copy([0.0, 0.0, 0.0, 0.0]),
+        stat_prev: 0,
+        stat_cur: 0,
+        stat_min: 0,
+        stat_max: 0,
     }
 }
 
@@ -410,10 +418,10 @@ pub fn tex_record_at(s: RenderState, id: i32) -> TextureRecord {
     s.registry[i].clone()
 }
 
-fn tex_registry_insert(mut s: RenderState, record: TextureRecord) -> i32 {
+fn tex_registry_insert(mut s: RenderState, move record: TextureRecord) -> i32 {
     for i in 0..s.registry.len() {
         if !s.registry[i].active {
-            s.registry[i] = record
+            s.registry[i] = record.clone()
             return i.to_i32()
         }
     }
@@ -425,7 +433,7 @@ pub fn tex_registry_register_uploaded(mut s: RenderState, width: u32, height: u3
     let handle = s.next_handle
     s.next_handle = s.next_handle + 1
     tex_registry_insert(mut s, TextureRecord {
-        active: true, name, width, height, handle,
+        active: true, name: name.clone(), width, height, handle,
     })
 }
 
@@ -774,6 +782,10 @@ pub fn render_draw_line_strip(mut s: RenderState, mut rec: Vec<Drawn>, coords: V
 }
 
 pub fn render_record_stat(mut s: RenderState, value: i32) -> i32 {
+    s.stat_prev = s.stat_cur
+    s.stat_cur = value
+    if value < s.stat_min { s.stat_min = value }
+    if value >= s.stat_max { s.stat_max = value }
     value
 }
 
@@ -782,7 +794,8 @@ pub fn render_begin_mask(mut s: RenderState, mut rec: Vec<Drawn>) {
     flush_strip(mut s, mut rec)
     font_renderer_flush(mut s, mut rec)
     s.stats[2] = s.stats[2] + 1
-    s.stencil_ref = s.stencil_ref + 1
+    let next_ref: u32 = s.stencil_ref.to_u32() + 1u32
+    s.stencil_ref = (next_ref & 0xFFu32).to_u8()
     if s.stencil_ref == 0 { s.stencil_ref = 1 }
 }
 

@@ -265,5 +265,367 @@ pub fn main() {
         for i in 0..sc.drawn.len() {
             out_line(format_drawn(sc.drawn[i]))
         }
+        self_check(mut sc)
     }
+}
+
+priv fn vec_f32(items: Vec<f32>) -> Vec<f32> {
+    items
+}
+
+priv fn self_check(mut sc: flash.screen.Screen) {
+    // --- render math and helpers ---
+    let z = flash.screen.mat4_zero()
+    for i in 0..16 { assert(z[i] == 0.0) }
+    let id = flash.screen.mat4_identity()
+    assert(id[0] == 1.0 && id[5] == 1.0 && id[10] == 1.0 && id[15] == 1.0)
+    assert(id[1] == 0.0 && id[12] == 0.0)
+    let a = flash.screen.mat4_identity()
+    a[12] = 2.0; a[13] = 3.0
+    let b = flash.screen.mat4_identity()
+    b[0] = 4.0; b[5] = 5.0
+    let ab = flash.screen.mat4_mul(a, b)
+    assert(ab[0] == 4.0 && ab[5] == 5.0 && ab[12] == 8.0 && ab[13] == 15.0)
+    let v4: Vec<f32> = Vec.with_capacity(4)
+    v4.push(1.0); v4.push(2.0); v4.push(3.0); v4.push(4.0)
+    let c4 = flash.screen.vec4_copy(v4)
+    assert(c4.len() == 4 && c4[0] == 1.0 && c4[3] == 4.0)
+    let v8: Vec<f32> = Vec.with_capacity(8)
+    for i in 0..8 { v8.push(i.to_f32()) }
+    let c8 = flash.screen.vec8_copy(v8)
+    assert(c8.len() == 8 && c8[0] == 0.0 && c8[7] == 7.0)
+    let v16: Vec<f32> = Vec.with_capacity(16)
+    for i in 0..16 { v16.push((i * 2).to_f32()) }
+    let c16 = flash.screen.vec16_copy(v16)
+    assert(c16.len() == 16 && c16[0] == 0.0 && c16[15] == 30.0)
+
+    let st = flash.screen.Style { }
+    flash.screen.style_set_solid(mut st, 0xFF112233)
+    assert(st.mode == 1 && st.r == 0x33 && st.g == 0x22 && st.b == 0x11 && st.a == 0xFF)
+    let mat: Vec<f32> = Vec.with_capacity(6)
+    mat.push(1.0); mat.push(0.1); mat.push(2.0); mat.push(0.2); mat.push(3.0); mat.push(0.3)
+    let cxm: Vec<f32> = Vec.with_capacity(8)
+    cxm.push(1.0); cxm.push(0.0); cxm.push(1.0); cxm.push(2.0)
+    cxm.push(0.5); cxm.push(0.0); cxm.push(1.0); cxm.push(0.0)
+    flash.screen.style_set_texture(mut st, 7, 16, 32, mat, 1, cxm)
+    assert(st.mode == 3 && st.tex_id == 7 && st.tex_w == 16 && st.tex_h == 32)
+    assert(st.tm2 == 2.0 && st.tm5 == 0.3 && st.c3 == 2.0 && st.has_additive)
+
+    let cxf: Vec<f32> = Vec.with_capacity(8)
+    cxf.push(0.5); cxf.push(10.0); cxf.push(1.0); cxf.push(0.0)
+    cxf.push(2.0); cxf.push(0.0); cxf.push(1.0); cxf.push(0.0)
+    let outcol = flash.screen.apply_cxform(cxf, 0x80402010)
+    assert(outcol == 0x80802012)
+
+    assert(flash.screen.technique_name(0) == "")
+    assert(flash.screen.technique_name(1) == "TS0")
+    assert(flash.screen.technique_name(2) == "TS1")
+    assert(flash.screen.technique_name(3) == "TS2")
+    assert(flash.screen.technique_name(4) == "TS3")
+    assert(flash.screen.technique_name(5) == "Shape")
+    assert(flash.screen.technique_name(6) == "ShapeTextureWrap")
+    assert(flash.screen.technique_name(7) == "ShapeTextureClamp")
+    assert(flash.screen.technique_name(8) == "Line")
+    assert(flash.screen.technique_name(9) == "")
+    assert(flash.screen.technique_name(-1) == "")
+
+    // --- texture registry ---
+    let ts = flash.screen.render_new()
+    assert(ts.registry.len() == 0 && ts.next_handle == 0)
+    let i0 = flash.screen.tex_registry_register_uploaded(mut ts, 64, 32, "TexA")
+    assert(i0 == 0 && ts.next_handle == 1)
+    let r0 = flash.screen.tex_record_at(ts, 0)
+    assert(r0.active && r0.name == "TexA" && r0.width == 64 && r0.height == 32 && r0.handle == 0)
+    assert(!flash.screen.tex_record_at(ts, -1).active)
+    assert(!flash.screen.tex_record_at(ts, 5).active)
+    assert(flash.screen.tex_registry_find_by_name(ts, "texa") == 0)
+    assert(flash.screen.tex_registry_find_by_name(ts, "none") == -1)
+    assert(flash.screen.tex_registry_load(mut ts, "TexA", 10, 10) == 0)
+    let i1 = flash.screen.tex_registry_load(mut ts, "TexB", 128, 64)
+    assert(i1 == 1 && ts.next_handle == 2)
+    assert(flash.screen.tex_registry_load(mut ts, "Zero", 0, 10) == -1)
+    assert(flash.screen.tex_registry_get_or_load(mut ts, "TexA", 5, 5, true) == 2)
+    assert(flash.screen.tex_registry_get_or_load(mut ts, "texb", 5, 5, false) == 1)
+    assert(flash.screen.tex_registry_get_or_load(mut ts, "", 5, 5, false) == -1)
+    assert(flash.screen.tex_registry_get_or_load(mut ts, "No", 0, 5, false) == -1)
+    assert(flash.screen.tex_registry_release(mut ts, 0))
+    assert(!flash.screen.tex_registry_release(mut ts, 0))
+    assert(!flash.screen.tex_registry_release(mut ts, 99))
+    assert(!flash.screen.tex_registry_release(mut ts, -1))
+    assert(flash.screen.tex_registry_find_by_name(ts, "texa") == 2)
+
+    // --- render state helpers ---
+    let rs = flash.screen.render_new()
+    rs.host_present = true
+    assert(flash.screen.render_record_stat(mut rs, 7) == 7)
+    assert(rs.stat_prev == 0 && rs.stat_cur == 7 && rs.stat_min == 0 && rs.stat_max == 7)
+    assert(flash.screen.render_record_stat(mut rs, 2) == 2)
+    assert(rs.stat_prev == 7 && rs.stat_cur == 2 && rs.stat_min == 0 && rs.stat_max == 7)
+    assert(flash.screen.render_record_stat(mut rs, 9) == 9)
+    assert(rs.stat_min == 0 && rs.stat_max == 9)
+
+    rs.style[0].mode = 2
+    rs.style[1].mode = 3
+    flash.screen.render_fill_style_disable(mut rs, 0)
+    assert(rs.style[0].mode == 0 && rs.style[1].mode == 3)
+    flash.screen.render_fill_style_disable(mut rs, 99)
+    flash.screen.render_set_texture_technique(mut rs, "Foo", 5)
+    flash.screen.render_set_texture_technique(mut rs, "foo", 9)
+    flash.screen.render_set_texture_technique(mut rs, "Bar", 2)
+    assert(rs.tex_technique_name.len() == 2)
+    assert(rs.tex_technique_name[0] == "Foo" && rs.tex_technique_index[0] == 5)
+    assert(rs.tex_technique_name[1] == "Bar" && rs.tex_technique_index[1] == 2)
+
+    for i in 0..6 { rs.stats[i] = 99u32 }
+    assert(flash.screen.render_begin_frame(mut rs) == 1)
+    for i in 0..6 { assert(rs.stats[i] == 0u32) }
+    assert(flash.screen.render_end_frame(mut rs) == 1)
+
+    let mrec: Vec<flash.screen.Drawn> = Vec.new()
+    rs.stencil_ref = 255
+    rs.stats[2] = 0u32
+    flash.screen.render_begin_mask(mut rs, mut mrec)
+    assert(rs.stats[2] == 1u32 && rs.stencil_ref == 1)
+    flash.screen.render_end_mask(mut rs, mut mrec)
+    flash.screen.render_disable_mask(mut rs, mut mrec)
+    assert(rs.stats[2] == 3u32)
+
+    // record geometry and collect fill
+    let gs = flash.screen.render_new()
+    gs.host_present = true
+    gs.texture = "atlas.dds"
+    gs.texture_w = 32
+    gs.texture_h = 16
+    let gv: Vec<flash.screen.SwiffVertex> = Vec.with_capacity(3)
+    gv.push(flash.screen.SwiffVertex { x: 1.0, y: 2.0, z: 0.0, color: 0xFF010203 })
+    gv.push(flash.screen.SwiffVertex { x: 3.0, y: 4.0, z: 0.0, color: 0xFF010203 })
+    gv.push(flash.screen.SwiffVertex { x: 5.0, y: 6.0, z: 0.0, color: 0xFF010203 })
+    let grec: Vec<flash.screen.Drawn> = Vec.new()
+    flash.screen.record_geometry(mut grec, gs, "ShapeTextureWrap", gv, true)
+    assert(grec.len() == 1)
+    match grec[0] {
+        .Triangles { technique, texture, tex_w, tex_h, verts, .. } => {
+            assert(technique == "ShapeTextureWrap" && texture == "atlas.dds")
+            assert(tex_w == 32 && tex_h == 16 && verts.len() == 3)
+            assert(verts[0].x == 1.0 && verts[2].y == 6.0)
+        }
+        _ => { assert(false) }
+    }
+
+    let cs = flash.screen.render_new()
+    cs.host_present = true
+    flash.screen.render_fill_style_color(mut cs, 0, 0xFF112233)
+    let coords: Vec<i16> = Vec.with_capacity(6)
+    coords.push(10); coords.push(20); coords.push(30); coords.push(40); coords.push(50); coords.push(60)
+    let crec: Vec<flash.screen.Drawn> = Vec.new()
+    flash.screen.collect_fill(mut cs, mut crec, coords, 3u32)
+    assert(crec.len() == 1 && cs.vb_cursor == 0)
+    match crec[0] {
+        .Triangles { verts, .. } => {
+            assert(verts.len() == 3)
+            assert(verts[0].x == 9.5 && verts[0].y == 19.5 && verts[2].x == 49.5 && verts[2].y == 59.5)
+            assert(verts[0].z == 1.0)
+        }
+        _ => { assert(false) }
+    }
+    // additive branch of collect_fill
+    let acx: Vec<f32> = Vec.with_capacity(8)
+    acx.push(0.0); acx.push(2.0); acx.push(0.0); acx.push(3.0)
+    acx.push(0.0); acx.push(4.0); acx.push(0.0); acx.push(5.0)
+    flash.screen.render_set_cxform(mut cs, acx)
+    flash.screen.render_set_texture(mut cs, 0, 1, 8, 8, mat, 0)
+    let arec: Vec<flash.screen.Drawn> = Vec.new()
+    flash.screen.collect_fill(mut cs, mut arec, coords, 3u32)
+    assert(arec.len() == 1)
+    match arec[0] {
+        .Triangles { verts, .. } => { assert(verts[0].z == 0.0) }
+        _ => { assert(false) }
+    }
+
+    // --- font primitives ---
+    let fr = flash.screen.fr_new()
+    assert(fr.verts.len() == 0 && fr.count == 0 && fr.cursor == 0 && fr.locked == false)
+    flash.screen.font_renderer_lock_at(mut fr, 7u32)
+    assert(fr.locked && fr.cursor == 7u32 && fr.start == 7u32 && fr.count == 0)
+    flash.screen.font_renderer_unlock(mut fr)
+    assert(!fr.locked)
+    flash.screen.font_renderer_set_texture(mut fr, "Fonts/foo.dds", 128, 64)
+    assert(fr.texture == "Fonts/foo.dds" && fr.texture_w == 128 && fr.texture_h == 64)
+    fr.frame = 3u32
+    flash.screen.font_renderer_end_frame(mut fr)
+    assert(fr.frame == 4u32)
+    flash.screen.font_renderer_begin(mut fr)
+    assert(fr.count == 0 && fr.cursor == 0 && fr.start == 0 && fr.runs == 0)
+
+    let df = flash.screen.dif_new()
+    assert(df.glyphs.len() == 0 && df.kerns.len() == 0 && df.scale_x == 1.0 && df.projection[0] == 1.0)
+    let sfr = flash.screen.fr_new()
+    flash.screen.dif_set_scale(mut df, 2.0, 3.0, mut sfr)
+    assert(df.scale_x == 2.0 && df.scale_y == 3.0 && sfr.tech_index == 1u32)
+    flash.screen.dif_set_scale(mut df, 1.0, 1.0, mut sfr)
+    assert(sfr.tech_index == 0u32)
+    flash.screen.dif_set_viewport(mut df, 80, 30, 800, 600)
+    assert(df.projection[0] == 0.0025 && df.projection[5] == (-2.0 / 600.0) && df.projection[12] == -1.0 && df.projection[13] == 1.0)
+    assert(df.projection[1] == 0.0)
+
+    let et = flash.screen.utf8_to_utf16("Aé€😀")
+    assert(et.len() == 5)
+    assert(et[0] == 0x41u16 && et[1] == 0xE9u16 && et[2] == 0x20ACu16)
+    assert(et[3] == 0xD83Du16 && et[4] == 0xDE00u16)
+
+    // --- handler helpers ---
+    let hs = flash.screen.screen_new(800u32, 600)
+    assert(hs.movie_w == 800u32 && hs.movie_h == 600 && hs.fonts.len() == 0)
+    flash.screen.screen_set_movie(mut hs, 1024u32, 768, 0xFF203040)
+    assert(hs.movie_w == 1024u32 && hs.movie_h == 768 && hs.bg_rgb == 0xFF203040)
+    assert(hs.r.movie_width == 1024u32 && hs.r.movie_height == 768 && hs.r.bg_color == 0xFF203040)
+    flash.screen.screen_set_scale(mut hs, 2.0, 3.0)
+    assert(hs.scale_x == 2.0 && hs.scale_y == 3.0 && hs.r.scale_x == 2.0 && hs.r.scale_y == 3.0)
+    flash.screen.screen_add_bitmap(mut hs, 5, 9, 64, 32, "BmpName")
+    assert(hs.bitmaps.len() == 1 && hs.bitmaps[0].id == 5 && hs.bitmaps[0].tex_id == 9)
+    assert(hs.bitmaps[0].width == 64 && hs.bitmaps[0].height == 32 && hs.bitmaps[0].name == "BmpName")
+
+    hs.r.mtx_ortho_twips = flash.screen.mat4_identity()
+    hs.r.mtx_remap = flash.screen.mat4_identity()
+    let fm = flash.Matrix { m00: 1.0, m01: 2.0, m02: 3.0, m10: 4.0, m11: 5.0, m12: 6.0 }
+    flash.screen.screen_set_matrix(mut hs, fm)
+    assert(hs.r.transform[0] == 1.0 && hs.r.transform[1] == 4.0 && hs.r.transform[4] == 2.0)
+    assert(hs.r.transform[5] == 5.0 && hs.r.transform[12] == 3.0 && hs.r.transform[13] == 6.0)
+    let fc = flash.Cxform { r_mul: 0.1, g_mul: 0.2, b_mul: 0.3, a_mul: 0.4, r_add: 1.0, g_add: 2.0, b_add: 3.0, a_add: 4.0 }
+    flash.screen.screen_set_cxform(mut hs, fc)
+    assert(hs.r.cxform[0] == 0.1 && hs.r.cxform[2] == 0.2 && hs.r.cxform[4] == 0.3 && hs.r.cxform[6] == 0.4)
+    assert(hs.r.cxform[1] == 1.0 && hs.r.cxform[3] == 2.0 && hs.r.cxform[5] == 3.0 && hs.r.cxform[7] == 4.0)
+
+    let rect = flash.Rect { x_min: 0.0, x_max: 10240.0, y_min: 0.0, y_max: 7680.0 }
+    flash.screen.screen_begin_display(mut hs, flash.Rgba { r: 1, g: 2, b: 3, a: 255 }, 0, 0, 1024, 768, rect)
+    assert(hs.frame == 1 && hs.r.host_present && hs.r.vp_w == 1024 && hs.r.vp_h == 768)
+    let mc: Vec<i16> = Vec.with_capacity(6)
+    mc.push(0); mc.push(0); mc.push(100); mc.push(0); mc.push(0); mc.push(100)
+    flash.screen.screen_mesh(mut hs, 4, flash.DrawFill.Color { color: flash.Rgba { r: 255, g: 0, b: 0, a: 255 } }, flash.Matrix { }, flash.Cxform { }, mc)
+    flash.screen.screen_end_display(mut hs)
+    assert(hs.drawn.len() >= 1)
+    let ml: Vec<i16> = Vec.with_capacity(4)
+    ml.push(0); ml.push(0); ml.push(50); ml.push(50)
+    flash.screen.screen_line(mut hs, 2, flash.Rgba { r: 0, g: 255, b: 0, a: 255 }, 2.0, flash.Matrix { }, flash.Cxform { }, ml)
+    flash.screen.screen_mask_begin(mut hs)
+    flash.screen.screen_mask_end(mut hs)
+    flash.screen.screen_mask_disable(mut hs)
+    assert(hs.r.stats[2] >= 3u32)
+
+    // viewport fit ratios
+    let (vx0, vy0, vw0, vh0) = flash.screen.menu_viewport_fit(800u32, 600u32)
+    assert(vx0 == 0u32 && vy0 == 0u32 && vw0 == 800u32 && vh0 == 600u32)
+    let (vx1, vy1, vw1, vh1) = flash.screen.menu_viewport_fit(1024u32, 768u32)
+    assert(vx1 == 0u32 && vy1 == 0u32 && vw1 == 1024u32 && vh1 == 768u32)
+    let (vx2, vy2, vw2, vh2) = flash.screen.menu_viewport_fit(1920u32, 1080u32)
+    assert(vx2 == 240u32 && vy2 == 0u32 && vw2 == 1440u32 && vh2 == 1080u32)
+    let (vx3, vy3, vw3, vh3) = flash.screen.menu_viewport_fit(1024u32, 600u32)
+    assert(vx3 == 112u32 && vy3 == 0u32 && vw3 == 800u32 && vh3 == 600u32)
+    let (vx4, vy4, vw4, vh4) = flash.screen.menu_viewport_fit(0u32, 0u32)
+    assert(vx4 == 0u32 && vy4 == 0u32 && vw4 == 0u32 && vh4 == 0u32)
+
+    // --- font layout, hit, selection and snapping against loaded fonts ---
+    let fi = flash.screen.screen_font_index(sc, "StandardText", 13)
+    assert(fi >= 0)
+    let textab = flash.screen.utf8_to_utf16("AB")
+    let obj0 = flash.screen.font_object_new(fi, textab)
+    assert(obj0.alive && obj0.font == fi && obj0.text.len() == 2 && obj0.text[0] == 65u16)
+    let obj1 = flash.screen.font_object_new_with(fi, textab)
+    assert(obj1.text.len() == 2 && obj1.text[1] == 66u16)
+    flash.screen.font_object_configure(mut obj1, 100.0, 0)
+    assert(obj1.box_width == 100.0 && obj1.align == 0)
+    flash.screen.font_object_recompute_align(mut obj1, sc.fonts)
+    assert(obj1.align_offset == 0.0)
+    flash.screen.font_object_set_scroll_index(mut obj1, sc.fonts, 0)
+    assert(obj1.first_visible == 0u32 && obj1.visible_count == 2u32 && obj1.scroll_offset == 0.0)
+    flash.screen.font_object_set_color(mut obj1, 0xFF336699)
+    assert(obj1.color == 0xFF996633 && obj1.previous_color == 0xFF996633)
+    let cells = flash.screen.font_object_get_cells(mut obj1, sc.fonts)
+    assert(cells.len() == 2)
+    assert(cells[0].left == 0.0 && cells[0].cell_left == 0.0 && cells[0].right == 6.0)
+    assert(cells[1].left == 7.0 && cells[1].cell_left == 6.0 && cells[1].right == 13.0)
+    let (okm0, mw0, _) = flash.screen.font_object_measure(obj1, sc.fonts, 0)
+    assert(okm0 && mw0 == 0.0)
+    let (okm1, mw1, _) = flash.screen.font_object_measure(obj1, sc.fonts, 2)
+    assert(okm1 && mw1 == 13.0)
+    let (hit0, hi0) = flash.screen.font_object_hit(mut obj1, sc.fonts, 5.0, 0.0)
+    assert(hit0 && hi0 == 0)
+    let (hit1, hi1) = flash.screen.font_object_hit(mut obj1, sc.fonts, 6.0, 0.0)
+    assert(hit1 && hi1 == 1)
+    let (hit2, hi2) = flash.screen.font_object_hit(mut obj1, sc.fonts, 13.0, 0.0)
+    assert(hit2 && hi2 == 2)
+    let (hit3, hi3) = flash.screen.font_object_hit(mut obj1, sc.fonts, -1.0, 0.0)
+    assert(hit3 && hi3 == 0)
+    let badobj = flash.screen.font_object_new(-1, textab)
+    let (bhit, bhi) = flash.screen.font_object_hit(mut badobj, sc.fonts, 5.0, 0.0)
+    assert(!bhit && bhi == 0)
+    assert(!flash.screen.font_object_set_selection(mut badobj, sc.fonts, 1.0, 0.0, 8.0, 10.0))
+
+    let sel = flash.screen.font_object_new(fi, textab)
+    flash.screen.font_object_configure(mut sel, 100.0, 0)
+    flash.screen.font_object_set_scroll_index(mut sel, sc.fonts, 0)
+    let oksel = flash.screen.font_object_set_selection(mut sel, sc.fonts, 1.0, 0.0, 8.0, 10.0)
+    assert(oksel && sel.sel_start == 0 && sel.sel_end == 1)
+    assert(!flash.screen.font_object_set_selection(mut sel, sc.fonts, 1.0, 0.0, 1.0, 10.0))
+    assert(sel.sel_start == 0 && sel.sel_end == 0)
+    assert(!flash.screen.font_object_set_selection(mut sel, sc.fonts, 1.0, 0.0, 8.0, -2.0))
+
+    // selection draw produces a Selection record with the recovered colour
+    let dsel = flash.screen.font_object_set_selection(mut sel, sc.fonts, 1.0, 0.0, 8.0, 10.0)
+    assert(dsel && sel.sel_end == 1)
+    flash.screen.screen_set_window(mut sc, 800u32, 600u32)
+    let draw_rs = flash.screen.render_new()
+    draw_rs.host_present = true
+    draw_rs.fr = flash.screen.fr_new()
+    let drec: Vec<flash.screen.Drawn> = Vec.new()
+    let dm = flash.screen.mat4_identity()
+    flash.screen.font_object_draw(mut draw_rs, mut sel, mut drec, sc.fonts, dm, 0xFF000000)
+    let mut_saw_sel = false
+    for i in 0..drec.len() {
+        match drec[i] {
+            .Selection { transform, color } => {
+                mut_saw_sel = true
+                let _ = transform
+                assert(color.len() == 4 && color[0] == 0.0 && color[1] == 0.0 && color[2] == 0.0)
+                assert(color[3] > 0.299 && color[3] < 0.301)
+            }
+            _ => {}
+        }
+    }
+    assert(mut_saw_sel)
+
+    // scaled glyph snapping: scale 2 with identity projection yields snapped edges
+    flash.screen.dif_set_scale(mut sc.fonts[fi.to_u64()], 2.0, 2.0, mut sc.r.fr)
+    let saved_proj = flash.screen.mat4_identity()
+    let _ = saved_proj
+    sc.fonts[fi.to_u64()].projection = flash.screen.mat4_identity()
+    let snap = flash.screen.font_object_new(fi, flash.screen.utf8_to_utf16("A"))
+    flash.screen.font_object_configure(mut snap, 100.0, 0)
+    flash.screen.font_object_set_color(mut snap, 0xFFFFFFFF)
+    flash.screen.font_object_recompute_align(mut snap, sc.fonts)
+    flash.screen.font_object_set_scroll_index(mut snap, sc.fonts, 0)
+    let srs = flash.screen.render_new()
+    srs.host_present = true
+    srs.fr = flash.screen.fr_new()
+    let srec: Vec<flash.screen.Drawn> = Vec.new()
+    let im = flash.screen.mat4_identity()
+    flash.screen.font_object_draw(mut srs, mut snap, mut srec, sc.fonts, im, 0xFFFFFFFF)
+    flash.screen.font_renderer_flush(mut srs, mut srec)
+    let mut_saw_glyph = false
+    for i in 0..srec.len() {
+        match srec[i] {
+            .Glyphs { verts, .. } => {
+                mut_saw_glyph = true
+                assert(verts.len() == 6)
+                assert(verts[0].x == -0.5 && verts[0].y == -0.5)
+                assert(verts[1].x == 11.5 && verts[2].y == 15.5)
+                assert(verts[0].u > 0.2655 && verts[0].u < 0.2657)
+                assert(verts[0].v > 0.2655 && verts[0].v < 0.2657)
+            }
+            _ => {}
+        }
+    }
+    assert(mut_saw_glyph)
+    flash.screen.dif_set_scale(mut sc.fonts[fi.to_u64()], 1.0, 1.0, mut sc.r.fr)
+    flash.screen.screen_set_window(mut sc, 800u32, 600u32)
 }
