@@ -28,15 +28,19 @@ Code/ClientRecord/play.py --server SERVER --client CLIENT --game GAME --out OUT 
     --map gaza_2 --mode gpm_coop --settings ssbots.con --set 'sv.roundsPerMap 3' \
     --set 'sv.timeLimit 270' --input Code/ClientRecord/sessions/on-foot.txt
 Code/ClientRecord/check.sh OUT
-Code/ClientRecord/read.py show OUT/client.record --tick 9000
+Code/ClientRecord/read.py show OUT/client.record --tick 3000
 Code/ClientRecord/read.py compare OUT/client.record OTHER/client.record
 ```
 
 `play.py --help` says what each folder has to hold. SERVER must be a copy of your own, because
-`play.py` writes two settings files into it. Both programs run in a network of their own, so no port
-of this computer is used. The input commands are in `docs/macos-c-input-script.md`; `play.py` adds
-`include NAME N`, the lines of the script NAME beside it N times, and after `--seconds` it writes
-`TIME IS OVER` to the client's log, for a script to wait on.
+`play.py` writes two settings files into it. Its files and folders need names in small letters, outside
+`python`: the Linux server asks for them that way. A server with the lists `std_archive.md5`,
+`std_archive_mod.md5`, `bst_archive.md5` and `bst_archive_mod.md5` refuses a client whose game files
+are not exactly the ones listed; without them it does not check. CLIENT needs one saved player profile,
+which joins, and gets a made-up game key when it has none. Both programs run in a network of their own,
+so no port of this computer is used. The input commands are in `docs/macos-c-input-script.md`;
+`play.py` adds `include NAME N`, the lines of the script NAME beside it N times, and after `--seconds`
+it writes `TIME IS OVER` to the client's log, for a script to wait on.
 
 | Session | What the player does |
 |---|---|
@@ -115,9 +119,16 @@ in ten minutes.
 
 - A player's six counts are the six numbers before the rank in the client's score record. The code
   does not say what each means, so they have no names here.
+- The tick count starts again at zero when a map loads, also for the next round, and it stands still
+  while the map loads. So one file can hold a tick number several times: go through it in its order.
+  `show --tick` gives the first of them. After a frame that took too long, and when the client follows
+  the server's clock, the count can move further than the steps say.
 - Objects built ahead of use wait at the origin of the map until the game needs them. They are left out.
 - An object that only this client knows, such as a tree or a shell case, is left out of the objects.
   It is in the list of drawn things.
 - The own row says which three weapons are in hand; their rounds and heat are in the weapon rows.
+- `read.py compare` matches things by the client's own ids and compares the names in their order, so it
+  suits two files with the same ids. Two different clients number their objects differently: read both
+  with `states()` and match objects and weapons by `network`.
 - Two sessions with the same script are not equal. Bots and the network's timing differ. Compare
   another client by giving it the received packets of the recording.

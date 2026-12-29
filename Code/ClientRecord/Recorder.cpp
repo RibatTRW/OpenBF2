@@ -221,7 +221,7 @@ ObjectRow objectRow(Names& names, Kind kind, world::IObject* object)
         copy(row.speed, physics->getPositionalSpeed());
         copy(row.turning, physics->getRotationalSpeed());
     }
-    if (const world::IArmorGLComp* const armor = static_cast<world::IArmorGLComp*>(object->getArmorComponent()))
+    if (world::IArmorGLComp* const armor = static_cast<world::IArmorGLComp*>(object->getArmorComponent()))
         row.hitPoints = armor->getHitPoints();
     if (kind == kSoldier)
         row.state = static_cast<std::uint8_t>(as<world::ISoldier>(object, world::IID_ISoldier)->getPose());
@@ -518,9 +518,16 @@ void bf2ClientRecordFrame()
     r->frames.add(row.bytes(r->listDrawn ? &drawn : nullptr));
 
     const unsigned int tick = static_cast<unsigned int>(WorldPref::getTickCount());
-    r->listDrawn = tick >= r->nextDrawnTick;
+    // A level that loads sets the count of ticks back to zero.
+    r->listDrawn = tick >= r->nextDrawnTick || tick + kTicksPerDrawnFrame < r->nextDrawnTick;
     if (r->listDrawn)
         r->nextDrawnTick = tick - tick % kTicksPerDrawnFrame + kTicksPerDrawnFrame;
+}
+
+void bf2ClientRecordEnd()
+{
+    if (Recorder* const r = recorder())
+        close(*r, true);
 }
 
 } // extern "C"

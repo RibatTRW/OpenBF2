@@ -5,7 +5,7 @@ differences, the damaged copy, time per case on each side and the result.
 
     BLOOD=<blood tool> blood/checks/parity.py
 
-It needs Blood 0.0.25, g++, python3 and the game folder (`--data` or `BF2_BLOOD_DATA`, default
+It needs Blood 0.0.26, g++, python3 and the game folder (`--data` or `BF2_BLOOD_DATA`, default
 `~/Games/openbf2-blood/game/pr-gaza2`). Unpacked game files, built programs and recordings go to
 `--work` (default: a temporary folder, removed at the end), which has to be outside the repository.
 `--only terrain,walk` runs some parts. Without a game it takes about three minutes.

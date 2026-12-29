@@ -85,6 +85,12 @@ def client_environment(options):
     compiled.parent.mkdir(parents=True, exist_ok=True)
     compiled.unlink(missing_ok=True)
     compiled.symlink_to(shaders)
+    # A client without a key leaves before it answers the server's challenge. This one is made up, as in
+    # tools/macos/loopback, and only the server started here sees its answer.
+    keys = state / "OpenBF2/Registry.con"
+    if not keys.exists():
+        keys.write_text("HKEY_LOCAL_MACHINE\\SOFTWARE\\Electronic Arts\\EA Games\\Battlefield 2\\ergc"
+                        " = LOOPBACKTESTKEY00000\n")
     env = dict(os.environ, XDG_DATA_HOME=str(state), XDG_CACHE_HOME=str(cache),
                BF2_FX_NATIVE_CACHE=str(cache / "effects"), DXVK_SHADER_CACHE_PATH=str(cache / "dxvk"),
                DXVK_WSI_DRIVER="SDL3", DXVK_LOG_PATH=str(options.out), SDL_APP_ID="openbf2-cpp",
@@ -98,6 +104,12 @@ def client_environment(options):
     if os.path.exists("/proc/driver/nvidia/version"):
         env.setdefault("DXVK_CONFIG", "d3d9.customVendorId=1002;d3d9.customDeviceId=15bf")
     return env
+
+
+def profile_name(profiles):
+    """The name in the client's saved profile. It joins from the command line only as a saved player."""
+    chosen = (profiles / "Global.con").read_text().split('setDefaultUser "')[1].split('"')[0]
+    return (profiles / chosen / "Profile.con").read_text().split('setName "')[1].split('"')[0]
 
 
 def input_script(path):
@@ -143,7 +155,7 @@ def play(options):
             client = subprocess.Popen(
                 [*end_with_us, options.client / "bin/bf2_client", "+modPath", f"mods/{options.mod}", "+multi", "1",
                  "+fullscreen", "0", "+szx", "800", "+szy", "600", "+restart", "1", "+joinServer", "127.0.0.1",
-                 "+port", str(PORT), "+playerName", "Recorder"],
+                 "+port", str(PORT), "+playerName", profile_name(options.client / "state/OpenBF2/Profiles")],
                 cwd=options.game, env=client_environment(options), stdin=subprocess.DEVNULL, stdout=log, stderr=log)
             status, started = None, time.monotonic()
             while status is None:

@@ -41,6 +41,7 @@
 #include "../GameLogic/ActionBuffer.h"           // connectionWatchdog: the buffer size gate
 #include "../Common/PlayerActionManager.h"        // queueLocalAction: the send array
 #include "../Common/PlayerAction.h"               // sampleLocalInput: the set/get round trip
+#include "../../../ClientRecord/Hooks.h"
 #include "../../Scene/Object/ObjectTypes/Game/IPlayerControlObject.h"  // preHandlePlayerInput
 #include "../GameLogic/SquadManager/ISquadManager.h"
 #include "../Objects/IPlayer.h"
@@ -385,6 +386,7 @@ bool GameClient::load()
 // BF2.exe 0x004D5740.
 bool GameClient::update(int steps, float dt)
 {
+    const clientrecord::Step recordStep(steps);      // [CHOSEN, not recovered] Code/ClientRecord/README.md
     bool ok = true;
     if (world::playerManager)                        // : dword_A08F60 - the PlayerManager, not the
         world::playerManager->getNumberOfPlayers();  // ObjectManager; PE +0x88 == ELF +0x88 (the dtor is
@@ -628,6 +630,7 @@ void GameClient::queueLocalAction(world::IPlayer* player, PlayerAction& action)
     ActionBufferEntry* const entry = player->getActionBuffer()->add(action);   // +0x94, then 5BC4D0
     m_fieldF8 = entry->m_action.m_inputIndex;                                  // +0xF8
     m_connection->m_playerActionManager->add(entry->m_action);                 // +0xC0 / +0x24
+    CLIENT_RECORD(Action, &entry->m_action);
 }
 
 // Predicts ghosted remote objects, excluding the local player's vehicle and soldier.
@@ -926,6 +929,7 @@ bool GameClient::receive(float dt)
         switch (code)
         {
         case 0:
+            CLIENT_RECORD(Received, m_bitStream->getBuffer(), m_bitStream->m_highWaterBits);
             if (!m_connection->processReceivedPacket(m_bitStream))
             {
                 disconnected = true;
@@ -1026,6 +1030,7 @@ void GameClient::transmit(int steps, double delta)
         const unsigned int bytes = (packet->m_highWaterBits >> 3) + ((packet->m_highWaterBits & 7) != 0 ? 1u : 0u);
         if (bytes)
         {
+            CLIENT_RECORD(Sent, packet->getBuffer(), packet->m_highWaterBits);
             const int code = m_netClient->bufferPacket(packet, 0);
             if (code)
             {

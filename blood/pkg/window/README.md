@@ -1,7 +1,7 @@
 # window
 
 The Blood client's window: SDL3, OpenGL 3.3 core, keyboard and mouse, meshes, shaders, textures, 2D
-drawing and saved frames. Written for Blood 0.0.25. It links against SDL3, `libOpenGL` (GLVND) and zlib,
+drawing and saved frames. Written for Blood 0.0.26. It links against SDL3, `libOpenGL` (GLVND) and zlib,
 and has been built and run on Linux x86-64 only.
 
 ## Use it from a program
@@ -65,7 +65,7 @@ Shapes:
 From `blood/`:
 
 ```
-blood build window.check.main -o ~/window-check
+blood build window_check.main -o ~/window-check
 ~/window-check
 ```
 

@@ -1,0 +1,732 @@
+/// The stones, rubble and other overgrowth of a level: OverGrowth's console configuration, material
+/// and type tables, density and shadow maps, patch coverage and view grid, following
+/// Code/BF2/Geom/Overgrowth/OverGrowth.cpp, OverGrowthCells.cpp and OverGrowthLoad.cpp.
+namespace scene
+
+/// One placeable overgrowth type (a tree, bush, stone or rubble piece).
+pub struct OgType {
+    name: str
+    geometry: str
+    probability: f32
+    density: f32
+    rotation_scale: f32
+    random_scale_x: f32
+    random_scale_y: f32
+    min_radius_to_same: f32
+    min_radius_to_others: f32
+    normal_scale: f32
+}
+
+/// One material: its density-map id picks it, its types are placed in it.
+pub struct OgMaterial {
+    name: str
+    id: u32
+    types: Vec<OgType>
+}
+
+/// The overgrowth settings and tables that a level's overgrowth.con holds.
+pub struct OgConfig {
+    view_distance: f32
+    view_distance_scale: f32
+    close_dist_percentage: f32
+    close_dist_fade: f32
+    path: str
+    materials: Vec<OgMaterial>
+}
+
+pub fn og_default_type(name: str) -> OgType {
+    let geometry = name.clone()
+    OgType {
+        name: name.clone(), geometry, probability: 1.0, density: 0.0, rotation_scale: 0.0,
+        random_scale_x: 1.0, random_scale_y: 1.0, min_radius_to_same: 0.0,
+        min_radius_to_others: 0.0, normal_scale: 1.0,
+    }
+}
+
+pub fn og_default_config() -> OgConfig {
+    OgConfig {
+        view_distance: 500.0, view_distance_scale: 1.0, close_dist_percentage: 0.15,
+        close_dist_fade: 0.3, path: "", materials: [],
+    }
+}
+
+priv fn og_parse_f32(s: str) -> f32 fails { Error } {
+    let r: Option<f32> = try { .Some(std.num.parse_f32(s)?) } catch { _ => .None }
+    let .Some(v) = r else { fail Error { why: "bad number \"$s\" in an overgrowth config" } }
+    v
+}
+
+priv fn og_parse_u32(s: str) -> u32 fails { Error } {
+    let r: Option<u32> = try { .Some(std.num.parse_u32(s)?) } catch { _ => .None }
+    let .Some(v) = r else { fail Error { why: "bad number \"$s\" in an overgrowth config" } }
+    v
+}
+
+priv fn og_words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let spaced = line.replace("\t", " ")
+    for w in spaced.split(" ") {
+        let t = w.trim()
+        if !t.is_empty() { out.push(t) }
+    }
+    out
+}
+
+/// Reads Overgrowth.con: the view settings, materials and their types. Unknown commands are ignored.
+pub fn read_overgrowth_con(text: [u8]) -> OgConfig fails { Error } {
+    let cfg = og_default_config()
+    let mut_material: i64 = -1
+    let mut_type: i64 = -1
+    let raw = std.text.from_utf8_lossy(text)
+    for line in raw.replace("\r", "\n").split("\n") {
+        let words = og_words(line)
+        if words.is_empty() { continue }
+        let key = lower(words[0])
+        let argc = words.len()
+        if key == "overgrowth.addmaterial" && argc >= 3 {
+            let id = og_parse_u32(words[2])?
+            let duplicate = cfg.materials.len() > 0 && {
+                let found = false
+                for m in cfg.materials { if m.id == id { found = true } }
+                found
+            }
+            let name = words[1].clone()
+            if !duplicate {
+                cfg.materials.push(OgMaterial { name, id, types: [] })
+                mut_material = cfg.materials.len().to_i64() - 1
+                mut_type = -1
+            }
+        } else if key == "overgrowth.setactivematerial" && argc >= 2 {
+            let want = lower(words[1])
+            mut_material = -1
+            for i in 0..cfg.materials.len() {
+                if lower(cfg.materials[i].name) == want { mut_material = i.to_i64(); break }
+            }
+            mut_type = -1
+        } else if key == "overgrowth.addtype" && argc >= 2 && mut_material >= 0 {
+            let mi = mut_material.to_u64()
+            let name = words[1]
+            let duplicate = false
+            for t in cfg.materials[mi].types { if t.name == name { duplicate = true } }
+            if !duplicate {
+                let previous = if mut_type >= 0 { mut_type } else { -1 }
+                cfg.materials[mi].types.push(og_default_type(name))
+                mut_type = -1
+                if previous >= 0 && previous.to_u64() < cfg.materials[mi].types.len() {
+                    mut_type = previous
+                }
+            }
+        } else if key == "overgrowth.setactivetype" && argc >= 2 && mut_material >= 0 {
+            let mi = mut_material.to_u64()
+            let want = words[1]
+            mut_type = -1
+            for i in 0..cfg.materials[mi].types.len() {
+                if cfg.materials[mi].types[i].name == want { mut_type = i.to_i64(); break }
+            }
+        } else if key == "overgrowth.viewdistance" && argc >= 2 {
+            cfg.view_distance = og_parse_f32(words[1])?
+        } else if key == "overgrowth.viewdistancescale" && argc >= 2 {
+            cfg.view_distance_scale = og_parse_f32(words[1])?
+        } else if key == "overgrowth.closedistpercentage" && argc >= 2 {
+            cfg.close_dist_percentage = og_parse_f32(words[1])?
+        } else if key == "overgrowth.closedistfade" && argc >= 2 {
+            cfg.close_dist_fade = og_parse_f32(words[1])?
+        } else if key == "overgrowth.path" && argc >= 2 {
+            cfg.path = words[1].clone()
+        } else if key == "overgrowthtype.geometry" && argc >= 2 && mut_material >= 0 && mut_type >= 0 {
+            cfg.materials[mut_material.to_u64()].types[mut_type.to_u64()].geometry = words[1].clone()
+        } else if key == "overgrowthtype.density" && argc >= 2 && mut_material >= 0 && mut_type >= 0 {
+            cfg.materials[mut_material.to_u64()].types[mut_type.to_u64()].density = og_parse_f32(words[1])?
+        } else if key == "overgrowthtype.normalscale" && argc >= 2 && mut_material >= 0 && mut_type >= 0 {
+            cfg.materials[mut_material.to_u64()].types[mut_type.to_u64()].normal_scale = og_parse_f32(words[1])?
+        } else if key == "overgrowthtype.rotationscale" && argc >= 2 && mut_material >= 0 && mut_type >= 0 {
+            cfg.materials[mut_material.to_u64()].types[mut_type.to_u64()].rotation_scale = og_parse_f32(words[1])?
+        } else if key == "overgrowthtype.minradiustosame" && argc >= 2 && mut_material >= 0 && mut_type >= 0 {
+            cfg.materials[mut_material.to_u64()].types[mut_type.to_u64()].min_radius_to_same = og_parse_f32(words[1])?
+        } else if key == "overgrowthtype.minradiustoothers" && argc >= 2 && mut_material >= 0 && mut_type >= 0 {
+            cfg.materials[mut_material.to_u64()].types[mut_type.to_u64()].min_radius_to_others = og_parse_f32(words[1])?
+        } else if key == "overgrowthtype.randomscale" && argc >= 3 && mut_material >= 0 && mut_type >= 0 {
+            let ti = mut_type.to_u64()
+            cfg.materials[mut_material.to_u64()].types[ti].random_scale_x = og_parse_f32(words[1])?
+            cfg.materials[mut_material.to_u64()].types[ti].random_scale_y = og_parse_f32(words[2])?
+        }
+    }
+    cfg
+}
+
+/// postLoadResources's type weights: probability = density / sum(density) of the material's types.
+pub fn og_normalize_weights(mut cfg: OgConfig) {
+    let mi = 0
+    while mi < cfg.materials.len() {
+        let sum: f32 = 0.0
+        let ti = 0
+        while ti < cfg.materials[mi].types.len() {
+            sum += cfg.materials[mi].types[ti].density
+            ti += 1
+        }
+        ti = 0
+        while ti < cfg.materials[mi].types.len() {
+            let d = cfg.materials[mi].types[ti].density
+            cfg.materials[mi].types[ti].probability = d / sum
+            ti += 1
+        }
+        mi += 1
+    }
+}
+
+/// The two byte maps over the primary heightmap: density = material id, shadow = light coverage.
+pub struct OgMaps {
+    width: u32
+    height: u32
+    density: Vec<u8>
+    shadow: Vec<u8>
+}
+
+/// Copies the raw map bytes and checks their size against the heightmap.
+pub fn og_raw_maps(width: u32, height: u32, density: [u8], shadow: [u8]) -> OgMaps fails { Error } {
+    let want = width.to_u64() * height.to_u64()
+    if density.len() != want { fail Error { why: "overgrowth density map is not width times height" } }
+    if shadow.len() != want { fail Error { why: "overgrowth shadow map is not width times height" } }
+    let d: Vec<u8> = []
+    let s: Vec<u8> = []
+    for i in 0..want { d.push(density[i]); s.push(shadow[i]) }
+    OgMaps { width, height, density: d, shadow: s }
+}
+
+/// The patch grid for a view distance over the terrain extent (setViewDistance and baseSetViewDistance).
+@derive(Copy)
+pub struct OgGrid {
+    view_distance: f32
+    cell_size: f32
+    patch_count_x: i64
+    patch_count_z: i64
+    extent_x: f32
+    extent_z: f32
+    origin_x: f32
+    origin_z: f32
+}
+
+pub fn og_grid(view_distance: f32, extent_x: f32, extent_z: f32, grid_size: i64) -> OgGrid {
+    let base = view_distance / (grid_size / 2 - 1).to_f32()
+    let out = OgGrid {
+        view_distance, cell_size: base, patch_count_x: 0, patch_count_z: 0,
+        extent_x, extent_z, origin_x: extent_x * -0.5, origin_z: extent_z * -0.5,
+    }
+    let extent = if extent_x < extent_z { extent_x } else { extent_z }
+    if extent == 0.0 { return out }
+    let cells = std.f32.floor(extent / base)
+    let cell_size = extent / cells
+    out.cell_size = cell_size
+    let inverse = 1.0 / cell_size
+    out.patch_count_x = ((extent_x * inverse + 1.0) * 0.5).to_i64() * 2
+    out.patch_count_z = ((extent_z * inverse + 1.0) * 0.5).to_i64() * 2
+    out
+}
+
+/// The density-map value under a world point (OverGrowth::sampleDensity).
+pub fn og_sample_density(maps: OgMaps, grid: OgGrid, x: f32, z: f32) -> u8 {
+    let width = maps.width
+    let height = maps.height
+    let ix = ((x - grid.origin_x) / grid.extent_x * width.to_f32()).to_i64()
+    let iz = ((z - grid.origin_z) / grid.extent_z * height.to_f32()).to_i64()
+    if ix < 0 || ix >= width.to_i64() || iz < 0 || iz >= height.to_i64() { return 0u8 }
+    maps.density[width.to_u64() * iz.to_u64() + ix.to_u64()]
+}
+
+priv fn og_shadow_coords(x: f32, z: f32, scale_x: f32, scale_z: f32, width: u32, height: u32) -> (i64, i64, f32, f32) {
+    let scaled_x = x / scale_x
+    let scaled_z = z / scale_z
+    let floor_x = std.f32.floor(scaled_x)
+    let floor_z = std.f32.floor(scaled_z)
+    let fx = scaled_x - floor_x
+    let fz = scaled_z - floor_z
+    let ix = floor_x.to_i64() + (width.to_i64() >> 1)
+    let iz = floor_z.to_i64() + (height.to_i64() >> 1)
+    if ix > width.to_i64() || ix < 0 { ix = 0 }
+    if iz > height.to_i64() || iz < 0 { iz = 0 }
+    (ix, iz, fx, fz)
+}
+
+/// The bilinear shadow-map value at a world point (OverGrowthCells.cpp sampleShadow).
+pub fn og_sample_shadow(maps: OgMaps, scale_x: f32, scale_z: f32, x: f32, z: f32) -> f32 {
+    let (ix, iz, fx, fz) = og_shadow_coords(x, z, scale_x, scale_z, maps.width, maps.height)
+    let width = maps.width.to_i64()
+    let height = maps.height.to_i64()
+    let ix1 = ix + 1
+    let iz1 = iz + 1
+    let k: f32 = 0.003921568859368563
+    let s00: f32 = 0.0
+    if ix >= 0 && ix < width && iz >= 0 && iz < height {
+        s00 = maps.shadow[(maps.width.to_u64() * iz.to_u64() + ix.to_u64())].to_f32() * k
+    }
+    let s10: f32 = 0.0
+    if ix1 >= 0 && ix1 < width && iz >= 0 && iz < height {
+        s10 = maps.shadow[(maps.width.to_u64() * iz.to_u64() + ix1.to_u64())].to_f32() * k
+    }
+    let s01: f32 = 0.0
+    if ix >= 0 && ix < width && iz1 >= 0 && iz1 < height {
+        s01 = maps.shadow[(maps.width.to_u64() * iz1.to_u64() + ix.to_u64())].to_f32() * k
+    }
+    let s11: f32 = 0.0
+    if ix1 >= 0 && ix1 < width && iz1 >= 0 && iz1 < height {
+        s11 = maps.shadow[(maps.width.to_u64() * iz1.to_u64() + ix1.to_u64())].to_f32() * k
+    }
+    let a = (s10 - s00) * fx + s00
+    let b = (s11 - s01) * fx + s01
+    (b - a) * fz + a
+}
+
+/// One patch's density histogram: coverage[i] is the fraction of density texels equal to i over the
+/// inclusive patch corner span (computeCoverage).
+pub fn og_patch_coverage(maps: OgMaps, grid: OgGrid, scale_x: f32, scale_z: f32, pos_x: f32, pos_z: f32) -> [f32; 16] {
+    let x1 = grid.cell_size + pos_x
+    let z1 = grid.cell_size + pos_z
+    let (ix0, iz0, _fx, _fz) = og_shadow_coords(pos_x, pos_z, scale_x, scale_z, maps.width, maps.height)
+    let (ix1, iz1, _fx2, _fz2) = og_shadow_coords(x1, z1, scale_x, scale_z, maps.width, maps.height)
+    let counts: [u32; 16] = [0; 16]
+    let width = maps.width.to_i64()
+    let iz = iz0
+    while iz <= iz1 {
+        let ix = ix0
+        while ix <= ix1 {
+            let value = maps.density[(width * iz + ix).to_u64()]
+            if value < 16 { counts[value.to_u64()] += 1 }
+            ix += 1
+        }
+        iz += 1
+    }
+    let texels = (iz1 - iz0 + 1) * (ix1 - ix0 + 1)
+    let total = texels.to_f32()
+    let out: [f32; 16] = [0.0; 16]
+    for i in 0..16 { out[i] = counts[i].to_f32() / total }
+    out
+}
+
+test "overgrowth.con reads materials, types and view settings" {
+    let con = "Overgrowth.viewDistance 481.5\nOvergrowth.viewDistanceScale 0.75\nOvergrowth.closeDistPercentage 0.35\nOvergrowth.path levels\\made_map\\overgrowth\\\nOvergrowth.addMaterial made_mat 2\nOvergrowth.setActiveMaterial made_mat\nOvergrowth.addType made_bush\nOvergrowth.setActiveType made_bush\nOvergrowthType.geometry made_mesh\nOvergrowthType.density 0.25\nOvergrowthType.normalScale 0.125\nOvergrowthType.rotationScale 0.5\nOvergrowthType.minRadiusToSame 0.65\nOvergrowthType.minRadiusToOthers 0.45\nOvergrowthType.randomScale 2 3\n"
+    let cfg = read_overgrowth_con(std.bytes.of_str(con))?
+    assert cfg.view_distance == 481.5 && cfg.view_distance_scale == 0.75 && cfg.close_dist_percentage == 0.35
+    assert cfg.path == "levels\\made_map\\overgrowth\\" && cfg.materials.len() == 1
+    let m = cfg.materials[0]
+    assert m.name == "made_mat" && m.id == 2 && m.types.len() == 1
+    let t = m.types[0]
+    assert t.name == "made_bush" && t.geometry == "made_mesh" && t.density == 0.25
+    assert t.normal_scale == 0.125 && t.rotation_scale == 0.5 && t.min_radius_to_same == 0.65
+    assert t.min_radius_to_others == 0.45 && t.random_scale_x == 2.0 && t.random_scale_y == 3.0
+    // The defaults are the C++ constructor's when the file leaves them out.
+    let bare = read_overgrowth_con(std.bytes.of_str(""))?
+    assert bare.view_distance == 500.0 && bare.close_dist_percentage == 0.15 && bare.close_dist_fade == 0.3
+}
+
+test "overgrowth type weights normalize by the material density sum" {
+    let con = "Overgrowth.addMaterial made_mat 7\nOvergrowth.setActiveMaterial made_mat\nOvergrowth.addType made_first\nOvergrowth.setActiveType made_first\nOvergrowthType.density 2.25\nOvergrowth.addType made_second\nOvergrowth.setActiveType made_second\nOvergrowthType.density 6.75\n"
+    let cfg = read_overgrowth_con(std.bytes.of_str(con))?
+    og_normalize_weights(mut cfg)
+    assert cfg.materials[0].types[0].probability == 0.25 && cfg.materials[0].types[1].probability == 0.75
+}
+
+test "overgrowth view grid fits whole cells to the terrain extent" {
+    // Extent 513 * 2 = 1026; base cell 500 / 4 = 125; floor(1026/125) = 8 cells, each 128.25.
+    let g = og_grid(500.0, 1026.0, 1026.0, 10)
+    assert g.cell_size == 128.25 && g.origin_x == -513.0 && g.origin_z == -513.0
+    assert g.patch_count_x == 8 && g.patch_count_z == 8
+    // A zero extent keeps the base cell size and no patches.
+    let flat = og_grid(80.0, 0.0, 0.0, 10)
+    assert flat.cell_size == 20.0 && flat.patch_count_x == 0
+}
+
+test "overgrowth density and shadow sample the raw maps" {
+    // 4 by 4 map, scale 2, origin -4: density sample picks the texel under the point.
+    let density = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let shadow = [0u8, 255, 255, 0, 255, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 255]
+    let maps = og_raw_maps(4, 4, density, shadow)?
+    let g = og_grid(16.0, 8.0, 8.0, 10)
+    assert og_sample_density(maps, g, -3.0, -3.0) == 0
+    assert og_sample_density(maps, g, 3.0, 3.0) == 15
+    assert og_sample_density(maps, g, 9.0, 0.0) == 0
+    // Shadow: tap (ix=1, iz=1) reads shadow[5]=255, so the value at texel centre is 1.0.
+    let v = og_sample_shadow(maps, 2.0, 2.0, -2.0, -2.0)
+    assert v == 1.0
+    // Halfway between texels: the blend of 255/255 and 0.
+    let half = og_sample_shadow(maps, 2.0, 2.0, -1.0, -2.0)
+    assert half == 0.5
+}
+
+test "overgrowth patch coverage counts density texels across the patch square" {
+    // 4 by 4 map, extent 8, cell size 4: the patch from (-4, -4) covers texels ix0=0..2, iz0=0..2
+    // (9 texels): values 0,1,2,4,5,6,8,9,10.
+    let density = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let shadow = [0u8; 16]
+    let maps = og_raw_maps(4, 4, density, shadow)?
+    let g = og_grid(16.0, 8.0, 8.0, 10)
+    let cov = og_patch_coverage(maps, g, 2.0, 2.0, -4.0, -4.0)
+    assert cov[0] == 0.11111111 && cov[5] == 0.11111111
+    let total: f32 = cov[0] + cov[1] + cov[2] + cov[4] + cov[5] + cov[6] + cov[8] + cov[9] + cov[10]
+    assert total == 1.0
+}
+
+priv const OG_DEGREES_TO_RADIANS: f32 = 0.0174532924
+
+priv fn og_mul3(a: [f32; 9], b: [f32; 9]) -> [f32; 9] {
+    let out: [f32; 9] = [0.0; 9]
+    for row in 0..3 {
+        for col in 0..3 {
+            out[row * 3 + col] =
+                a[row * 3 + 0] * b[0 * 3 + col] +
+                a[row * 3 + 1] * b[1 * 3 + col] +
+                a[row * 3 + 2] * b[2 * 3 + col]
+        }
+    }
+    out
+}
+
+/// The object world matrix, porting Mat4::setObjectRotation and setRotationZXY operation by operation.
+pub fn og_world_matrix(x: f32, y: f32, z: f32, yaw: f32, pitch: f32, roll: f32) -> [f32; 16] {
+    let rz: [f32; 9] = [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    let rx: [f32; 9] = [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    let ry: [f32; 9] = [1.0f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    let present: u32 = 0
+    let zdeg = 0.0 - roll
+    let xdeg = 0.0 - pitch
+    let ydeg = 0.0 - yaw
+    if zdeg != 0.0 {
+        let rad = zdeg * OG_DEGREES_TO_RADIANS
+        let s = std.f32.sin(rad)
+        let c = std.f32.cos(rad)
+        rz[0] = c; rz[1] = 0.0 - s; rz[3] = s; rz[4] = c
+        present = present | 1
+    }
+    if xdeg != 0.0 {
+        let rad = xdeg * OG_DEGREES_TO_RADIANS
+        let s = std.f32.sin(rad)
+        let c = std.f32.cos(rad)
+        rx[4] = c; rx[5] = 0.0 - s; rx[7] = s; rx[8] = c
+        present = present | 2
+    }
+    if ydeg != 0.0 {
+        let rad = ydeg * OG_DEGREES_TO_RADIANS
+        let s = std.f32.sin(rad)
+        let c = std.f32.cos(rad)
+        ry[0] = c; ry[2] = s; ry[6] = 0.0 - s; ry[8] = c
+        present = present | 4
+    }
+    let r: [f32; 9] = if present == 0 { rz } else if present == 1 { rz } else if present == 2 { rx }
+        else if present == 3 { og_mul3(rz, rx) } else if present == 4 { ry }
+        else if present == 5 { og_mul3(rz, ry) } else if present == 6 { og_mul3(rx, ry) }
+        else { og_mul3(rz, og_mul3(rx, ry)) }
+    [r[0], r[1], r[2], 0.0, r[3], r[4], r[5], 0.0, r[6], r[7], r[8], 0.0, x, y, z, 1.0]
+}
+
+/// One placed level object flagged as overgrowth in staticobjects.con.
+pub struct OgObject {
+    template: str
+    x: f32
+    y: f32
+    z: f32
+    yaw: f32
+    pitch: f32
+    roll: f32
+}
+
+priv fn og_vec3(value: str, need: u64) -> [f32; 3] fails { Error } {
+    let out: [f32; 3] = [0.0; 3]
+    let parts = value.split("/")
+    let i: u64 = 0
+    for p in parts {
+        if i >= 3 { break }
+        if i < need { out[i] = og_parse_f32(p)? } else { out[i] = og_parse_f32(p)? }
+        i += 1
+    }
+    if i < need { fail Error { why: "short vector \"$value\" in staticobjects.con" } }
+    out
+}
+
+/// Reads the overgrowth static objects from a level's staticobjects.con text.
+pub fn read_static_overgrowth(text: [u8]) -> Vec<OgObject> fails { Error } {
+    let out: Vec<OgObject> = []
+    let all = std.text.from_utf8_lossy(text)
+    let active = false
+    let name = ""
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let z: f32 = 0.0
+    let yaw: f32 = 0.0
+    let pitch: f32 = 0.0
+    let roll: f32 = 0.0
+    let over = false
+    for raw in all.replace("\r", "\n").split("\n") {
+        let line = raw.trim()
+        let words = og_words(line)
+        if words.is_empty() { continue }
+        if words[0] == "Object.create" && words.len() >= 2 {
+            if active && over {
+                out.push(OgObject { template: name.clone(), x, y, z, yaw, pitch, roll })
+            }
+            active = true
+            name = words[1].clone()
+            x = 0.0; y = 0.0; z = 0.0; yaw = 0.0; pitch = 0.0; roll = 0.0; over = false
+        } else if active && (words[0] == "Object.absolutePosition" || lower(words[0]) == "object.absoluteposition") && words.len() >= 2 {
+            let v = og_vec3(words[1], 3)?
+            x = v[0]; y = v[1]; z = v[2]
+        } else if active && lower(words[0]) == "object.rotation" && words.len() >= 2 {
+            let v = og_vec3(words[1], 1)?
+            yaw = v[0]; pitch = v[1]; roll = v[2]
+        } else if active && lower(words[0]) == "object.isovergrowth" && words.len() >= 2 {
+            over = !(words[1] == "0" || words[1] == "false")
+        }
+    }
+    if active && over {
+        out.push(OgObject { template: name.clone(), x, y, z, yaw, pitch, roll })
+    }
+    out
+}
+
+/// One placed overgrowth instance: geometry index into the type names, world matrix, scale and shadow.
+pub struct OgInstance {
+    geometry: u32
+    transform: [f32; 16]
+    scale: f32
+    shadow: f32
+    generated: bool
+}
+
+pub struct OgPatchInstances {
+    x: u32
+    z: u32
+    instances: Vec<OgInstance>
+}
+
+/// The built overgrowth patches: unique geometry names in first-use order and each patch's list.
+pub struct OgBuilt {
+    names: Vec<str>
+    patches: Vec<OgPatchInstances>
+}
+
+/// Places every static overgrowth object into its patch, as addStaticObjects does in game mode.
+pub fn og_build(maps: OgMaps, grid: OgGrid, scale_x: f32, scale_z: f32, objects: Vec<OgObject>) -> OgBuilt {
+    let patches: Vec<OgPatchInstances> = []
+    let z: i64 = 0
+    while z < grid.patch_count_z {
+        let x: i64 = 0
+        while x < grid.patch_count_x {
+            patches.push(OgPatchInstances { x: x.to_u32(), z: z.to_u32(), instances: [] })
+            x += 1
+        }
+        z += 1
+    }
+    let names: Vec<str> = []
+    for obj in objects {
+        let px = ((obj.x - grid.origin_x) / grid.cell_size).to_i64()
+        let pz = ((obj.z - grid.origin_z) / grid.cell_size).to_i64()
+        if px < 0 || pz < 0 || px >= grid.patch_count_x || pz >= grid.patch_count_z { continue }
+        let geometry: i64 = -1
+        for i in 0..names.len() {
+            if names[i] == obj.template { geometry = i.to_i64(); break }
+        }
+        if geometry < 0 {
+            names.push(obj.template.clone())
+            geometry = names.len().to_i64() - 1
+        }
+        let transform = og_world_matrix(obj.x, obj.y, obj.z, obj.yaw, obj.pitch, obj.roll)
+        let shadow = og_sample_shadow(maps, scale_x, scale_z, obj.x, obj.z)
+        let index = (pz * grid.patch_count_x + px).to_u64()
+        patches[index].instances.push(OgInstance {
+            geometry: geometry.to_u32(), transform, scale: 1.0, shadow, generated: false,
+        })
+    }
+    OgBuilt { names, patches }
+}
+
+priv fn og_push_u32(mut out: Vec<u8>, v: u32) {
+    for k in 0..4u32 { out.push(((v >> (k * 8)) & 255).to_u8()) }
+}
+
+/// The flat bytes of one patch's instance list: header, then each instance record.
+pub fn og_patch_bytes(built: OgBuilt, index: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if index >= built.patches.len() { return out }
+    let patch = built.patches[index]
+    og_push_u32(mut out, index.to_u32())
+    og_push_u32(mut out, patch.x)
+    og_push_u32(mut out, patch.instances.len().to_u32())
+    for inst in patch.instances {
+        let name = built.names[inst.geometry.to_u64()]
+        for i in 0..32u64 {
+            out.push(if i < name.len() { name.byte(i) } else { 0u8 })
+        }
+        for f in inst.transform { og_push_u32(mut out, f.to_bits()) }
+        og_push_u32(mut out, inst.scale.to_bits())
+        og_push_u32(mut out, inst.shadow.to_bits())
+        out.push(if inst.generated { 1u8 } else { 0u8 })
+        out.push(0u8); out.push(0u8); out.push(0u8)
+    }
+    out
+}
+
+// ---- Drawing the level's overgrowth ----
+
+/// The overgrowth draw state held by the scene renderer: which placed objects the engine draws
+/// through OverGrowth, and its view distance.
+pub struct OvergrowthDraw {
+    ready: bool
+    view_distance: f32
+    /// Indices into Scene.objects of the placed meshes that show static overgrowth.
+    indices: Vec<u32>
+}
+
+fn og_no_draw() -> OvergrowthDraw { OvergrowthDraw { ready: false, view_distance: 500.0, indices: [] } }
+
+/// Whether Scene.objects[index] is one of the static overgrowth meshes the overgrowth pass draws.
+pub fn overgrowth_has(d: OvergrowthDraw, index: u64) -> bool {
+    let lo: u64 = 0
+    let hi: u64 = d.indices.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let v = d.indices[mid].to_u64()
+        if v == index { return true }
+        if v < index { lo = mid + 1 } else { hi = mid }
+    }
+    false
+}
+
+/// Loads a level's overgrowth settings, density maps and static objects and finds the placed meshes
+/// that show them. Returns an empty draw state when the game folder or the level has no overgrowth.
+pub fn overgrowth_prepare(s: Scene) -> OvergrowthDraw needs { std.sys.Fs, std.sys.Env, window.Gl } {
+    let root = std.sys.Env.var("BF2_BLOOD_DATA") ?? ""
+    if root.is_empty() { return og_no_draw() }
+    let a = archives.open("$root/mods/pr") catch { _ => return og_no_draw() }
+    let level_name = s.level.name
+    archives.mount_level(mut a, "levels/$level_name", true) catch { _ => return og_no_draw() }
+    let got_con: Option<Vec<u8>> = try { .Some(a.read("levels/$level_name/overgrowth/overgrowth.con")?) } catch { _ => .None }
+    let got_raw: Option<Vec<u8>> = try { .Some(a.read("levels/$level_name/overgrowth/overgrowth.raw")?) } catch { _ => .None }
+    let got_shadow: Option<Vec<u8>> = try { .Some(a.read("levels/$level_name/overgrowth/overgrowthshadowmap.raw")?) } catch { _ => .None }
+    let got_static: Option<Vec<u8>> = try { .Some(a.read("levels/$level_name/staticobjects.con")?) } catch { _ => .None }
+    if got_con is .None || got_raw is .None || got_shadow is .None || got_static is .None { return og_no_draw() }
+    let .Some(con_bytes) = got_con else { return og_no_draw() }
+    let .Some(raw_bytes) = got_raw else { return og_no_draw() }
+    let .Some(shadow_bytes) = got_shadow else { return og_no_draw() }
+    let .Some(static_bytes) = got_static else { return og_no_draw() }
+    let cfg = read_overgrowth_con(con_bytes) catch { _ => return og_no_draw() }
+    let maps = og_raw_maps(513, 513, raw_bytes, shadow_bytes) catch { _ => return og_no_draw() }
+    let grid = og_grid(cfg.view_distance, 1026.0, 1026.0, 10)
+    let objects = read_static_overgrowth(static_bytes) catch { _ => return og_no_draw() }
+    let built = og_build(maps, grid, 2.0, 2.0, objects)
+    let used: Vec<u8> = []
+    for _ in 0..s.objects.len() { used.push(0) }
+    let indices: Vec<u32> = []
+    for patch in built.patches {
+        for inst in patch.instances {
+            let ix = inst.transform[12]
+            let iy = inst.transform[13]
+            let iz = inst.transform[14]
+            let i: u64 = 0
+            while i < s.objects.len() {
+                if used[i] == 0 {
+                    let o: view Placed = s.objects[i]
+                    let dx = o.position.x - ix
+                    let dy = o.position.y - iy
+                    let dz = o.position.z - iz
+                    if dx * dx + dy * dy + dz * dz < 0.0004 {
+                        used[i] = 1
+                        indices.push(i.to_u32())
+                        break
+                    }
+                }
+                i += 1
+            }
+        }
+    }
+    indices.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    OvergrowthDraw { ready: !indices.is_empty(), view_distance: cfg.view_distance, indices }
+}
+
+/// Frees nothing today; the overgrowth pass uses the scene's own meshes and pictures.
+pub fn overgrowth_free(move d: OvergrowthDraw) needs { window.Gl } fails { window.Error } { let _ = d }
+
+/// Draws the level's static overgrowth through the static program, within its view distance,
+/// with the same level-of-detail choice and materials the scene uses.
+pub fn overgrowth_draw(mut r: Renderer, d: OvergrowthDraw, s: Scene, c: Camera, seen: Frustum, view: [f32; 16],
+                       range: [f32; 4], tint: [f32; 4], mut counts: Counts)
+    needs { window.Gl } fails { window.Error } {
+    if !d.ready || d.indices.is_empty() { return }
+    let p = r.statics.program
+    p.bind()?
+    p.set_mat4(r.statics.view, view)?
+    p.set_vec3(r.statics.eye, c.eye.x, c.eye.y, c.eye.z)?
+    p.set_vec4(r.statics.fog_range, range[0], range[1], range[2], range[3])?
+    p.set_vec4(r.statics.fog_color, tint[0], tint[1], tint[2], tint[3])?
+    p.set_f32(r.statics.opacity, 1.0)?
+    window.set_depth(.ReadWrite)?
+    window.set_blend(.Off)?
+    r.used.clear()
+    for k in 0..d.indices.len() {
+        let i = d.indices[k].to_u64()
+        let o: view Placed = s.objects[i]
+        let distance = length(sub(o.centre, c.eye))
+        if distance - o.radius > d.view_distance || !seen.sees(o.centre, o.radius) { continue }
+        let shape: view Shape = s.shapes[o.shape.to_u64()]
+        if shape.levels.is_empty() { continue }
+        let level = detail_level(shape.switches, shape.levels.len(), distance, o.radius)
+        let slot = shape.first_slot.to_u64() + level
+        if r.waiting[slot].is_empty() { r.used.push(slot.to_u32()) }
+        r.waiting[slot].push(i.to_u32())
+        counts.objects += 1
+        counts.triangles += shape.triangles[level].to_u64()
+    }
+    let culled = true
+    window.set_cull(.Back, true)?
+    for u in 0..r.used.len() {
+        let slot = r.used[u].to_u64()
+        let shape_index = r.slot_shape[slot]
+        let shape: view Shape = s.shapes[shape_index.to_u64()]
+        let level = r.slot_level[slot]
+        for m in shape.levels[level.to_u64()] {
+            if culled == m.two_sided {
+                culled = !m.two_sided
+                window.set_cull(if culled { .Back } else { .Off }, true)?
+            }
+            set_material(mut r, s, m)?
+            if m.blended { window.set_blend(.Alpha)? }
+            for w in 0..r.waiting[slot].len() {
+                let object = r.waiting[slot][w].to_u64()
+                draw_object(mut r, s, shape, s.objects[object], level, m, w == 0)?
+                counts.draws += 1
+            }
+            if m.blended { window.set_blend(.Off)? }
+        }
+        r.waiting[slot].clear()
+    }
+    r.used.clear()
+}
+
+test "overgrowth staticobjects reads only objects flagged as overgrowth" {
+    let text = "Object.create made_tree\r\nObject.absolutePosition 2.5/-3/4.25\r\nObject.rotation 90/15/7.5\r\nObject.layer 1\r\nObject.isOvergrowth 1\r\nObject.create made_rock\r\nObject.absolutePosition 1/2/3\r\nObject.layer 1\r\nObject.create made_bush\r\nObject.absolutePosition -4/5/6\r\nObject.isOvergrowth 1\r\n"
+    let objs = read_static_overgrowth(std.bytes.of_str(text))?
+    assert objs.len() == 2
+    assert objs[0].template == "made_tree" && objs[0].x == 2.5 && objs[0].y == -3.0 && objs[0].z == 4.25
+    assert objs[0].yaw == 90.0 && objs[0].pitch == 15.0 && objs[0].roll == 7.5
+    assert objs[1].template == "made_bush" && objs[1].x == -4.0 && objs[1].yaw == 0.0
+}
+
+test "overgrowth places static objects into their patch with their shadow value" {
+    let density = [1u8; 16]
+    let shadow = [0u8; 16]
+    let maps = og_raw_maps(4, 4, density, shadow)?
+    let g = og_grid(16.0, 8.0, 8.0, 10)
+    let objects: Vec<OgObject> = [
+        OgObject { template: "made_tree", x: -3.0, y: 1.0, z: -3.0, yaw: 0.0, pitch: 0.0, roll: 0.0 },
+        OgObject { template: "made_rock", x: 1.0, y: 0.5, z: 1.0, yaw: 90.0, pitch: 0.0, roll: 0.0 },
+        OgObject { template: "made_tree", x: 2.0, y: 0.0, z: 2.0, yaw: 0.0, pitch: 0.0, roll: 0.0 },
+    ]
+    let built = og_build(maps, g, 2.0, 2.0, objects)
+    assert built.patches.len() == 4 && built.names.len() == 2
+    assert built.names[0] == "made_tree" && built.names[1] == "made_rock"
+    assert built.patches[0].instances.len() == 1 && built.patches[3].instances.len() == 2
+    let rock = built.patches[3].instances[0]
+    assert rock.geometry == 1 && rock.scale == 1.0 && !rock.generated
+    assert rock.transform[12] == 1.0 && rock.transform[14] == 1.0
+    let bytes = og_patch_bytes(built, 3)
+    assert bytes.len() == 12 + 2 * 108
+    assert bytes[0] == 3 && bytes[4] == 1 && bytes[8] == 2
+    assert bytes[12] == 'm' && bytes[16] == '_'
+}

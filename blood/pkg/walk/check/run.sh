@@ -6,7 +6,7 @@
 #   engine     builds the C++ engine's own soldier and compares every tick, and 60 random walks too
 #   record     as engine, and writes check/paths again
 #
-# Needs blood 0.0.25 and python3 on PATH, and BF2_BLOOD_DATA, the game folder. Unpacked game files, the
+# Needs blood 0.0.26 and python3 on PATH, and BF2_BLOOD_DATA, the game folder. Unpacked game files, the
 # built programs and the full paths go to WALK_WORK, a folder outside the repository (default: a new
 # temporary folder, removed at the end). A C++ build takes several minutes and up to 8 GB.
 set -eu
@@ -21,7 +21,7 @@ mkdir -p "$WALK_WORK/used" "$WALK_WORK/scenes" "$WALK_WORK/engine"
 py="python3 -B -I"
 failed=0
 
-(cd "$check/../../.." && blood build walk.main -o "$WALK_WORK/walk")
+(cd "$check/../../.." && blood build walk_check.main -o "$WALK_WORK/walk")
 walk=$WALK_WORK/walk
 
 # Every collision mesh gaza_2 uses has to open.

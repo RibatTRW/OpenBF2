@@ -20,7 +20,7 @@ step "C++ reads the client's message" bash -c '"${CXX:-g++}" -std=gnu++14 -o "$1
 cd "$repo/blood" || exit 1
 step "Blood: types and ownership" "$blood" check pkg/bridge
 step "Blood: messages and recordings" "$blood" test pkg/bridge
-step "Blood: the test player builds" "$blood" build bridge.main -o "$out/bridge"
+step "Blood: the test player builds" "$blood" build bridge_check.main -o "$out/bridge"
 step "Blood reads the soldiers that the server's own code writes" bash -c '"${CXX:-g++}" -std=gnu++14 -o "$1/soldiers_test" "$2/tests/soldiers_test.cpp" &&
     "$1/soldiers_test" "$1/made-up.bin" "$1/made-up.server" && "$1/bridge" soldiers "$1/made-up.bin" "$1/made-up.client" &&
     "$1/bridge" compare "$1/made-up.server" "$1/made-up.client"' _ "$out" "$here"

@@ -25,7 +25,7 @@ def run(*command, **options):
 
 
 def build(work):
-    run("blood", "build", "scripts.main", "-o", work / "blood-reader", cwd=ROOT / "blood")
+    run("blood", "build", "scripts_check.main", "-o", work / "blood-reader", cwd=ROOT / "blood")
     run("g++", "-std=c++17", "-fpermissive", "-w", "-ffunction-sections", "-fdata-sections",
         "-DDEDICATED=1", "-include", ENGINE / "Core" / "BuildConfig.h",
         CHECK / "harness.cpp", ENGINE / "IO" / "Console" / "Console.cpp",
