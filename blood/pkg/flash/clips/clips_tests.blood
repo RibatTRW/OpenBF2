@@ -123,6 +123,17 @@ test "beginGradientFill builds linear and radial canvas styles" {
     assert(styles2.len() == 2 && styles2[1].kind == 0x12)
 }
 
+test "getNextHighestDepth returns and advances the next depth" {
+    let m = test_machine()?
+    let root = ensure_clip(mut m, 0)
+    let result: flash.script.Value = .Undefined
+    b_get_next_highest_depth(mut m, flash.script.Call { this: root, args: [] }, mut result)
+    match result { .Number(n) => assert(n.to_i32() == 1000), _ => assert(false) }
+    let result2: flash.script.Value = .Undefined
+    b_get_next_highest_depth(mut m, flash.script.Call { this: root, args: [] }, mut result2)
+    match result2 { .Number(n) => assert(n.to_i32() == 1001), _ => assert(false) }
+}
+
 test "loadMovie creates the image sprite and shape from the host size" {
     let m = test_machine()?
     let root = ensure_clip(mut m, 0)
@@ -138,4 +149,33 @@ test "loadMovie creates the image sprite and shape from the host size" {
     assert(m.host.player.def.shapes[sh].bound.y_max == 640.0)
     assert(std.f32.abs(clip_width(m.host.player, 0) - 64.0) < 0.01)
     let _ = root
+}
+
+test "helper conversions, bindings, extras and scale-rotation matrices" {
+    let m = test_machine()?
+    let root = ensure_clip(mut m, 0)
+    let obj = flash.script.new_object(mut m)
+    bind_new(mut m.host, obj, 123)
+    assert(inst_of(m.host, obj) == 123)
+    let back = obj_of(m.host, 123)
+    assert(back.at == obj.at && back.made == obj.made)
+    let ex = extra_new()
+    ex.next_highest_depth = 77
+    ex.mask_only = true
+    set_extra(mut m.host, 0, ex)
+    let got = extra_at(mut m.host, 0)
+    assert(got.next_highest_depth == 77 && got.mask_only)
+    let mat = matrix_from_scale_rotation(flash.matrix_identity(), 2.0, 3.0, 1.5707963267948966)
+    assert(std.f32.abs(mat.m00) < 1e-4)
+    assert(std.f32.abs(mat.m01 + 3.0) < 1e-4)
+    assert(std.f32.abs(mat.m10 - 2.0) < 1e-4)
+    assert(std.f32.abs(mat.m11) < 1e-4)
+    assert(whole_i64(3.9) == 3)
+    assert(whole_i64(1.0e30) == -9223372036854775808)
+    assert(whole_i32(3.9) == 3)
+    assert(whole_i32(1.0e20) == -2147483648)
+    let call = flash.script.Call { this: root, args: [.Text("tmp"), .Number(55.0)] }
+    let result: flash.script.Value = .Undefined
+    b_create_empty_movie_clip(mut m, call, mut result)
+    assert(get_character_at_depth(m.host, 0, 55) >= 0)
 }

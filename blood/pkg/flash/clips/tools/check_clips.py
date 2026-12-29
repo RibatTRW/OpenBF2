@@ -123,7 +123,8 @@ def movie_commands(fps: float, frames: int):
             lines.append("frame _root")
     return "\n".join(lines) + "\n"
 
-MADEUP_COMMANDS = """state _root
+MADEUP_COMMANDS = """advance 0.001
+state _root
 get _root _x
 get _root _width
 get _root _height
@@ -147,14 +148,61 @@ bounds _root.holder
 call _root attachMovie s:mcBoundingBox s:att n:7
 state _root.att
 bounds _root.att
+get _root.att _parent
+get _root.att _name
+get _root.att _target
+get _root.att _totalframes
+get _root.att _currentframe
 set _root.att _x n:40
 set _root.att _y n:30
 set _root.att _rotation n:30
+set _root.att _xscale n:50
+set _root.att _alpha n:80
 state _root.att
 bounds _root.att
 call _root.att duplicateMovieClip s:dup n:4
 state _root.dup
 bounds _root.dup
+call _root.holder attachMovie s:mcBoundingBox s:inner n:2
+state _root.holder.inner
+bounds _root.holder.inner
+call _root.holder.inner removeMovieClip
+state _root.holder.inner
+call _root.dup removeMovieClip
+state _root.dup
+render
+call _root lineStyle n:2 n:16711680 n:100
+call _root beginFill n:65280 n:100
+call _root moveTo n:10 n:20
+call _root lineTo n:110 n:120
+call _root lineTo n:10 n:120
+call _root endFill
+bounds _root
+render
+call _root lineStyle
+call _root moveTo n:15 n:25
+call _root lineTo n:95 n:105
+bounds _root
+render
+call _root attachMovie s:mcBoundingBox s:att2 n:8
+state _root.att2
+bounds _root.att2
+mouse 100 200 0
+call _root.att2 startDrag b:0
+mouse 120 220 0
+advance 0.001
+state _root.att2
+call _root.att2 stopDrag
+mouse 200 300 0
+advance 0.001
+state _root.att2
+mask _root.att _root.holder
+maskstate _root.att
+maskstate _root.holder
+mask _root.att _root.att2
+maskstate _root.att
+maskstate _root.holder
+maskstate _root.att2
 frame _root
 call _root stop
 call _root gotoAndPlay n:5
@@ -171,45 +219,6 @@ gotoapply _root n:10
 frame _root
 state _root
 render
-mask _root.att _root.holder
-maskstate _root.att
-maskstate _root.holder
-call _root lineStyle n:2 n:16711680 n:100
-call _root beginFill n:65280 n:100
-call _root moveTo n:10 n:20
-call _root lineTo n:110 n:120
-call _root lineTo n:10 n:120
-call _root endFill
-bounds _root
-render
-call _root lineStyle
-call _root moveTo n:15 n:25
-call _root lineTo n:95 n:105
-bounds _root
-render
-call _root getNextHighestDepth
-call _root attachMovie s:mcBoundingBox s:att2 n:8
-state _root.att2
-bounds _root.att2
-mouse 100 200 0
-call _root.att2 startDrag b:0
-mouse 120 220 0
-advance 0.001
-state _root.att2
-call _root.att2 stopDrag
-mouse 200 300 0
-advance 0.001
-state _root.att2
-call _root.att.removeMovieClip
-state _root.att
-call _root.holder attachMovie s:mcBoundingBox s:inner n:2
-state _root.holder.inner
-bounds _root.holder.inner
-call _root.holder removeMovieClip
-state _root.holder
-render
-maskstate _root.att
-maskstate _root.holder
 """
 
 def main():

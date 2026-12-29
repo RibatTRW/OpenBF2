@@ -291,6 +291,7 @@ int main(int argc, char** argv) {
                 gameswf::character* mk = tc->get_mask();
                 if (!mk) std::printf("none");
                 else std::printf("%s only=%d", mk->get_name().c_str(), mk->is_mask_only() ? 1 : 0);
+                std::printf(" self=%d", tc->is_mask_only() ? 1 : 0);
             }
             std::printf("\n");
         } else if (cmd == "mask") {
