@@ -1,6 +1,6 @@
 // C++ SwiffRender oracle: runs the real SwiffRender.cpp against a trace of movie draw commands
 // and prints the exact draw list at the dx9rend boundary. SwiffFont.cpp is linked separately
-// (oracle_font.cpp). Build inputs are described in compare.py.
+// (oracle_font.cpp). Build and trace format are described in README.md beside this file.
 #ifndef F6PROBE_STUB_H
 #define F6PROBE_STUB_H
 #include <stdlib.h>
