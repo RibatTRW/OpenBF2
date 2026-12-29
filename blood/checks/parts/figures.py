@@ -372,6 +372,19 @@ def post_set(r):
     return [f"set {key} {r.randrange(2)}"]
 
 
+def angle_set(r):
+    key = r.choice(["has_player", "is_default_vehicle", "root_pco_present", "parent_present",
+                    "parent_pco_present", "weapon_present", "physics_present", "max_climb_speed",
+                    "unknown1dc", "elevation_speed_angle", "sea_level", "vel_x", "vel_y", "vel_z",
+                    "weapon_m8", "weapon_m10"])
+    if key in ("unknown1dc", "elevation_speed_angle", "sea_level", "vel_x", "vel_y", "vel_z",
+               "weapon_m8", "weapon_m10"):
+        return [f"set {key} {number(r)}"]
+    if key == "max_climb_speed":
+        return [f"set max_climb_speed {r.choice([1, 2, 5, 10, 20, -3, 100])}"]
+    return [f"set {key} {r.randrange(2)}"]
+
+
 def vehicle_script(seed, scenarios, steps):
     r = random.Random(seed)
     lines = []
@@ -409,7 +422,7 @@ def vehicle_script(seed, scenarios, steps):
                 else:
                     lines.extend(vehicle_set(r, near))
             continue
-        if kind < 0.80:
+        if kind < 0.78:
             lines.append("set template_present 1")
             lines.append("set vinfo_present 1")
             lines.append("set root_pco_present 1")
@@ -429,7 +442,30 @@ def vehicle_script(seed, scenarios, steps):
                 else:
                     lines.extend(post_set(r))
             continue
-        if kind < 0.95:
+        if kind < 0.88:
+            lines.append("seat_clear")
+            for si in range(r.randint(0, 3)):
+                lines.append("seat_add 0 0 0 - 0 1 0 0 1 0 0 0")
+                for _ in range(r.randint(0, 3)):
+                    mb = bits(r.choice([0.0, -0.0, 1.0, 2.5, 0.1]))
+                    rb = number(r)
+                    lines.append(f"sbundle {si} {mb} {rb}")
+            for _ in range(r.randint(5, 12)):
+                lines.extend(angle_set(r))
+            for _ in range(steps):
+                x = r.random()
+                if x < 0.55:
+                    present = 1 if r.random() < 0.9 else 0
+                    m1 = bits(r.choice(near + [-2.0, 2.0, 5.0]))
+                    m8 = number(r)
+                    m9 = number(r)
+                    m10 = number(r)
+                    m13 = number(r)
+                    lines.append(f"vangles {present} {m1} {m8} {m9} {m10} {m13}")
+                else:
+                    lines.extend(angle_set(r))
+            continue
+        if kind < 0.97:
             lines.append("set template_present 1")
             lines.append("set kit_present 0")
             for _ in range(r.randint(5, 12)):

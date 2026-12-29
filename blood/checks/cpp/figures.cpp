@@ -904,6 +904,38 @@ static void fake_qi(FakeObj* o, unsigned iid, void* ptr)
 {
     if (o->qi_count < 8) { o->qi_iid[o->qi_count] = iid; o->qi[o->qi_count] = ptr; ++o->qi_count; }
 }
+struct BundleTplStub {
+    void** table;
+    unsigned cid;
+    unsigned pad0;
+    unsigned char pad[680 - 16];
+    Vec3 maxrot;
+};
+static_assert(offsetof(BundleTplStub, maxrot) == 680, "bundle template offset");
+struct BundleObj { FakeObj obj; BundleTplStub tpl; Vec3 rot; };
+static VTable& bundle_table()
+{
+    static VTable t;
+    t.on(&world::RotationalBundle::getCurrentRotation, +[](BundleObj* b) -> const Vec3* { return &b->rot; });
+    t.on(&world::IObject::getChild, +[](BundleObj* b) -> world::IObject* {
+        return static_cast<world::IObject*>(object_child_value(fake_obj(&b->obj)));
+    });
+    return t;
+}
+struct HeightmapStub { void** table; float sea; };
+static VTable& heightmap_table()
+{
+    static VTable t;
+    t.on(&world::IHeightmapCluster::getSeaWaterLevel, +[](HeightmapStub* s) -> float { g_vehicle_trace += 'W'; return s->sea; });
+    return t;
+}
+struct PhysicsStub { void** table; Vec3 vel; };
+static VTable& physics_table()
+{
+    static VTable t;
+    t.on(&world::IPhysicsNode::getPositionalSpeed, +[](PhysicsStub* s) -> const Vec3& { g_vehicle_trace += 'p'; return s->vel; });
+    return t;
+}
 
 struct TemplateStub { void** table; unsigned cid; std::string name; };
 static VTable& template_table()
@@ -1069,6 +1101,7 @@ struct SeatEntry {
     TemplateStub ridden_tpl{};
     VehicleHudStub vhud{};
     KitPlayer occupant;
+    std::vector<BundleObj*> bundles;
 };
 
 struct VehicleRig {
@@ -1134,6 +1167,11 @@ struct VehicleRig {
     ClassStub classes{nullptr, nullptr};
     GameStub gamestub{nullptr, false};
     FakeObj cam_obj{};
+    HeightmapStub heightmap{nullptr, 0.0f};
+    PhysicsStub physics{nullptr, Vec3{0.0f, 0.0f, 0.0f}};
+    bool physics_present = false;
+    unsigned weapon_m8 = 0;
+    unsigned weapon_m10 = 0;
 };
 } // namespace
 
@@ -1271,6 +1309,8 @@ void vehicle(const char* path) {
     rig.classes.table = class_table().slots;
     rig.gamestub.table = game_table().slots;
     rig.framework.table = framework_table().slots;
+    rig.heightmap.table = heightmap_table().slots;
+    rig.physics.table = physics_table().slots;
     rig.pco.table = pco_table().slots;
     rig.face.table = soldier_face_table().slots;
     rig.face.can_fire = false;
@@ -1306,10 +1346,13 @@ void vehicle(const char* path) {
         rig.whud.info = world::WeaponHudInfo{};
         rig.squad.cam = nullptr; rig.classes.singleton = nullptr; rig.gamestub.demo = false;
         hud.map = nullptr;
+        rig.heightmap.sea = 0.0f;
+        rig.physics_present = false; rig.physics.vel = Vec3{0.0f, 0.0f, 0.0f};
+        rig.weapon_m8 = 0; rig.weapon_m10 = 0;
         rig.soldier_present = false; rig.armor_present_flag = false;
         rig.kit_hud_present = false; rig.pco_present = false; rig.face_present = false;
         rig.hud_commander_shown = false;
-        for (SeatEntry* se : rig.seats) delete se;
+        for (SeatEntry* se : rig.seats) { for (BundleObj* b : se->bundles) delete b; delete se; }
         rig.seats.clear();
         rig.vinfo_present = false; rig.is_default_vehicle = false; rig.root_pco_present = false;
         rig.root_hud_name.clear(); rig.root_max_climb_speed = 10; rig.arg_has_turret = false;
@@ -1390,9 +1433,10 @@ void vehicle(const char* path) {
         auto join_shows = [&]() { std::string s; for (int i = 0; i < 10; ++i) s += v->m_occupantShow[i] ? "1" : "0"; return s; };
         auto join_names = [&]() { std::string s; for (int i = 0; i < 10; ++i) s += (s.empty() ? "" : ",") + ctxt(v->m_occupantNames[i]); return s; };
         auto join_col = [&](int k) { std::string s; for (int i = 0; i < 10; ++i) s += (s.empty() ? "" : ",") + sb(v->m_occupantColors[i][k]); return s; };
+        std::string astr = sb(v->m_vehicleAngle) + ":" + sb(v->m_vehicleElevation) + ":" + sb(v->m_vehicleBanking) + ":" + std::to_string(v->m_angleOfAttack) + ":" + sb(v->m_gunnerAngle) + ":" + sb(v->m_vehicleTurretAngle) + ":" + sb(v->m_vehicleElevationSpeedAngle) + ":" + sb(v->m_unknown1dc) + ":" + txt(v->m_altitudeString) + ":" + txt(v->m_speedString);
         std::string vstr = txt(adapter.float_key) + ":" + sb(adapter.float_value) + ":" + sb(rig.framework.freq) + ":" + sb(rig.framework.roll) + ":" + sb(rig.framework.scale) + ":" + sb(rig.framework.interference) + ":" + std::string(ctxt(v->m_vehicleName)) + ":" + std::to_string(v->m_maxClimbSpeed) + ":" + sb(v->m_unknown28c) + ":" + sb(v->m_torque) + ":" + sb(v->m_field1e8) + ":" + ctxt(v->m_torqueString) + ":" + sb(v->m_torqueAngle) + ":" + sb(rig.msg->m_duration) + ":" + std::to_string(hud.mode_set) + ":" + (hud.mode_set_prev ? "1" : "0");
         std::string ostr = join_icons() + ":" + join_ixy(v->m_occupantX) + ":" + join_ixy(v->m_occupantY) + ":" + join_shows() + ":" + join_names() + ":" + join_col(0) + ":" + join_col(1) + ":" + join_col(2);
-        std::printf("vehicle gui=%d a4=%d f170=%d f294=%d killed=%d xh=%d health=%s armor=%s pass=%d turret=%d para=%d f020=%d f01c=%s f018=%s | close=%d%d%d | active=%d%d%d | warnings=%zu:%s | adapter=%d:%d:%s | trace=%s | L=%d %s %s %s %s %s %s %s %s %s %s %s | P=%s %s %s | A=%s:%s:%s,%s,%s,%s,%s,%s,%s,%s:%s:%s:%d:%d | R=%u | PI=%s:%d%d%d:%s:%s:%d%d%d:%s:%s:%d:%s,%s,%s,%s:%s,%s,%s,%s:%s,%s,%s,%s:%d%d%d:%s:%s | V=%s | O=%s\n",
+        std::printf("vehicle gui=%d a4=%d f170=%d f294=%d killed=%d xh=%d health=%s armor=%s pass=%d turret=%d para=%d f020=%d f01c=%s f018=%s | close=%d%d%d | active=%d%d%d | warnings=%zu:%s | adapter=%d:%d:%s | trace=%s | L=%d %s %s %s %s %s %s %s %s %s %s %s | P=%s %s %s | A=%s:%s:%s,%s,%s,%s,%s,%s,%s,%s:%s:%s:%d:%d | R=%u | PI=%s:%d%d%d:%s:%s:%d%d%d:%s:%s:%d:%s,%s,%s,%s:%s,%s,%s,%s:%s,%s,%s,%s:%d%d%d:%s:%s | VA=%s | V=%s | O=%s\n",
             v->getGuiIndex(), v->m_field0a4, v->m_field170, v->m_field294 ? 1 : 0, v->m_killedState ? 1 : 0, v->m_crossHairMode,
             sb(v->m_playerHealth).c_str(), sb(v->m_vehicleArmor).c_str(), v->m_vehiclePassengersShow ? 1 : 0,
             v->m_turretIconShow ? 1 : 0, v->m_usingParachute ? 1 : 0, v->m_field020 ? 1 : 0,
@@ -1435,7 +1479,7 @@ void vehicle(const char* path) {
             v->m_squadInfoBarShow ? 1 : 0, v->m_showCommanderIcon ? 1 : 0,
             v->m_showSquadIcon ? 1 : 0,
             wtxt(v->m_squadInfoText).c_str(), ctxt(v->m_squadInfoIconPath).c_str(),
-            vstr.c_str(), ostr.c_str());
+            astr.c_str(), vstr.c_str(), ostr.c_str());
     };
     (void)txt;
     while (std::getline(script, line)) {
@@ -1601,6 +1645,16 @@ void vehicle(const char* path) {
             else if (key == "use_selection_icons") rig.use_selection_icons = b();
             else if (key == "weapon_display_select") rig.weapon_display_select = b();
             else if (key == "player_overhead_cam") player.overhead_cam = b();
+            else if (key == "sea_level") rig.heightmap.sea = fl();
+            else if (key == "physics_present") rig.physics_present = b();
+            else if (key == "vel_x") rig.physics.vel.x = fl();
+            else if (key == "vel_y") rig.physics.vel.y = fl();
+            else if (key == "vel_z") rig.physics.vel.z = fl();
+            else if (key == "weapon_m8") rig.weapon_m8 = (unsigned)std::stoul(val);
+            else if (key == "weapon_m10") rig.weapon_m10 = (unsigned)std::stoul(val);
+            else if (key == "max_climb_speed") v->m_maxClimbSpeed = iv();
+            else if (key == "unknown1dc") v->m_unknown1dc = fl();
+            else if (key == "elevation_speed_angle") v->m_vehicleElevationSpeedAngle = fl();
         } else if (op == "seat_clear") {
             for (SeatEntry* se : rig.seats) delete se;
             rig.seats.clear(); rig.pco.pcos.clear();
@@ -1629,6 +1683,37 @@ void vehicle(const char* path) {
             if (ridden) fake_template(&se->ridden, &se->ridden_tpl);
             rig.pco.pcos[static_cast<int>(rig.seats.size())] = reinterpret_cast<world::IPlayerControlObject*>(&se->pco);
             rig.seats.push_back(se);
+        } else if (op == "sbundle") {
+            int idx; unsigned mb, rb; in >> idx >> mb >> rb;
+            if (idx >= 0 && idx < (int)rig.seats.size()) {
+                SeatEntry* se = rig.seats[idx];
+                BundleObj* b = new BundleObj;
+                fake_init(&b->obj);
+                b->tpl.table = template_table().slots; b->tpl.cid = world::CID_RotationalBundleTemplate;
+                b->tpl.maxrot = Vec3{at_bits(mb), 0.0f, 0.0f};
+                b->rot = Vec3{at_bits(rb), 0.0f, 0.0f};
+                fake_template(&b->obj, reinterpret_cast<TemplateStub*>(&b->tpl));
+                object_vtable(fake_obj(&b->obj), bundle_table().slots);
+                if (se->bundles.empty()) object_child(fake_obj(&se->obj), fake_obj(&b->obj));
+                else object_child(fake_obj(&se->bundles.back()->obj), fake_obj(&b->obj));
+                se->bundles.push_back(b);
+            }
+        } else if (op == "vangles") {
+            int present; unsigned m1, m8, m9, m10, m13;
+            in >> present >> m1 >> m8 >> m9 >> m10 >> m13;
+            configureVehicle();
+            std::memset(rig.vehicle.transform.m, 0, sizeof(rig.vehicle.transform.m));
+            rig.vehicle.transform.m[1] = at_bits(m1);
+            rig.vehicle.transform.m[8] = at_bits(m8);
+            rig.vehicle.transform.m[9] = at_bits(m9);
+            rig.vehicle.transform.m[10] = at_bits(m10);
+            rig.vehicle.transform.m[13] = at_bits(m13);
+            std::memset(rig.weapon.transform.m, 0, sizeof(rig.weapon.transform.m));
+            rig.weapon.transform.m[8] = at_bits(rig.weapon_m8);
+            rig.weapon.transform.m[10] = at_bits(rig.weapon_m10);
+            world::heightmapCluster = reinterpret_cast<dice::hfe::IBase*>(&rig.heightmap);
+            object_physics(fake_obj(&rig.vehicle), rig.physics_present ? &rig.physics : nullptr);
+            v->updateVehicleAngles(present ? fake_obj(&rig.vehicle) : nullptr);
         } else if (op == "vinfo") {
             int present; unsigned delta; in >> present >> delta;
             fake_init(&rig.vehicle);

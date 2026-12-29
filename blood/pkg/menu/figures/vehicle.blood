@@ -17,12 +17,15 @@ pub struct Seat {
     pub hud_present: bool
     pub icon_x: f32
     pub icon_y: f32
+    pub bundles_max: Vec<f32>
+    pub bundles_rot: Vec<f32>
 }
 
 pub fn Seat.new() -> Seat {
     Seat { occupied: false, has_player: false, name: "".clone(), squad: 0, team: 1,
         is_local: false, ridden_present: false, ridden_parachute: false,
-        has_object: false, hud_present: false, icon_x: 0.0, icon_y: 0.0 }
+        has_object: false, hud_present: false, icon_x: 0.0, icon_y: 0.0,
+        bundles_max: [], bundles_rot: [] }
 }
 
 pub struct Vehicle {
@@ -201,6 +204,28 @@ pub struct Vehicle {
     framework_roll: f32
     framework_scale: f32
     framework_interference: f32
+    vehicle_angle: f32
+    vehicle_elevation: f32
+    vehicle_banking: f32
+    angle_of_attack: i32
+    altitude_string: str
+    gunner_angle: f32
+    vehicle_turret_angle: f32
+    speed_string: str
+    unknown1dc: f32
+    vehicle_elevation_speed_angle: f32
+    veh_m1: f32
+    veh_m8: f32
+    veh_m9: f32
+    veh_m10: f32
+    veh_m13: f32
+    sea_level: f32
+    physics_present: bool
+    vel_x: f32
+    vel_y: f32
+    vel_z: f32
+    weapon_m8: f32
+    weapon_m10: f32
     trace: str
 }
 
@@ -261,6 +286,12 @@ pub fn Vehicle.new() -> Vehicle {
         game_present: false, game_demo: false, use_selection_icons: false, weapon_display_select: false,
         post_freq: 0.0, post_roll: 0.0, post_scale: 0.0, post_interference: 0.0,
         framework_freq: 0.0, framework_roll: 0.0, framework_scale: 0.0, framework_interference: 0.0,
+        vehicle_angle: 0.0, vehicle_elevation: 0.0, vehicle_banking: 0.0, angle_of_attack: 0,
+        altitude_string: "", gunner_angle: 0.0, vehicle_turret_angle: 0.0, speed_string: "",
+        unknown1dc: 0.0, vehicle_elevation_speed_angle: 0.0,
+        veh_m1: 0.0, veh_m8: 0.2, veh_m9: 0.0, veh_m10: 0.0, veh_m13: 0.0,
+        sea_level: 0.0, physics_present: false, vel_x: 0.0, vel_y: 0.0, vel_z: 0.0,
+        weapon_m8: 0.0, weapon_m10: 0.0,
         trace: "",
     }
 }
@@ -1053,4 +1084,65 @@ pub fn update_post_processing(mut v: Vehicle) -> bool {
         v.framework_interference = v.post_interference
     }
     true
+}
+
+pub fn update_vehicle_angles(mut v: Vehicle, present: bool) {
+    if !present { return }
+    v.vehicle_angle = std.f64.atan2(v.veh_m8.to_f64(), v.veh_m10.to_f64()).to_f32()
+    v.vehicle_elevation = v.veh_m9
+    let clamped_m1 = clamp_float(v.veh_m1, -1.0, 1.0)
+    v.vehicle_banking = (std.f64.acos(clamped_m1.to_f64()) - 1.5707963705062866).to_f32()
+    v.angle_of_attack = to_i32_x86(std.f64.ceil(v.vehicle_elevation.to_f64() * 100.0 + 296.0))
+    v.trace = "${v.trace}W"
+    let alt = std.f64.ceil(v.veh_m13.to_f64() - v.sea_level.to_f64())
+    v.altitude_string = "${to_i32_x86(alt)}"
+    v.trace = "${v.trace}P"
+    if v.has_player {
+        v.trace = "${v.trace}d"
+    }
+    if v.has_player && !v.is_default_vehicle {
+        let seat_pco = v.root_pco_present || (v.parent_present && v.parent_pco_present)
+        let root_pco = if v.parent_present { v.parent_pco_present } else { v.root_pco_present }
+        if root_pco && seat_pco {
+            v.trace = "${v.trace}x"
+            let si = 0u64
+            let count = v.seats.len()
+            while si < count {
+                if v.seats[si].has_object {
+                    let bi = 0u64
+                    let bcount = v.seats[si].bundles_max.len()
+                    while bi < bcount {
+                        v.trace = "${v.trace}D"
+                        let maxrot = v.seats[si].bundles_max[bi]
+                        if maxrot != 0.0 {
+                            let yaw = v.seats[si].bundles_rot[bi] * 0.0174532924
+                            v.gunner_angle = yaw
+                            v.gunner_angle = clamp_float(-yaw, -3.14159274, 3.14159274)
+                        }
+                        bi += 1u64
+                    }
+                }
+                si += 1u64
+            }
+            v.trace = "${v.trace}w"
+            if v.weapon_present {
+                let wangle = std.f64.atan2(v.weapon_m8.to_f64(), v.weapon_m10.to_f64())
+                v.vehicle_turret_angle = (wangle - v.vehicle_angle.to_f64()).to_f32()
+            }
+        }
+    }
+    if v.physics_present {
+        v.trace = "${v.trace}p"
+        let vx = v.vel_x.to_f64()
+        let vy = v.vel_y.to_f64()
+        let vz = v.vel_z.to_f64()
+        let length = std.f64.sqrt((vx * vx + vy * vy) + vz * vz)
+        let speed = to_i32_x86(length)
+        v.speed_string = "${speed * 10}"
+        v.trace = "${v.trace}p"
+        let climb_y = v.vel_y.to_f64()
+        let needle = ((12.566370964050293 / v.max_climb_speed.to_f64()) * climb_y * 0.10000000149011612 - v.unknown1dc.to_f64() + v.vehicle_elevation_speed_angle.to_f64()).to_f32()
+        v.vehicle_elevation_speed_angle = needle
+        v.unknown1dc = needle
+    }
 }

@@ -624,10 +624,13 @@ priv fn vehicle_line(v: menu.figures.Vehicle, res: u32) -> str {
         cb = "${cb}${sep}${bits(v.occupant_b[oi])}"
         oi += 1u64
     }
+    let alt_text = if v.altitude_string.len() == 0 { "-".clone() } else { v.altitude_string.clone() }
+    let spd_text = if v.speed_string.len() == 0 { "-".clone() } else { v.speed_string.clone() }
+    let aastr = "VA=${bits(v.vehicle_angle)}:${bits(v.vehicle_elevation)}:${bits(v.vehicle_banking)}:${v.angle_of_attack}:${bits(v.gunner_angle)}:${bits(v.vehicle_turret_angle)}:${bits(v.vehicle_elevation_speed_angle)}:${bits(v.unknown1dc)}:${alt_text}:${spd_text}"
     let float_key = if v.adapter_float_key.len() == 0 { "-".clone() } else { v.adapter_float_key.clone() }
     let vstr = "V=${float_key}:${bits(v.adapter_float_value)}:${bits(v.framework_freq)}:${bits(v.framework_roll)}:${bits(v.framework_scale)}:${bits(v.framework_interference)}:${if v.vehicle_name.len() == 0 { "-".clone() } else { v.vehicle_name }}:${v.max_climb_speed}:${bits(v.unknown28c)}:${bits(v.torque)}:${bits(v.field1e8)}:${if v.torque_string.len() == 0 { "-".clone() } else { v.torque_string }}:${bits(v.torque_angle)}:${bits(v.messages_duration)}:${v.hud_mode_set}:${yes(v.hud_mode_set_prev)}"
     let ostr = "O=${icons}:${ix}:${iy}:${shows}:${names}:${cr}:${cg}:${cb}"
-    "vehicle gui=${v.gui_index} a4=${v.field0a4} f170=${v.field170} f294=${yes(v.field294)} killed=${yes(v.killed_state)} xh=${v.cross_hair_mode} health=${health} armor=${armor} pass=${yes(v.vehicle_passengers_show)} turret=${yes(v.turret_icon_show)} para=${yes(v.using_parachute)} f020=${yes(v.field020)} f01c=${f01c} f018=${f018} | close=${yes(v.close_to_medic)}${yes(v.close_to_repair)}${yes(v.close_to_ammo)} | active=${yes(v.ability_heal_active)}${yes(v.ability_repair_active)}${yes(v.ability_ammo_active)} | warnings=${wcount}:${warns} | adapter=${yes(v.adapter_mine_set)}:${yes(v.adapter_mine_value)}:${mine_key} | trace=${trace} | ${l} | ${pp} | ${aa} | R=${res} | ${pi} | ${vstr} | ${ostr}"
+    "vehicle gui=${v.gui_index} a4=${v.field0a4} f170=${v.field170} f294=${yes(v.field294)} killed=${yes(v.killed_state)} xh=${v.cross_hair_mode} health=${health} armor=${armor} pass=${yes(v.vehicle_passengers_show)} turret=${yes(v.turret_icon_show)} para=${yes(v.using_parachute)} f020=${yes(v.field020)} f01c=${f01c} f018=${f018} | close=${yes(v.close_to_medic)}${yes(v.close_to_repair)}${yes(v.close_to_ammo)} | active=${yes(v.ability_heal_active)}${yes(v.ability_repair_active)}${yes(v.ability_ammo_active)} | warnings=${wcount}:${warns} | adapter=${yes(v.adapter_mine_set)}:${yes(v.adapter_mine_value)}:${mine_key} | trace=${trace} | ${l} | ${pp} | ${aa} | R=${res} | ${pi} | ${aastr} | ${vstr} | ${ostr}"
 }
 
 priv fn add_warning(mut v: menu.figures.Vehicle, id: i32) {
@@ -816,6 +819,16 @@ priv fn vehicle_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             else if key == "game_demo" { v.game_demo = num(val) != 0 }
             else if key == "use_selection_icons" { v.use_selection_icons = num(val) != 0 }
             else if key == "weapon_display_select" { v.weapon_display_select = num(val) != 0 }
+            else if key == "sea_level" { v.sea_level = real(val) }
+            else if key == "physics_present" { v.physics_present = num(val) != 0 }
+            else if key == "vel_x" { v.vel_x = real(val) }
+            else if key == "vel_y" { v.vel_y = real(val) }
+            else if key == "vel_z" { v.vel_z = real(val) }
+            else if key == "weapon_m8" { v.weapon_m8 = real(val) }
+            else if key == "weapon_m10" { v.weapon_m10 = real(val) }
+            else if key == "max_climb_speed" { v.max_climb_speed = num(val) }
+            else if key == "unknown1dc" { v.unknown1dc = real(val) }
+            else if key == "elevation_speed_angle" { v.vehicle_elevation_speed_angle = real(val) }
         } else if op == "seat_clear" {
             v.seats.clear()
         } else if op == "seat_add" {
@@ -833,6 +846,20 @@ priv fn vehicle_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             s.icon_x = real(f[11])
             s.icon_y = real(f[12])
             v.seats.push(s)
+        } else if op == "sbundle" {
+            let idx = num(f[1])
+            if idx >= 0 && idx.to_u64() < v.seats.len() {
+                v.seats[idx.to_u64()].bundles_max.push(real(f[2]))
+                v.seats[idx.to_u64()].bundles_rot.push(real(f[3]))
+            }
+        } else if op == "vangles" {
+            v.vinfo_present = num(f[1]) != 0
+            v.veh_m1 = real(f[2])
+            v.veh_m8 = real(f[3])
+            v.veh_m9 = real(f[4])
+            v.veh_m10 = real(f[5])
+            v.veh_m13 = real(f[6])
+            menu.figures.update_vehicle_angles(mut v, v.vinfo_present)
         } else if op == "vinfo" {
             v.vinfo_present = num(f[1]) != 0
             menu.figures.update_vehicle_information(mut v, real(f[2]))
