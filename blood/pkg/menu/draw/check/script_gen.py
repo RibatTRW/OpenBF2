@@ -121,6 +121,9 @@ def generate(count=1000, seed=11011, prologue=True):
 
     # prologue: one command of every category
     lines.append('qd_end')
+    # fresh-slot non-clipped submit before any clipped draw, so zero-vertex defaults show
+    early_req = [0, 0, 0, 0, 0, 1, 7, 8, 0xFFFFFFFF, 0xFFFFFFFF, 0] + [0] * 28
+    lines.append('qd_submit -1 -1 ' + ' '.join(str(x) for x in early_req) + ' %d %d %d %d' % (fb(0.0), fb(0.0), fb(0.0), fb(0.0)))
     lines.append('m_begin 0 3')
     state[0]['canvas'] = 128
     lines.append('m_plot 0 7 8 %s %s %s %s %s %s %s %s' % tuple(fb(v) for v in [0.1,0.2, 0.9,0.2, 0.6,0.8, 0.2,0.6]))
@@ -166,6 +169,9 @@ def generate(count=1000, seed=11011, prologue=True):
     wts = [round(r.uniform(0.0, 1.0), 5) for _ in range(18)]
     lines.append('fs_settings ' + ' '.join(str(fb(w)) for w in wts) + ' %d %d' % (fb(0.75), fb(2.0)))
     lines.append('fs_blur ' + str(fb(1.5)))
+    # after settings change, hit the two glow-tap pass cases so refreshed taps are compared
+    lines.append('fs_pass 25 0 0 2 1')
+    lines.append('fs_pass 26 0 0 2 1')
     lines.append('fs_recip 16 8')
     lines.append('fs_half 64 32')
     lines.append('ov_set_size ' + str(fb(0.5)) + ' ' + str(fb(0.25)))

@@ -34,8 +34,8 @@ OVERRIDES = {
     'types.blood::TextureTable.register_atlas':
         rep('engine_id: page_id', 'engine_id: page_id + 1'),
     'types.blood::TextureTable.ensure_loaded':
-        rep('LoadedTex { name: name.clone(), engine_id: id, width, height }',
-            'LoadedTex { name: name.clone(), engine_id: id + 100, width, height }'),
+        rep('    tab.loaded.push(LoadedTex { name: name.clone(), engine_id: id, width, height })\n    id\n}',
+            '    tab.loaded.push(LoadedTex { name: name.clone(), engine_id: id, width, height })\n    id + 100\n}'),
     'types.blood::TextureTable.find_loaded_id':
         rep('tab.loaded[i.to_u64()].engine_id',
             'tab.loaded[i.to_u64()].engine_id + 1'),
@@ -51,9 +51,9 @@ OVERRIDES = {
         rep('t.engine_id = id', 't.engine_id = id + 1'),
     'meme_texture.blood::MemeTexture.draw_uv':
         rep('let mapped_u1 = (u1 * t.uv_width) + t.u_offset',
-            'let mapped_u1 = (u1 * t.uv_width) - t.u_offset'),
+            'let mapped_u1 = (u1 * t.uv_width) + t.u_offset + 0.125'),
     'meme_texture.blood::MemeTexture.draw_other':
-        rep('other_uv_width_copy + t.u_offset', 'other_uv_width_copy - t.u_offset'),
+        rep('other_uv_width_copy + t.u_offset', 'other_uv_width_copy + t.u_offset + 0.125'),
     'meme_texture.blood::MemeTexture.begin_shape':
         rep('while i < un { t.canvas[i] = clear_value; i += 1 }',
             'while i < un { t.canvas[i] = clear_value ^ 1; i += 1 }'),
@@ -61,7 +61,7 @@ OVERRIDES = {
         rep('bytes[at] = (value & 255u32).to_u8()',
             'bytes[at] = ((value & 255u32) ^ 1).to_u8()'),
     'meme_texture.blood::MemeTexture.apply_canvas':
-        rep('if n < 2 { return }', 'if n < 4 { return }'),
+        rep('if n < 2 { return }', 'if n < 100 { return }'),
     'meme_texture.blood::MemeTexture.on_device_lost':
         rep('pub fn MemeTexture.on_device_lost(t: MemeTexture) {\n}',
             'pub fn MemeTexture.on_device_lost(t: MemeTexture) {\n    let _ = t.pixels[1000000u64]\n}'),
@@ -95,7 +95,7 @@ OVERRIDES = {
     'fs_quad_drawer.blood::fs_record_zero':
         rep('primitive_count: 0', 'primitive_count: 1'),
     'fs_quad_drawer.blood::fs_zeros':
-        rep('v.push(0.0)', 'v.push(1.0)'),
+        rep('let i = 0u64', 'let i = 1u64'),
     'fs_quad_drawer.blood::fs_dimension_value_zero':
         rep('records: [fs_record_zero(), fs_record_zero()]',
             'records: [FsDrawRecord { base_vertex: 0, vertex_count: 0, start_index: 0, primitive_count: 1 }, fs_record_zero()]'),
@@ -129,8 +129,18 @@ OVERRIDES = {
         rep('d.events.push(e)', 'let _ = e;'),
     'fs_quad_drawer.blood::push_slice4_cache':
         rep('i < 64', 'i < 60'),
+    'fs_quad_drawer.blood::push_floats_cache':
+        rep('e.n = count.to_u32()', 'e.n = count.to_u32() + 1u32'),
     'fs_quad_drawer.blood::push_floats_cache5':
-        rep('let e = param_event_blank(name, 0)', 'let e = param_event_blank(name, 1)'),
+        rep('e.kind = 0', 'e.kind = 1'),
+    'fs_quad_drawer.blood::FsQuadDrawer.get_settings':
+        rep('d.settings', 'fs_default_settings()'),
+    'fs_quad_drawer.blood::set_fs_settings':
+        rep('d.settings = settings', 'd.settings = fs_default_settings()'),
+    'fs_quad_drawer.blood::set_fs_blur_strength':
+        rep('s.blur_strength = strength', 's.blur_strength = strength + 1.0'),
+    'fs_quad_drawer.blood::fs_draw_viewport_quad':
+        rep('FS_VIEWPORT_W.to_i32().to_u16()', 'FS_VIEWPORT_H.to_i32().to_u16()'),
     'fs_quad_drawer.blood::push_float':
         rep('e.set_float(value)', 'e.set_float(value + 1.0)'),
     'fs_quad_drawer.blood::push_ptr':
