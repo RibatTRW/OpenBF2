@@ -134,33 +134,37 @@ fn list_concat<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
 /// By text without regard to case; equal texts keep their order, as the C library's `qsort` does.
 fn list_sort<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
     let .Some(at) = own_list(m, call.this) else { return }
-    let from: Vec<(str, Value)> = []
-    for v in m.objects[at].items { from.push((text_of(m, v), v.clone())) }
-    let size = from.len()
-    let run: u64 = 1
-    while run < size {
-        let into: Vec<(str, Value)> = []
-        let low: u64 = 0
-        while low < size {
-            let middle = if low + run < size { low + run } else { size }
-            let high = if middle + run < size { middle + run } else { size }
-            let a = low
-            let b = middle
-            while a < middle || b < high {
-                if b >= high || (a < middle && order_no_case(from[a].0, from[b].0) <= 0) {
-                    into.push(from[a].clone())
-                    a += 1
-                } else {
-                    into.push(from[b].clone())
-                    b += 1
-                }
-            }
-            low = high
+    let size = m.objects[at].items.len()
+    if size > 1 { m.objects[at].items = sorted(m, m.objects[at].items.clone(), 0, size) }
+}
+
+/// The C library's sort: halves, then merges, and asks for the right item's text first.
+fn sorted<H: Storable>(m: Machine<H>, all: Vec<Value>, low: u64, size: u64) -> Vec<Value> {
+    if size == 1 { return [all[low].clone()] }
+    let a = sorted(m, all, low, size / 2)
+    let b = sorted(m, all, low + size / 2, size - size / 2)
+    let into: Vec<Value> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        let right = text_of(m, b[j])
+        if order_no_case(text_of(m, a[i]), right) <= 0 {
+            into.push(a[i].clone())
+            i += 1
+        } else {
+            into.push(b[j].clone())
+            j += 1
         }
-        from = into.clone()
-        run *= 2
     }
-    for i in 0..size { m.objects[at].items[i] = from[i].1.clone() }
+    while i < a.len() {
+        into.push(a[i].clone())
+        i += 1
+    }
+    while j < b.len() {
+        into.push(b[j].clone())
+        j += 1
+    }
+    into
 }
 
 fn offer_lists<H: Storable>(mut m: Machine<H>) {
