@@ -45,5 +45,5 @@ What a soldier shows is in `network.soldiers.list[id.at].shown`; `look_side` is 
 BLOOD=<blood tool> checks/parity.py --only receive
 ```
 
-The second one lets the C++ classes write random messages, one session in five with damaged ones, and compares every field after each
+The second one lets the C++ classes write random messages, one session in four with damaged ones, and compares every field after each
 message and each guess.

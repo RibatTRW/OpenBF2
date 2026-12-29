@@ -72,7 +72,7 @@ priv fn read_object(mut w: game.World, mut s: net.BitStream) -> bool {
     }
     let before = s.at()
     let time: f32 = 1000.0f32 * w.network.ghosts.time.to_f32()
-    if !read_all(mut w, mut s, net, time, anew, false, .None) { return false }
+    if !read_all(mut w, mut s, net, time, anew, false, .None) || failed(w) { return false }
     if s.at() - before == bits { return true }
     w.network.ghosts.error = 2
     false
@@ -113,7 +113,8 @@ priv fn read_other(mut w: game.World, mut s: net.BitStream, net: u32, who: Other
             game.rules.players.follow(mut w, player, update, whole)
         }
     }
-    if b.at - start == bits.to_u64() && s.skip(bits) { return true }
+    // Passing over nothing counts as a failure.
+    if b.at - start == bits.to_u64() && (bits == 0 || s.skip(bits)) { return true }
     w.network.ghosts.error = 2
     false
 }
@@ -233,14 +234,23 @@ priv fn keep_baseline(mut w: game.World, net: u32, slot: u64, from_start: bool) 
     true
 }
 
-/// A vector of a baseline. Past the end C++ reads what lies behind it; here that is no movement at all.
-pub fn Baseline.vector(b: Baseline, at: u32) -> game.Vec3 {
+/// A vector of a baseline. An own vehicle with many parts goes on past the end, as shipped: there lie the baseline's
+/// `cursor` and then the next baseline.
+pub fn baseline_vector(w: game.World, slot: u64, at: u32) -> game.Vec3 {
     let v: [f32; 3] = [0.0; 3]
-    for i in 0..3u32 {
-        let k = (at + i * 2).to_u64()
-        if k + 1 < b.words.len() { v[i.to_u64()] = std.f32.from_bits(b.words[k].to_u32() | (b.words[k + 1].to_u32() << 16)) }
+    for i in 0..3u64 {
+        let k = slot * (WORDS + 1).to_u64() + at.to_u64() + i * 2
+        v[i] = std.f32.from_bits(word_at(w, k) | (word_at(w, k + 1) << 16))
     }
     game.Vec3 { x: v[0], y: v[1], z: v[2] }
+}
+/// Past the last baseline C++ reads memory that belongs to something else. Here that is 0.
+priv fn word_at(w: game.World, at: u64) -> u32 {
+    let one = (WORDS + 1).to_u64()
+    let slot = at / one
+    if slot >= w.network.ghosts.baselines.len() { return 0 }
+    let i = at % one
+    if i == WORDS.to_u64() { w.network.ghosts.baselines[slot].cursor & 0xFFFF } else { w.network.ghosts.baselines[slot].words[i].to_u32() }
 }
 pub fn Baseline.set_vector(mut b: Baseline, at: u32, v: game.Vec3) {
     let parts: [f32; 3] = [v.x, v.y, v.z]

@@ -76,17 +76,38 @@ pub struct Shown {
 @derive(Copy, Eq)
 pub struct Soldier { records: [Record; 4], shown: Shown }
 
+@derive(Copy, Eq)
+pub struct Bag { template: u32, items: i32 }
+/// What a soldier can carry when its template does not say.
+const ITEMS: i32 = 6
+
 pub struct State {
     /// By the place of the object in `game.objects.State.list`.
     list: Vec<Soldier>
     /// The ladders and ziplines of the map, by the number the server knows them by.
     ladders: Vec<u32>
     ziplines: Vec<u32>
-    /// How many items a soldier carries, from its template.
-    items: i32
+    /// How many items a soldier can carry, by the number of its template.
+    bags: Vec<Bag>
 }
 
-pub fn State.new() -> State { State { list: [], ladders: [], ziplines: [], items: 10 } }
+pub fn State.new() -> State { State { list: [], ladders: [], ziplines: [], bags: [] } }
+
+/// Set when the soldier's template is read. The server sends the item in hands in as many bits as this needs.
+pub fn set_items(mut w: game.World, template: u32, items: i32) {
+    for i in 0..w.network.soldiers.bags.len() {
+        if w.network.soldiers.bags[i].template == template {
+            w.network.soldiers.bags[i].items = items
+            return
+        }
+    }
+    w.network.soldiers.bags.push(Bag { template, items })
+}
+pub fn items_of(w: game.World, id: game.objects.ObjectId) -> i32 {
+    let template = w.objects.templates[game.objects.get(w, id).template].number
+    for bag in w.network.soldiers.bags { if bag.template == template { return bag.items } }
+    ITEMS
+}
 
 pub fn attach(mut w: game.World, id: game.objects.ObjectId) {
     while w.network.soldiers.list.len() <= id.at { w.network.soldiers.list.push(Soldier { records: [Record {}; 4], shown: Shown {} }) }
