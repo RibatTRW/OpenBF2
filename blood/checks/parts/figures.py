@@ -68,6 +68,7 @@ def blink_script(seed, scenarios, steps):
         lines.append("new")
         count = r.randint(1, 4)
         kinds = []
+        forced_no_output = False
         for _ in range(count):
             kind = r.choice("nnhf")
             smooth = 0
@@ -76,7 +77,11 @@ def blink_script(seed, scenarios, steps):
                 has_gate = r.randrange(2) if smooth else 0
                 lines.append(f"f {has_gate} {r.randrange(2)} {r.randrange(2)} {r.randrange(2)} {number(r)} {number(r)} {smooth}")
             else:
-                lines.append(f"{kind} {r.randrange(2)} {r.randrange(1, 4)} {number(r)} {number(r)} {number(r)} {number(r)} {r.randrange(2)}")
+                has_out = r.randrange(2)
+                if not forced_no_output:
+                    has_out = 0
+                    forced_no_output = True
+                lines.append(f"{kind} {r.randrange(2)} {has_out} {number(r)} {number(r)} {number(r)} {number(r)} {r.randrange(2)}")
             kinds.append((kind, smooth))
         for _ in range(steps):
             op = r.random()
@@ -111,7 +116,8 @@ def widescreen_script(seed, scenarios, steps):
     r = random.Random(seed)
     lines = []
     paths = ["mods/bf2", "mods/bf2/", "MODS\\BF2", "/x/mods/bf2", "mods/bf2x", "mods/pr", "x/mods/bf2/",
-             "C:\\Games\\BF2\\mods\\bf2\\", "mods/BF2\\", "mods/bf2/extra"]
+             "C:\\Games\\BF2\\mods\\bf2\\", "mods/BF2\\", "mods/bf2/extra", "ééééé",
+             "C:\\Games\\模组", "C:\\Games\\模组\\mods\\bf2"]
     for _ in range(scenarios):
         lines.append("state")
         lines.append("policy")
@@ -155,6 +161,7 @@ def occupied_script(seed, scenarios, steps):
         has_name = r.randrange(2)
         name = r.choice(["seat", "Seat_1", "x"])
         lines.append(f"new {r.randrange(2)} {has_name} {name} {r.choice(seats)} {r.choice([0, 16, 32, -8])} {r.choice([0, 12, 24])}")
+        lines.append(f"debug {r.randrange(2)}")
         for _ in range(steps):
             op = r.random()
             if op < 0.15:
@@ -191,9 +198,12 @@ def kit_script(seed, scenarios, steps):
             r.randrange(2), r.randrange(2), r.randrange(2), r.choice([1, 2, 3, 4]),
             r.choice([-1, 0, 1, 2]), r.choice([0, 0, -1, 2]), r.choice([0, 1, 2, 3]),
             r.randrange(2), r.choice([0, 1, 2]), r.randrange(2)))
+        lines.append(f"refuse {r.choice([-1, 0, 1, 2, 4, 7, 8, 9])}")
         for _ in range(steps):
             op = r.random()
-            if op < 0.08:
+            if op < 0.05:
+                lines.append(f"refuse {r.choice([-1, 0, 1, 2, 4, 7, 8, 9])}")
+            elif op < 0.12:
                 lines.append("reset")
             elif op < 0.16:
                 lines.append("suicide")
@@ -221,6 +231,8 @@ def ammo_script(seed, scenarios, steps):
             r.randrange(2), r.randrange(2), r.choice([0, 1, 3, 4, 5, 7, 8, 11, 12, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 27, 28, 30]),
             r.randrange(2), r.randrange(2)))
         lines.append(f"a4 {r.randrange(2)}")
+        lines.append("f018 1")
+        lines.append("f13a 1")
         for _ in range(steps):
             op = r.random()
             if op < 0.16:
@@ -253,6 +265,18 @@ def vehicle_script(seed, scenarios, steps):
         lines.append("world {} {} {} {} {} {} {}".format(
             r.randrange(2), r.choice([0, 1, 3, 4, 5, 9]), r.randrange(2), r.randrange(2),
             r.randrange(2), r.randrange(2), r.randrange(2)))
+        lines.append("set f170 7")
+        lines.append("set f294 1")
+        lines.append("set gui 5")
+        lines.append("set a4 3")
+        lines.append("set pass 1")
+        lines.append("set turret 1")
+        lines.append("set para 1")
+        lines.append("set f020 1")
+        lines.append(f"set f01c {bits(12.5)}")
+        lines.append(f"set f018 {bits(3.25)}")
+        lines.append(f"set health {bits(80.0)}")
+        lines.append(f"set armor {bits(45.5)}")
         for _ in range(steps):
             op = r.random()
             if op < 0.12:
@@ -300,33 +324,43 @@ def check(ctx, damaged):
     if not engine.exists():
         ctx.cxx_compile([common.CHECKS / "cpp/figures.cpp", *(ENGINE / s for s in SOURCES)], FLAGS, engine,
                         includes=INCLUDES, link=["-Wl,--gc-sections", "-Wl,--unresolved-symbols=ignore-all", "-pthread"])
-    mutations = [DAMAGES[mode] for mode in SCRIPTS] if damaged else []
-    if damaged:
-        mutations.append(COLOR_DAMAGE)
-    tag = "damaged" if damaged else "clean"
-    port = folder / f"check_figures-{tag}"
-    if not port.exists():
-        ctx.blood_build(ctx.workspace(f"figures-{tag}", mutations=mutations, programs=["check_figures"]),
-                        "check_figures.main", port)
-    lines = different = 0
-    seconds = [0.0, 0.0]
     modes = [("colors", None)] + list(SCRIPTS.items())
+    rows = []
+    clean_port = None
+    if not damaged:
+        clean_port = folder / "check_figures-clean"
+        if not clean_port.exists():
+            ctx.blood_build(ctx.workspace("figures-clean", programs=["check_figures"]),
+                            "check_figures.main", clean_port)
     for mode, extra in modes:
         if extra is not None:
             steps = folder / f"{mode}.txt"
             steps.write_text(extra)
             args = [mode, str(steps)]
         else:
-            steps = None
             args = [mode]
+        if damaged:
+            mutation = COLOR_DAMAGE if mode == "colors" else DAMAGES[mode]
+            port = folder / f"check_figures-damaged-{mode}"
+            if not port.exists():
+                ctx.blood_build(ctx.workspace(f"figures-damaged-{mode}", mutations=[mutation],
+                                              programs=["check_figures"]),
+                                "check_figures.main", port)
+            tag = "damaged"
+        else:
+            port = clean_port
+            tag = "clean"
         files = [folder / f"{side}-{mode}-{tag}.out" for side in ("cpp", "blood")]
-        seconds[0] += play(engine, args, files[0])
-        seconds[1] += play(port, args, files[1])
+        cpp_seconds = play(engine, args, files[0])
+        blood_seconds = play(port, args, files[1])
+        lines = different = 0
         with open(files[0], "rb") as a, open(files[1], "rb") as b:
             for x, y in itertools.zip_longest(a, b):
                 lines += 1
                 different += x != y
-    if not lines:
-        raise common.Failed(f"{NAME}: nothing was printed")
-    return [common.Row(NAME, "functions", lines, different, seconds[0] * 1e9 / lines, seconds[1] * 1e9 / lines,
-                       "blinking, colours, widescreen layout, occupied vehicle data and node, kit selection, ammo and vehicle display state, every field after every call")]
+        if not lines:
+            raise common.Failed(f"{NAME}: nothing was printed for {mode}")
+        rows.append(common.Row(NAME, f"functions, {mode}", lines, different,
+                               cpp_seconds * 1e9 / lines, blood_seconds * 1e9 / lines,
+                               f"{mode}, every field after every call"))
+    return rows

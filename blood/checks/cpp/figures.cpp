@@ -75,9 +75,18 @@ namespace world { PlayerManager* playerManager = nullptr; }
 namespace dice { namespace meme { TransformBoundsFilter transformBoundsFilter = nullptr; } }
 static std::string g_kit_trace;
 static bool g_ammo_positioned = false;
+static unsigned g_ammo_pointer_x = 0, g_ammo_pointer_y = 0;
 static std::string g_ammo_trace;
 static std::string g_vehicle_trace;
-namespace dice { namespace meme { bool positionPointer(System*, Pointer*, float, float) { g_ammo_positioned = true; g_ammo_trace += 'P'; return true; } } }
+namespace dice { namespace meme {
+bool positionPointer(System*, Pointer*, float x, float y) {
+    g_ammo_positioned = true;
+    std::memcpy(&g_ammo_pointer_x, &x, 4);
+    std::memcpy(&g_ammo_pointer_y, &y, 4);
+    g_ammo_trace += 'P';
+    return true;
+}
+} }
 [[noreturn]] static void fixtureUnsupported(const char* name)
 {
     std::fprintf(stderr, "[FRAGMENT] unsupported %s\n", name);
@@ -102,17 +111,17 @@ bool HudInformationAdapter::setSelectedKit(int kit)
 {
     bool result = true;
     for (int i = 0; i <= 7; ++i) {
-        result = setBool("", i == kit);
+        result = setBool("PlayerKitIcon" + std::to_string(i) + "SelectShow", i == kit);
         if (!result) break;
     }
     return result;
 }
 void HudInformationAdapter::setSelectedTeam(int team)
 {
-    setBool("", team == 1);
-    setBool("", team == 2);
+    setBool("Team1Selected", team == 1);
+    setBool("Team2Selected", team == 2);
 }
-void HudInformationAdapter::setTeam(int) { g_kit_trace += 'T'; }
+void HudInformationAdapter::setTeam(int team) { g_kit_trace += "T(" + std::to_string(team) + ")"; }
 BF2HudManager::BF2HudManager() {}
 BF2HudManager::~BF2HudManager() {}
 }
@@ -162,16 +171,24 @@ struct RecordingSystem : public dice::meme::System {
 struct RecordingStream : public dice::meme::Stream {
     std::string visited;
     bool isPassive() override { visited += "P"; return true; }
-    bool streamInt(int*, const char* label) override { visited += "i:" + std::string(label ? label : "") + ";"; return true; }
-    bool streamBool(bool*, const char* label) override { visited += "b:" + std::string(label ? label : "") + ";"; return true; }
+    bool streamInt(int* value, const char* label) override {
+        visited += "i:" + std::string(label ? label : "") + "=" + std::to_string(*value) + ";"; return true;
+    }
+    bool streamBool(bool* value, const char* label) override {
+        visited += "b:" + std::string(label ? label : "") + "=" + (*value ? "1" : "0") + ";"; return true;
+    }
     bool streamData(dice::meme::System*, dice::meme::Data*& data, const char* label, dice::meme::TypeDescriptor*) override {
         visited += "d:" + std::string(label ? label : "") + "=" + (data ? data->getName() : "null") + ";";
         return true;
     }
-    bool streamNode0x88(dice::meme::System*, dice::meme::Node*&, const char* label, dice::meme::TypeDescriptor*) override {
-        visited += "n:" + std::string(label ? label : "") + ";";
+    bool streamNode0x88(dice::meme::System*, dice::meme::Node*& node, const char* label, dice::meme::TypeDescriptor*) override {
+        visited += "n:" + std::string(label ? label : "") + "=" + (node ? "set" : "null") + ";";
         return true;
     }
+};
+struct OccupiedHud : BF2HudManager {
+    dice::meme::System* system = nullptr;
+    dice::hfe::menu::Ref2System* getSystem() override { return reinterpret_cast<dice::hfe::menu::Ref2System*>(system); }
 };
 
 void blink(const char* path) {
@@ -314,9 +331,8 @@ void ws(const char* path) {
             std::string rest; std::getline(in, rest);
             if (!rest.empty() && rest[0] == ' ') rest.erase(0, 1);
             dice::hfe::hud::widescreen::configureMod(rest);
-            // Mirror the private flag: attach needs vanilla true to observe through enabled().
-            // configureMod writes a translation-unit static; refresh through attach on id 1 later is
-            // observed by enabled(), but print the process-wide policy by probing a detached scratch.
+            // configureMod writes the process-wide policy; the policy command observes it later
+            // by attaching and detaching a scratch system.
             std::printf("mod\n");
             continue;
         }
@@ -384,6 +400,8 @@ void occupied(const char* path) {
     std::ifstream script(path);
     std::string line;
     RecordingSystem system;
+    OccupiedHud hud;
+    dice::hfe::hudManager = &hud;
     dice::meme::BfOccupiedVehicleData* data = nullptr;
     dice::meme::BfOccupiedVehicleNode* node = nullptr;
     std::map<int, int> ints;
@@ -391,6 +409,9 @@ void occupied(const char* path) {
     auto printData = [&]() {
         std::printf("textures");
         for (int i = 0; i < 8; ++i) std::printf(" %d", data ? int(data->m_textures[i]) : -1);
+        std::printf(" | loaded");
+        if (system.loaded.empty()) std::printf(" -");
+        for (auto& p : system.loaded) std::printf(" %s", p.c_str());
         std::printf("\n");
     };
     while (std::getline(script, line)) {
@@ -402,13 +423,17 @@ void occupied(const char* path) {
             delete node; delete data;
             system.loaded.clear(); system.drawn.clear(); ints.clear(); intOrder.clear();
             ints[0] = 0; intOrder.push_back(0);
-            // BfOccupiedVehicleData loads through hudManager's system when both exist.
+            hud.system = has_system ? &system : nullptr;
             data = new dice::meme::BfOccupiedVehicleData("OccupiedData");
-            for (int i = 0; i < 8; ++i) data->m_textures[i] = has_system ? i + 1 : 0;
             node = new dice::meme::BfOccupiedVehicleNode(has_name ? name.c_str() : nullptr, seat, width, height);
             printData();
             std::printf("node %s %d %u %u\n", node->getName() ? node->getName() : "null", node->m_seat,
                         bits(node->m_width), bits(node->m_height));
+            continue;
+        }
+        if (op == "debug") {
+            int v; in >> v; node->m_drawDebugPicture = v != 0;
+            std::printf("debug %d\n", v);
             continue;
         }
         if (op == "icon") {
@@ -479,6 +504,7 @@ void occupied(const char* path) {
         }
     }
     delete node; delete data;
+    dice::hfe::hudManager = nullptr;
 }
 using namespace dice::hfe;
 using namespace dice::hfe::hud;
@@ -502,26 +528,48 @@ struct KitLogic : LogicBoundary {
 struct KitPlayer : world::PlayerBoundary {
     bool alive = false, leader = false, unlocked = false;
     int kit = 2, chosen = 0, squad = 0, team = 1;
+    std::map<std::pair<int, int>, int> chosen_by;
+    std::map<std::pair<int, int>, bool> unlocked_by;
     bool getIsAlive() const override { g_kit_trace += 'A'; return alive; }
     bool getIsSquadLeader() const override { g_kit_trace += 'L'; return leader; }
     int getKit() const override { g_kit_trace += 'K'; return kit; }
     int getTeam() const override { g_kit_trace += 'T'; return team; }
     int getSquadId() const override { g_kit_trace += 'S'; return squad; }
-    int getChosenUnlockLevel(int, int) const override { g_kit_trace += 'C'; return chosen; }
-    bool isUnlocked(int, int, int) override { g_kit_trace += 'U'; return unlocked; }
-    void setChosenUnlockLevel(int, int, int next) override { g_kit_trace += 'W'; chosen = next; }
+    int getChosenUnlockLevel(int k, int t) const override {
+        g_kit_trace += "C(" + std::to_string(k) + "," + std::to_string(t) + ")";
+        auto it = chosen_by.find({k, t});
+        return it == chosen_by.end() ? chosen : it->second;
+    }
+    bool isUnlocked(int k, int t, int level) override {
+        g_kit_trace += "U(" + std::to_string(k) + "," + std::to_string(t) + "," + std::to_string(level) + ")";
+        auto it = unlocked_by.find({k, t});
+        return it == unlocked_by.end() ? unlocked : it->second;
+    }
+    void setChosenUnlockLevel(int k, int t, int next) override {
+        g_kit_trace += "W(" + std::to_string(k) + "," + std::to_string(t) + "," + std::to_string(next) + ")";
+        chosen_by[{k, t}] = next;
+    }
 };
 struct KitAdapter : HudInformationAdapter {
     bool spawn_show = false;
     int writes = 0;
-    bool setBool(std::string, bool) override { g_kit_trace += 'B'; ++writes; return true; }
-    bool getBool(std::string) override { g_kit_trace += 'b'; return spawn_show; }
+    int refuse_at = -1;
+    bool setBool(std::string key, bool value) override {
+        bool refuse = writes == refuse_at;
+        ++writes;
+        g_kit_trace += "B(" + key + "," + (value ? "1" : "0") + ")";
+        return !refuse;
+    }
+    bool getBool(std::string key) override { g_kit_trace += "b(" + key + ")"; return spawn_show; }
 };
 struct KitInformation : HudInformationLayer {
     int updated_team = -1;
     std::string death;
     void updateKits(int team) override { g_kit_trace += 'I'; updated_team = team; }
-    void setDeathMessage(std::wstring) override { g_kit_trace += 'D'; death = "suicide"; }
+    void setDeathMessage(std::wstring text) override {
+        g_kit_trace += 'D';
+        death.assign(text.begin(), text.end());
+    }
 };
 struct KitHud : BF2HudManager {
     int mode = 0, last_mode = -1, help = -1;
@@ -534,7 +582,10 @@ struct KitHud : BF2HudManager {
     HudQuestionManager* getQuestionManager() override { g_kit_trace += '?'; return nullptr; }
     void leaveSquad() override { g_kit_trace += 'Q'; }
     void disableVOHelpMessage(int id) override { g_kit_trace += 'V'; help = id; }
-    std::wstring getLocalizedString(std::string key) override { g_kit_trace += 'N'; localized_key = key; return L"suicide"; }
+    std::wstring getLocalizedString(std::string key) override {
+        g_kit_trace += 'N'; localized_key = key;
+        return std::wstring(key.begin(), key.end());
+    }
     HudInformationAdapter* getInformationAdapter() override { return adapter; }
     HudMap* getMap() override { return map; }
 };
@@ -569,8 +620,9 @@ void kit(const char* path) {
         players.result = nullptr;
         player.alive = false; player.leader = false; player.kit = 2; player.team = 1;
         player.squad = 0; player.chosen = 0; player.unlocked = false;
+        player.chosen_by.clear(); player.unlocked_by.clear();
         logic.request_kind = 0; logic.request_kit = 0; logic.request_unlock = 0; logic.request_team = 0;
-        adapter.spawn_show = false; adapter.writes = 0;
+        adapter.spawn_show = false; adapter.writes = 0; adapter.refuse_at = -1;
         information.updated_team = -1; information.death.clear();
         hud.mode = 0; hud.last_mode = -1; hud.last_save = false; hud.help = -1; hud.localized_key.clear();
         events.category = -1; events.id = -1; events.data_null = false;
@@ -600,8 +652,10 @@ void kit(const char* path) {
             players.result = has ? &player : nullptr;
             player.alive = alive != 0; player.leader = leader != 0; player.kit = kitv;
             player.team = team; player.squad = squad; player.chosen = chosen;
+            player.chosen_by.clear(); player.unlocked_by.clear();
             player.unlocked = unlocked != 0; hud.mode = mode; adapter.spawn_show = spawnshow != 0;
-        } else if (op == "reset") sel->reset();
+        } else if (op == "refuse") { int at; in >> at; adapter.refuse_at = at; }
+        else if (op == "reset") sel->reset();
         else if (op == "suicide") sel->suicide();
         else if (op == "setspawn") { int g; in >> g; sel->setSpawnGroup(g); }
         else if (op == "selectkit") { int k; in >> k; sel->selectKit(k); }
@@ -646,6 +700,7 @@ void ammo(const char* path) {
         delete a;
         system.loaded.clear();
         g_ammo_positioned = false;
+        g_ammo_pointer_x = 0; g_ammo_pointer_y = 0;
         g_kit_trace.clear();
         g_ammo_trace.clear();
         hud.mode = 24; hud.ptr = false; hud.unk1e8 = false; hud.enable_mode = -1;
@@ -658,7 +713,7 @@ void ammo(const char* path) {
         std::printf("ammo f010=%s f014=%s f018=%d f01c=%s f020=%s f02c=%s f090=%s f094=%s f0a0=%d f0a4=%d"
             " f0ac=%d f0ad=%d f0ae=%d f0af=%d f0b0=%d f0e8=%d f0e9=%d f0ea=%d f0eb=%d f0f8=%s"
             " f131=%d f132=%d f133=%d f134=%d f13a=%d f13b=%d f13c=%d f13d=%d f13e=%d"
-            " f148=%s f164=%s f18c=%d f1a0=%s f1a4=%s | ptr=%d loaded=%s pos=%d emode=%d trace=%s\n",
+            " f148=%s f164=%s f18c=%d f1a0=%s f1a4=%s | ptr=%d loaded=%s pos=%d px=%u py=%u emode=%d trace=%s\n",
             sb(a->m_field010).c_str(), sb(a->m_field014).c_str(), a->m_field018 ? 1 : 0,
             sb(a->m_field01c).c_str(), sb(a->m_field020).c_str(), sb(a->m_field02c).c_str(),
             sb(a->m_field090).c_str(), sb(a->m_field094).c_str(), a->m_field0a0, a->m_field0a4 ? 1 : 0,
@@ -669,7 +724,8 @@ void ammo(const char* path) {
             a->m_field13a ? 1 : 0, a->m_field13b ? 1 : 0, a->m_field13c ? 1 : 0, a->m_field13d ? 1 : 0,
             a->m_field13e ? 1 : 0, txt(a->m_field148).c_str(), txt(a->m_field164).c_str(),
             a->m_field18c ? 1 : 0, txt(a->m_field1a0).c_str(), txt(a->m_field1a4).c_str(),
-            hud.ptr ? 1 : 0, loaded.c_str(), g_ammo_positioned ? 1 : 0, hud.enable_mode,
+            hud.ptr ? 1 : 0, loaded.c_str(), g_ammo_positioned ? 1 : 0,
+            g_ammo_pointer_x, g_ammo_pointer_y, hud.enable_mode,
             g_ammo_trace.empty() ? "-" : g_ammo_trace.c_str());
     };
     while (std::getline(script, line)) {
@@ -684,6 +740,8 @@ void ammo(const char* path) {
             hud.mode = mode; hud.ptr = ptr != 0; hud.unk1e8 = unk != 0;
         }
         else if (op == "a4") { int v; in >> v; a->m_field0a4 = v != 0; }
+        else if (op == "f018") { int v; in >> v; a->m_field018 = v != 0; }
+        else if (op == "f13a") { int v; in >> v; a->m_field13a = v != 0; }
         else if (op == "f20") { unsigned u; in >> u; a->m_field020 = at_bits(u); }
         else if (op == "firerate") { int v; in >> v; std::string r = a->getFireRateIconPath(v); a->updateString(&a->m_field1a4, r.c_str()); }
         else if (op == "pclips") { int v; in >> v; a->updatePrimaryClips(v); }
@@ -811,6 +869,21 @@ void vehicle(const char* path) {
         else if (op == "repair") { int c; in >> c; v->setCloseToRepair(c != 0); }
         else if (op == "ammo") { int c; in >> c; v->setCloseToAmmo(c != 0); }
         else if (op == "gui") { (void)v->getGuiIndex(); }
+        else if (op == "set") {
+            std::string name; unsigned u; in >> name >> u;
+            if (name == "f170") v->m_field170 = int(u);
+            else if (name == "f294") v->m_field294 = u != 0;
+            else if (name == "gui") v->m_guiIndex = int(u);
+            else if (name == "a4") v->m_field0a4 = int(u);
+            else if (name == "pass") v->m_vehiclePassengersShow = u != 0;
+            else if (name == "turret") v->m_turretIconShow = u != 0;
+            else if (name == "para") v->m_usingParachute = u != 0;
+            else if (name == "f020") v->m_field020 = u != 0;
+            else if (name == "f01c") v->m_field01c = at_bits(u);
+            else if (name == "f018") v->m_field018 = at_bits(u);
+            else if (name == "health") v->m_playerHealth = at_bits(u);
+            else if (name == "armor") v->m_vehicleArmor = at_bits(u);
+        }
         print();
     }
     delete v;

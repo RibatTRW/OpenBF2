@@ -1,7 +1,25 @@
 /// Occupied-vehicle HUD data and node, from Code/BF2/Menu/BfOccupiedVehicleData.cpp and
-/// BfOccupiedVehicleNode.cpp. The eight texture paths are loaded through the HUD system; a map of
-/// seat position to icon index chooses one, clamped to 0..7 as the shipped getter does.
+/// BfOccupiedVehicleNode.cpp. The eight texture paths are loaded in order through the HUD
+/// system; a map of seat position to icon index chooses one, clamped to 0..7 as the shipped
+/// getter does.
 namespace menu.figures
+
+/// The texture-loading surface the occupied data reads from the HUD system. A host supplies one
+/// system per menu; the loaded list keeps the requested paths and the handle counter assigns one
+/// handle per successful load, as a recording system does.
+pub struct TextureSystem {
+    loaded: Vec<str>
+    next_handle: i32
+}
+
+pub fn TextureSystem.new() -> TextureSystem { TextureSystem { loaded: [], next_handle: 0 } }
+
+pub fn load_texture(mut s: TextureSystem, path: str, menu_path: bool) -> i32 {
+    let _ = menu_path
+    s.loaded.push(path.clone())
+    s.next_handle += 1
+    s.next_handle
+}
 
 pub const TEXTURE_PATHS: [str; 8] = [
     "Ingame/GeneralIcons/empty.tga",
@@ -21,13 +39,14 @@ pub struct OccupiedData {
     textures: [i32; 8]
 }
 
-pub fn OccupiedData.new(has_system: bool) -> OccupiedData {
-    // The fixture system returns a nonzero handle for every loaded path; without a system the
-    // eight handles stay zero.
-    let textures: [i32; 8] = if has_system {
-        [1, 2, 3, 4, 5, 6, 7, 8]
-    } else {
-        [0, 0, 0, 0, 0, 0, 0, 0]
+pub fn OccupiedData.new(mut system: TextureSystem, has_system: bool) -> OccupiedData {
+    let textures: [i32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    if has_system {
+        let i: u64 = 0
+        while i < 8 {
+            textures[i] = load_texture(mut system, TEXTURE_PATHS[i].clone(), true)
+            i += 1
+        }
     }
     OccupiedData { icons: [], textures }
 }
@@ -82,7 +101,8 @@ pub fn data_type_name() -> str { "dice::meme::BfOccupiedVehicleData".clone() }
 /// The property rows this node streams and the order they are visited.
 pub fn stream_properties(n: OccupiedNode) -> str {
     let data = if n.has_data { "OccupiedData".clone() } else { "null".clone() }
-    "n:Next node;i:Position;b:Draw debug pic;d:BfOccupiedVehicleData=$data;".clone()
+    let debug = if n.draw_debug_picture { "1".clone() } else { "0".clone() }
+    "n:Next node=null;i:Position=${n.seat};b:Draw debug pic=${debug};d:BfOccupiedVehicleData=${data};".clone()
 }
 
 pub fn OccupiedNode.new(has_name: bool, name: str, seat: i32, width: i32, height: i32) -> OccupiedNode {
@@ -122,45 +142,19 @@ pub struct Paint {
 /// bounds by the bound integers; a missing seat icon is still drawn, tinted transparent black.
 pub fn paint(n: OccupiedNode, d: OccupiedData, ints: Vec<i32>,
              bounds: menu.Rect, has_clip: bool, clip: menu.Rect) -> Paint {
-    let blank = menu.Quad {
-        has_clip: false,
-        clip: menu.Rect.new(0.0, 0.0, 0.0, 0.0, 0.0),
-        blend: 1, src_blend: 7, dst_blend: 8,
-        corners: [
-            menu.QuadCorner { x: 0.0, y: 0.0, z: 0.0, color: menu.Color.white() },
-            menu.QuadCorner { x: 0.0, y: 0.0, z: 0.0, color: menu.Color.white() },
-            menu.QuadCorner { x: 0.0, y: 0.0, z: 0.0, color: menu.Color.white() },
-            menu.QuadCorner { x: 0.0, y: 0.0, z: 0.0, color: menu.Color.white() },
-        ],
-    }
+    let blank = menu.quad_from_rect(menu.Rect.new(0.0, 0.0, 0.0, 0.0, 0.0), false,
+        menu.Rect.new(0.0, 0.0, 0.0, 0.0, 0.0), menu.Color.white())
     if !n.has_data { return Paint { painted: false, texture: 0, has_clip, clip, quad: blank } }
     let texture = get_occupant_texture(d, n.seat)
     let px: i32 = if n.has_bind_x { ints[n.bind_x.to_u64()] } else { n.zero }
     let py: i32 = if n.has_bind_y { ints[n.bind_y.to_u64()] } else { n.zero }
     let x: f32 = px.to_f32() + bounds.x
     let y: f32 = py.to_f32() + bounds.y
-    let right: f32 = (x.to_f64() + n.width.to_f64()).to_f32()
-    let bottom: f32 = (y.to_f64() + n.height.to_f64()).to_f32()
-    let z: f32 = 0.0
-    let white = menu.Color.white()
-    let q = menu.Quad {
-        has_clip,
-        clip,
-        blend: 1, src_blend: 7, dst_blend: 8,
-        corners: [
-            menu.QuadCorner { x, y, z, color: white },
-            menu.QuadCorner { x: right, y, z, color: white },
-            menu.QuadCorner { x: right, y: bottom, z, color: white },
-            menu.QuadCorner { x, y: bottom, z, color: white },
-        ],
-    }
+    let placed = menu.Rect.new(x, y, n.width, n.height, 0.0)
+    let q = menu.quad_from_rect(placed, has_clip, clip, menu.Color.white())
     if texture == 0 {
         let transparent = menu.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
-        let i = 0u64
-        while i < 4 {
-            q.corners[i].color = transparent
-            i += 1
-        }
+        menu.color_quad(mut q, transparent)
     }
     Paint { painted: true, texture, has_clip, clip, quad: q }
 }

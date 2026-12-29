@@ -344,7 +344,8 @@ priv fn show_occupied_name(n: menu.figures.OccupiedNode) -> str {
 priv fn occupied_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let text = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
     let out: Vec<str> = []
-    let data = menu.figures.OccupiedData.new(false)
+    let system = menu.figures.TextureSystem.new()
+    let data = menu.figures.OccupiedData.new(mut system, false)
     let node = menu.figures.OccupiedNode.new(false, "", 0, 0, 0)
     let ints: Vec<i32> = []
     let z: u64 = 0
@@ -359,16 +360,28 @@ priv fn occupied_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
             let seat = num(f[4])
             let width = num(f[5])
             let height = num(f[6])
-            data = menu.figures.OccupiedData.new(has_system)
+            system.loaded.clear()
+            system.next_handle = 0
+            data = menu.figures.OccupiedData.new(mut system, has_system)
             node = menu.figures.OccupiedNode.new(has_name, node_name, seat, width, height)
             z = 0u64
             while z < 8u64 { ints[z] = 0i32; z += 1u64 }
             let ts = "textures"
             for t in data.textures { ts = "${ts} ${t}" }
+            ts = "${ts} | loaded"
+            if system.loaded.len() == 0 {
+                ts = "${ts} -"
+            } else {
+                for p in system.loaded { ts = "${ts} ${p}" }
+            }
             out.push(ts)
             let wb = bits(node.width)
             let hb = bits(node.height)
             out.push("node ${show_occupied_name(node)} ${node.seat} ${wb} ${hb}")
+        } else if op == "debug" {
+            let v = num(f[1])
+            node.draw_debug_picture = v != 0
+            out.push("debug ${v}")
         } else if op == "icon" {
             let pos = num(f[1])
             let icon = num(f[2])
@@ -469,12 +482,14 @@ priv fn kit_line(k: menu.figures.Kit) -> str {
 priv fn kit_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let text = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
     let k = menu.figures.Kit.new()
+    k.record_calls = true
     let out: Vec<str> = []
     for line in text.lines() {
         let f = line.split(" ")
         let op = f[0]
         if op == "new" {
             k = menu.figures.Kit.new()
+            k.record_calls = true
         } else if op == "world" {
             k.has_player = num(f[1]) != 0
             k.player_alive = num(f[2]) != 0
@@ -484,8 +499,12 @@ priv fn kit_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             k.player_squad = num(f[6])
             k.chosen = num(f[7])
             k.unlocked_next = num(f[8]) != 0
+            k.chosen_overrides.clear()
+            k.unlocked_overrides.clear()
             k.hud_mode = num(f[9])
             k.spawn_show = num(f[10]) != 0
+        } else if op == "refuse" {
+            k.adapter_refuse_at = num(f[1])
         } else if op == "reset" {
             menu.figures.reset(mut k)
         } else if op == "suicide" {
@@ -528,20 +547,24 @@ priv fn ammo_line(a: menu.figures.Ammo) -> str {
     let s1a4 = if a.field1a4.len() == 0 { "-".clone() } else { a.field1a4.clone() }
     let loaded = if a.loaded_path.len() == 0 { "-".clone() } else { a.loaded_path.clone() }
     let trace = if a.trace.len() == 0 { "-".clone() } else { a.trace.clone() }
+    let px = bits(a.pointer_x)
+    let py = bits(a.pointer_y)
     let line = "ammo f010=${f010} f014=${f014} f018=${yes(a.field018)} f01c=${f01c} f020=${f020} f02c=${f02c} f090=${f090} f094=${f094} f0a0=${a.field0a0} f0a4=${yes(a.field0a4)} f0ac=${yes(a.field0ac)} f0ad=${yes(a.field0ad)} f0ae=${yes(a.field0ae)} f0af=${yes(a.field0af)} f0b0=${yes(a.field0b0)} f0e8=${yes(a.field0e8)} f0e9=${yes(a.field0e9)} f0ea=${yes(a.field0ea)} f0eb=${yes(a.field0eb)} f0f8=${f0f8}"
     line = "${line} f131=${yes(a.field131)} f132=${yes(a.field132)} f133=${yes(a.field133)} f134=${yes(a.field134)} f13a=${yes(a.field13a)} f13b=${yes(a.field13b)} f13c=${yes(a.field13c)} f13d=${yes(a.field13d)} f13e=${yes(a.field13e)} f148=${s148} f164=${s164} f18c=${yes(a.field18c)} f1a0=${s1a0} f1a4=${s1a4}"
-    "${line} | ptr=${yes(a.pointer_enabled)} loaded=${loaded} pos=${yes(a.pointer_positioned)} emode=${a.enable_mode} trace=${trace}"
+    "${line} | ptr=${yes(a.pointer_enabled)} loaded=${loaded} pos=${yes(a.pointer_positioned)} px=${px} py=${py} emode=${a.enable_mode} trace=${trace}"
 }
 
 priv fn ammo_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let text = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
     let a = menu.figures.Ammo.new()
+    a.record_calls = true
     let out: Vec<str> = []
     for line in text.lines() {
         let f = line.split(" ")
         let op = f[0]
         if op == "new" {
             a = menu.figures.Ammo.new()
+            a.record_calls = true
         } else if op == "world" {
             a.has_local = num(f[1]) != 0
             a.local_alive = num(f[2]) != 0
@@ -550,6 +573,10 @@ priv fn ammo_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             a.hud_unknown_1e8 = num(f[5]) != 0
         } else if op == "a4" {
             a.field0a4 = num(f[1]) != 0
+        } else if op == "f018" {
+            a.field018 = num(f[1]) != 0
+        } else if op == "f13a" {
+            a.field13a = num(f[1]) != 0
         } else if op == "f20" {
             a.field020 = real(f[1])
         } else if op == "firerate" {
@@ -592,7 +619,8 @@ priv fn vehicle_line(v: menu.figures.Vehicle) -> str {
     let warns = if warnings_text.len() == 0 { "-".clone() } else { warnings_text }
     let mine_key = if v.adapter_mine_key.len() == 0 { "-".clone() } else { v.adapter_mine_key.clone() }
     let trace = if v.trace.len() == 0 { "-".clone() } else { v.trace.clone() }
-    "vehicle gui=${v.gui_index} a4=${v.field0a4} f170=${v.field170} f294=${yes(v.field294)} killed=${yes(v.killed_state)} health=${health} armor=${armor} pass=${yes(v.vehicle_passengers_show)} turret=${yes(v.turret_icon_show)} para=${yes(v.using_parachute)} f020=${yes(v.field020)} f01c=${f01c} f018=${f018} | close=${yes(v.close_to_medic)}${yes(v.close_to_repair)}${yes(v.close_to_ammo)} | active=${yes(v.ability_heal_active)}${yes(v.ability_repair_active)}${yes(v.ability_ammo_active)} | warnings=${wcount}:${warns} | adapter=${yes(v.adapter_mine_set)}:${yes(v.adapter_mine_value)}:${mine_key} | trace=${trace}"
+    let gui = menu.figures.get_gui_index(v)
+    "vehicle gui=${gui} a4=${v.field0a4} f170=${v.field170} f294=${yes(v.field294)} killed=${yes(v.killed_state)} health=${health} armor=${armor} pass=${yes(v.vehicle_passengers_show)} turret=${yes(v.turret_icon_show)} para=${yes(v.using_parachute)} f020=${yes(v.field020)} f01c=${f01c} f018=${f018} | close=${yes(v.close_to_medic)}${yes(v.close_to_repair)}${yes(v.close_to_ammo)} | active=${yes(v.ability_heal_active)}${yes(v.ability_repair_active)}${yes(v.ability_ammo_active)} | warnings=${wcount}:${warns} | adapter=${yes(v.adapter_mine_set)}:${yes(v.adapter_mine_value)}:${mine_key} | trace=${trace}"
 }
 
 priv fn add_warning(mut v: menu.figures.Vehicle, id: i32) {
@@ -618,6 +646,7 @@ priv fn add_warning(mut v: menu.figures.Vehicle, id: i32) {
 priv fn vehicle_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let text = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
     let v = menu.figures.Vehicle.new()
+    v.record_calls = true
     let out: Vec<str> = []
     for line in text.lines() {
         let f = line.split(" ")
@@ -625,6 +654,7 @@ priv fn vehicle_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         v.trace = ""
         if op == "new" {
             v = menu.figures.Vehicle.new()
+            v.record_calls = true
         } else if op == "world" {
             v.has_player = num(f[1]) != 0
             v.game_status = num(f[2])
@@ -647,6 +677,21 @@ priv fn vehicle_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             menu.figures.set_close_to_ammo(mut v, num(f[1]) != 0)
         } else if op == "gui" {
             let _ = menu.figures.get_gui_index(v)
+        } else if op == "set" {
+            let name = f[1]
+            let iv = num(f[2])
+            if name == "f170" { v.field170 = iv }
+            else if name == "f294" { v.field294 = iv != 0 }
+            else if name == "gui" { v.gui_index = iv }
+            else if name == "a4" { v.field0a4 = iv }
+            else if name == "pass" { v.vehicle_passengers_show = iv != 0 }
+            else if name == "turret" { v.turret_icon_show = iv != 0 }
+            else if name == "para" { v.using_parachute = iv != 0 }
+            else if name == "f020" { v.field020 = iv != 0 }
+            else if name == "f01c" { v.field01c = real(f[2]) }
+            else if name == "f018" { v.field018 = real(f[2]) }
+            else if name == "health" { v.player_health = real(f[2]) }
+            else if name == "armor" { v.vehicle_armor = real(f[2]) }
         }
         out.push(vehicle_line(v))
     }
