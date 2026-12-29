@@ -29,36 +29,38 @@ pub fn added(mut w: game.World, id: game.objects.ObjectId) {
             groups.push(group)
         }
         if groups.is_empty() { continue }
+        let first = groups[0][0]
+        if !has_seat(w, first) && !w.network.ghosts.list[first.at].info.own_id && game.objects.get(w, first).parent.is_some() {
+            game.stop("only what a player can control and what hangs on nothing can have an id")
+        }
         let i = place_of(w, net)
         if i < w.network.ghosts.descriptors.len() && w.network.ghosts.descriptors[i].net == net { let _ = w.network.ghosts.descriptors.remove(i) catch { _ => return } }
         w.network.ghosts.descriptors.insert(i, Descriptor { net, id: groups[0][0], groups }) catch { _ => () }
     }
 }
 
-/// The server stopped using an id. Called by `game.network.remove` for each id it takes away.
+/// Whether the server sends anything about what a player can control, or about an object alone: only then it gets an id.
+/// `id` is the object at the top, `seat` what is asked about.
+pub fn is_sent(w: game.World, id: game.objects.ObjectId, seat: game.objects.ObjectId) -> bool {
+    !share(w, id, walk(w, seat)).is_empty()
+}
+
+/// The server stopped using an id. Called by `game.network.remove` for each id it takes away, and when a player leaves.
 pub fn removed(mut w: game.World, net: u32) {
     set_active(mut w, net, false)
+    w.network.ghosts.quiet = [n for n in w.network.ghosts.quiet if n != net]
     let i = place_of(w, net)
     if i == w.network.ghosts.descriptors.len() || w.network.ghosts.descriptors[i].net != net { return }
-    let _ = w.network.ghosts.descriptors.remove(i) catch { _ => return }
+    let gone = w.network.ghosts.descriptors.remove(i) catch { _ => return }
+    for group in gone.groups { for id in group { if is_ghost(w, id) { game.objects.set_net(mut w, id, .Some(0)) } } }
 }
 
 /// An object came back from the pool: nothing that was sent about it counts any more.
 pub fn start_again(mut w: game.World, id: game.objects.ObjectId) {
     if !is_ghost(w, id) { return }
-    match w.network.ghosts.list[id.at].kind {
-        .Kit => ()
-        .Soldier => {
-            forget(mut w, id)
-            game.network.soldier.start_again(mut w, id)
-        }
-        .Simple => {
-            forget(mut w, id)
-            game.network.simple.start_again(mut w, id)
-        }
-        .ControlObject | .Turret | .Engine | .Spring | .Projectile | .Item | .ControlPoint | .FreeCamera | .OverheadCamera
-        | .Target | .TriggerableTarget | .Destroyable => forget(mut w, id)
-    }
+    // The last messages of a soldier stay as they were, as shipped: the next one starts anew.
+    forget(mut w, id)
+    if w.network.ghosts.list[id.at].kind == .Simple { game.network.simple.start_again(mut w, id) }
 }
 priv fn forget(mut w: game.World, id: game.objects.ObjectId) {
     w.network.ghosts.list[id.at].ring = Ring {}

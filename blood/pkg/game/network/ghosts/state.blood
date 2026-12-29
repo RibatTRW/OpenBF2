@@ -117,6 +117,8 @@ pub struct State {
     descriptors: Vec<Descriptor>
     /// The ids the server sends word of now, in order.
     active: Vec<u32>
+    /// The players and the score that the server stopped sending: what comes next starts anew.
+    quiet: Vec<u32>
     plans: Vec<Plan>
     baselines: Vec<Baseline>
     /// The tick of the last message, and its time in seconds.
@@ -147,7 +149,7 @@ pub struct State {
 
 pub fn State.new() -> State {
     State {
-        list: [], descriptors: [], active: [], plans: []
+        list: [], descriptors: [], active: [], quiet: [], plans: []
         baselines: [Baseline { words: Vec.filled(512, 0u16), cursor: 0 } for _ in 0..8]
         tick: 0, time: 0.0, seen_move: -1, control: 0, behind: 100, ahead: 1200, mode: .Linear, length_bits: 11
         error: 0, fault: "", bits: 0, vehicle: .None, body: .None, crews: [], nodes: [], armours: []
@@ -155,13 +157,17 @@ pub fn State.new() -> State {
 }
 
 /// The server sends word of this object from now on. The object core gives it an id with `game.network.add_object`.
+/// The object has its place, node and armour by then: the first message goes on from what they are.
 pub fn attach(mut w: game.World, id: game.objects.ObjectId, kind: Kind, info: Info) {
     let i = game.objects.at(w, id)
     while w.network.ghosts.list.len() <= i { w.network.ghosts.list.push(Ghost { id }) }
     w.network.ghosts.list[i] = Ghost { there: true, id, kind, info, priority: info.priority }
     match kind {
         .Soldier => game.network.soldier.attach(mut w, id)
-        .Simple => game.network.simple.attach(mut w, id)
+        .Simple => {
+            game.network.simple.attach(mut w, id)
+            game.network.simple.start_again(mut w, id)
+        }
         .Kit | .ControlObject | .Turret | .Engine | .Spring | .Projectile | .Item | .ControlPoint | .FreeCamera
         | .OverheadCamera | .Target | .TriggerableTarget | .Destroyable => ()
     }
@@ -177,6 +183,19 @@ pub fn is_ghost(w: game.World, id: game.objects.ObjectId) -> bool {
 pub fn at(w: game.World, id: game.objects.ObjectId) -> u64 {
     if !is_ghost(w, id) { game.stop("an object that the server never speaks of was asked for its network state") }
     id.at
+}
+
+/// Says whose an object is. What a soldier carries is its player's too.
+pub fn set_owner(mut w: game.World, id: game.objects.ObjectId, player: i32) {
+    w.network.ghosts.list[at(w, id)].owner = player
+    if w.network.ghosts.list[id.at].kind != .Soldier { return }
+    let i = crew_at(mut w, id)
+    for slot in 0..3 {
+        for n in 0..w.network.ghosts.crews[i].weapons[slot].len() {
+            let weapon = w.network.ghosts.crews[i].weapons[slot][n].id
+            if is_ghost(w, weapon) { w.network.ghosts.list[weapon.at].owner = player }
+        }
+    }
 }
 
 /// C++ stops the game here. Here the reading ends, and whoever called `receive` leaves the server.
