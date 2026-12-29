@@ -1,5 +1,5 @@
-/// Vehicle HUD state, from Code/BF2/Menu/HudVehicleInformation.cpp.
-/// This group covers the state reset, clear, GUI index and proximity setters. The world
+/// Vehicle HUD state, from Code/BF2/Menu/HudVehicleInformation.cpp and HudVehicleFrontiers.cpp.
+/// Covers layout, angles, armour, occupants, events, init and the frame update. World
 /// collaborator answers (player, kit, ability flags and sounds, adapter, game status) are held
 /// beside the fields so one script can compare every written field and call with the C++ class.
 namespace menu.figures
@@ -291,6 +291,14 @@ pub struct Vehicle {
     blink_sprint: Blinker
     blink_nv: Blinker
     blink_vehicle: Blinker
+    localized_text: str
+    player_name: str
+    kit_hud_name: str
+    lock_state1: i32
+    lock_state2: i32
+    is_soldier_seat: bool
+    is_own_seat: bool
+    occupied: OccupiedData
     trace: str
 }
 
@@ -379,6 +387,8 @@ pub fn Vehicle.new() -> Vehicle {
         blink_sprint: Blinker.new(0.0, true, true, 0.3, 0.0, 0.7, 0.15, true),
         blink_nv: Blinker.new(0.0, true, true, 0.3, 0.0, 0.7, 0.15, true),
         blink_vehicle: Blinker.new(0.0, true, true, 0.3, 0.0, 0.7, 0.15, true),
+        localized_text: "", player_name: "", kit_hud_name: "", lock_state1: 0, lock_state2: 0,
+        is_soldier_seat: false, is_own_seat: false, occupied: OccupiedData.new(true),
         trace: "",
     }
 }
@@ -600,12 +610,7 @@ pub fn update_vehicle_armor(mut v: Vehicle, armor_present: bool) {
     }
 }
 
-fn localized_vehicle(key: str) -> str {
-    if key == "HUD_HUD_SQUADINFO_COMMANDER" { "commander".clone() }
-    else if key == "HUD_HUD_SQUADINFO_SQUADLEADER" { "leader".clone() }
-    else if key == "HUD_HUD_SQUADINFO_SQUADMEMBER" { "member".clone() }
-    else { "other".clone() }
-}
+fn localized_answer(v: Vehicle) -> str { v.localized_text.clone() }
 
 pub fn update_player_information(mut v: Vehicle) {
     v.trace = "${v.trace}P"
@@ -690,7 +695,7 @@ pub fn update_player_information(mut v: Vehicle) {
             v.show_squad_icon = false
             v.trace = "${v.trace}N"
             v.localized_key = "HUD_HUD_SQUADINFO_COMMANDER".clone()
-            v.squad_info_text = localized_vehicle(v.localized_key)
+            v.squad_info_text = localized_answer(v)
             v.squad_info_icon_path = "Ingame/Kits/Icons/kit_Commander.tga".clone()
             return
         }
@@ -713,14 +718,14 @@ pub fn update_player_information(mut v: Vehicle) {
             if v.player_leader {
                 v.trace = "${v.trace}N"
                 v.localized_key = "HUD_HUD_SQUADINFO_SQUADLEADER".clone()
-                v.squad_info_text = localized_vehicle(v.localized_key)
+                v.squad_info_text = localized_answer(v)
                 return
             }
             v.trace = "${v.trace}S"
             if v.player_squad == 0 { return }
             v.trace = "${v.trace}N"
             v.localized_key = "HUD_HUD_SQUADINFO_SQUADMEMBER".clone()
-            v.squad_info_text = localized_vehicle(v.localized_key)
+            v.squad_info_text = localized_answer(v)
             return
         }
     }
@@ -788,7 +793,10 @@ pub fn update_occupant_icons(mut v: Vehicle) {
                 }
             }
         }
-        if si < 10u64 { v.occupied_icons[si] = icon }
+        if si < 10u64 {
+            v.occupied_icons[si] = icon
+            let ignored_icon = set_occupant_icon(mut v.occupied, si.to_i32(), icon)
+        }
         if has_object {
             if hud_present {
                 v.trace = "${v.trace}d"
@@ -827,7 +835,7 @@ pub fn setup_vehicle(mut v: Vehicle) {
         let occupied = v.seats[si].occupied
         let has_player = v.seats[si].has_player
         let is_local = v.seats[si].is_local
-        let occupant_name = if is_local { "player".clone() } else { v.seats[si].name.clone() }
+        let occupant_name = if is_local { v.player_name.clone() } else { v.seats[si].name.clone() }
         let occupant_team = if is_local { v.player_team } else { v.seats[si].team }
         let occupant_squad = if is_local { v.player_squad } else { v.seats[si].squad }
         let color_r: f32 = 0.0
@@ -849,7 +857,7 @@ pub fn setup_vehicle(mut v: Vehicle) {
                 if occupant_squad == v.player_squad {
                     if tone == 2 {
                         v.trace = "${v.trace}S"
-                        if occupant_squad > 0 {
+                        if occupant_squad.to_u32() > 0u32 {
                             tint = squadChatColors()[2u64]
                         }
                     }
@@ -1195,7 +1203,7 @@ pub fn update_vehicle_angles(mut v: Vehicle, present: bool) {
             let si = 0u64
             let count = v.seats.len()
             while si < count {
-                if v.seats[si].has_object {
+                if v.seats[si].has_object && !v.seats[si].is_soldier_seat && !v.seats[si].is_own_seat {
                     let bi = 0u64
                     let bcount = v.seats[si].bundles_max.len()
                     while bi < bcount {
@@ -1511,7 +1519,7 @@ pub fn update_vehicle_hud(mut v: Vehicle, dt: f32) {
                 v.trace = "${v.trace}K"
                 if v.kit_present && v.kit_hud_present {
                     v.trace = "${v.trace}d"
-                    v.local_kit_name = v.root_hud_name.clone()
+                    v.local_kit_name = v.kit_hud_name.clone()
                 }
             }
             v.trace = "${v.trace}d"
@@ -1540,6 +1548,8 @@ pub fn update_vehicle_hud(mut v: Vehicle, dt: f32) {
                                 if i == 0u64 && v.weapon_present && v.weapon_hud_present {
                                     v.trace = "${v.trace}L"
                                     v.lock_state = 0
+                                v.lock_state1 = 0
+                                v.lock_state2 = 0
                                 }
                                 i += 1u64
                             }
