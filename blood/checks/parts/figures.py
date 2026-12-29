@@ -450,6 +450,16 @@ def game_set(r):
     return ["set field170 " + r.choice(["0", "1", "2"]), "set gui_index " + r.choice(["-1", "0", "1", "2"])]
 
 
+def prox_set(r):
+    key = r.choice(["has_player", "has_vehicle", "is_default_vehicle", "field293", "heal_tick",
+                    "ammo_tick", "tick", "giving_ability", "repairing", "giving_replenish",
+                    "kit_present", "ability_present", "heal_sound", "repair_sound", "ammo_sound",
+                    "close_to_medic", "close_to_repair", "close_to_ammo"])
+    if key in ("heal_tick", "ammo_tick", "tick"):
+        return [f"set {key} {r.choice([0, 1, 14, 15, 16, 4294967294, 4294967295])}"]
+    return [f"set {key} {r.randrange(2)}"]
+
+
 def vehicle_script(seed, scenarios, steps):
     r = random.Random(seed)
     lines = []
@@ -557,7 +567,17 @@ def vehicle_script(seed, scenarios, steps):
                     else:
                         lines.extend(game_set(r))
             continue
-        if kind < 0.90:
+        if kind < 0.86:
+            lines.append("set template_present 1")
+            for _ in range(r.randint(6, 14)):
+                lines.extend(prox_set(r))
+            for _ in range(steps):
+                if r.random() < 0.55:
+                    lines.append("prox")
+                else:
+                    lines.extend(prox_set(r))
+            continue
+        if kind < 0.92:
             lines.append("seat_clear")
             for si in range(r.randint(0, 3)):
                 lines.append("seat_add 0 0 0 - 0 1 0 0 1 0 0 0")

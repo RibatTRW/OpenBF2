@@ -65,6 +65,7 @@
 #include "Physics/HeightmapCluster.h"
 #include "Math/Mat4.h"
 #include "Core/Ids.h"
+#include "Core/System.h"
 #include "Game/IGame.h"
 #include "External/BFMeme/Pointer.h"
 #include "Menu/BF2HudManager.h"
@@ -129,6 +130,7 @@ static std::string* g_player_trace = &g_kit_trace;
 static bool g_ammo_positioned = false;
 static std::string g_ammo_trace;
 static std::string g_vehicle_trace;
+namespace dice { namespace hfe { namespace WorldPref { unsigned int mTickCount = 0; int getTickCount() { return (int)mTickCount; } } } }
 namespace dice { namespace meme { bool positionPointer(System*, Pointer*, float, float) { g_ammo_positioned = true; g_ammo_trace += 'P'; return true; }
 int& Bf2MenuMapNode::savedZoomSlot(int type) { return reinterpret_cast<int*>(m_field69c)[type]; } } }
 [[noreturn]] static void fixtureUnsupported(const char* name)
@@ -1502,6 +1504,7 @@ void vehicle(const char* path) {
         player.kit = 2; player.chosen = 0; player.squad = 0; player.team = 1;
         player.commander = false; player.mandown = false; player.gasmask = false;
         player.free_camera = false; player.overhead_cam = false; player.id = 1;
+        dice::hfe::WorldPref::mTickCount = 0;
         player.nv_power = 1.0f; player.crosshair_fade = 0.0f; player.heal_tick = 0; player.ammo_tick = 0;
         player.giving_ability = false; player.repairing = false; player.giving_replenish = false;
         player.vehicle = nullptr; player.default_vehicle = nullptr; player.camera = nullptr;
@@ -1686,6 +1689,13 @@ void vehicle(const char* path) {
             else if (key == "ability_heal_active") ability.heal_active = b();
             else if (key == "ability_repair_active") ability.repair_active = b();
             else if (key == "ability_ammo_active") ability.ammo_active = b();
+            else if (key == "ability_present") setKitAbility(kit, b() ? static_cast<world::IAbilityHudComp*>(&ability) : nullptr);
+            else if (key == "heal_sound") ability.heal_sound = b();
+            else if (key == "repair_sound") ability.repair_sound = b();
+            else if (key == "ammo_sound") ability.ammo_sound = b();
+            else if (key == "close_to_medic") v->m_closeToMedic = b();
+            else if (key == "close_to_repair") v->m_closeToRepair = b();
+            else if (key == "close_to_ammo") v->m_closeToAmmo = b();
             else if (key == "vinfo_present") rig.vinfo_present = b();
             else if (key == "is_default_vehicle") rig.is_default_vehicle = b();
             else if (key == "root_pco_present") rig.root_pco_present = b();
@@ -1781,6 +1791,12 @@ void vehicle(const char* path) {
             else if (key == "other_id") rig.other_id = iv();
             else if (key == "event_player_mode") rig.event_player_mode = iv();
             else if (key == "player_free_camera") player.free_camera = b();
+            else if (key == "heal_tick") player.heal_tick = (unsigned)std::stoul(val);
+            else if (key == "ammo_tick") player.ammo_tick = (unsigned)std::stoul(val);
+            else if (key == "giving_ability") player.giving_ability = b();
+            else if (key == "repairing") player.repairing = b();
+            else if (key == "giving_replenish") player.giving_replenish = b();
+            else if (key == "tick") dice::hfe::WorldPref::mTickCount = (unsigned)std::stoul(val);
         } else if (op == "seat_clear") {
             for (SeatEntry* se : rig.seats) delete se;
             rig.seats.clear(); rig.pco.pcos.clear();
@@ -1908,6 +1924,9 @@ void vehicle(const char* path) {
             } else {
                 v->handleHudEvent(id, nullptr, nullptr);
             }
+        } else if (op == "prox") {
+            configureVehicle();
+            v->updateProximity(0.0f);
         } else if (op == "map_saved") {
             int idx, val; in >> idx >> val;
             reinterpret_cast<HudMap*>(rig.map_buf)->m_field69c[idx] = val;

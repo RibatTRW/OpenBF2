@@ -265,6 +265,12 @@ pub struct Vehicle {
     post_category: i32
     post_id: i32
     post_null: bool
+    player_heal_tick: u32
+    player_ammo_tick: u32
+    giving_ability: bool
+    repairing: bool
+    giving_replenish: bool
+    tick_count: u32
     trace: str
 }
 
@@ -341,6 +347,8 @@ pub fn Vehicle.new() -> Vehicle {
         map_expanded: false, map_zoom_level: 1, map_saved: [1, 1, 0, 1, 0, 1, 1, 1, 1, 1],
         vehicle_type: -1, paint: false, free_camera: false, event_player_mode: 0, local_id: 1, other_id: 1,
         post_category: -1, post_id: -1, post_null: false,
+        player_heal_tick: 0u32, player_ammo_tick: 0u32,
+        giving_ability: false, repairing: false, giving_replenish: false, tick_count: 0u32,
         trace: "",
     }
 }
@@ -1348,6 +1356,56 @@ pub fn handle_hud_event(mut v: Vehicle, id: u32) {
         handle_cross_hair(mut v, id)
         return
     }
+}
+
+pub fn update_proximity(mut v: Vehicle) {
+    v.trace = "${v.trace}P"
+    if !v.has_player { return }
+    v.trace = "${v.trace}d"
+    v.trace = "${v.trace}v"
+    let same_vehicle = v.has_vehicle == v.is_default_vehicle
+    let changed = false
+    if !same_vehicle {
+        if !v.field293 { changed = true }
+        v.field293 = true
+    } else {
+        if v.field293 { changed = true }
+        v.field293 = false
+    }
+    let now = v.tick_count.to_u64()
+    let heal_window = (v.player_heal_tick.to_u64() + 15u64) & 0xFFFFFFFFu64
+    let ammo_window = (v.player_ammo_tick.to_u64() + 15u64) & 0xFFFFFFFFu64
+    v.trace = "${v.trace}b"
+    let close_medic = false
+    if !v.giving_ability {
+        v.trace = "${v.trace}r"
+        if !v.repairing {
+            v.trace = "${v.trace}E"
+            close_medic = heal_window > now
+        }
+    }
+    set_close_to_medic(mut v, close_medic)
+    let close_repair = false
+    if v.field293 {
+        v.trace = "${v.trace}b"
+        if !v.giving_ability {
+            v.trace = "${v.trace}r"
+            if v.repairing {
+                v.trace = "${v.trace}E"
+                close_repair = heal_window > now
+            }
+        }
+    }
+    set_close_to_repair(mut v, close_repair)
+    let close_ammo = false
+    if !changed {
+        v.trace = "${v.trace}p"
+        if !v.giving_replenish {
+            v.trace = "${v.trace}a"
+            close_ammo = ammo_window > now
+        }
+    }
+    set_close_to_ammo(mut v, close_ammo)
 }
 
 pub fn dispatch_map_apply_vehicle_zoom(mut v: Vehicle) {
