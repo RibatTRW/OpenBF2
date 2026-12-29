@@ -36,6 +36,7 @@ FLAGS = ["-std=gnu++14", "-O1", "-w", "-fno-strict-aliasing", "-fwrapv", "-fno-d
          f"-include{CODE}/Core/PlatformCompat.h", f"-include{CODE}/Core/BuildConfig.h", "-DNDEBUG",
          "-DDEDICATED=0", "-DBF2_PLATFORM_POSIX", "-D_LINUX", "-D_ITERATOR_DEBUG_LEVEL=0",
          "-DBF2_LINUX_CLIENT=1", "-DBF2_STATIC_PLUGINS=1", "-DBF2_NATIVE_X87=1", "-DBF2_IMAGE_SWIFFPLAYER"]
+LINK = ["-Wl,--gc-sections", "-Wl,--wrap=_ZNK7gameswf11ref_counted8drop_refEv"]
 ENGINE = ["gameswf/gameswf_stream.cpp", "gameswf/gameswf_types.cpp", "gameswf/gameswf_log.cpp", "gameswf/gameswf_impl.cpp",
           "base/tu_file.cpp", "base/container.cpp", "base/tu_random.cpp", "base/utf8.cpp", "base/tu_types.cpp",
           "base/config.cpp"]
@@ -218,7 +219,8 @@ class Writer:
         return r.choice([lambda: act(0x34),
                          lambda: self.value(depth - 1) + self.value(depth - 1) + act(0x4D) + act(0x17),
                          lambda: self.value(depth - 1) + push(r.randrange(24)) + act(0x22),
-                         lambda: self.value(depth - 1) + push(1) + push(2) + act(0x15),
+                         # The engine works out the part and drops it; an object there would only get its number earlier.
+                         lambda: self.text(r.choice(TEXTS)) + push(1) + push(2) + act(0x15),
                          lambda: self.value(depth - 1) + self.value(depth - 1) + act(0x29) + act(0x17),
                          ])()
 
@@ -265,7 +267,9 @@ class Writer:
         head = act(0x87, b"\0") + push((2, b"")) + act(0x49)
         body = self.text(self.name()) + push((4, b"\0")) + act(0x1D) + self.block(depth, 2)
         jump = len(head) + 5 + len(body) + 5
-        return (self.object(depth) + act(0x55) + head + act(0x9D, struct.pack("<h", len(body) + 5)) + body
+        over = self.r.choice([lambda: self.make_list(depth), lambda: self.make_object(depth),
+                              lambda: self.text(self.r.choice(["this", "_root", "_global", "k1", "Key"])) + act(0x1C)])()
+        return (over + act(0x55) + head + act(0x9D, struct.pack("<h", len(body) + 5)) + body
                 + act(0x99, struct.pack("<h", -jump)))
 
     def loop_counted(self, depth):
@@ -435,7 +439,7 @@ def build_oracle(ctx):
     if out.exists():
         return out
     return ctx.cxx_compile([common.CHECKS / "cpp" / "flash_script.cpp", *[EXT / s for s in ENGINE]], FLAGS, out,
-                           includes=[EXT, EXT / "gameswf", CODE], link=["-Wl,--gc-sections"])
+                           includes=[EXT, EXT / "gameswf", CODE], link=LINK)
 
 
 def build_blood(ctx, name, mutations=()):
