@@ -13,6 +13,7 @@ NAME = "receive"
 SOURCES = [*objects.SOURCES,
            *(f"Game/Objects/Networkables/{f}.cpp" for f in ("SoldierNetworkable", "SimpleObjectNetworkable", "KitNetworkable")),
            "Game/Common/GhostManager.cpp", "Game/Common/ServerConnection.cpp", "Game/GameClient/GameClient.cpp",
+           "Game/Objects/RotationalBundleTemplate.cpp",
            "IO/Network/NetworkableBase.cpp", "IO/Network/NetworkableInfo.cpp", "IO/BitStream.cpp", "Math/Quat.cpp", "Physics/PhysicsUtil.cpp"]
 
 # Calls that the object core does not make yet, and a node that can be fixed. They go once pkg/game/network/state.blood
@@ -46,6 +47,8 @@ def check(ctx, damaged):
         ctx.cxx_compile([common.CHECKS / "cpp/receive.cpp", *(objects.ENGINE / s for s in SOURCES)], objects.FLAGS, engine,
                         includes=objects.INCLUDES, link=["-Wl,--gc-sections", "-Wl,--unresolved-symbols=ignore-all", "-pthread"])
     script = ctx.run([engine, "make", 1229, 120]).stdout
+    if damaged:  # HOOKS change both copies, so `compare` gives them one name and would take the first one again
+        (engine.parent / "check_receive-damaged").unlink(missing_ok=True)
     return [objects.compare(ctx, NAME, "receive", SOURCES, "check_receive", [*HOOKS, *([DAMAGE] if damaged else [])], [("play",)], script,
                             "messages about soldiers, kits, weapons and simple objects, read and guessed between"),
             tests.run(ctx, NAME, "pkg/game/network", TEST_DAMAGE if damaged else None, "the part's own tests")]
