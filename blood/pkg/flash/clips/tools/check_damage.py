@@ -152,6 +152,7 @@ def main():
     ap.add_argument('--work', required=True)
     ap.add_argument('--cache', required=True)
     ap.add_argument('--only', default=None, help='comma-separated function names')
+    ap.add_argument('--files', default=None, help='comma-separated source files')
     args = ap.parse_args()
     work = pathlib.Path(args.work).resolve()
     cache = pathlib.Path(args.cache).resolve()
@@ -164,8 +165,11 @@ def main():
     tool = work / 'damage_tool'
     check_work = work / 'parity_check'
     only = set(args.only.split(',')) if args.only else None
+    only_files = set(args.files.split(',')) if args.files else None
     results = []
     for fname in FILES:
+        if only_files is not None and fname not in only_files:
+            continue
         orig_path = damage_src / 'pkg/flash/clips' / fname
         orig = orig_path.read_text()
         src_text, funcs = find_functions(orig_path)

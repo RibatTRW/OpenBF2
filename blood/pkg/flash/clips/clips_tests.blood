@@ -4,11 +4,12 @@ namespace flash.clips
 
 fn tiny_movie() -> flash.MovieDef fails { flash.FlashError } {
     let swf: Vec<u8> = [
-        70u8, 87u8, 83u8, 7u8, 24u8, 0u8, 0u8, 0u8,
+        70u8, 87u8, 83u8, 7u8, 30u8, 0u8, 0u8, 0u8,
         0u8,
         0u8, 30u8,
         2u8, 0u8,
         0x43u8, 0x02u8, 10u8, 20u8, 30u8,
+        0xC3u8, 0x0Au8, 0x67u8, 0x6Fu8, 0x00u8,
         0x40u8, 0x00u8,
         0x40u8, 0x00u8,
         0x00u8, 0x00u8,
@@ -178,4 +179,147 @@ test "helper conversions, bindings, extras and scale-rotation matrices" {
     let result: flash.script.Value = .Undefined
     b_create_empty_movie_clip(mut m, call, mut result)
     assert(get_character_at_depth(m.host, 0, 55) >= 0)
+}
+
+
+test "labels, frame actions and side calls move and clone child clips" {
+    let m = test_machine()?
+    let root = ensure_clip(mut m, 0)
+    let call = flash.script.Call { this: root, args: [.Text("child"), .Number(10.0)] }
+    let made: flash.script.Value = .Undefined
+    b_create_empty_movie_clip(mut m, call, mut made)
+    let found: Option<flash.script.Value> = .None
+    clip_side(mut m, root, .Child { name: "child" }, mut found)
+    let child = flash.script.no_object()
+    match found {
+        .Some(.Object(id)) => { child = id },
+        _ => { assert(false) },
+    }
+    let parent: Option<flash.script.Value> = .None
+    clip_side(mut m, child, .Child { name: ".." }, mut parent)
+    match parent {
+        .Some(.Object(id)) => assert(id.at == root.at && id.made == root.made),
+        _ => assert(false),
+    }
+    let removed: Option<flash.script.Value> = .None
+    clip_side(mut m, root, .Remove { name: "copy" }, mut removed)
+    let copy: Option<flash.script.Value> = .None
+    clip_side(mut m, root, .Child { name: "copy" }, mut copy)
+    match copy {
+        .Some(_) => assert(false),
+        .None => {},
+    }
+    mouse_update(mut m, 10, 20)
+    let drag: Option<flash.script.Value> = .None
+    clip_side(mut m, root, .StartDrag { center: false, bound: [1.0, 2.0, 3.0, 4.0] }, mut drag)
+    assert(m.host.drag.character == 0)
+    assert(m.host.drag.bounded)
+    assert(m.host.drag.x0 == 20.0 && m.host.drag.y0 == 40.0)
+    assert(m.host.drag.x1 == 60.0 && m.host.drag.y1 == 80.0)
+    clip_side(mut m, root, .StopDrag, mut drag)
+    assert(m.host.drag.character < 0)
+    let label: Option<flash.script.Value> = .None
+    clip_side(mut m, root, .GotoLabel { label: "go" }, mut label)
+    assert(current_frame_of(m.host.player, 0) == 0)
+    clip_side(mut m, root, .QueueLabel { label: "go" }, mut label)
+    assert(m.host.extras[0].pending_goto.len() == 1)
+    advance(mut m, 1.0 / 30.0)
+    assert(m.host.extras[0].pending_goto.len() == 0)
+    let _ = flash.script.take_log(mut m)
+    clip_side(mut m, root, .CallFrame { frame: .Number(99.0) }, mut label)
+    let logs = flash.script.take_log(mut m)
+    assert(logs.len() == 1)
+    assert(goto_label_now(mut m, 0, "missing") == false)
+    let logs2 = flash.script.take_log(mut m)
+    assert(logs2.len() == 1)
+}
+
+
+test "play, stop, goto and nextFrame change the frame state" {
+    let m = test_machine()?
+    let root = ensure_clip(mut m, 0)
+    let empty: flash.script.Call = flash.script.Call { this: root, args: [] }
+    let result: flash.script.Value = .Undefined
+    b_stop(mut m, empty, mut result)
+    advance(mut m, 1.0 / 30.0)
+    advance(mut m, 1.0 / 30.0)
+    assert(m.host.player.sprite_states[0].current_frame == 0)
+    b_play(mut m, empty, mut result)
+    advance(mut m, 1.0 / 30.0)
+    assert(m.host.player.sprite_states[0].current_frame >= 1)
+    b_goto_and_stop(mut m, flash.script.Call { this: root, args: [.Number(1.0)] }, mut result)
+    advance(mut m, 1.0 / 30.0)
+    assert(current_frame_of(m.host.player, 0) == 0)
+    b_play(mut m, empty, mut result)
+    b_next_frame(mut m, empty, mut result)
+    assert(!m.host.player.sprite_states[0].playing)
+    b_goto_and_play(mut m, flash.script.Call { this: root, args: [.Number(2.0)] }, mut result)
+    assert(m.host.player.sprite_states[0].playing)
+    assert(current_frame_of(m.host.player, 0) == 1)
+}
+
+test "tag helpers and world cxform carry timeline state" {
+    let m = test_machine()?
+    let a = TagId { frame: 0, index: 0 }
+    let b = TagId { frame: 0, index: 1 }
+    assert(tag_same(a, a))
+    assert(!tag_same(a, b))
+    match tag_at(m.host.player, -1, a) {
+        .SetBackgroundColor { color } => assert(color.r == 10 && color.g == 20 && color.b == 30),
+        _ => assert(false),
+    }
+    run_tag(mut m, 0, -1, a)
+    assert(m.host.player.background_color.r == 10 && m.host.player.background_color.g == 20)
+    m.host.player.insts[0].cxform.r_mul = 0.5
+    let wc = world_cxform(m.host.player, 0)
+    assert(std.f32.abs(wc.r_mul - 0.5) < 1e-5)
+}
+
+test "handler-shaped properties mark the clip mouse-enabled and lineStyle adds a path" {
+    let m = test_machine()?
+    let root = ensure_clip(mut m, 0)
+    clip_set(mut m, root, "onMouseDown", .Number(1.0))
+    assert(m.host.extras[0].mouse_enabled)
+    m.host.extras[0].mouse_enabled = false
+    clip_set(mut m, root, "onCheese", .Number(1.0))
+    assert(!m.host.extras[0].mouse_enabled)
+    let result: flash.script.Value = .Undefined
+    b_line_style(mut m, flash.script.Call { this: root, args: [.Number(2.0), .Number(16711680.0)] }, mut result)
+    let si = m.host.extras[0].canvas
+    assert(si >= 0)
+    assert(m.host.player.def.shapes[si.to_u64()].paths.len() == 2)
+    b_move_to(mut m, flash.script.Call { this: root, args: [.Number(5.0), .Number(6.0)] }, mut result)
+    b_line_to(mut m, flash.script.Call { this: root, args: [.Number(25.0), .Number(16.0)] }, mut result)
+    let paths = m.host.player.def.shapes[si.to_u64()].paths
+    assert(paths.len() == 2)
+    assert(paths[1].edges.len() == 1)
+    assert(paths[1].ax == 100.0 && paths[1].ay == 120.0)
+}
+
+test "matrix determinant, mouse coordinates, builtins, child removal and list helpers" {
+    let m = test_machine()?
+    let root = ensure_clip(mut m, 0)
+    let mat = flash.Matrix { m00: 2.0, m01: 1.0, m02: 0.0, m10: 0.5, m11: 3.0, m12: 0.0 }
+    assert(matrix_det(mat) == 5.5)
+    mouse_update(mut m, 100, 200)
+    let got: Option<flash.script.Value> = .None
+    clip_get(mut m, root, "_xmouse", mut got)
+    match got { .Some(.Number(n)) => assert(n.to_i32() == 100), _ => assert(false) }
+    let b = builtin_value(mut m, 0, "play")
+    match b { .Some(.Native(_)) => {}, _ => assert(false) }
+    let call = flash.script.Call { this: root, args: [.Text("kid"), .Number(12.0)] }
+    let result: flash.script.Value = .Undefined
+    b_create_empty_movie_clip(mut m, call, mut result)
+    assert(get_character_at_depth(m.host, 0, 12) >= 0)
+    remove_all_children(mut m, 0)
+    assert(get_character_at_depth(m.host, 0, 12) < 0)
+    let ts: Vec<TagId> = [TagId { frame: 1, index: 2 }, TagId { frame: 3, index: 4 }]
+    let rest = rest_without_first(ts)
+    assert(rest.len() == 1 && rest[0].frame == 3)
+    let ns: Vec<i32> = [7, 8, 9]
+    let tail = ints_without_first(ns)
+    assert(tail.len() == 2 && tail[0] == 8)
+    assert(clampf(5.0, 1.0, 4.0) == 4.0)
+    assert(clampf(0.5, 1.0, 4.0) == 1.0)
+    assert(clampf(2.0, 1.0, 4.0) == 2.0)
 }
