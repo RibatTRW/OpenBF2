@@ -271,6 +271,16 @@ pub struct Vehicle {
     repairing: bool
     giving_replenish: bool
     tick_count: u32
+    vehicle_icon_show: bool
+    local_kit_name: str
+    player_health_blink: bool
+    vehicle_armor_blink: bool
+    player_stamina_blink: bool
+    night_vision_gauge_blink: bool
+    vehicle_stamina_blink: bool
+    blinkers_present: bool
+    camera_view_mode: i32
+    lock_state: i32
     trace: str
 }
 
@@ -349,6 +359,10 @@ pub fn Vehicle.new() -> Vehicle {
         post_category: -1, post_id: -1, post_null: false,
         player_heal_tick: 0u32, player_ammo_tick: 0u32,
         giving_ability: false, repairing: false, giving_replenish: false, tick_count: 0u32,
+        vehicle_icon_show: false, local_kit_name: "",
+        player_health_blink: false, vehicle_armor_blink: false, player_stamina_blink: false,
+        night_vision_gauge_blink: false, vehicle_stamina_blink: false, blinkers_present: false,
+        camera_view_mode: 0, lock_state: 0,
         trace: "",
     }
 }
@@ -1355,6 +1369,110 @@ pub fn handle_hud_event(mut v: Vehicle, id: u32) {
     if id == 80u32 || id == 81u32 {
         handle_cross_hair(mut v, id)
         return
+    }
+}
+
+pub fn update_vehicle_hud(mut v: Vehicle, dt: f32) {
+    v.trace = "${v.trace}P"
+    update_layout(mut v)
+    if v.has_player {
+        v.trace = "${v.trace}A"
+        let active = false
+        if v.player_alive {
+            v.trace = "${v.trace}a"
+            if !v.hud_player_alive { active = true }
+        }
+        if active {
+            let vehicle_visible = v.bottom_left_vehicle_alpha > 0.0
+            v.player_health_show = true
+            v.vehicle_icon_show = vehicle_visible
+            v.vehicle_armor_show = vehicle_visible
+            if !v.field294 { update_proximity(mut v) }
+            v.trace = "${v.trace}d"
+            if v.is_default_vehicle {
+                if v.field0bc >= 0.0 { v.field0bc = (v.field0bc.to_f64() - dt.to_f64()).to_f32() }
+                let save_soldier = v.has_soldier
+                let save_armor = v.armor_present
+                let save_pco = v.pco_present
+                let save_face = v.face_present
+                v.has_soldier = true
+                v.armor_present = false
+                v.pco_present = v.root_pco_present
+                v.face_present = false
+                update_player_information(mut v)
+                v.has_soldier = save_soldier
+                v.armor_present = save_armor
+                v.pco_present = save_pco
+                v.face_present = save_face
+                update_player_angles(mut v, true)
+                v.trace = "${v.trace}K"
+                if v.kit_present && v.kit_hud_present {
+                    v.trace = "${v.trace}d"
+                    v.local_kit_name = v.root_hud_name.clone()
+                }
+            }
+            if v.has_vehicle != v.is_default_vehicle {
+                if v.has_vehicle {
+                    let save_vinfo = v.vinfo_present
+                    v.vinfo_present = true
+                    update_vehicle_information(mut v, dt)
+                    v.vinfo_present = save_vinfo
+                    update_vehicle_angles(mut v, true)
+                }
+            } else {
+                v.turret_icon_show = false
+            }
+            if v.player_camera_present {
+                let mode = v.camera_view_mode
+                if mode != 0 && mode != 1 && mode != 2 {
+                    if v.has_vehicle {
+                        let control = v.root_pco_present || (v.parent_present && v.parent_pco_present)
+                        if control {
+                            let i = 0u64
+                            while i < 3u64 {
+                                v.trace = "${v.trace}w"
+                                if i == 0u64 && v.weapon_present && v.weapon_hud_present {
+                                    v.trace = "${v.trace}L"
+                                    v.lock_state = 0
+                                }
+                                i += 1u64
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            v.squad_info_bar_show = false
+            v.show_commander_icon = false
+            v.show_squad_icon = false
+            v.using_parachute = false
+            v.player_health_show = false
+            v.player_stamina_show = false
+            v.squad_info_text = ""
+            v.squad_info_icon_path = ""
+            v.field0bc = -1.0
+        }
+    }
+    if v.field0b4 > 0.0 {
+        let remaining = v.field0b4.to_f64() - dt.to_f64()
+        v.field0b4 = remaining.to_f32()
+        if remaining <= 0.0 && v.field0a8 == v.gui_index { v.gui_index = v.field0b0 }
+    }
+    if v.cross_hair_mode == 1 || v.cross_hair_mode == 2 {
+        if v.field2a8 == 0.0 { v.field2a8 = 1.0 }
+        let alpha = v.field2a4 / v.field2a8
+        v.trace = "${v.trace}F"
+        v.adapter_float_key = "CrossHairColorAlpha".clone()
+        v.adapter_float_value = alpha
+        let remaining = v.field2a4.to_f64() - dt.to_f64()
+        v.field2a4 = remaining.to_f32()
+        if remaining <= 0.0 {
+            v.trace = "${v.trace}F"
+            v.adapter_float_key = "CrossHairColorAlpha".clone()
+            v.adapter_float_value = 1.0
+            v.gui_index = v.field0b0
+            v.cross_hair_mode = 0
+        }
     }
 }
 

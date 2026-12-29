@@ -460,6 +460,58 @@ def prox_set(r):
     return [f"set {key} {r.randrange(2)}"]
 
 
+def update_set(r):
+    pick = r.randrange(22)
+    if pick == 0:
+        return ["set has_player " + r.choice(["0", "1"]), "set player_alive " + r.choice(["0", "1"])]
+    if pick == 1:
+        return ["set hud_player_alive " + r.choice(["0", "1"]), "set field294 " + r.choice(["0", "1"])]
+    if pick == 2:
+        return ["set bottom_left_vehicle_alpha " + str(bits(r.choice([0.0, 0.5, 1.0, -1.0])))
+                + "", "set bottom_left_health_alpha " + str(bits(r.choice([0.0, 1.0])))]
+    if pick == 3:
+        return ["set is_default_vehicle " + r.choice(["0", "1"]), "set has_vehicle " + r.choice(["0", "1"])]
+    if pick == 4:
+        return ["set template_present 1", "set vinfo_present " + r.choice(["0", "1"])]
+    if pick == 5:
+        return ["set vehicle_hud_present " + r.choice(["0", "1"]), "set show_info " + r.choice(["0", "1"])]
+    if pick == 6:
+        return ["set root_hud_name " + r.choice(["-", "tank", "jeep"]), "set root_max_climb_speed " + r.choice(["0", "10", "50"])]
+    if pick == 7:
+        return ["set arg_has_turret " + r.choice(["0", "1"]), "set v_armor_present " + r.choice(["0", "1"])]
+    if pick == 8:
+        return ["set root_pco_present " + r.choice(["0", "1"]), "set parent_present " + r.choice(["0", "1"]), "set parent_pco_present " + r.choice(["0", "1"])]
+    if pick == 9:
+        return ["set weapon_present " + r.choice(["0", "1"]), "set weapon_hud_present " + r.choice(["0", "1"])]
+    if pick == 10:
+        return ["set camera_present " + r.choice(["0", "1"]), "set camera_view_mode " + r.choice(["-1", "0", "1", "2", "3"])]
+    if pick == 11:
+        cams = ["cam_m1", "cam_m8", "cam_m9", "cam_m10"]
+        key = r.choice(cams)
+        return [f"set {key} {bits(r.choice([0.0, 0.5, 1.0, -1.0]))}"]
+    if pick == 12:
+        return ["set kit_present " + r.choice(["0", "1"]), "set kit_hud_present " + r.choice(["0", "1"])]
+    if pick == 13:
+        return ["set field0b4 " + str(bits(r.choice([0.0, 0.1, 1.0, 5.0])))
+                + "", "set field2a4 " + str(bits(r.choice([0.0, 0.5, 1.0, 3.0])))
+                + "", "set field2a8 " + str(bits(r.choice([0.0, 1.0, 2.0])))]
+    if pick == 14:
+        return ["set cross_hair_mode " + r.choice(["0", "1", "2", "3"])]
+    if pick == 15:
+        return ["set field0a8 " + r.choice(["0", "1", "2"]), "set field0b0 " + r.choice(["0", "1", "2"]), "set gui_index " + r.choice(["0", "1", "2"])]
+    if pick == 16:
+        return ["set field0bc " + str(bits(r.choice([-1.0, 0.0, 0.5, 2.0]))), "set armor_hp " + str(bits(r.choice([0.0, 0.5, 1.0]))), "set armor_max " + str(bits(1.0))]
+    if pick == 17:
+        return ["set vehicle_cid " + str(r.choice([12345, 40006])), "set unknown28c " + str(bits(r.choice([0.0, 0.5, 1.0])))]
+    if pick == 18:
+        return ["set player_commander " + r.choice(["0", "1"]), "set player_leader " + r.choice(["0", "1"]), "set player_squad " + str(r.choice([0, 1, 2]))]
+    if pick == 19:
+        return ["set player_gasmask " + r.choice(["0", "1"]), "set sprinting " + r.choice(["0", "1"]), "set sprint_stamina " + str(bits(r.choice([0.0, 0.5, 1.0])))]
+    if pick == 20:
+        return ["set hud_commander_shown " + r.choice(["0", "1"]), "set player_nv_power " + str(bits(r.choice([0.0, 0.5, 1.0])))]
+    return ["set player_health_show " + r.choice(["0", "1"]), "set field170 " + r.choice(["0", "1", "2"])]
+
+
 def vehicle_script(seed, scenarios, steps):
     r = random.Random(seed)
     lines = []
@@ -567,7 +619,7 @@ def vehicle_script(seed, scenarios, steps):
                     else:
                         lines.extend(game_set(r))
             continue
-        if kind < 0.86:
+        if kind < 0.84:
             lines.append("set template_present 1")
             for _ in range(r.randint(6, 14)):
                 lines.extend(prox_set(r))
@@ -577,7 +629,17 @@ def vehicle_script(seed, scenarios, steps):
                 else:
                     lines.extend(prox_set(r))
             continue
-        if kind < 0.92:
+        if kind < 0.90:
+            lines.append("set template_present 1")
+            for _ in range(r.randint(10, 20)):
+                lines.extend(update_set(r))
+            for _ in range(steps):
+                if r.random() < 0.6:
+                    lines.append(f"update {bits(r.choice([0.0, 0.01, 0.1, 0.5, 1.0, 2.0, -0.5]))}")
+                else:
+                    lines.extend(update_set(r))
+            continue
+        if kind < 0.93:
             lines.append("seat_clear")
             for si in range(r.randint(0, 3)):
                 lines.append("seat_add 0 0 0 - 0 1 0 0 1 0 0 0")
