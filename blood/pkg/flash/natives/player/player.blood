@@ -705,6 +705,482 @@ fn list_leaderboard_top<H: Storable>(mut m: flash.script.Machine<H>) -> flash.sc
     return .Object(rows.list)
 }
 
+
+fn stats_whole(rec: flash.script.Data, n: u64) -> i32 {
+    flash.script.data_whole(flash.script.data_at(rec, n)).to_i32()
+}
+
+fn stats_text(rec: flash.script.Data, n: u64) -> str {
+    flash.script.data_text(flash.script.data_at(rec, n))
+}
+
+fn stats_label<H: Storable>(mut m: flash.script.Machine<H>, mut rows: flash.script.Rows, id: i32, key: str) {
+    flash.script.begin_row(mut m, mut rows, id)
+    push_localised_skip_empty(mut m, rows, key)
+}
+
+fn stats_int_row<H: Storable>(mut m: flash.script.Machine<H>, mut rows: flash.script.Rows, key: str, value: i32) {
+    stats_label(mut m, mut rows, 0, key)
+    flash.script.push_whole(mut m, rows, value)
+}
+
+fn stats_str_row<H: Storable>(mut m: flash.script.Machine<H>, mut rows: flash.script.Rows, key: str, value: str) {
+    stats_label(mut m, mut rows, 0, key)
+    flash.script.push_text(mut m, rows, value)
+}
+
+fn stats_favourite_row<H: Storable>(mut m: flash.script.Machine<H>, mut rows: flash.script.Rows, kind: str, index: i32, time: str) {
+    flash.script.begin_row(mut m, mut rows, index)
+    flash.script.push_text(mut m, rows, "$kind$index")
+    flash.script.push_text(mut m, rows, time)
+}
+
+fn army_flag(team_id: i32) -> str {
+    let flags = ["US", "MEC", "CH", "SEALS", "SAS", "SPETZ", "MECSF", "CHINSURGENT", "MEINSURGENT", "EU"]
+    if team_id >= 0 && team_id < 10 { flags[team_id.to_u64()].clone() } else { "" }
+}
+
+fn list_player_stats<H: Storable>(mut m: flash.script.Machine<H>, word: str, start: i32, end: i32) -> flash.script.Value {
+    busy_open(mut m)
+    let which = atoi_text(word)
+    let player_id = stats_whole(host(mut m, "ISwiffHost.getSelectedPlayerId", []), 0)
+    let stats_ans = host(mut m, "ISwiffHost.getPlayerStatsRecord", [.Whole(player_id.to_i64())])
+    let rec = out_of(stats_ans, 1)
+    let rows = flash.script.begin_rows(mut m)
+    let total: i32 = 0
+    if which == 0 {
+        stats_int_row(mut m, mut rows, "BFHQ_overallscore", stats_whole(rec, 2))
+        stats_int_row(mut m, mut rows, "BFHQ_teamworkscore", stats_whole(rec, 7))
+        stats_int_row(mut m, mut rows, "BFHQ_combatscore", stats_whole(rec, 20))
+        stats_int_row(mut m, mut rows, "BFHQ_commanderscore", stats_whole(rec, 18))
+        stats_str_row(mut m, mut rows, "BFHQ_enlisted", stats_text(rec, 5))
+        stats_str_row(mut m, mut rows, "BFHQ_lastbattle", stats_text(rec, 6))
+        total = 6
+    } else if which == 1 {
+        stats_int_row(mut m, mut rows, "BFHQ_teamworkscore", stats_whole(rec, 7))
+        stats_int_row(mut m, mut rows, "BFHQ_capturecp", stats_whole(rec, 8))
+        stats_int_row(mut m, mut rows, "BFHQ_capturecpassist", stats_whole(rec, 9))
+        stats_int_row(mut m, mut rows, "BFHQ_defendcp", stats_whole(rec, 10))
+        stats_int_row(mut m, mut rows, "BFHQ_killassist", stats_whole(rec, 11))
+        stats_int_row(mut m, mut rows, "BFHQ_heal", stats_whole(rec, 12))
+        stats_int_row(mut m, mut rows, "BFHQ_revive", stats_whole(rec, 13))
+        stats_int_row(mut m, mut rows, "BFHQ_support", stats_whole(rec, 14))
+        stats_int_row(mut m, mut rows, "BFHQ_repair", stats_whole(rec, 15))
+        stats_int_row(mut m, mut rows, "BFHQ_driverscore", stats_whole(rec, 17))
+        total = 10
+    } else if which == 2 {
+        stats_int_row(mut m, mut rows, "BFHQ_combatscore", stats_whole(rec, 20))
+        stats_int_row(mut m, mut rows, "BFHQ_kills", stats_whole(rec, 23))
+        stats_int_row(mut m, mut rows, "BFHQ_deaths", stats_whole(rec, 24))
+        stats_str_row(mut m, mut rows, "BFHQ_scoreperminute", stats_text(rec, 26))
+        stats_str_row(mut m, mut rows, "BFHQ_killsperminute", stats_text(rec, 27))
+        stats_str_row(mut m, mut rows, "BFHQ_deathsperminute", stats_text(rec, 28))
+        stats_str_row(mut m, mut rows, "BFHQ_killsperround", stats_text(rec, 29))
+        stats_str_row(mut m, mut rows, "BFHQ_deathsperround", stats_text(rec, 30))
+        stats_int_row(mut m, mut rows, "BFHQ_killstreak", stats_whole(rec, 31))
+        stats_int_row(mut m, mut rows, "BFHQ_deathstreak", stats_whole(rec, 32))
+        total = 10
+    } else if which == 3 {
+        stats_int_row(mut m, mut rows, "BFHQ_STATS_PERSONAL_globalscore", stats_whole(rec, 2))
+        stats_int_row(mut m, mut rows, "BFHQ_STATS_PERSONAL_wins", stats_whole(rec, 3))
+        stats_int_row(mut m, mut rows, "BFHQ_STATS_PERSONAL_loss", stats_whole(rec, 4))
+        stats_str_row(mut m, mut rows, "BFHQ_PROFILES_PLAYERINFO_enlisted", stats_text(rec, 5))
+        stats_str_row(mut m, mut rows, "BFHQ_PROFILES_PLAYERINFO_lastbattle", stats_text(rec, 6))
+        total = 5
+    } else if which == 4 {
+        stats_int_row(mut m, mut rows, "BFHQ_globalscore", stats_whole(rec, 2))
+        stats_int_row(mut m, mut rows, "BFHQ_wins", stats_whole(rec, 3))
+        stats_int_row(mut m, mut rows, "BFHQ_losses", stats_whole(rec, 4))
+        stats_int_row(mut m, mut rows, "BFHQ_teamworkscore", stats_whole(rec, 7))
+        stats_int_row(mut m, mut rows, "BFHQ_combatscore", stats_whole(rec, 20))
+        stats_int_row(mut m, mut rows, "BFHQ_commanderscore", stats_whole(rec, 18))
+        total = 6
+    } else if which == 7 {
+        let keys = leaderboard_weapon_keys()
+        let weapons = flash.script.data_at(rec, 44)
+        for k in 0..13u64 {
+            let w = flash.script.data_at(weapons, k)
+            stats_label(mut m, mut rows, k.to_i32(), keys[k])
+            flash.script.push_whole(mut m, rows, stats_whole(w, 1))
+            flash.script.push_whole(mut m, rows, stats_whole(w, 2))
+            flash.script.push_text(mut m, rows, "%")
+            flash.script.push_text(mut m, rows, stats_text(w, 4))
+            flash.script.push_text(mut m, rows, stats_text(w, 0))
+        }
+        total = 9
+    } else if which == 8 {
+        let keys = vehicle_keys()
+        let vehicles = flash.script.data_at(rec, 49)
+        for k in 0..7u64 {
+            if k == 5 { continue }
+            let v = flash.script.data_at(vehicles, k)
+            stats_label(mut m, mut rows, k.to_i32(), keys[k])
+            flash.script.push_whole(mut m, rows, stats_whole(v, 1))
+            flash.script.push_whole(mut m, rows, stats_whole(v, 4))
+            flash.script.push_whole(mut m, rows, stats_whole(v, 2))
+            flash.script.push_text(mut m, rows, stats_text(v, 3))
+            flash.script.push_text(mut m, rows, stats_text(v, 0))
+        }
+        total = 6
+    } else if which == 9 {
+        let keys = kit_keys()
+        let kits = flash.script.data_at(rec, 47)
+        for k in 0..7u64 {
+            let kit = flash.script.data_at(kits, k)
+            stats_label(mut m, mut rows, k.to_i32(), keys[k])
+            flash.script.push_whole(mut m, rows, stats_whole(kit, 1))
+            flash.script.push_whole(mut m, rows, stats_whole(kit, 2))
+            flash.script.push_text(mut m, rows, stats_text(kit, 3))
+            flash.script.push_text(mut m, rows, stats_text(kit, 0))
+        }
+        total = 7
+    } else if which == 10 {
+        let teams = flash.script.data_whole(host(mut m, "IMenuTeamManager.getTeamCount", [])).to_u32()
+        let armies = flash.script.data_at(rec, 45)
+        let k: u32 = 0
+        while k < teams {
+            let team = host(mut m, "IMenuTeamManager.getTeam", [.Whole(k.to_i64())])
+            let team_id = stats_whole(team, 0)
+            let army = flash.script.data_at(armies, if team_id >= 0 { team_id.to_u64() } else { 0u64 })
+            flash.script.begin_row(mut m, mut rows, team_id)
+            push_localised_skip_empty(mut m, rows, "")
+            let _ = host(mut m, "ISwiffHost.getModDirectorySetting", [])
+            flash.script.push_text(mut m, rows, "images/bigflag_.png")
+            push_localised_skip_empty(mut m, rows, "")
+            push_localised_skip_empty(mut m, rows, stats_text(team, 2))
+            flash.script.push_text(mut m, rows, stats_text(army, 0))
+            flash.script.push_whole(mut m, rows, stats_whole(army, 1))
+            flash.script.push_whole(mut m, rows, stats_whole(army, 2))
+            k += 1
+        }
+        total = teams.to_i32()
+    } else if which == 11 {
+        stats_label(mut m, mut rows, 0, "PROFILE_currentrank")
+        let key = flash.script.data_text(host(mut m, "ISwiffHost.getRankName", [.Whole(stats_whole(rec, 19).to_i64())]))
+        flash.script.push_text(mut m, rows, key)
+        stats_label(mut m, mut rows, 0, "PROFILE_nextrank")
+        let key2 = flash.script.data_text(host(mut m, "ISwiffHost.getRankName", [.Whole((stats_whole(rec, 19) + 1).to_i64())]))
+        flash.script.push_text(mut m, rows, key2)
+        total = 2
+    } else if which == 12 {
+        stats_favourite_row(mut m, mut rows, "kit_", stats_whole(rec, 50), stats_text(rec, 51))
+        total = 1
+    } else if which == 13 {
+        stats_favourite_row(mut m, mut rows, "vehicle_", stats_whole(rec, 52), stats_text(rec, 53))
+        total = 1
+    } else if which == 14 {
+        stats_favourite_row(mut m, mut rows, "weapon_", stats_whole(rec, 54), stats_text(rec, 55))
+        total = 1
+    } else if which == 15 {
+        stats_favourite_row(mut m, mut rows, "map_", stats_whole(rec, 56), stats_text(rec, 57))
+        total = 1
+    } else if which == 16 {
+        let maps = flash.script.data_at(rec, 58)
+        let n = flash.script.data_len(maps)
+        let known: i32 = 0
+        for k in 0..n {
+            let row = flash.script.data_at(maps, k)
+            let map_id = stats_whole(row, 0)
+            let _ = host(mut m, "ISwiffHost.getModInfo", [])
+            let map = host(mut m, "IModInfo.getMapFromGameSpyId", [.Whole(map_id.to_i64())])
+            if is_nothing(map) { continue }
+            if in_window_u(known.to_u32(), start, end) {
+                flash.script.begin_row(mut m, mut rows, stats_whole(map, 6))
+                flash.script.push_text(mut m, rows, stats_text(map, 1))
+                flash.script.push_whole(mut m, rows, stats_whole(row, 1))
+                flash.script.push_whole(mut m, rows, stats_whole(row, 2))
+                flash.script.push_text(mut m, rows, stats_text(row, 3))
+            }
+            total += 1
+            known += 1
+        }
+    } else if which == 17 {
+        stats_int_row(mut m, mut rows, "BFHQ_globalscore", stats_whole(rec, 2))
+        stats_str_row(mut m, mut rows, "BFHQ_enlisted", stats_text(rec, 5))
+        stats_str_row(mut m, mut rows, "BFHQ_lastbattle", stats_text(rec, 6))
+        stats_str_row(mut m, mut rows, "BFHQ_timeascommander", stats_text(rec, 34))
+        stats_str_row(mut m, mut rows, "BFHQ_timeassquadleader", stats_text(rec, 35))
+        stats_str_row(mut m, mut rows, "BFHQ_timeassquadmember", stats_text(rec, 36))
+        stats_str_row(mut m, mut rows, "BFHQ_timeaslonewolf", stats_text(rec, 37))
+        total = 7
+    }
+    flash.script.set_total(mut m, rows, total)
+    busy_close(mut m)
+    return .Object(rows.list)
+}
+
+fn list_profile_selection<H: Storable>(mut m: flash.script.Machine<H>, start: i32, end: i32) -> flash.script.Value {
+    let rows = flash.script.begin_rows(mut m)
+    let total: i32 = 0
+    let pending = host(mut m, "ISwiffHost.getPendingRecord", [])
+    if bool_out(pending, 0) {
+        let pending_id = stats_whole(pending, 1)
+        let pending_nick = stats_text(pending, 2)
+        flash.script.begin_row(mut m, mut rows, pending_id)
+        flash.script.push_text(mut m, rows, pending_nick.clone())
+        flash.script.set_text(mut m, rows, "nick", pending_nick)
+        let selected = stats_whole(host(mut m, "ISwiffHost.getSelectedPlayerId", []), 0)
+        if pending_id == selected { flash.script.set_whole(mut m, rows, "selected", 1) }
+    }
+    let k: u32 = 0
+    while true {
+        let cur = host(mut m, "IProfileManager.getCurrentProfile", [])
+        let profiles = flash.script.data_at(cur, 2)
+        let count = flash.script.data_len(profiles).to_u32()
+        if k >= count { break }
+        if in_window_u(k, start, end) {
+            let cur1 = host(mut m, "IProfileManager.getCurrentProfile", [])
+            let p1 = flash.script.data_at(flash.script.data_at(cur1, 2), k.to_u64())
+            let profile_id = stats_whole(p1, 0)
+            flash.script.begin_row(mut m, mut rows, profile_id)
+            let cur2 = host(mut m, "IProfileManager.getCurrentProfile", [])
+            let p2 = flash.script.data_at(flash.script.data_at(cur2, 2), k.to_u64())
+            let nick = stats_text(p2, 1)
+            flash.script.push_text(mut m, rows, nick.clone())
+            let cur3 = host(mut m, "IProfileManager.getCurrentProfile", [])
+            let p3 = flash.script.data_at(flash.script.data_at(cur3, 2), k.to_u64())
+            flash.script.set_text(mut m, rows, "nick", stats_text(p3, 1))
+            let cur4 = host(mut m, "IProfileManager.getCurrentProfile", [])
+            let p4 = flash.script.data_at(flash.script.data_at(cur4, 2), k.to_u64())
+            let selected = stats_whole(host(mut m, "ISwiffHost.getSelectedPlayerId", []), 0)
+            if stats_whole(p4, 0) == selected { flash.script.set_whole(mut m, rows, "selected", 1) }
+        }
+        total += 1
+        k += 1
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
+fn shipped_lowercase(text: str) -> str {
+    let bytes: Vec<u8> = []
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == 0xC5 { bytes.push(0xE5u8) }
+        else if c == 0xC4 { bytes.push(0xE4u8) }
+        else if c == 0xD6 { bytes.push(0xF6u8) }
+        else if c == 0xDC { bytes.push(0xFCu8) }
+        else if c == 0xC9 { bytes.push(0xE9u8) }
+        else if c >= 'A' && c <= 'Z' { bytes.push(c + 32u8) }
+        else { bytes.push(c) }
+    }
+    std.text.from_windows_1252(bytes)
+}
+
+fn list_unlock_weapons<H: Storable>(mut m: flash.script.Machine<H>, start: i32, end: i32) -> flash.script.Value {
+    let rows = flash.script.begin_rows(mut m)
+    let pid_ans = host(mut m, "IProfileManager.getProfileId", [])
+    let profile_id = stats_whole(out_of(pid_ans, 1), 0)
+    let cache_ans = host(mut m, "ISwiffHost.getUnlocks", [.Whole(profile_id.to_i64())])
+    let unlocks = flash.script.data_at(out_of(cache_ans, 1), 4)
+    let _ = host(mut m, "ISwiffHost.getPlayerUnlockInfo", [])
+    let defs_ans = host(mut m, "IPlayerUnlockInfo.getItems", [])
+    let defs = out_of(defs_ans, 1)
+    let total: i32 = 0
+    let j = 0u64
+    let count = flash.script.data_len(unlocks)
+    while j < count {
+        let unlock = flash.script.data_at(unlocks, j)
+        let id = stats_whole(unlock, 0)
+        let kits_for_id: Vec<i32> = []
+        for k in 0..flash.script.data_len(defs) {
+            let d = flash.script.data_at(defs, k)
+            if stats_whole(d, 0) == id { kits_for_id.push(stats_whole(d, 1)) }
+        }
+        if kits_for_id.len() == 0 { j += 1; continue }
+        let name = ""
+        for k in 0..flash.script.data_len(defs) {
+            let d = flash.script.data_at(defs, k)
+            if stats_whole(d, 0) == id { name = stats_text(d, 2); break }
+        }
+        if stats_whole(unlock, 1) != 0 { j += 1; continue }
+        if in_window_u(total.to_u32(), start, end) {
+            flash.script.begin_row_text(mut m, mut rows, name.clone())
+            flash.script.set_whole(mut m, rows, "wid", id)
+            flash.script.set_whole(mut m, rows, "kitId", if kits_for_id.len() == 1 { kits_for_id[0] } else { -1 })
+            if m.player.selected_unlock == "" && total == 0 {
+                flash.script.set_whole(mut m, rows, "selected", 1)
+            } else if streq_ci(m.player.selected_unlock, name) {
+                flash.script.set_whole(mut m, rows, "selected", 1)
+            }
+            let e = host(mut m, "IMenuTeamManager.findEquipment", [.Text(name.clone())])
+            if !is_nothing(e) {
+                let display = stats_text(e, 2)
+                let template = stats_text(e, 1)
+                push_localised_skip_empty(mut m, rows, if display != "" { display } else { template })
+            }
+        }
+        total += 1
+        j += 1
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
+fn list_current_unlock_stats<H: Storable>(mut m: flash.script.Machine<H>) -> flash.script.Value {
+    let rows = flash.script.begin_rows(mut m)
+    let _ = host(mut m, "ISwiffHost.getPlayerUnlockInfo", [])
+    let defs_ans = host(mut m, "IPlayerUnlockInfo.getItems", [])
+    let defs = out_of(defs_ans, 1)
+    let total: i32 = 0
+    let e = host(mut m, "IMenuTeamManager.findEquipment", [.Text(m.player.selected_unlock.clone())])
+    if !is_nothing(e) {
+        let template = stats_text(e, 1)
+        let kits: Vec<i32> = []
+        for k in 0..flash.script.data_len(defs) {
+            let d = flash.script.data_at(defs, k)
+            if stats_text(d, 2) == template { kits.push(stats_whole(d, 1)) }
+        }
+        if kits.len() == 1 {
+            flash.script.begin_row(mut m, mut rows, 0)
+            flash.script.push_text(mut m, rows, "KIT")
+            flash.script.push_whole(mut m, rows, kits[0])
+        }
+        flash.script.begin_row(mut m, mut rows, 0)
+        flash.script.push_text(mut m, rows, "Damage")
+        flash.script.push_whole(mut m, rows, stats_whole(e, 4))
+        flash.script.set_whole(mut m, rows, "available", 1)
+        flash.script.begin_row(mut m, mut rows, 1)
+        flash.script.push_text(mut m, rows, "Accuracy")
+        flash.script.push_whole(mut m, rows, stats_whole(e, 5))
+        flash.script.set_whole(mut m, rows, "available", 1)
+        flash.script.begin_row(mut m, mut rows, 2)
+        flash.script.push_text(mut m, rows, "Rate of fire")
+        flash.script.push_whole(mut m, rows, stats_whole(e, 6))
+        flash.script.set_whole(mut m, rows, "available", 1)
+        total = 2
+        flash.script.set_whole(mut m, rows, "weapon", if stats_whole(e, 9) == 0 { 1 } else { 0 })
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
+fn list_weapon_stats<H: Storable>(mut m: flash.script.Machine<H>, which: str) -> flash.script.Value {
+    let rows = flash.script.begin_rows(mut m)
+    let name = if which == "wpunlockstats" { m.player.selected_unlock_equipment.clone() }
+        else if which == "wpuunlockstats" { m.player.selected_unlock.clone() }
+        else { m.player.selected_equipment.clone() }
+    let total: i32 = 0
+    if name.len() != 0 {
+        let e = host(mut m, "IMenuTeamManager.findEquipment", [.Text(name)])
+        if !is_nothing(e) {
+            let labels = ["Damage", "Accuracy", "Rate of fire"]
+            for k in 0..3u64 {
+                flash.script.begin_row(mut m, mut rows, k.to_i32())
+                flash.script.push_text(mut m, rows, labels[k])
+                flash.script.push_whole(mut m, rows, stats_whole(e, 4 + k))
+                flash.script.set_whole(mut m, rows, "available", 1)
+            }
+            total = 3
+        }
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
+fn list_unlock_equipment<H: Storable>(mut m: flash.script.Machine<H>, w1: str, w2: str, start: i32, end: i32) -> flash.script.Value {
+    let rows = flash.script.begin_rows(mut m)
+    let team_identifier = atoi_text(w1)
+    let kit_position = atoi_text(w2)
+    let pid = stats_whole(host(mut m, "ISwiffHost.getSelectedPlayerId", []), 0)
+    let cache_ans = host(mut m, "ISwiffHost.getUnlocks", [.Whole(pid.to_i64())])
+    let unlocks = if bool_out(cache_ans, 0) { flash.script.data_at(out_of(cache_ans, 1), 4) } else { flash.script.Data.List([]) }
+    let _ = host(mut m, "ISwiffHost.getPlayerUnlockInfo", [])
+    let defs_ans = host(mut m, "IPlayerUnlockInfo.getItemsByKit", [.Whole(kit_position.to_u32().to_i64())])
+    let defs = out_of(defs_ans, 1)
+    let names: Vec<str> = []
+    let ids: Vec<i32> = []
+    for k in 0..flash.script.data_len(defs) {
+        let d = flash.script.data_at(defs, k)
+        let key = shipped_lowercase(stats_text(d, 2))
+        let slot = 0u64
+        let found = false
+        while slot < names.len() {
+            if names[slot] == key { found = true; break }
+            slot += 1
+        }
+        if !found {
+            names.push(key)
+            ids.push(stats_whole(d, 0))
+        } else {
+            ids[slot] = stats_whole(d, 0)
+        }
+    }
+    let team = host(mut m, "IMenuTeamManager.findTeamById", [.Whole(team_identifier.to_i64())])
+    let kits = flash.script.data_at(team, 4)
+    let kit = flash.script.data_at(kits, kit_position.to_u32().to_u64())
+    let items = flash.script.data_at(kit, 5)
+    let count = flash.script.data_len(items)
+    let total: i32 = 0
+    for k in 0..count {
+        let e = flash.script.data_at(items, k)
+        if stats_whole(e, 7) <= 0 { continue }
+        if in_window_u(k.to_u32(), start, end) {
+            let key = shipped_lowercase(stats_text(e, 1))
+            flash.script.begin_row_text(mut m, mut rows, key.clone())
+            push_localised_skip_empty(mut m, rows, stats_text(e, 2))
+            flash.script.set_whole(mut m, rows, "slot", k.to_i32())
+            flash.script.set_whole(mut m, rows, "available", 1)
+            flash.script.set_whole(mut m, rows, "weapon", if stats_whole(e, 9) == 0 { 1 } else { 0 })
+            let unlocked: i32 = 0
+            let matched = false
+            let first_id: i32 = 0
+            for n in 0..names.len() {
+                if names[n] == key { matched = true; first_id = ids[n]; break }
+            }
+            if matched {
+                for u in 0..flash.script.data_len(unlocks) {
+                    let item = flash.script.data_at(unlocks, u)
+                    if stats_whole(item, 0) == first_id && stats_whole(item, 1) == 1 { unlocked = 1; break }
+                }
+            }
+            flash.script.set_whole(mut m, rows, "unlocked", unlocked)
+        }
+        total += 1
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
+fn list_date_of_birth<H: Storable>(mut m: flash.script.Machine<H>, word: str, start: i32, end: i32) -> flash.script.Value needs { std.sys.Clock } {
+    let rows = flash.script.begin_rows(mut m)
+    let which = atoi_text(word)
+    let total: i32 = 0
+    if which == 0 {
+        let year = std.time.utc(std.sys.Clock.wall()).date.year
+        for i in 0..90u32 {
+            if in_window_u(i, start, end) {
+                let value = year + i.to_i32() - 90
+                flash.script.begin_row(mut m, mut rows, value)
+                flash.script.push_text(mut m, rows, "$value")
+                if total == 0 { flash.script.set_whole(mut m, rows, "selected", 1) }
+            }
+            total += 1
+        }
+    } else if which == 1 {
+        let months = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]
+        for i in 0..12u32 {
+            if in_window_u(i, start, end) {
+                flash.script.begin_row(mut m, mut rows, i.to_i32() + 1)
+                flash.script.push_text(mut m, rows, months[i.to_u64()])
+                if total == 0 { flash.script.set_whole(mut m, rows, "selected", 1) }
+            }
+            total += 1
+        }
+    } else if which == 2 {
+        for i in 0..31u32 {
+            if in_window_u(i, start, end) {
+                flash.script.begin_row(mut m, mut rows, i.to_i32())
+                flash.script.push_text(mut m, rows, "")
+                if total == 0 { flash.script.set_whole(mut m, rows, "selected", 1) }
+            }
+            total += 1
+        }
+    }
+    flash.script.set_total(mut m, rows, total)
+    return .Object(rows.list)
+}
+
 fn list_map_list<H: Storable>(mut m: flash.script.Machine<H>, start: i32, end: i32) -> flash.script.Value {
     let _ = host(mut m, "ISwiffHost.getModInfo", [])
     let _ = host(mut m, "IModInfo.getModList", [])
@@ -927,7 +1403,7 @@ fn list_team_summary<H: Storable>(mut m: flash.script.Machine<H>, word: str) -> 
     return .Object(rows.list)
 }
 
-fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) {
+fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: flash.script.Call, mut result: flash.script.Value) needs { std.sys.Clock } {
     let _ = host(mut m, "ISwiffHost.getStorageString", [.Text("SelectedModFilter"), .Text("bf2")])
     let id = flash.script.arg_text(m, call, 0)
     let tok0 = word_at(id, 0)
@@ -1481,6 +1957,34 @@ fn general_get_list_entries<H: Storable>(mut m: flash.script.Machine<H>, call: f
     }
     if tok0 == "thresholdselect" {
         result = list_haptic_threshold_select(mut m)
+        return
+    }
+    if tok0 == "playerStats" {
+        result = list_player_stats(mut m, tok1, start, end)
+        return
+    }
+    if tok0 == "profileSelection" {
+        result = list_profile_selection(mut m, start, end)
+        return
+    }
+    if tok0 == "wpstats" || tok0 == "wpunlockstats" || tok0 == "wpuunlockstats" {
+        result = list_weapon_stats(mut m, tok0)
+        return
+    }
+    if tok0 == "unlockeq" {
+        result = list_unlock_equipment(mut m, word_at(id, 1), word_at(id, 2), start, end)
+        return
+    }
+    if tok0 == "uweapons" {
+        result = list_unlock_weapons(mut m, start, end)
+        return
+    }
+    if tok0 == "custats" {
+        result = list_current_unlock_stats(mut m)
+        return
+    }
+    if tok0 == "dateOfBirth" {
+        result = list_date_of_birth(mut m, tok1, start, end)
         return
     }
     if tok0 == "lboardcat" {
