@@ -154,6 +154,7 @@ struct Driver
     {
         m = new BF2HudManager();
         m->m_field178 = 0; // constructor leaves this handle untouched; start it at the Blood default
+        m->m_field089 = false; // constructor leaves this chat flag untouched; start it at the Blood default
         m->m_order.orderId = 0; m->m_order.targetNetId = 0; m->m_order.flag2C = false; // untouched by the constructor
         adapter = new HudInformationAdapter();
         for (int i = 0; i < 5; ++i) { new (&radios[i]) HudRadio(); radioResets[&radios[i]] = 0; }
