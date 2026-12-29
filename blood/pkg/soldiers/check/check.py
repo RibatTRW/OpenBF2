@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Compares this package with the C++ client's own animation code, on the game's files.
 
-    check.py <data> <work>
+    check.py <data> <work> [soldiers]
 
 <data> holds the game's archives unpacked in lower case (objects/, factions/, shaders/).
 <work> is an empty or earlier work folder outside the repository. Prints one line per check and
-leaves with 1 when any of them fails. BLOOD names the Blood tool, CXX the C++ compiler.
+leaves with 1 when any of them fails. [soldiers] is what `bridge.main soldiers` writes for a recorded
+match; with it, ten of its soldiers are followed too. BLOOD names the Blood tool, CXX the C++ compiler.
 """
+import ctypes
 import math
 import os
 import random
@@ -25,6 +27,7 @@ ENGINE = REPO / "Code/BF2"
 SOURCES = [f"Animation/BoneAnimation/{n}.cpp" for n in (
     "AnimationManager AnimationSystem BoneAnimation BoneManager Bundle BundlePlayer CompressedAnim "
     "Skeleton TriggerManager Trigger ValueHolder").split()]
+SOURCES += ["Game/Objects/Game/SoldierAnimation.cpp"]
 SOURCES += [f"Math/{n}.cpp" for n in "Mat4Inverse Mat4 Quat Vec3".split()] + ["Platform/X87Transcendental.cpp"]
 FLAGS = (
     "-std=gnu++14 -fpermissive -w -g -O1 -ffunction-sections -fdata-sections -fno-strict-aliasing "
@@ -46,7 +49,7 @@ def build(work):
     objects = []
     jobs = []
     (work / "cpp").mkdir(parents=True, exist_ok=True)
-    for source in [ENGINE / s for s in SOURCES] + [HERE / "oracle.cpp", HERE / "stubs.cpp"]:
+    for source in [ENGINE / s for s in SOURCES] + [HERE / "oracle.cpp", HERE / "aim.cpp", HERE / "stubs.cpp"]:
         out = work / "cpp" / (source.stem + ".o")
         objects.append(str(out))
         jobs.append([os.environ.get("CXX", "g++"), *FLAGS, f"-include{ENGINE}/Core/BuildConfig.h",
@@ -127,6 +130,83 @@ def play(script, seed, frames=400):
     return calls
 
 
+def bits(value):
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+def real(text):
+    return struct.unpack("<f", struct.pack("<I", int(text)))[0]
+
+
+def pitch(upward):
+    """The pitch the engine works out for a view that points this far up, as the server sends it."""
+    libm = ctypes.CDLL("libm.so.6")
+    libm.asinf.restype, libm.asinf.argtypes = ctypes.c_float, [ctypes.c_float]
+    return bits(libm.asinf(upward) * struct.unpack("<f", struct.pack("<f", -57.295776))[0])
+
+
+def aims():
+    """Every bend from straight up to straight down, standing, crouching and lying. A swimmer's bend is 0, which the server sends."""
+    calls = [f"ske {COMMON}3p_setup.ske"] + [f"anim {p}.baf 1 -1 0" for p in OTHERS]
+    for stance in range(3):
+        for k in range(-50, 51):
+            calls += ["rest", f"stage 1 {(k + 50) % len(OTHERS)} 0.3 0 1 -1 0", "settle 1", f"aim {pitch(k / 50)} {stance}"]
+    return calls
+
+
+def recorded_soldiers(data, path, count=10, ticks=600):
+    """The calls for the soldiers of a recorded match who turn their view the most, one list for each.
+
+    Each is followed while he lives and holds one weapon, through that weapon's own scripts.
+    """
+    objects, _ = used.templates(data)
+    runs, last = [], {}
+    for line in Path(path).read_text().splitlines():
+        f = line.split()
+        tick, who, weapon = int(f[0]), f[1], f[7]
+        script = objects.get(weapon.lower(), {}).get("animationsystem3p")
+        if real(f[12]) <= 0 or not script:
+            last.pop(who, None)
+            continue
+        run = last.get(who)
+        if not run or run["weapon"] != weapon or not 0 < tick - run["rows"][-1][0] < 30:
+            run = last[who] = {"who": who, "weapon": weapon, "script": script, "rows": []}
+            runs.append(run)
+        if len(run["rows"]) < ticks:
+            run["rows"].append((tick, f))
+    best = {}
+    for run in runs:
+        run["aims"] = len({f[8] for _, f in run["rows"]})
+        if run["aims"] > best.get(run["who"], {"aims": 1})["aims"]:
+            best[run["who"]] = run
+    chosen = sorted(best.values(), key=lambda run: -run["aims"])[:count]
+    return {f"{run['who']}-{run['weapon']}": follow(run) for run in chosen}
+
+
+def follow(run):
+    calls = [f"ske {COMMON}3p_setup.ske", f"holders {COMMON}valueholders.inc", f"system {COMMON}animationsystem3p.inc",
+             f"system {run['script']}", "ready"]
+    before, old = None, 0
+    for tick, f in run["rows"]:
+        x, z, yaw, flags = real(f[2]), real(f[4]), real(f[11]), int(f[10])
+        dt = (tick - before[0]) / 30 if before else 1 / 30
+        east, north = ((x - before[1]) / dt, (z - before[2]) / dt) if before else (0, 0)
+        turned = (yaw - before[3] + 180) % 360 - 180 if before else 0
+        speed = math.hypot(east, north)
+        sine, cosine = math.sin(math.radians(yaw)), math.cos(math.radians(yaw))
+        way = ((east * cosine - north * sine) / speed, (east * sine + north * cosine) / speed) if speed else (0, 0)
+        stance = 2 if flags & 4 else 1 if flags & 2 else 0
+        calls.append(f"pose 0 {stance}")
+        if flags & 8 and not old & 8:
+            calls.append("once 1 2")
+        calls.append("hold 1 1" if flags & 1 else "release 1 1")
+        calls.append("hold 1 4" if f[9] != "0" else "release 1 4")
+        calls += [f"move 0 {dt:.6f} {way[0]:.6f} 0 {way[1]:.6f} {speed:.6f} 0 {turned / dt * 0.01:.6f} 0", "lead 0 1 1", "sync 1 0",
+                  f"step 1 {dt:.6f}", f"step 0 {dt:.6f}", "apply 0 0", "apply 1 0", "apply 0 1", f"aim {f[8]} {stance}"]
+        before, old = (tick, x, z, yaw), flags
+    return calls
+
+
 def compare(data, work, name, calls):
     """Poses, numbers, numbers that differ, and the largest difference."""
     script = work / f"{name}.txt"
@@ -152,7 +232,11 @@ def main():
         "20 animations at 10 times": {"others": singles(data, False), "own": singles(data, True)},
         "mixes, fades and first bones": {"blends": blends()},
         f"{len(scripts)} weapon scripts in play": {f"play{i}": play(s, 100 + i) for i, s in enumerate(scripts)},
+        "the upper body following 303 aims": {"aims": aims()},
     }
+    if len(sys.argv) > 3:
+        followed = recorded_soldiers(data, sys.argv[3])
+        groups[f"{len(followed)} soldiers of a recorded match with their weapons and aim"] = followed
     failed = False
     for title, group in groups.items():
         with ThreadPoolExecutor(8) as pool:

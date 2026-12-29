@@ -1,0 +1,119 @@
+/// Seek components: FixedTarget and SeekClosestTarget.
+namespace game.weapons.projectiles.parts
+
+fn target_present(w: game.World, weak: Option<game.objects.WeakId>) -> bool {
+    if weak is .Some(id) { game.objects.find_weak(w, id).is_some() } else { false }
+}
+
+/// TargetObject::getTargetActive: a deleted or leaving object is not active.
+fn target_active(w: game.World, weak: Option<game.objects.WeakId>) -> bool {
+    if weak is .Some(id) {
+        if game.objects.find_weak(w, id) is .Some(o) {
+            let obj = game.objects.get(w, o)
+            return !(obj.destroyed || obj.leaving)
+        }
+    }
+    false
+}
+
+pub fn fixed_update(mut w: game.World, id: game.objects.ObjectId) {
+    let c = match game.weapons.projectiles.get(w, id).parts.seek.clone() {
+        .Some(.Fixed(c)) => c
+        _ => return
+    }
+    let launch = game.weapons.projectiles.get(w, id).launch_tick
+    if launch + c.tracking_delay_tick.to_u32() <= w.tick {
+        if target_present(w, c.target) && !target_active(w, c.target) {
+            let c2 = FixedTarget { target_type: c.target_type, tracking_delay: c.tracking_delay, tracking_delay_tick: c.tracking_delay_tick, target: .None }
+            put_seek(mut w, id, .Fixed(c2))
+        }
+    }
+}
+
+pub fn closest_update(mut w: game.World, id: game.objects.ObjectId, seconds: f32) {
+    let c = match game.weapons.projectiles.get(w, id).parts.seek.clone() {
+        .Some(.Closest(c)) => c
+        _ => return
+    }
+    let p = game.weapons.projectiles.get(w, id)
+    let launch = p.launch_tick
+    if launch + c.tracking_delay_tick.to_u32() > w.tick { return }
+    let out = c
+    if target_present(w, out.target) && !target_active(w, out.target) {
+        out.target = .None
+    }
+    out = seek_for_best(mut w, id, out)
+    if IGNORE_FRIENDLY_TIMER > out.ignore_friendly_elapsed {
+        out.ignore_friendly_elapsed += seconds
+    }
+    put_seek(mut w, id, .Closest(out))
+}
+
+/// The game logic chooses the candidate; with the world's objects it is the first alive one that is
+/// not the projectile and is not its launcher. The template's type and angle filters belong to the
+/// game logic and the check supplies objects that pass them.
+fn seek_for_best(mut w: game.World, id: game.objects.ObjectId, c: SeekClosestTarget) -> SeekClosestTarget {
+    let out = c
+    let p = game.weapons.projectiles.get(w, id)
+    let candidate: Option<game.objects.ObjectId> = .None
+    for i in 0..w.objects.list.len() {
+        let o = w.objects.list[i]
+        if o.alive && !o.destroyed && !o.leaving && !(i == id.at && o.generation == id.generation) {
+            let oid = game.objects.ObjectId { at: i, generation: o.generation }
+            candidate = .Some(oid)
+            break
+        }
+    }
+    let candidate_vehicle: Option<game.objects.ObjectId> = .None
+    if candidate is .Some(cid) { candidate_vehicle = .Some(game.objects.root_of(mut w, cid)) }
+    if out.re_lock_delay_tick != 0 && candidate_vehicle is .Some(_) && out.forced_target {
+        if target_present(w, out.target) {
+            out.target = .Some(game.objects.weak(w, candidate ?? id))
+            return out
+        }
+        let cv = candidate_vehicle ?? id
+        if !out.re_lock_pending && out.pending_vehicle != .Some(game.objects.weak(w, cv)) {
+            out.re_lock_pending = true
+            out.pending_vehicle = .Some(game.objects.weak(w, cv))
+            out.re_lock_start_tick = w.tick
+        }
+        if out.re_lock_pending && out.re_lock_start_tick + out.re_lock_delay_tick.to_u32() < w.tick {
+            out.target = .Some(game.objects.weak(w, candidate ?? id))
+            out.re_lock_pending = false
+            out.forced_target = false
+        }
+        return out
+    }
+    if candidate is .Some(cid) {
+        out.target = .Some(game.objects.weak(w, cid))
+        if candidate_vehicle is .Some(v) { out.locked_vehicle = .Some(game.objects.weak(w, v)) } else { out.locked_vehicle = .None }
+    } else {
+        out.target = .None
+        out.locked_vehicle = .None
+    }
+    out
+}
+
+pub fn closest_set_target(mut w: game.World, id: game.objects.ObjectId, target: Option<game.objects.ObjectId>, forced: bool) {
+    let c = match game.weapons.projectiles.get(w, id).parts.seek.clone() {
+        .Some(.Closest(c)) => c
+        _ => return
+    }
+    let out = c
+    let weak: Option<game.objects.WeakId> = if target is .Some(t) { .Some(game.objects.weak(w, t)) } else { .None }
+    out.target = weak
+    let vehicle: Option<game.objects.ObjectId> = if target is .Some(t) { .Some(game.objects.root_of(mut w, t)) } else { .None }
+    let locked: Option<game.objects.WeakId> = if vehicle is .Some(v) { .Some(game.objects.weak(w, v)) } else { .None }
+    out.locked_vehicle = locked
+    if forced { out.forced_target = true }
+    put_seek(mut w, id, .Closest(out))
+}
+
+pub fn fixed_set_target(mut w: game.World, id: game.objects.ObjectId, target: Option<game.objects.ObjectId>) {
+    let c = match game.weapons.projectiles.get(w, id).parts.seek.clone() {
+        .Some(.Fixed(c)) => c
+        _ => return
+    }
+    let c2 = FixedTarget { target_type: c.target_type, tracking_delay: c.tracking_delay, tracking_delay_tick: c.tracking_delay_tick, target: if target is .Some(t) { .Some(game.objects.weak(w, t)) } else { .None } }
+    put_seek(mut w, id, .Fixed(c2))
+}

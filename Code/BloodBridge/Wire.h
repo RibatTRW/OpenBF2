@@ -13,7 +13,7 @@
 
 namespace bloodbridge {
 
-const std::uint8_t kVersion = 1;
+const std::uint8_t kVersion = 2;
 
 enum MessageType : std::uint8_t
 {
@@ -68,6 +68,33 @@ const std::uint16_t kNoId = 0xFFFF;
 const std::uint8_t kNoKit = 0xFF;
 const std::size_t kInputSize = 30;
 
+// What a soldier wears and holds, and how far his upper body bends to follow the view.
+struct SoldierPart
+{
+    std::uint16_t kit;
+    // The number of the kit's own part in its mesh file, which holds every kit of a side.
+    std::uint8_t kitNumber;
+    std::uint16_t weapon;
+    // Degrees, positive looks down.
+    float aim;
+    // 0 is not aiming; 1 and up are the weapon's steps of aiming.
+    std::uint8_t zoom;
+};
+
+struct Entity
+{
+    std::uint16_t id;
+    EntityKind kind;
+    std::uint8_t team;
+    std::uint16_t flags;
+    std::uint16_t name;
+    float position[3];
+    float rotation[3];
+    float health;
+    // Only a soldier's is sent.
+    SoldierPart soldier;
+};
+
 struct Input
 {
     std::uint32_t sequence;
@@ -115,6 +142,27 @@ public:
 private:
     std::vector<std::uint8_t> m_bytes;
 };
+
+inline void writeEntity(Writer& w, const Entity& e)
+{
+    w.u16(e.id);
+    w.u8(e.kind);
+    w.u8(e.team);
+    w.u16(e.flags);
+    w.u16(e.name);
+    for (float v : e.position)
+        w.f32(v);
+    for (float v : e.rotation)
+        w.f32(v);
+    w.f32(e.health);
+    if (e.kind != kSoldier)
+        return;
+    w.u16(e.soldier.kit);
+    w.u8(e.soldier.kitNumber);
+    w.u16(e.soldier.weapon);
+    w.f32(e.soldier.aim);
+    w.u8(e.soldier.zoom);
+}
 
 inline std::uint32_t readU32(const std::uint8_t* p)
 {

@@ -19,6 +19,7 @@
 #include "../BF2/Game/GameLogic/SpawnSystem/SpawnManager.h"
 #include "../BF2/Game/IGame.h"
 #include "../BF2/Game/IGameLogic.h"
+#include "../BF2/Game/Objects/Game/Kit.h"
 #include "../BF2/Game/Objects/Game/Soldier.h"
 #include "../BF2/Game/Objects/GameLogicComp/IArmorGLComp.h"
 #include "../BF2/Game/Objects/ICameraObject.h"
@@ -384,13 +385,13 @@ float hitPoints(world::IObject* object)
 }
 
 // The game's scripts write a rotation as yaw/pitch/roll; getRotationZXY gives it reversed and negated.
-void rotation(Writer& w, const Mat4& m)
+void rotation(float (&out)[3], const Mat4& m)
 {
     float z, x, y;
     getRotationZXY(m, z, x, y);
-    w.f32(-y);
-    w.f32(-x);
-    w.f32(-z);
+    out[0] = -y;
+    out[1] = -x;
+    out[2] = -z;
 }
 
 // The ground-contact byte is protected, and only the engine's own classes are its friends. A
@@ -407,12 +408,69 @@ bool inAir(world::IObject* soldier)
     return response && !GroundContact::of(*response);
 }
 
+// The kit's number is protected too; see GroundContact.
+struct KitNumber : world::Kit
+{
+    static int of(const world::Kit& kit) { return kit.*(&KitNumber::m_geomIndex); }
+};
+
+// The pitch that Soldier::updateThirdPersonAnimations bends the upper body by, before its limits.
+float aimPitch(world::Soldier& soldier)
+{
+    world::ICameraObject* camera = soldier.getSoldierCamera();
+    world::IObject* object = camera ? static_cast<world::IObject*>(camera->queryInterface(world::IID_IObject)) : nullptr;
+    if (!object || soldier.getPose() == world::SoldierPose_Swim)
+        return 0.0f;
+    const Mat4& eye = object->getAbsoluteTransformation();
+    const Mat4& body = soldier.getAbsoluteTransformation();
+    const float sine = body.m[5] * eye.m[9] + body.m[4] * eye.m[8] + body.m[6] * eye.m[10];
+    return std::asin(std::fmax(-1.0f, std::fmin(1.0f, sine))) * -57.295776f;
+}
+
+struct Outfit
+{
+    std::string kit;
+    int kitNumber;
+    std::string weapon;
+    float aim;
+    int zoom;
+};
+
+// The names are empty for the dead: they have dropped both, and the engine reads neither from them.
+Outfit outfitOf(world::Soldier& soldier)
+{
+    Outfit o = { "", 0, "", aimPitch(soldier), 0 };
+    if (hitPoints(&soldier) <= 0.0f)
+        return o;
+    if (world::Kit* kit = soldier.getKit())
+    {
+        o.kit = kit->getTemplate()->getName();
+        o.kitNumber = KitNumber::of(*kit);
+    }
+    if (world::IObject* weapon = soldier.getActiveWeapon(0))
+    {
+        o.weapon = weapon->getTemplate()->getName();
+        if (world::IWeaponObject* held = static_cast<world::IWeaponObject*>(weapon->queryInterface(world::IID_IWeaponObject)))
+            o.zoom = held->getZoom();
+    }
+    return o;
+}
+
+std::uint8_t byte(int v) { return static_cast<std::uint8_t>(v < 0 ? 0 : v > 255 ? 255 : v); }
+
+world::Soldier* soldierOf(world::IObject* object)
+{
+    return static_cast<world::Soldier*>(static_cast<world::ISoldier*>(object->queryInterface(world::IID_ISoldier)));
+}
+
 void writeEntity(Bridge& b, Writer& w, std::uint16_t id, EntityKind kind, world::IObject* object,
                  world::IPlayer* occupant)
 {
     int team = 0;
     std::uint16_t flags = 0;
     const Mat4* look = &object->getAbsoluteTransformation();
+    Entity e = {};
+    e.soldier.kit = e.soldier.weapon = kNoId;
 
     if (kind != kProjectile)
     {
@@ -431,13 +489,20 @@ void writeEntity(Bridge& b, Writer& w, std::uint16_t id, EntityKind kind, world:
     }
     if (kind == kSoldier)
     {
-        if (world::ISoldier* soldier =
-                static_cast<world::ISoldier*>(object->queryInterface(world::IID_ISoldier)))
+        if (world::Soldier* soldier = soldierOf(object))
         {
             if (soldier->getPose() == world::SoldierPose_Crouch)
                 flags |= kCrouching;
             if (soldier->getPose() == world::SoldierPose_Prone)
                 flags |= kProne;
+            const Outfit o = outfitOf(*soldier);
+            if (!o.kit.empty())
+                e.soldier.kit = nameOf(b, o.kit);
+            e.soldier.kitNumber = byte(o.kitNumber);
+            if (!o.weapon.empty())
+                e.soldier.weapon = nameOf(b, o.weapon);
+            e.soldier.aim = o.aim;
+            e.soldier.zoom = byte(o.zoom);
         }
         if (inAir(object))
             flags |= kInAir;
@@ -452,14 +517,18 @@ void writeEntity(Bridge& b, Writer& w, std::uint16_t id, EntityKind kind, world:
         }
     }
 
-    w.u16(id);
-    w.u8(kind);
-    w.u8(static_cast<std::uint8_t>(team));
-    w.u16(flags);
-    w.u16(nameOf(b, object->getTemplate()->getName()));
-    position(w, object->getAbsolutePosition());
-    rotation(w, *look);
-    w.f32(hitPoints(object));
+    e.id = id;
+    e.kind = kind;
+    e.team = static_cast<std::uint8_t>(team);
+    e.flags = flags;
+    e.name = nameOf(b, object->getTemplate()->getName());
+    const Vec3& p = object->getAbsolutePosition();
+    e.position[0] = p.x;
+    e.position[1] = p.y;
+    e.position[2] = p.z;
+    rotation(e.rotation, *look);
+    e.health = hitPoints(object);
+    writeEntity(w, e);
 }
 
 void writeOwnPlayer(Bridge& b, Writer& w, world::IPlayer* player)
@@ -901,13 +970,16 @@ Watch* Watch::standing = nullptr;
 void logSoldier(Bridge& b, world::IObject* soldier, const char* who)
 {
     const Vec3& p = soldier->getAbsolutePosition();
-    // The coordinates' bits, so equal means equal and no rounding hides a difference.
-    std::uint32_t bits[3];
-    std::memcpy(&bits[0], &p.x, sizeof bits[0]);
-    std::memcpy(&bits[1], &p.y, sizeof bits[1]);
-    std::memcpy(&bits[2], &p.z, sizeof bits[2]);
-    std::fprintf(b.log, "%d %u %u %u %u %s\n", static_cast<int>(WorldPref::getTickCount()),
-                 static_cast<unsigned int>(networkId(soldier)), bits[0], bits[1], bits[2], who);
+    world::Soldier* object = soldierOf(soldier);
+    const Outfit o = object ? outfitOf(*object) : Outfit();
+    // The numbers' bits, so equal means equal and no rounding hides a difference.
+    const float numbers[4] = { p.x, p.y, p.z, o.aim };
+    std::uint32_t bits[4];
+    std::memcpy(bits, numbers, sizeof bits);
+    std::fprintf(b.log, "%d %u %u %u %u %s %d %s %u %d %s\n", static_cast<int>(WorldPref::getTickCount()),
+                 static_cast<unsigned int>(networkId(soldier)), bits[0], bits[1], bits[2],
+                 o.kit.empty() ? "-" : o.kit.c_str(), o.kitNumber, o.weapon.empty() ? "-" : o.weapon.c_str(), bits[3],
+                 o.zoom, who);
 }
 
 // Written from the world, not from the message, so a test can compare the two. The living come from

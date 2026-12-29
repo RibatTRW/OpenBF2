@@ -1,0 +1,134 @@
+/// Replays a recorded C++ client session into the Blood world without a window and writes the
+/// Blood client's own record in the same format (Code/ClientRecord/Format.h).
+namespace replay
+
+const USAGE: str = """
+replay: step the Blood client through a recording, without a window, and write its own record.
+
+  replay INPUT.record [--out OUTPUT.record]
+
+INPUT.record is a recording of the C++ client. The output is blood-<name>.record beside it unless
+--out names another path. Each group is written by its join; a group nobody fills is empty and its
+line in the report says not built. A recording without its end mark is used up to its last whole
+tick, and the program says so.
+"""
+
+pub struct RunResult {
+    pub out: recorded.Recording
+    pub diffs: Vec<Difference>
+    pub packets_given: u64
+    pub actions_given: u64
+}
+
+/// Steps every tick of the recording, checks Blood's world against the objects the recording puts
+/// there, and builds the output with each group written by its own file.
+pub fn replay_record(rec: recorded.Recording) -> RunResult {
+    let r = Replay.new()
+    let diffs: Vec<Difference> = []
+    let out_ticks: Vec<recorded.Tick> = []
+    for tick in rec.ticks {
+        step(mut r, rec, tick)
+        if check_world(mut r, rec, tick) is .Some(d) { diffs.push(move d) }
+        let out_tick = recorded.empty_tick(tick.number, tick.steps)
+        names_write(mut out_tick)
+        received_write(mut out_tick)
+        actions_write(mut out_tick)
+        sent_write(mut out_tick)
+        objects_write(mut out_tick)
+        own_write(mut out_tick)
+        weapons_write(mut out_tick)
+        players_write(mut out_tick)
+        squads_write(mut out_tick)
+        round_write(mut out_tick)
+        effects_write(mut out_tick)
+        sounds_write(mut out_tick)
+        display_write(mut out_tick)
+        frames_write(mut out_tick)
+        out_ticks.push(out_tick)
+    }
+    RunResult {
+        out: recorded.Recording { ticks: out_ticks, names: [], has_end_mark: true }
+        diffs
+        packets_given: r.packets_given
+        actions_given: r.actions_given
+    }
+}
+
+/// The output path for an input path: blood-<name>.record in the same folder.
+pub fn output_path(input: str) -> str {
+    let slash: u64 = 0
+    let found = false
+    for i in 0..input.len() {
+        if input.byte(i) == '/' { slash = i + 1; found = true }
+    }
+    let dir = input[0..slash]
+    let base = input[slash..input.len()]
+    let name = if base.ends_with(".record") { base[0..base.len() - 7] } else { base }
+    "${dir}blood-$name.record"
+}
+
+struct Args { input: str, out: str }
+
+fn parse_args(args: Vec<str>) -> Option<Args> fails { Refused } {
+    let input = ""
+    let out = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--out" {
+            i += 1
+            let .Some(value) = args.get_cloned(i) else { fail Refused { what: "--out needs a path" } }
+            out = value
+        } else if a.starts_with("--") {
+            fail Refused { what: "unknown option $a" }
+        } else if input.is_empty() {
+            input = a
+        } else {
+            fail Refused { what: "more than one input recording" }
+        }
+        i += 1
+    }
+    if input.is_empty() { fail Refused { what: "needs an input recording" } }
+    .Some(Args { input, out })
+}
+
+struct Refused { what: str }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let parsed = parse_args(args) catch { Refused { what, .. } => {
+        std.sys.Stdio.eprintln("replay: $what")
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    } }
+    let .Some(o) = parsed else { return 2 }
+    let bytes = std.sys.Fs.read(o.input) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("replay: cannot read ${o.input}")
+            return 1
+        }
+    }
+    let rec = recorded.read(bytes) catch { recorded.Damaged { tick, after, why, .. } => {
+        std.sys.Stdio.eprintln("refused at ${recorded.tick_text(tick, after)}: $why")
+        return 1
+    } }
+    if !rec.has_end_mark {
+        std.sys.Stdio.eprintln("no end mark: using ${rec.ticks.len()} ticks before it")
+    }
+    let result = replay_record(rec)
+    let out = if o.out.is_empty() { output_path(o.input) } else { o.out.clone() }
+    let whole = recorded.write(result.out)
+    std.sys.Fs.write(out.clone(), whole) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("replay: cannot write $out")
+            return 1
+        }
+    }
+    let _ = std.sys.Stdio.write_out("ticks ${rec.ticks.len()}, packets ${result.packets_given}, actions ${result.actions_given}, world differences ${result.diffs.len()}\n") catch { _ => () }
+    for d in result.diffs {
+        let _ = std.sys.Stdio.write_out("tick ${d.tick}: ${d.field}: recorded ${d.recorded}, blood ${d.blood}\n") catch { _ => () }
+    }
+    let _ = std.sys.Stdio.write_out(report_describe()) catch { _ => () }
+    let _ = std.sys.Stdio.write_out("wrote $out\n") catch { _ => () }
+    if result.diffs.is_empty() { 0 } else { 1 }
+}

@@ -1,0 +1,1256 @@
+/// The ground plants of a level: UndergrowthSystem's configuration, baked meshes, density map, cell
+/// layout and per-cell patch build, following Code/BF2/Geom/UndergrowthSystem*.cpp.
+namespace scene
+
+/// One vertex of a baked plant mesh, as Undergrowth.dat stores it (24 bytes).
+@derive(Copy)
+pub struct UgVtx {
+    x: f32
+    y: f32
+    z: f32
+    u: i16
+    v: i16
+    byte10: u8
+    color_scale: u8
+    sway: f32
+}
+
+/// A type (plant or stone) of one material.
+pub struct UgType {
+    name: str
+    mesh: str
+    texture: str
+    size_x: f32
+    size_y: f32
+    size_lo: f32
+    size_hi: f32
+    slope_lo: f32
+    slope_hi: f32
+    density: f32
+    variation: f32
+    terrain_color_scale: f32
+    type_sway_scale: f32
+    skew: bool
+    vertices: Vec<UgVtx>
+    indices: Vec<u16>
+}
+
+/// One material record: its id picks the density-map byte, its types are placed in it.
+pub struct UgMaterial {
+    name: str
+    id: u32
+    general_height: f32
+    types: Vec<UgType>
+}
+
+/// The numbers undergrowth.cfg holds for drawing (the physics does not use them).
+pub struct UgConfig {
+    view_distance: f32
+    view_distance_fade_scale: f32
+    view_distance_height_scale: f32
+    view_distance_height2_scale: f32
+    view_distance_streaming_scale: f32
+    sway_speed: f32
+    sway_speed_diff: f32
+    sway_scale: f32
+    sway_scale_diff: f32
+    lighting_scale: f32
+    alpha_ref: f32
+}
+
+/// The sixteen wind rows: the C++ initialises them from its defaults before reading the config.
+@derive(Copy)
+pub struct UgSway {
+    speed: [f32; 16]
+    amplitude: [f32; 16]
+    phase: [f32; 16]
+}
+
+/// A loaded UndergrowthSystem model, before the level's terrain is bound to it.
+pub struct UgModel {
+    config: UgConfig
+    materials: Vec<UgMaterial>
+    sway: UgSway
+}
+
+pub fn ug_default_config() -> UgConfig {
+    UgConfig {
+        view_distance: 50.0, view_distance_fade_scale: 0.5, view_distance_height_scale: 0.4,
+        view_distance_height2_scale: 0.4, view_distance_streaming_scale: 1.0,
+        sway_speed: 1.0, sway_speed_diff: 0.2, sway_scale: 0.15, sway_scale_diff: 0.01,
+        lighting_scale: 1.8, alpha_ref: 0.15,
+    }
+}
+
+@overflow(wrap)
+fn ug_lcg_half(value: u32, multiplier: u32) -> u32 {
+    let low = (value & 0xFFFF) * multiplier
+    let high = value.to_i32() >> 16
+    let high_u = high.to_u32() * multiplier
+    let middle = ((low >> 16) + high_u).to_i32()
+    let next = (low & 0xFFFF) + ((middle.to_u32() & 0x7FFF) << 16) + (middle >> 15).to_u32()
+    let reduced = (next - 0x7FFFFFFF).to_i32()
+    if reduced < 0 { next } else { reduced.to_u32() }
+}
+
+/// One step of the Law-Kelton generator (LcgRandom.h), state updated and returned.
+@overflow(wrap)
+pub fn ug_lcg_next(seed: u32) -> (u32, u32) {
+    let next = ug_lcg_half(ug_lcg_half(seed, 24112), 26143)
+    (next, next)
+}
+
+fn ug_clamp(value: f32, low: f32, high: f32) -> f32 {
+    let out = value
+    if out >= high { out = high }
+    if !(out >= low) { out = low }
+    out
+}
+
+/// The sixteen wind rows initSwayTables builds from the constructor defaults and 0x759DC150.
+pub fn undergrowth_sway() -> UgSway {
+    let out = UgSway { speed: [0.0; 16], amplitude: [0.0; 16], phase: [0.0; 16] }
+    let seed: u32 = 0x759DC150
+    for i in 0..16 {
+        let (r1, s1) = ug_lcg_next(seed)
+        seed = s1
+        let a = (r1.to_i32() | 0x80) >> 7
+        out.speed[i] = (a + 1).to_f32() * 0.2 * 5.96046448e-08 + 1.0
+        let (r2, s2) = ug_lcg_next(seed)
+        seed = s2
+        let b = (r2.to_i32() | 0x80) >> 7
+        out.amplitude[i] = (b + 1).to_f32() * 0.01 * 5.96046448e-08 + 0.15
+        let (r3, s3) = ug_lcg_next(seed)
+        seed = s3
+        let c = (r3.to_i32() | 0x80) >> 7
+        out.phase[i] = (c + 1).to_f32() * 3.74507039e-07
+    }
+    out
+}
+
+priv fn ug_word(d: [u8], at: u64) -> u32 fails { Error } {
+    if at + 4 > d.len() { fail Error { why: "undergrowth data ends early, at byte $at" } }
+    d[at].to_u32() | (d[at + 1].to_u32() << 8) | (d[at + 2].to_u32() << 16) | (d[at + 3].to_u32() << 24)
+}
+
+priv fn ug_f32_at(d: [u8], at: u64) -> f32 fails { Error } { std.f32.from_bits(ug_word(d, at)?) }
+
+priv fn ug_text_at(d: [u8], at: u64, mut next: u64) -> str fails { Error } {
+    let length = ug_word(d, at)?.to_i32()
+    if length <= 0 { next = at + 4; return "" }
+    let end = at + 4 + length.to_u64()
+    if end > d.len() { fail Error { why: "undergrowth data ends inside a name" } }
+    next = end
+    std.text.from_utf8_lossy(d[at + 4 .. end])
+}
+
+/// Reads Undergrowth.dat (version 2 or 1), the baked materials, types and plant meshes.
+pub fn read_undergrowth_dat(d: [u8]) -> Vec<UgMaterial> fails { Error } {
+    let _version = ug_word(d, 0)?
+    let material_count = ug_word(d, 4)?
+    let at: u64 = 8
+    let out: Vec<UgMaterial> = []
+    for _ in 0..material_count {
+        let next = at
+        let name = ug_text_at(d, at, mut next)?
+        at = next
+        let id = ug_word(d, at)?
+        let general_height = ug_f32_at(d, at + 4)?
+        let type_count = ug_word(d, at + 8)?
+        at += 12
+        let types: Vec<UgType> = []
+        for _ in 0..type_count {
+            let type_name = ug_text_at(d, at, mut next)?
+            at = next
+            let mesh = ug_text_at(d, at, mut next)?
+            at = next
+            let texture = ug_text_at(d, at, mut next)?
+            at = next
+            if at + 37 > d.len() { fail Error { why: "undergrowth data ends inside a type" } }
+            let size_x = ug_f32_at(d, at)?
+            let size_y = ug_f32_at(d, at + 4)?
+            let size_lo = ug_f32_at(d, at + 8)?
+            let size_hi = ug_f32_at(d, at + 12)?
+            let slope_lo = ug_f32_at(d, at + 16)?
+            let slope_hi = ug_f32_at(d, at + 20)?
+            let density = ug_clamp(ug_f32_at(d, at + 24)?, 0.01, 10.0)
+            let variation = ug_clamp(ug_f32_at(d, at + 28)?, -1.0, 1.0)
+            let terrain_color_scale = ug_f32_at(d, at + 32)?
+            at += 36
+            let type_sway_scale: f32 = 1.0
+            if _version >= 2 { type_sway_scale = ug_f32_at(d, at)?; at += 4 }
+            let skew = d[at] != 0
+            at += 1
+            let vertex_count = ug_word(d, at)?
+            at += 4
+            if at + vertex_count.to_u64() * 24 > d.len() { fail Error { why: "undergrowth data ends inside a mesh" } }
+            let vertices: Vec<UgVtx> = []
+            for _ in 0..vertex_count {
+                vertices.push(UgVtx {
+                    x: ug_f32_at(d, at)?, y: ug_f32_at(d, at + 4)?, z: ug_f32_at(d, at + 8)?,
+                    u: (d[at + 12].to_u32() | (d[at + 13].to_u32() << 8)).to_u16().to_i16(),
+                    v: (d[at + 14].to_u32() | (d[at + 15].to_u32() << 8)).to_u16().to_i16(),
+                    byte10: d[at + 16], color_scale: d[at + 17], sway: ug_f32_at(d, at + 20)?,
+                })
+                at += 24
+            }
+            let index_count = ug_word(d, at)?
+            at += 4
+            if at + index_count.to_u64() * 2 > d.len() { fail Error { why: "undergrowth data ends inside its indices" } }
+            let indices: Vec<u16> = []
+            for _ in 0..index_count {
+                indices.push((d[at].to_u32() | (d[at + 1].to_u32() << 8)).to_u16())
+                at += 2
+            }
+            let extra_count = ug_word(d, at)?
+            at += 4
+            if at + extra_count.to_u64() * 4 > d.len() { fail Error { why: "undergrowth data ends inside its material list" } }
+            at += extra_count.to_u64() * 4
+            types.push(UgType {
+                name: type_name, mesh, texture, size_x, size_y, size_lo, size_hi, slope_lo, slope_hi,
+                density, variation, terrain_color_scale, type_sway_scale, skew, vertices, indices,
+            })
+        }
+        out.push(UgMaterial { name, id, general_height, types })
+    }
+    out
+}
+
+/// Reads the global settings of undergrowth.cfg. Baked materials come from Undergrowth.dat.
+pub fn read_undergrowth_config(text: [u8]) -> UgConfig fails { Error } {
+    let cfg = ug_default_config()
+    let words = std.text.from_utf8_lossy(text).replace("\t", " ").replace("\r", " ").replace("\n", " ").split(" ")
+    let list: Vec<str> = []
+    for w in words { if !w.is_empty() { list.push(w.clone()) } }
+    let i: u64 = 0
+    while i < list.len() {
+        let key = lower(list[i])
+        let at = i + 1
+        if key == "viewdistance" && at < list.len() { cfg.view_distance = ug_parse_f32(list[at])?; i += 2 }
+        else if key == "viewdistancefadescale" && at < list.len() { cfg.view_distance_fade_scale = ug_parse_f32(list[at])?; i += 2 }
+        else if key == "viewdistanceheight2scale" && at < list.len() { cfg.view_distance_height2_scale = ug_parse_f32(list[at])?; i += 2 }
+        else if key == "viewdistanceheightscale" && at < list.len() { cfg.view_distance_height_scale = ug_parse_f32(list[at])?; i += 2 }
+        else if key == "viewdistancestreamingscale" && at < list.len() { cfg.view_distance_streaming_scale = ug_parse_f32(list[at])?; i += 2 }
+        else if key == "swayspeed" && at < list.len() { cfg.sway_speed = ug_parse_f32(list[at])?; i += 2 }
+        else if key == "swayspeeddiff" && at < list.len() { cfg.sway_speed_diff = ug_parse_f32(list[at])?; i += 2 }
+        else if key == "swayscale" && at < list.len() { cfg.sway_scale = ug_parse_f32(list[at])?; i += 2 }
+        else if key == "swayscalediff" && at < list.len() { cfg.sway_scale_diff = ug_parse_f32(list[at])?; i += 2 }
+        else if key == "lightingscale" && at < list.len() { cfg.lighting_scale = ug_parse_f32(list[at])?; i += 2 }
+        else if key == "alpharef" && at < list.len() { cfg.alpha_ref = ug_parse_f32(list[at])?; i += 2 }
+        else { i += 1 }
+    }
+    cfg
+}
+
+priv fn ug_parse_f32(s: str) -> f32 fails { Error } {
+    let r: Option<f32> = try { .Some(std.num.parse_f32(s)?) } catch { _ => .None }
+    let .Some(v) = r else { fail Error { why: "bad number \"$s\" in a grass config" } }
+    v
+}
+
+/// A height map tile: 8 or 16 bits per sample, centred on its grid coordinate.
+pub struct UgTile {
+    sector_x: i64
+    sector_z: i64
+    pos_x: f32
+    pos_z: f32
+    side: i64
+    bits: u8
+    scale_x: f32
+    scale_y: f32
+    scale_z: f32
+    inv_x: f32
+    inv_z: f32
+    data: Vec<u8>
+}
+
+pub fn ug_make_tile(sector_x: i64, sector_z: i64, pos_x: f32, pos_z: f32, side: i64, bits: u8, scale_x: f32, scale_y: f32, scale_z: f32, move data: Vec<u8>) -> UgTile {
+    UgTile {
+        sector_x, sector_z, pos_x, pos_z, side, bits, scale_x, scale_y, scale_z,
+        inv_x: if scale_x == 0.0 { 0.0 } else { 1.0 / scale_x },
+        inv_z: if scale_z == 0.0 { 0.0 } else { 1.0 / scale_z },
+        data,
+    }
+}
+
+priv fn ug_sample_grid(t: UgTile, x: i64, z: i64) -> u32 {
+    let index = t.side / 2 + x + (t.side / 2 + z) * t.side
+    if t.bits == 8 {
+        if index < 0 || index >= t.data.len().to_i64() { return 0 }
+        t.data[index.to_u64()].to_u32()
+    } else {
+        if index * 2 < 0 || index * 2 + 1 >= t.data.len().to_i64() { return 0 }
+        let value = t.data[(index * 2).to_u64()].to_u32() | (t.data[(index * 2 + 1).to_u64()].to_u32() << 8)
+        if value > 0xFF00 { 0xFF00 } else { value }
+    }
+}
+
+priv fn ug_tile_height_local(t: UgTile, x: f32, z: f32) -> f32 {
+    let gx = t.inv_x * x
+    let gz = t.inv_z * z
+    let ix = std.f32.floor(gx).to_i64()
+    let iz = std.f32.floor(gz).to_i64()
+    let fx = gx - ix.to_f32()
+    let fz = gz - iz.to_f32()
+    let base: f32 = 0.0
+    let blend: f32 = 0.0
+    if fx <= 0.0 {
+        if fz <= 0.0 {
+            base = ug_sample_grid(t, ix, iz).to_f32()
+            blend = 0.0
+        } else {
+            base = ug_sample_grid(t, ix, iz).to_f32()
+            blend = (ug_sample_grid(t, ix, iz + 1).to_f32() - base) * fz
+        }
+    } else if fz <= 0.0 {
+        base = ug_sample_grid(t, ix, iz).to_f32()
+        blend = (ug_sample_grid(t, ix + 1, iz).to_f32() - base) * fx
+    } else {
+        let gx_inv = 1.0 - fx
+        if gx_inv <= fz {
+            let fz_inv = 1.0 - fz
+            base = ug_sample_grid(t, ix + 1, iz + 1).to_f32()
+            blend = (ug_sample_grid(t, ix + 1, iz).to_f32() - base) * fz_inv
+                + (ug_sample_grid(t, ix, iz + 1).to_f32() - base) * gx_inv
+        } else {
+            base = ug_sample_grid(t, ix, iz).to_f32()
+            blend = (ug_sample_grid(t, ix, iz + 1).to_f32() - base) * fz
+                + (ug_sample_grid(t, ix + 1, iz).to_f32() - base) * fx
+        }
+    }
+    (blend + base) * t.scale_y
+}
+
+priv fn ug_tile_height_world(t: UgTile, x: f32, z: f32) -> f32 {
+    ug_tile_height_local(t, x - t.pos_x, z - t.pos_z)
+}
+
+priv fn ug_tile_normal_local(t: UgTile, x: f32, z: f32) -> V3 {
+    let gx = x * t.inv_x
+    let gz = z * t.inv_z
+    let ix = std.f32.floor(gx).to_i64()
+    let iz = std.f32.floor(gz).to_i64()
+    let fx = gx - ix.to_f32()
+    let fz = gz - iz.to_f32()
+    let h10 = ug_sample_grid(t, ix + 1, iz).to_f32()
+    let h01 = ug_sample_grid(t, ix, iz + 1).to_f32()
+    let slope = t.inv_x * t.scale_y
+    let nx: f32 = 0.0
+    let nz: f32 = 0.0
+    if fx + fz < 1.0 {
+        let h00 = ug_sample_grid(t, ix, iz).to_f32()
+        nx = -((h10 - h00) * slope)
+        nz = -((h01 - h00) * slope)
+    } else {
+        let h11 = ug_sample_grid(t, ix + 1, iz + 1).to_f32()
+        nx = (h01 - h11) * slope
+        nz = (h10 - h11) * slope
+    }
+    let ny: f32 = 1.0
+    let length_sq = nx * nx + ny * ny + nz * nz
+    if std.f32.abs(length_sq - 1.0) < std.f32.EPSILON { return v3(nx, ny, nz) }
+    if std.f32.abs(length_sq) < std.f32.EPSILON { return v3(0.0, 0.0, 0.0) }
+    let inverse = 1.0 / std.f32.sqrt(length_sq)
+    v3(nx * inverse, ny * inverse, nz * inverse)
+}
+
+/// The nine height maps around the primary one, in HeightmapCluster's layout.
+pub struct UgCluster {
+    tiles: Vec<UgTile>
+    cluster_size: i64
+    heightmap_size: f32
+}
+
+pub fn ug_make_cluster(move tiles: Vec<UgTile>, cluster_size: i64, heightmap_size: f32) -> UgCluster {
+    UgCluster { tiles, cluster_size, heightmap_size }
+}
+
+priv fn ug_grid_index(c: UgCluster, sx: i64, sz: i64) -> i64 {
+    (sx + c.cluster_size / 2) + (sz + c.cluster_size / 2) * c.cluster_size
+}
+
+priv fn ug_sector_of(x: f32, half: f32, size: f32) -> i64 {
+    let sx: i64 = 0
+    if x >= 0.0 {
+        let v = x
+        while v >= half { sx += 1; v -= size }
+    } else {
+        let v = x
+        while -half > v { sx -= 1; v += size }
+    }
+    sx
+}
+
+priv fn ug_tile_in_world(c: UgCluster, x: f32, z: f32) -> Option<u64> {
+    if c.tiles.is_empty() { return .None }
+    let half = 0.5 * c.heightmap_size
+    let bound = std.f32.abs(c.cluster_size.to_f32()) * half
+    if -bound >= x || x >= bound { return .None }
+    if -bound >= z || z >= bound { return .None }
+    let sx = ug_sector_of(x, half, c.heightmap_size)
+    let sz = ug_sector_of(z, half, c.heightmap_size)
+    let index = ug_grid_index(c, sx, sz)
+    if index < 0 || index >= c.tiles.len().to_i64() { return .None }
+    .Some(index.to_u64())
+}
+
+/// UgCluster height, as HeightmapCluster::getHeightInWorldCoords.
+pub fn undergrowth_cluster_height(c: UgCluster, x: f32, z: f32) -> f32 {
+    let .Some(i) = ug_tile_in_world(c, x, z) else { return 0.0 }
+    let t = c.tiles[i]
+    ug_tile_height_world(t, x, z)
+}
+
+/// UgCluster normal, as HeightmapCluster::getNormalInWorldCoords (fallback +Y).
+pub fn undergrowth_cluster_normal(c: UgCluster, x: f32, z: f32) -> V3 {
+    let .Some(i) = ug_tile_in_world(c, x, z) else { return v3(0.0, 1.0, 0.0) }
+    let t = c.tiles[i]
+    ug_tile_normal_local(t, x - t.pos_x, z - t.pos_z)
+}
+
+/// One placed plant: its material, type, place, size, turn and vertex range.
+@derive(Copy)
+pub struct UgPlant {
+    material: u32
+    kind: u32
+    x: f32
+    z: f32
+    ground: f32
+    size: f32
+    turn: u32
+    height_byte: u8
+    color_scale: u8
+    sway_index: u8
+    first_vertex: u32
+    vertex_count: u32
+}
+
+/// One patch vertex, 16 bytes, simpleShaderEnable off.
+@derive(Copy)
+pub struct UgPVertex {
+    x: i16
+    y: i16
+    z: i16
+    ground: i16
+    tex: u32
+    sway_index: u8
+    sway_amount: u8
+    height_byte: u8
+    color_scale: u8
+}
+
+/// A built cell: its patch vertices and indices, and the plants that made them.
+pub struct UgPatch {
+    vertices: Vec<UgPVertex>
+    indices: Vec<u16>
+    plants: Vec<UgPlant>
+}
+
+/// Writes a patch in the oracle's order: 16-byte vertices then 16-bit indices.
+pub fn undergrowth_patch_bytes(p: UgPatch) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for v in p.vertices {
+        for b in [v.x.to_u16(), v.y.to_u16(), v.z.to_u16(), v.ground.to_u16()] {
+            out.push((b & 255).to_u8())
+            out.push((b >> 8).to_u8())
+        }
+        for k in 0..4u32 { out.push(((v.tex >> (k * 8)) & 255).to_u8()) }
+        out.push(v.sway_index); out.push(v.sway_amount); out.push(v.height_byte); out.push(v.color_scale)
+    }
+    for i in p.indices { out.push((i & 255).to_u8()); out.push((i >> 8).to_u8()) }
+    out
+}
+
+/// What a level's terrain gives the undergrowth system: patch grid and primary height map.
+pub struct UgGrid {
+    patch_count: u32
+    patch_size: u32
+    world_scale_x: f32
+    world_scale_z: f32
+    subdivide: u32
+}
+
+/// A level bound to its undergrowth model: density map, height maps, cell grid and buffer budgets.
+pub struct UgLevel {
+    model: UgModel
+    grid: UgGrid
+    cluster: UgCluster
+    primary_index: u64
+    density: Vec<u8>
+    density_w: i64
+    density_h: i64
+    cells_per_side: u32
+    cell_count: u32
+    cell_size: f32
+    patch_vertex_count: u32
+    patch_index_count: u32
+}
+
+/// Binds a model to a level's density map, terrain grid and nine height maps.
+pub fn bind_undergrowth_level(move model: UgModel, move grid: UgGrid, move cluster: UgCluster, move density: Vec<u8>) -> UgLevel fails { Error } {
+    let .Some(primary_index) = ug_tile_in_world(cluster, 0.0, 0.0) else {
+        fail Error { why: "the terrain has no primary height map" }
+    }
+    let primary_side = cluster.tiles[primary_index].side
+    let cells_per_side = grid.patch_count * grid.subdivide
+    let cells = cells_per_side * cells_per_side
+    let cell_size = grid.patch_size.to_f32() * grid.world_scale_x / grid.subdivide.to_f32()
+    let density_w = primary_side
+    let density_h = primary_side
+    let need = (density_w * density_h).to_u64()
+    let map = if density.len() >= need { density } else { ug_zeroes(need) }
+    let best_v: u32 = 0
+    let best_i: u32 = 0
+    for m in model.materials {
+        let vertices: u32 = 0
+        let indices: u32 = 0
+        for t in m.types {
+            let count = (std.f32.trunc(t.density * cell_size * cell_size)).to_i64()
+            let n = if count < 0 { 0 } else { count.to_u32() }
+            vertices += t.vertices.len().to_u32() * n
+            indices += t.indices.len().to_u32() * n
+        }
+        if vertices > best_v { best_v = vertices }
+        if indices > best_i { best_i = indices }
+    }
+    let patch_vertex_count = best_v + best_v / 10
+    let patch_index_count = best_i + best_i / 10
+    UgLevel {
+        model, grid, cluster, primary_index, density: map, density_w, density_h,
+        cells_per_side, cell_count: cells, cell_size, patch_vertex_count, patch_index_count,
+    }
+}
+
+priv fn ug_zeroes(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    for _ in 0..n { out.push(0) }
+    out
+}
+
+@derive(Copy)
+struct CellBox {
+    min_x: f32
+    min_z: f32
+    max_x: f32
+    max_z: f32
+    min_y: f32
+    max_y: f32
+    center_x: f32
+    center_y: f32
+    center_z: f32
+}
+
+priv fn ug_cell_box(lv: UgLevel, index: u32) -> CellBox {
+    let half = (lv.cells_per_side / 2).to_i64()
+    let row = (index.to_u64() / lv.cells_per_side.to_u64()).to_i64() - half
+    let column = (index.to_u64() % lv.cells_per_side.to_u64()).to_i64() - half
+    let min_x = column.to_f32() * lv.cell_size
+    let min_z = row.to_f32() * lv.cell_size
+    let max_x = lv.cell_size + min_x
+    let max_z = lv.cell_size + min_z
+    // The height map's extremes over the cell's world rectangle (getMinMaxHeightInWorldCoords).
+    let t = lv.cluster.tiles[lv.primary_index]
+    let gx0 = (min_x - t.pos_x) * t.inv_x
+    let gz0 = (min_z - t.pos_z) * t.inv_z
+    let gx1 = (max_x - t.pos_x) * t.inv_x
+    let gz1 = (max_z - t.pos_z) * t.inv_z
+    let low = ug_clamp_index(std.f32.floor(gx0).to_i64(), -(t.side / 2), t.side / 2)
+    let high = ug_clamp_index(std.f32.floor(gz0).to_i64(), -(t.side / 2), t.side / 2)
+    let last_x = ug_clamp_index(std.f32.ceil(gx1).to_i64(), -(t.side / 2), t.side / 2)
+    let last_z = ug_clamp_index(std.f32.ceil(gz1).to_i64(), -(t.side / 2), t.side / 2)
+    let lo: u32 = 0xFFFFFFFF
+    let hi: u32 = 0
+    let z = high
+    while z < last_z {
+        let x = low
+        while x < last_x {
+            let h = ug_sample_grid(t, x, z)
+            if h < lo { lo = h }
+            if h > hi { hi = h }
+            x += 1
+        }
+        z += 1
+    }
+    let min_y = lo.to_f32() * t.scale_y
+    let max_y = hi.to_f32() * t.scale_y + 2.0
+    CellBox {
+        min_x, min_z, max_x, max_z, min_y, max_y,
+        center_x: (max_x + min_x) * 0.5,
+        center_y: (max_y + min_y) * 0.5,
+        center_z: (max_z + min_z) * 0.5,
+    }
+}
+
+priv fn ug_density_cell(lv: UgLevel, x: f32, z: f32) -> (i64, i64, f32, f32) {
+    let t = lv.cluster.tiles[lv.primary_index]
+    let scaled_x = x * t.inv_x
+    let scaled_z = z * t.inv_z
+    let floor_x = std.f32.floor(scaled_x)
+    let floor_z = std.f32.floor(scaled_z)
+    let frac_x = scaled_x - floor_x
+    let frac_z = scaled_z - floor_z
+    let col = floor_x.to_i64() + (lv.density_w >> 1)
+    let row = floor_z.to_i64() + (lv.density_h >> 1)
+    if col > lv.density_w || col < 0 { col = 0 }
+    if row > lv.density_h || row < 0 { row = 0 }
+    (col, row, frac_x, frac_z)
+}
+
+priv fn ug_clamp_index(v: i64, lo: i64, hi: i64) -> i64 { if v < lo { lo } else if v > hi { hi } else { v } }
+
+priv fn ug_cell_fractions(lv: UgLevel, b: CellBox) -> [f32; 16] {
+    let (x0, z0, _, _) = ug_density_cell(lv, b.min_x, b.min_z)
+    let (x1, z1, _, _) = ug_density_cell(lv, b.max_x, b.max_z)
+    let hist = [0u32; 16]
+    let z = z0
+    while z <= z1 {
+        let x = x0
+        while x <= x1 {
+            let at = z * lv.density_w + x
+            let byte = if at >= 0 && at < lv.density.len().to_i64() { lv.density[at.to_u64()] } else { 0 }
+            if byte < 16 { hist[byte.to_u64()] += 1 }
+            x += 1
+        }
+        z += 1
+    }
+    let texels = (z1 - z0 + 1) * (x1 - x0 + 1)
+    let out = [0.0f32; 16]
+    for i in 0..16 { out[i] = hist[i].to_f32() / texels.to_f32() }
+    out
+}
+
+fn ug_trunc(v: f32) -> i64 { std.f32.trunc(v).to_i64() }
+
+fn ug_rotation_basis(turn: u32) -> [f32; 16] {
+    let m = [0.0f32; 16]
+    m[0] = 1.0; m[5] = 1.0; m[10] = 1.0; m[15] = 1.0
+    let angle = turn.to_f32() * 11.25
+    let radians = angle * 0.0174532924
+    let (sine, cosine) = std.f32.sin_cos(radians)
+    m[0] = cosine
+    m[2] = -sine
+    m[8] = sine
+    m[10] = cosine
+    m
+}
+
+/// Builds one cell's patch exactly as UndergrowthSystem::buildPatch does.
+pub fn build_undergrowth_cell(lv: UgLevel, index: u32) -> UgPatch {
+    let patch = UgPatch { vertices: [], indices: [], plants: [] }
+    if index >= lv.cell_count { return patch }
+    let b = ug_cell_box(lv, index)
+    let fractions = ug_cell_fractions(lv, b)
+    let half = (lv.cells_per_side >> 1).to_f32()
+    let half_span = half * lv.cell_size
+    let origin_x = (index % lv.cells_per_side).to_f32() * lv.cell_size - half_span
+    let origin_z = (index / lv.cells_per_side).to_f32() * lv.cell_size - half_span
+    let seed = index & 0x7FFFFFFF
+    let rng = seed
+    let mat_index: u32 = 0
+    for mat in lv.model.materials {
+        let mi = mat_index
+        mat_index += 1
+        if mat.id >= 16 { continue }
+        if fractions[mat.id.to_u64()] == 0.0 { continue }
+        let kind_index: u32 = 0
+        for kind in mat.types {
+            let ki = kind_index
+            kind_index += 1
+            if kind.vertices.is_empty() { continue }
+            if kind.density == 0.0 { continue }
+            let root = std.f32.sqrt(kind.density)
+            let jitter = kind.variation / root
+            let lattice = ug_trunc(root * lv.cell_size)
+            let lattice = if lattice < 0 { 0 } else { lattice.to_u32() }
+            let lattice_f = lattice.to_f32()
+            let uniform_step = lv.cell_size * 0.00390625
+            let row: u32 = 0
+            while row < lattice {
+                let row_fraction = row.to_f32() / lattice_f
+                let column: u32 = 0
+                while column < lattice {
+                    let column_fraction = column.to_f32() / lattice_f
+                    let (random, next_seed) = ug_lcg_next(rng)
+                    rng = next_seed
+                    let x: f32 = 0.0
+                    let z: f32 = 0.0
+                    if kind.variation < 0.0 {
+                        x = (random & 0xFF).to_f32() * uniform_step + origin_x
+                        z = ((random >> 8) & 0xFF).to_f32() * uniform_step + origin_z
+                    } else {
+                        x = ((random & 0xFF).to_f32() * 0.0078125 - 1.0) * jitter + column_fraction * lv.cell_size + origin_x
+                        z = (((random >> 8) & 0xFF).to_f32() * 0.0078125 - 1.0) * jitter + row_fraction * lv.cell_size + origin_z
+                        if x > b.max_x { x = x - lv.cell_size } else if x < b.min_x { x = x + lv.cell_size }
+                        if z > b.max_z { z = z - lv.cell_size } else if z < b.min_z { z = z + lv.cell_size }
+                    }
+                    let (col, row_i, _, _) = ug_density_cell(lv, x, z)
+                    let texel: u8 = 0
+                    if col >= 0 && col < lv.density_w && row_i >= 0 && row_i < lv.density_h {
+                        texel = lv.density[(row_i * lv.density_w + col).to_u64()]
+                    }
+                    if texel.to_u32() != mat.id { column += 1; continue }
+                    let mesh_vertices = kind.vertices.len().to_u32()
+                    if patch.vertices.len().to_u32() + mesh_vertices > lv.patch_vertex_count { column += 1; continue }
+                    let mesh_indices = kind.indices.len().to_u32()
+                    if patch.indices.len().to_u32() + mesh_indices > lv.patch_index_count { column += 1; continue }
+                    let normal = undergrowth_cluster_normal(lv.cluster, x, z)
+                    if normal.y < kind.slope_lo { column += 1; continue }
+                    if normal.y > kind.slope_hi { column += 1; continue }
+                    let ground = undergrowth_cluster_height(lv.cluster, x, z)
+                    let size = (kind.size_hi - kind.size_lo) * ((random >> 16) & 0x3F).to_f32() * 0.015625 + kind.size_lo
+                    let turn = (random >> 26) & 0x1F
+                    let m = ug_rotation_basis(turn)
+                    // Normal-rebased basis, the same operand order as buildPatch.
+                    m[4] = normal.x
+                    m[5] = normal.y
+                    m[6] = normal.z
+                    m[0] = m[10] * normal.y - m[9] * normal.z
+                    m[1] = m[8] * normal.z - m[10] * normal.x
+                    m[2] = m[9] * normal.x - m[8] * normal.y
+                    m[8] = m[1] * normal.z - m[2] * normal.y
+                    m[9] = m[2] * normal.x - m[0] * normal.z
+                    m[10] = m[0] * normal.y - m[1] * normal.x
+                    m[0] = size * m[0]; m[4] = m[4] * size; m[8] = size * m[8]
+                    m[1] = size * m[1]; m[5] = size * m[5]; m[9] = size * m[9]
+                    m[2] = size * m[2]; m[6] = m[6] * size; m[10] = m[10] * size
+                    let sway_index = ((random >> 22) & 0xF).to_u8()
+                    let height_byte = ug_trunc(size * kind.size_y * 85.0).to_u8()
+                    let height_f = height_byte.to_i64().to_f32()
+                    let relative_x = x - b.center_x
+                    let relative_y = ground - b.center_y
+                    let relative_z = z - b.center_z
+                    let first_vertex = patch.vertices.len().to_u32()
+                    let first_index = patch.indices.len().to_u32()
+                    for v in kind.vertices {
+                        let tx = m[0] * v.x + m[4] * v.y + m[8] * v.z
+                        let ty = m[1] * v.x + m[5] * v.y + m[9] * v.z
+                        let tz = m[2] * v.x + m[6] * v.y + m[10] * v.z
+                        let px = tx + relative_x
+                        let pz = tz + relative_z
+                        let tex = (v.v.to_u16().to_u32() << 16) | v.u.to_u16().to_u32()
+                        patch.vertices.push(UgPVertex {
+                            x: ug_trunc(px * 131.068).to_u16().to_i16(),
+                            y: ug_trunc(ty * 131.068).to_u16().to_i16(),
+                            z: ug_trunc(pz * 131.068).to_u16().to_i16(),
+                            ground: ug_trunc(relative_y * 131.068).to_u16().to_i16(),
+                            tex, sway_index,
+                            sway_amount: ug_trunc(height_f * v.sway).to_u8(),
+                            height_byte, color_scale: v.color_scale,
+                        })
+                    }
+                    if kind.skew && kind.vertices.len() >= 8 {
+                        let base = first_vertex.to_u64()
+                        patch.vertices[base + 2].x = patch.vertices[base + 1].x
+                        patch.vertices[base + 2].y = patch.vertices[base + 1].y
+                        patch.vertices[base + 2].z = patch.vertices[base + 1].z
+                        patch.vertices[base + 3].x = patch.vertices[base + 0].x
+                        patch.vertices[base + 3].y = patch.vertices[base + 0].y
+                        patch.vertices[base + 3].z = patch.vertices[base + 0].z
+                        patch.vertices[base + 6].x = patch.vertices[base + 5].x
+                        patch.vertices[base + 6].y = patch.vertices[base + 5].y
+                        patch.vertices[base + 6].z = patch.vertices[base + 5].z
+                        patch.vertices[base + 7].x = patch.vertices[base + 4].x
+                        patch.vertices[base + 7].y = patch.vertices[base + 4].y
+                        patch.vertices[base + 7].z = patch.vertices[base + 4].z
+                        let lift = ug_trunc(size * kind.size_y * 131.068)
+                        for k in [2u64, 3, 6, 7] {
+                            let y = patch.vertices[base + k].y.to_i32().to_u32().to_i64() + lift
+                            patch.vertices[base + k].y = y.to_u16().to_i16()
+                        }
+                    }
+                    for s in kind.indices {
+                        let sum = first_vertex + s.to_u32()
+                        patch.indices.push(sum.to_u16())
+                    }
+                    patch.plants.push(UgPlant {
+                        material: mi, kind: ki, x, z, ground, size, turn, height_byte, color_scale: 0,
+                        sway_index, first_vertex, vertex_count: mesh_vertices,
+                    })
+                    let _ = first_index
+                    let _ = seed
+                    column += 1
+                }
+                row += 1
+            }
+        }
+    }
+    patch
+}
+
+
+// ---- Drawing the near cells ----
+
+priv const GRASS_VERTEX: str = """
+#version 330 core
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec2 uv;
+uniform mat4 view_projection;
+out vec2 painted;
+out vec3 at;
+void main() {
+    at = position;
+    painted = uv;
+    gl_Position = view_projection * vec4(position, 1.0);
+}
+"""
+
+priv const GRASS_FRAGMENT: str = """
+in vec2 painted;
+in vec3 at;
+uniform sampler2D atlas;
+uniform float alpha_ref;
+uniform vec3 sun_color;
+uniform vec3 sky_color;
+out vec4 color;
+void main() {
+    vec4 c = textureLod(atlas, painted, 0.0);
+    if (c.a < alpha_ref) discard;
+    
+    vec3 light = sky_color * 0.6 + sun_color * 0.4;
+    vec3 rgb = c.rgb * light;
+    color = vec4(fogged(rgb, at), 1.0);
+}
+"""
+
+/// The undergrowth draw state held by the scene renderer; empty when the level has no undergrowth data.
+pub struct UndergrowthDraw {
+    program: Option<window.Program>
+    atlas: Option<window.Texture>
+    level: Option<UgLevel>
+    rects: Map<str, [f32; 4]>
+    mesh: Option<window.Mesh>
+    built: bool
+    built_x: f32
+    built_z: f32
+    view_distance: f32
+    alpha_ref: f32
+    sun: V3
+    sky: V3
+    at_view: i32
+    at_atlas: i32
+    at_alpha: i32
+    at_sun: i32
+    at_sky: i32
+    at_eye: i32
+    at_fog_color: i32
+    at_fog_range: i32
+}
+
+fn ug_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else if c == '\\' { '/' } else { c })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn ug_base_name(path: str) -> str {
+    let s = path.trim()
+    let cut = s.len()
+    for i in 0..s.len() { if s.byte(i) == '.' { cut = i; break } }
+    let from: u64 = 0
+    for i in 0..cut { if s.byte(i) == '/' || s.byte(i) == '\\' { from = i + 1 } }
+    ug_lower(s[from..cut])
+}
+
+priv fn ug_parse_f32_str(s: str) -> f32 {
+    let clean = s.trim().replace(",", "")
+    let r: Option<f32> = try { .Some(std.num.parse_f32(clean)?) } catch { _ => .None }
+    r ?? 0.0
+}
+
+fn ug_atlas_rects(text: [u8]) -> Map<str, [f32; 4]> {
+    let out: Map<str, [f32; 4]> = Map.new()
+    let all = std.text.from_utf8_lossy(text)
+    for raw in all.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() || line.byte(0) == '#' { continue }
+        let parts = line.replace("\t", " ").split(" ")
+        let words: Vec<str> = []
+        for p in parts { if !p.is_empty() { words.push(p.clone()) } }
+        if words.len() < 7 { continue }
+        // filename, atlas filename, idx, woffset, hoffset, width, height
+        let key = ug_base_name(words[0])
+        let rect: [f32; 4] = [
+            ug_parse_f32_str(words[3]), ug_parse_f32_str(words[4]),
+            ug_parse_f32_str(words[5]), ug_parse_f32_str(words[6]),
+        ]
+        out.insert(key, rect)
+    }
+    out
+}
+
+priv fn ug_make_raw_tile(sector_x: i64, sector_z: i64, pos_x: f32, pos_z: f32, side: i64, bits: u8,
+                         scale_x: f32, scale_y: f32, scale_z: f32, move data: Vec<u8>) -> UgTile {
+    ug_make_tile(sector_x, sector_z, pos_x, pos_z, side, bits, scale_x, scale_y, scale_z, move data)
+}
+
+priv fn ug_load_tile(a: archives.Archives, name: str, sector_x: i64, sector_z: i64, bits: u8,
+                     side: i64, scale_x: f32, scale_y: f32, scale_z: f32, file: str) -> Option<UgTile> needs { std.sys.Fs } {
+    let got: Option<Vec<u8>> = try { .Some(a.read("levels/$name/$file")?) } catch { _ => .None }
+    if got is .Some(data) {
+        return .Some(ug_make_raw_tile(sector_x, sector_z, sector_x.to_f32() * 1024.0, sector_z.to_f32() * 1024.0,
+            side, bits, scale_x, scale_y, scale_z, data))
+    }
+    .None
+}
+
+priv fn ug_upload(a: archives.Archives, path: str) -> Option<window.Texture> needs { std.sys.Fs, window.Gl } fails { window.Error } {
+    let img: Option<archives.Image> = try { .Some(a.texture(path)?) } catch { _ => .None }
+    let .Some(image) = img else { return .None }
+    let format: window.PixelFormat = match image.format { .Bc1 => .Bc1, .Bc2 => .Bc2, .Bc3 => .Bc3, .Rgba8 => .Rgba8 }
+    let t = window.texture(image.width, image.height, format, image.mip_offsets, image.bytes)?
+    window.bind_texture(t, 0)?
+    .Some(t)
+}
+
+/// Loads the level's undergrowth model, atlas and height maps when the game folder holds them.
+/// Returns an empty draw state when the game folder is unknown or the level has no undergrowth data.
+pub fn undergrowth_prepare(s: Scene) -> UndergrowthDraw needs { std.sys.Fs, std.sys.Env, window.Gl } fails { window.Error } {
+    let empty = UndergrowthDraw {
+        program: .None, atlas: .None, level: .None, rects: Map.new(), mesh: .None, built: false,
+        built_x: 0.0, built_z: 0.0, view_distance: 65.0, alpha_ref: 0.25,
+        sun: v3(1.0, 1.0, 1.0), sky: v3(0.5, 0.5, 0.5), at_view: 0 - 1, at_atlas: 0 - 1,
+        at_alpha: 0 - 1, at_sun: 0 - 1, at_sky: 0 - 1, at_eye: 0 - 1, at_fog_color: 0 - 1, at_fog_range: 0 - 1,
+    }
+    let root = std.sys.Env.var("BF2_BLOOD_DATA") ?? ""
+    if root.is_empty() { return empty }
+    let mod_root = "$root/mods/pr"
+    let a = archives.open(mod_root) catch { _ => return empty }
+    let level_name = s.level.name
+    archives.mount_level(mut a, "levels/$level_name", true) catch { _ => return empty }
+    let got_cfg: Option<Vec<u8>> = try { .Some(a.read("levels/$level_name/undergrowth.cfg")?) } catch { _ => .None }
+    let got_dat: Option<Vec<u8>> = try { .Some(a.read("levels/$level_name/undergrowth.dat")?) } catch { _ => .None }
+    let got_raw: Option<Vec<u8>> = try { .Some(a.read("levels/$level_name/undergrowth.raw")?) } catch { _ => .None }
+    let got_tai: Option<Vec<u8>> = try { .Some(a.read("levels/$level_name/undergrowthatlas.tai")?) } catch { _ => .None }
+    if got_cfg is .None || got_dat is .None || got_raw is .None || got_tai is .None { return empty }
+    let .Some(cfg_bytes) = got_cfg else { return empty }
+    let cfg = read_undergrowth_config(cfg_bytes) catch { _ => ug_default_config() }
+    let view_distance = cfg.view_distance
+    let alpha_ref = cfg.alpha_ref
+    let .Some(dat_bytes) = got_dat else { return empty }
+    let materials = read_undergrowth_dat(dat_bytes) catch { _ => return empty }
+    let model = UgModel { config: cfg, materials, sway: undergrowth_sway() }
+    let primary = ug_load_tile(a, level_name, 0, 0, 16, 513, 2.0, 0.0025, 2.0, "heightmapprimary.raw")
+    if primary is .None { return empty }
+    let tiles: Vec<UgTile> = []
+    let names: [str; 9] = ["l1u1", "u1", "r1u1", "l1", "primary", "r1", "l1d1", "d1", "r1d1"]
+    let sxs: [i64; 9] = [0 - 1, 0, 1, 0 - 1, 0, 1, 0 - 1, 0, 1]
+    let szs: [i64; 9] = [0 - 1, 0 - 1, 0 - 1, 0, 0, 0, 1, 1, 1]
+    for k in 0..9 {
+        if sxs[k] == 0 && szs[k] == 0 {
+            let p = ug_load_tile(a, level_name, 0, 0, 16, 513, 2.0, 0.0025, 2.0, "heightmapprimary.raw")
+            if p is .Some(t) { tiles.push(t) }
+        } else {
+            let nam = names[k]
+            if ug_load_tile(a, level_name, sxs[k], szs[k], 8, 257, 4.0, 0.64, 4.0, "heightmapsecondary_$nam.raw") is .Some(t) {
+                tiles.push(t)
+            }
+        }
+    }
+    let cluster = ug_make_cluster(tiles, 3, 1024.0)
+    let grid = UgGrid { patch_count: 4, patch_size: 128, world_scale_x: 2.0, world_scale_z: 2.0, subdivide: 15 }
+    let .Some(raw_bytes) = got_raw else { return empty }
+    let level = bind_undergrowth_level(model, grid, cluster, raw_bytes) catch { _ => return empty }
+    let p = window.program(GRASS_VERTEX, fragment(GRASS_FRAGMENT))?
+    let atlas = ug_upload(a, "levels/$level_name/undergrowthatlas0.dds")?
+    if atlas is .None {
+        let _ = try window.free_program(p)
+        return empty
+    }
+    let .Some(tai_bytes) = got_tai else { return empty }
+    let rects = ug_atlas_rects(tai_bytes)
+    let d = UndergrowthDraw {
+        program: .Some(p), atlas, level: .Some(level), rects, mesh: .None, built: false,
+        built_x: 0.0, built_z: 0.0, view_distance, alpha_ref,
+        sun: s.tree_sun, sky: s.tree_ambient, at_view: 0 - 1, at_atlas: 0 - 1, at_alpha: 0 - 1,
+        at_sun: 0 - 1, at_sky: 0 - 1, at_eye: 0 - 1, at_fog_color: 0 - 1, at_fog_range: 0 - 1,
+    }
+    d
+}
+
+/// Frees the undergrowth shader, atlas and near-cell mesh.
+pub fn undergrowth_free(mut d: UndergrowthDraw) needs { window.Gl } fails { window.Error } {
+    let first: Option<window.Error> = .None
+    if d.mesh is .Some(m) {
+        match try window.free_mesh(m) { .Ok(_) => {}, .Err(e) => { if first.is_none() { first = .Some(e) } } }
+        d.mesh = .None
+    }
+    if d.atlas is .Some(t) {
+        match try window.free_texture(t) { .Ok(_) => {}, .Err(e) => { if first.is_none() { first = .Some(e) } } }
+        d.atlas = .None
+    }
+    if d.program is .Some(p) {
+        match try window.free_program(p) { .Ok(_) => {}, .Err(e) => { if first.is_none() { first = .Some(e) } } }
+        d.program = .None
+    }
+    if first is .Some(e) { fail e }
+}
+
+priv fn ug_rebuild(mut d: UndergrowthDraw, lv: UgLevel, eye: V3) needs { window.Gl } fails { window.Error } {
+    if d.mesh is .Some(old) { let _ = try window.free_mesh(old); d.mesh = .None }
+    let verts: Vec<f32> = []
+    let inds: Vec<u32> = []
+    let reach = (d.view_distance + lv.cell_size)
+    let reach2 = reach * reach
+    let half = (lv.cells_per_side >> 1).to_f32()
+    for index in 0..lv.cell_count {
+        let column = (index % lv.cells_per_side).to_f32()
+        let row = (index / lv.cells_per_side).to_f32()
+        let cx = (column - half + 0.5) * lv.cell_size
+        let cz = (row - half + 0.5) * lv.cell_size
+        let dx = cx - eye.x
+        let dz = cz - eye.z
+        if dx * dx + dz * dz > reach2 { continue }
+        let patch = build_undergrowth_cell(lv, index)
+        if patch.indices.len() == 0 { continue }
+        let b = ug_cell_box(lv, index)
+        let base = (verts.len() / 5).to_u32()
+        for plant in patch.plants {
+            let rect: [f32; 4] = [0.0, 0.0, 1.0, 1.0]
+            if plant.material < lv.model.materials.len().to_u32() {
+                let mat = lv.model.materials[plant.material.to_u64()]
+                if plant.kind < mat.types.len().to_u32() {
+                    let key = ug_base_name(mat.types[plant.kind.to_u64()].texture)
+                    if d.rects.get_cloned(key) is .Some(r) { rect = r }
+                }
+            }
+            let end = plant.first_vertex + plant.vertex_count
+            let at = plant.first_vertex
+            while at < end {
+                let v = patch.vertices[at.to_u64()]
+                verts.push(v.x.to_f32() / 131.068 + b.center_x)
+                verts.push(v.ground.to_f32() / 131.068 + v.y.to_f32() / 131.068 + b.center_y)
+                verts.push(v.z.to_f32() / 131.068 + b.center_z)
+                let u = (v.tex & 0xFFFF).to_f32() * 0.000030517578125
+                let vv = ((v.tex >> 16) & 0xFFFF).to_f32() * 0.000030517578125
+                verts.push(rect[0] + u * rect[2])
+                verts.push(rect[1] + vv * rect[3])
+                at += 1
+            }
+        }
+        for i in patch.indices { inds.push(i.to_u32() + base) }
+    }
+    if inds.len() > 0 {
+        d.mesh = .Some(window.mesh(verts, [3u32, 2u32], inds)?)
+    }
+    d.built = true
+    d.built_x = eye.x
+    d.built_z = eye.z
+}
+
+/// Draws the level's undergrowth near the camera; a new near mesh is built only when the camera moves.
+pub fn undergrowth_draw(mut d: UndergrowthDraw, s: Scene, c: Camera, view: [f32; 16],
+                        range: [f32; 4], tint: [f32; 4], mut counts: Counts)
+    needs { window.Gl } fails { window.Error } {
+    if d.program is .Some(p) && d.level is .Some(lv) && d.atlas is .Some(tex) {
+    let dx = c.eye.x - d.built_x
+    let dz = c.eye.z - d.built_z
+    if !d.built || dx * dx + dz * dz > 64.0 {
+        ug_rebuild(mut d, lv, c.eye)?
+    }
+    if d.mesh is .Some(m) {
+    if d.at_view < 0 {
+        d.at_view = p.location("view_projection")?
+        d.at_atlas = p.location("atlas")?
+        d.at_alpha = p.location("alpha_ref")?
+        d.at_sun = p.location("sun_color")?
+        d.at_sky = p.location("sky_color")?
+        d.at_eye = p.location("eye")?
+        d.at_fog_color = p.location("fog_color")?
+        d.at_fog_range = p.location("fog_range")?
+    }
+    p.bind()?
+    p.set_mat4(d.at_view, view)?
+    p.set_i32(d.at_atlas, 0)?
+    p.set_f32(d.at_alpha, d.alpha_ref)?
+    p.set_vec3(d.at_eye, c.eye.x, c.eye.y, c.eye.z)?
+    p.set_vec4(d.at_fog_range, range[0], range[1], range[2], range[3])?
+    p.set_vec4(d.at_fog_color, tint[0], tint[1], tint[2], tint[3])?
+    p.set_vec3(d.at_sun, d.sun.x, d.sun.y, d.sun.z)?
+    p.set_vec3(d.at_sky, d.sky.x, d.sky.y, d.sky.z)?
+    window.bind_texture(tex, 0)?
+    window.set_depth(.ReadWrite)?
+    window.set_blend(.Off)?
+    window.set_cull(.Off, true)?
+    window.draw(m, 0, m.index_count)?
+    counts.draws += 1
+    counts.triangles += m.index_count.to_u64() / 3
+    }
+    }
+}
+
+// ---- Tests with made-up data ----
+
+priv fn t_u32(mut out: Vec<u8>, v: u32) {
+    for k in 0u32..4u32 { out.push(((v >> (k * 8)) & 255).to_u8()) }
+}
+priv fn t_i32(mut out: Vec<u8>, v: i32) { t_u32(mut out, v.to_u32()) }
+priv fn t_f32(mut out: Vec<u8>, v: f32) { t_u32(mut out, v.to_bits()) }
+priv fn t_str(mut out: Vec<u8>, v: str) {
+    t_i32(mut out, v.len().to_i32())
+    for i in 0..v.len() { out.push(v.byte(i)) }
+}
+
+priv fn t_dat(material_id: u32, density: f32, variation: f32, slope_hi: f32, skew: bool) -> Vec<u8> {
+    let d: Vec<u8> = []
+    t_u32(mut d, 2)
+    t_u32(mut d, 1)
+    t_str(mut d, "made_mat")
+    t_u32(mut d, material_id)
+    t_f32(mut d, 0.0)
+    t_u32(mut d, 1)
+    t_str(mut d, "made_kind")
+    t_str(mut d, "made_mesh")
+    t_str(mut d, "made_tex")
+    for v in [1.0f32, 2.0, 0.5, 1.5, 0.0, slope_hi] { t_f32(mut d, v) }
+    t_f32(mut d, density)
+    t_f32(mut d, variation)
+    t_f32(mut d, 1.0)
+    t_f32(mut d, 0.1)
+    d.push(if skew { 1u8 } else { 0u8 })
+    if !skew {
+        t_u32(mut d, 3)
+        let verts: [(f32, f32, f32, i16, i16, f32, u8)] = [(0.0f32, 0.0, 0.0, 0i16, 0i16, 0.0f32, 200u8), (1.0, 0.0, 0.0, 100, 10, 0.0, 100), (0.0, 1.0, 0.0, 200, 20, 1.0, 50)]
+        for (x, y, z, u, v, sway, color) in verts {
+            t_f32(mut d, x); t_f32(mut d, y); t_f32(mut d, z)
+            t_u32(mut d, ((v.to_u16().to_u32()) << 16) | u.to_u16().to_u32())
+            d.push(0u8); d.push(color); d.push(0u8); d.push(0u8)
+            t_f32(mut d, sway)
+        }
+    } else {
+        t_u32(mut d, 8)
+        let pos: [(f32, f32, f32)] = [
+            (0.0f32, 0.0, 0.0), (1.0, 0.0, 0.0), (9.0, 9.0, 9.0), (-7.0, -7.0, -7.0),
+            (0.0, 1.0, 0.0), (1.0, 1.0, 0.0), (6.0, 6.0, 6.0), (8.0, 8.0, 8.0),
+        ]
+        for p in pos {
+            let (x, y, z) = p
+            t_f32(mut d, x); t_f32(mut d, y); t_f32(mut d, z)
+            t_u32(mut d, 0)
+            d.push(0u8); d.push(200u8); d.push(0u8); d.push(0u8)
+            t_f32(mut d, if x == 0.0 && y == 1.0 { 1.0 } else { 0.0 })
+        }
+    }
+    t_u32(mut d, 3)
+    for v in [0u16, 1, 2] { d.push((v & 255).to_u8()); d.push((v >> 8).to_u8()) }
+    t_u32(mut d, 0)
+    d
+}
+
+priv fn t_flat_heights(value: u16) -> Vec<u8> {
+    let d: Vec<u8> = []
+    for _ in 0..25 { d.push((value & 255).to_u8()); d.push((value >> 8).to_u8()) }
+    d
+}
+
+priv fn t_flat_density(byte: u8) -> Vec<u8> {
+    let d: Vec<u8> = []
+    for _ in 0..25 { d.push(byte) }
+    d
+}
+
+priv fn t_level(material_id: u32, density: f32, variation: f32, slope_hi: f32, skew: bool, dens_byte: u8, patch_size: u32, subdivide: u32, scale: f32) -> UgLevel fails { Error } {
+    let cfg = read_undergrowth_config(std.bytes.of_str("ViewDistance 65\nSwayScale 0.2\n"))?
+    let mats = read_undergrowth_dat(t_dat(material_id, density, variation, slope_hi, skew))?
+    let model = UgModel { config: cfg, materials: mats, sway: undergrowth_sway() }
+    let height = t_flat_heights(100)
+    let tile = ug_make_tile(0, 0, 0.0, 0.0, 5, 16, scale, 1.0, scale, move height)
+    let tiles: Vec<UgTile> = []
+    for _ in 0..9 { tiles.push(ug_make_tile(0, 0, 0.0, 0.0, 5, 16, scale, 1.0, scale, t_flat_heights(100))) }
+    let _ = tile
+    let cluster = ug_make_cluster(move tiles, 1, 20.0)
+    let grid = UgGrid { patch_count: 1, patch_size, world_scale_x: 1.0, world_scale_z: 1.0, subdivide }
+    bind_undergrowth_level(move model, move grid, move cluster, t_flat_density(dens_byte))?
+}
+
+test "the grass random step and wind rows follow the engine's Law-Kelton generator" {
+    let (a, s) = ug_lcg_next(0x759DC150)
+    assert a == 0x33447F9D && s == 0x33447F9D
+    let (b, _) = ug_lcg_next(1)
+    assert b == 630360016
+    // Zero stays zero, as the shipped generator does.
+    assert ug_lcg_next(0).0 == 0
+    let sway = undergrowth_sway()
+    assert sway.speed[0] == 1.0801055 && sway.amplitude[0] == 0.15613586 && sway.phase[0] == 2.724371
+    assert sway.speed[1] == 1.076602 && sway.amplitude[1] == 0.15506136 && sway.phase[1] == 4.4555283
+}
+
+test "undergrowth.cfg globals override the defaults that the C++ constructor sets" {
+    let cfg = read_undergrowth_config(std.bytes.of_str("ViewDistance 65\nSwayScale 0.25\nAlphaRef 0.2\n"))?
+    assert cfg.view_distance == 65.0 && cfg.sway_scale == 0.25 && cfg.alpha_ref == 0.2
+    assert cfg.sway_speed == 1.0 && cfg.sway_speed_diff == 0.2 && cfg.lighting_scale == 1.8
+    let rejects = try { read_undergrowth_config(std.bytes.of_str("ViewDistance nope\n"))?; false } catch { _ => true }
+    assert rejects
+}
+
+test "the baked grass file names its material and type, and clamps its numbers" {
+    let mats = read_undergrowth_dat(t_dat(3, 99.0, -5.0, 1.0, false))?
+    assert mats.len() == 1 && mats[0].name == "made_mat" && mats[0].id == 3
+    assert mats[0].types.len() == 1
+    let kind = mats[0].types[0]
+    assert kind.name == "made_kind" && kind.mesh == "made_mesh" && kind.texture == "made_tex"
+    assert kind.density == 10.0 && kind.variation == -1.0 && kind.type_sway_scale == 0.1 && !kind.skew
+    assert kind.vertices.len() == 3 && kind.indices.len() == 3
+    assert kind.vertices[1].u == 100 && kind.vertices[1].v == 10 && kind.vertices[0].color_scale == 200
+    // Any cut-off copy is refused.
+    let whole = t_dat(3, 1.0, 1.0, 1.0, false)
+    let refused = try { read_undergrowth_dat(whole[0 .. whole.len() - 3])?; false } catch { _ => true }
+    assert refused
+}
+
+test "a cell builds its plants where the lattice and the density map put them" {
+    // patch 4 m at subdivide 2: two 4 m cells; density 4 per square metre gives an 8 by 8 lattice.
+    let lv = t_level(3, 4.0, 1.0, 1.0, false, 3, 8, 2, 2.0)?
+    let patch = build_undergrowth_cell(lv, 1)
+    assert patch.plants.len() == 64 && patch.vertices.len() == 192 && patch.indices.len() == 192
+    let p = patch.plants[0]
+    assert p.material == 0 && p.kind == 0 && p.turn == 9 && p.height_byte == 132 && p.sway_index == 6
+    assert p.x == 0.3125 && p.z == -3.97265625 && p.size == 0.78125 && p.ground == 100.0
+    assert p.first_vertex == 0 && p.vertex_count == 3
+    // Vertex 0: (-221, 0, -258) ground (-131); vertex 1 adds the sheared X/Z; vertex 2 the height.
+    let v0 = patch.vertices[0]
+    assert v0.x == -221 && v0.y == 0 && v0.z == -258 && v0.ground == -131
+    assert v0.tex == 0 && patch.vertices[1].tex == 0x000A0064 && v0.sway_index == 6 && v0.sway_amount == 0 && v0.height_byte == 132 && v0.color_scale == 200
+    assert patch.vertices[1].x == -241 && patch.vertices[1].z == -358
+    assert patch.vertices[2].x == -221 && patch.vertices[2].z == -258 && patch.vertices[2].y == 102
+    assert patch.vertices[2].sway_amount == 132
+    assert patch.indices[0] == 0 && patch.indices[1] == 1 && patch.indices[2] == 2
+    assert patch.indices[3] == 3 && patch.indices[4] == 4 && patch.indices[5] == 5
+    // 16 bytes a vertex, then 2 bytes an index.
+    let bytes = undergrowth_patch_bytes(patch)
+    assert bytes.len() == 192 * 16 + 192 * 2
+}
+
+test "a type with a negative variation lands on the uniform grid, and skew copies its four corners up" {
+    // One 10 m cell, density 0.02 gives a one-point lattice, seed 0 gives zero random bytes.
+    let lv = t_level(1, 0.02, -1.0, 1.0, true, 1, 10, 1, 5.0)?
+    let patch = build_undergrowth_cell(lv, 0)
+    assert patch.plants.len() == 1 && patch.vertices.len() == 8 && len_budget(patch)
+    let p = patch.plants[0]
+    assert p.x == 0.0 && p.z == 0.0 && p.size == 0.5 && p.turn == 0 && p.height_byte == 85
+    let v = patch.vertices
+    assert v[0].x == -655 && v[0].y == 0 && v[0].z == -655
+    assert v[1].x == -589 && v[1].y == 0 && v[1].z == -655
+    // Vertices 2 and 3 take the copies of 1 and 0 with their Y raised by the plant height.
+    assert v[2].x == -589 && v[2].y == 131 && v[2].z == -655
+    assert v[3].x == -655 && v[3].y == 131 && v[3].z == -655
+    assert v[4].x == -655 && v[4].y == 65 && v[4].z == -655
+    assert v[5].x == -589 && v[5].y == 65 && v[5].z == -655
+    assert v[6].x == -589 && v[6].y == 196 && v[6].z == -655
+    assert v[7].x == -655 && v[7].y == 196 && v[7].z == -655
+    assert v[2].tex == 0 && v[4].sway_amount == 85
+    assert patch.indices[0] == 0 && patch.indices[1] == 1 && patch.indices[2] == 2
+}
+
+priv fn len_budget(p: UgPatch) -> bool { p.indices.len() == 3 }
+
+test "density map and slope limit which plants a cell keeps" {
+    // The density texel says another material: nothing is placed.
+    let other = build_undergrowth_cell(t_level(1, 0.02, -1.0, 1.0, true, 2, 10, 1, 5.0)?, 0)
+    assert other.plants.is_empty() && other.vertices.is_empty() && other.indices.is_empty()
+    // The flat normal (Y=1) is steeper than a slope ceiling of 0.5: nothing is placed.
+    let steep = build_undergrowth_cell(t_level(1, 0.02, -1.0, 0.5, true, 1, 10, 1, 5.0)?, 0)
+    assert steep.plants.is_empty()
+}

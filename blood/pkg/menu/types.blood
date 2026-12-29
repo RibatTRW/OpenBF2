@@ -1,0 +1,371 @@
+/// Core geometry, colour, quad, interaction state, render context and draw-record types
+/// following Code/BF2/External/BFMeme (Quad.cpp, Style.h, Node.h, NodeState.cpp, TransformNode.cpp).
+namespace menu
+
+/// Generational arena handle. Index 0 with generation 0 is NONE_ID.
+@derive(Copy, Eq, Show)
+pub struct Id {
+    idx: u32
+    gen: u32
+}
+
+pub const NONE_ID: Id = Id { idx: 0, gen: 0 }
+
+pub fn Id.is_none(id: Id) -> bool { id.idx == 0 && id.gen == 0 }
+pub fn Id.is_some(id: Id) -> bool { !id.is_none() }
+
+/// Five-float drawing bounds (dice::meme::Rect in Style.h).
+@derive(Copy, Show)
+pub struct Rect {
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+    z: f32
+}
+
+pub fn Rect.new(x: f32, y: f32, w: f32, h: f32, z: f32) -> Rect {
+    Rect { x, y, w, h, z }
+}
+
+/// RGBA colour in 0..1 floats (dice::meme::Color in Quad.h).
+@derive(Copy, Show)
+pub struct Color {
+    r: f32
+    g: f32
+    b: f32
+    a: f32
+}
+
+pub fn Color.white() -> Color { Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }
+pub fn Color.black() -> Color { Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }
+
+/// One corner of a 2D quad (dice::meme::QuadCorner in Quad.h).
+@derive(Copy, Show)
+pub struct QuadCorner {
+    x: f32
+    y: f32
+    z: f32
+    color: Color
+}
+
+/// Quad passed through the Effect chain to System.draw_texture / draw_character (Quad.h).
+@derive(Copy, Show)
+pub struct Quad {
+    has_clip: bool
+    clip: Rect
+    blend: i32
+    src_blend: i32
+    dst_blend: i32
+    corners: [QuadCorner; 4]
+}
+
+/// Five-float glyph metrics (dice::meme::GlyphMetrics in Style.h).
+@derive(Copy, Show)
+pub struct GlyphMetrics {
+    left_bearing: f32
+    width: f32
+    right_bearing: f32
+    height: f32
+    vertical_offset: f32
+}
+
+/// Two-float node interaction state (dice::meme::NodeState in Node.h / NodeState.cpp).
+/// Negative values encode -(value + 1.0) to carry the pointer-inside flag.
+@derive(Copy, Show)
+pub struct NodeState {
+    target: f32
+    current: f32
+}
+
+pub fn NodeState.default_on() -> NodeState {
+    NodeState { target: 1.0, current: 1.0 }
+}
+
+pub fn NodeState.make(target_value: f32, current_value: f32, inside: bool) -> NodeState {
+    let t = if inside {
+        (-(target_value.to_f64() + 1.0)).to_f32()
+    } else {
+        target_value
+    }
+    NodeState { target: t, current: current_value }
+}
+
+pub fn NodeState.set_current(mut s: NodeState, value: f32) {
+    if s.current < 0.0 {
+        s.current = (-(value.to_f64() + 1.0)).to_f32()
+    } else {
+        s.current = value
+    }
+}
+
+/// Decodes negative sign-encoded NodeState value: if v < 0, -(v + 1), else v.
+pub fn decoded_state(value: f32) -> f32 {
+    if value < 0.0 {
+        (-(value.to_f64() + 1.0)).to_f32()
+    } else {
+        value
+    }
+}
+
+/// 838F40 / TransformNode.cpp stateRate.
+pub fn state_rate(s: NodeState) -> f32 {
+    let cur = decoded_state(s.current)
+    let tgt = decoded_state(s.target)
+    if tgt < cur { return -3.0 }
+    if tgt > cur { return 3.0 }
+    0.0
+}
+
+/// Seven-word effect chain node (dice::meme::RenderContext in Node.h).
+/// Parent is an index into the active RenderContext stack (-1 for root).
+@derive(Copy, Show)
+pub struct RenderContext {
+    parent: i32
+    effect: Id
+    field08: f32
+    field0c: f32
+    field10: f32
+    field14: f32
+    field18: f32
+}
+
+pub fn RenderContext.root() -> RenderContext {
+    RenderContext {
+        parent: -1
+        effect: NONE_ID
+        field08: 1.0
+        field0c: 1.0
+        field10: 0.0
+        field14: 1.0
+        field18: 1.0
+    }
+}
+
+/// Plain input payload (dice::meme::NodeInputEvent in Node.h).
+@derive(Copy, Show)
+pub struct NodeInputEvent {
+    kind: i32
+    index: i32
+    first: f32
+    second: f32
+    extra: u32
+}
+
+/// Kind of emitted draw element for inspection and rendering.
+@derive(Copy, Eq, Show)
+pub enum DrawKind {
+    Picture,
+    Character,
+    Box,
+    List,
+}
+
+/// One drawn element emitted by System.paint(), preserving exact place, size, quad, colour,
+/// blend state, texture/text identity and paint order.
+pub struct DrawItem {
+    order: u32
+    kind: DrawKind
+    node_name: str
+    texture_or_text: str
+    character: i32
+    bounds: Rect
+    quad: Quad
+}
+
+/// Quad(bounds, clip) matching Quad.cpp (BF2.exe 0x007732D0).
+pub fn quad_from_rect(bounds: Rect, has_clip: bool, clip: Rect, color: Color) -> Quad {
+    let x = bounds.x.to_f64()
+    let right = (x + bounds.w.to_f64()).to_f32()
+    let y = bounds.y.to_f64()
+    let bottom = (y + bounds.h.to_f64()).to_f32()
+    let z = bounds.z
+    let c0 = QuadCorner { x: bounds.x, y: bounds.y, z, color }
+    let c1 = QuadCorner { x: right, y: bounds.y, z, color }
+    let c2 = QuadCorner { x: right, y: bottom, z, color }
+    let c3 = QuadCorner { x: bounds.x, y: bottom, z, color }
+    Quad {
+        has_clip
+        clip
+        blend: 1
+        src_blend: 7
+        dst_blend: 8
+        corners: [c0, c1, c2, c3]
+    }
+}
+
+/// Quad.cpp layoutTransformBounds (TransformNode.cpp).
+pub fn layout_transform_bounds(parent: Rect, pos_x: f32, pos_y: f32, size_w: f32, size_h: f32) -> Rect {
+    Rect {
+        x: parent.x + pos_x
+        y: parent.y + pos_y
+        w: size_w
+        h: size_h
+        z: parent.z
+    }
+}
+
+/// Quad.cpp pointInRectangle (BF2.exe 0x007C1B60).
+pub fn point_in_rect(px: f32, py: f32, bounds: Rect) -> bool {
+    if px < bounds.x { return false }
+    if py < bounds.y { return false }
+    if (bounds.w.to_f64() + bounds.x.to_f64()) < px.to_f64() { return false }
+    if (bounds.h.to_f64() + bounds.y.to_f64()) < py.to_f64() { return false }
+    true
+}
+
+/// TransformNode.cpp sumNotLess: false only for an ordered sum below limit.
+pub fn sum_not_less(first: f32, second: f32, limit: f32) -> bool {
+    !((first.to_f64() + second.to_f64()) < limit.to_f64())
+}
+
+/// Quad.cpp colorQuad (BF2.exe 0x00771FA0).
+pub fn color_quad(mut q: Quad, c: Color) {
+    q.corners[0].color = c
+    q.corners[1].color = c
+    q.corners[2].color = c
+    q.corners[3].color = c
+}
+
+/// Quad.cpp translateQuad (BF2.exe 0x007AA750).
+pub fn translate_quad(mut q: Quad, dx: f32, dy: f32, dz: f32) {
+    let i = 0u64
+    while i < 4 {
+        q.corners[i].x = q.corners[i].x + dx
+        q.corners[i].y = q.corners[i].y + dy
+        q.corners[i].z = q.corners[i].z + dz
+        i += 1
+    }
+}
+
+/// Quad.cpp setQuadBounds (BF2.exe 0x007AA7F0).
+pub fn set_quad_bounds(mut q: Quad, x: f32, y: f32, w: f32, h: f32) {
+    let z = q.corners[0].z
+    q.corners[0].x = x;     q.corners[0].y = y;     q.corners[0].z = z
+    q.corners[1].x = x + w; q.corners[1].y = y;     q.corners[1].z = z
+    q.corners[2].x = x + w; q.corners[2].y = y + h; q.corners[2].z = z
+    q.corners[3].x = x;     q.corners[3].y = y + h; q.corners[3].z = z
+}
+
+/// Quad.cpp quadCenter (BF2.exe 0x00800B30).
+pub fn quad_center(q: Quad) -> [f32; 3] {
+    let cx = q.corners[0].x
+    let cy = q.corners[0].y
+    let cz = q.corners[0].z
+    let i = 1u64
+    while i < 4 {
+        cx = q.corners[i].x + cx
+        cy = q.corners[i].y + cy
+        cz = q.corners[i].z + cz
+        i += 1
+    }
+    [cx * 0.25, cy * 0.25, cz * 0.25]
+}
+
+/// Quad.cpp rotateQuad (BF2.exe 0x00800BE0).
+pub fn rotate_quad(mut q: Quad, cx: f32, cy: f32, radians: f32) {
+    let cosine = std.f64.cos(radians.to_f64()).to_f32()
+    let sine = std.f64.sin(radians.to_f64()).to_f32()
+    let i = 0u64
+    while i < 4 {
+        let dx = q.corners[i].x - cx
+        let dy = q.corners[i].y - cy
+        q.corners[i].x = dx * cosine + dy * sine + cx
+        q.corners[i].y = dy * cosine - dx * sine + cy
+        i += 1
+    }
+}
+
+/// Quad.cpp expandQuad (BF2.exe 0x00800D40).
+pub fn expand_quad(mut q: Quad, mx: f32, my: f32) {
+    q.corners[0].x = -mx + q.corners[0].x
+    q.corners[0].y = -my + q.corners[0].y
+    q.corners[1].x = q.corners[1].x + mx
+    q.corners[1].y = -my + q.corners[1].y
+    q.corners[2].x = q.corners[2].x + mx
+    q.corners[2].y = my + q.corners[2].y
+    q.corners[3].x = -mx + q.corners[3].x
+    q.corners[3].y = my + q.corners[3].y
+}
+
+/// Quad.cpp flipQuadHorizontal (BF2.exe 0x00800DB0).
+pub fn flip_quad_horizontal(mut q: Quad) {
+    let t0 = q.corners[0]
+    q.corners[0] = q.corners[1]
+    q.corners[1] = t0
+    let t2 = q.corners[2]
+    q.corners[2] = q.corners[3]
+    q.corners[3] = t2
+}
+
+/// Quad.cpp flipQuadVertical (BF2.exe 0x00800EF0).
+pub fn flip_quad_vertical(mut q: Quad) {
+    let t0 = q.corners[0]
+    q.corners[0] = q.corners[3]
+    q.corners[3] = t0
+    let t1 = q.corners[1]
+    q.corners[1] = q.corners[2]
+    q.corners[2] = t1
+}
+
+/// Quad.cpp clipRect (BF2.exe 0x008008C0).
+pub fn clip_rect(mut r: Rect, bounds: Rect) -> bool {
+    if !(r.x + r.w >= bounds.x) { return false }
+    if !(r.y + r.h >= bounds.y) { return false }
+    if !(bounds.x + bounds.w >= r.x) { return false }
+    if !(bounds.h + bounds.y >= r.y) { return false }
+    let d1 = bounds.x.to_f64() - r.x.to_f64()
+    if d1 > 0.0 {
+        r.w = (r.w.to_f64() - d1).to_f32()
+        r.x = bounds.x
+    }
+    let d2 = bounds.y.to_f64() - r.y.to_f64()
+    if d2 > 0.0 {
+        r.h = (r.h.to_f64() - d2).to_f32()
+        r.y = bounds.y
+    }
+    let d3 = (r.x + r.w).to_f64() - (bounds.x + bounds.w).to_f64()
+    if d3 > 0.0 {
+        r.w = (r.w.to_f64() - d3).to_f32()
+    }
+    let d4 = (r.y + r.h).to_f64() - (bounds.h + bounds.y).to_f64()
+    if d4 > 0.0 {
+        r.h = (r.h.to_f64() - d4).to_f32()
+    }
+    true
+}
+
+/// CullNode.cpp decreaseFade (BF2.exe 0x00835F25).
+pub fn decrease_fade(current: f32, delta: f32, duration: f32) -> f32 {
+    let unrounded = current.to_f64() - delta.to_f64() / duration.to_f64()
+    if unrounded < 0.0 { 0.0 } else { unrounded.to_f32() }
+}
+
+/// CullNode.cpp increaseFade (BF2.exe 0x00835F69).
+pub fn increase_fade(current: f32, delta: f32, duration: f32) -> f32 {
+    let unrounded = delta.to_f64() / duration.to_f64() + current.to_f64()
+    if unrounded > 1.0 { 1.0 } else { unrounded.to_f32() }
+}
+
+/// SliderNodeMath.h orderedSpan.
+pub fn slider_ordered_span(minimum: f32, maximum: f32) -> f64 {
+    if maximum < minimum {
+        minimum.to_f64() - maximum.to_f64()
+    } else {
+        maximum.to_f64() - minimum.to_f64()
+    }
+}
+
+/// Lower-case ASCII helper for case-insensitive HUD variable and command lookup.
+pub fn ascii_lower(s: str) -> str {
+    let out: Vec<u8> = []
+    let n = s.len()
+    let i = 0u64
+    while i < n {
+        let b = s.byte(i)
+        let lb = if b >= 65 && b <= 90 { b + 32 } else { b }
+        out.push(lb)
+        i += 1
+    }
+    std.text.from_utf8_lossy(std.bytes.Bytes.from_vec(out))
+}

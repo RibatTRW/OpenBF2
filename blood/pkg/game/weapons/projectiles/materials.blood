@@ -1,0 +1,188 @@
+/// What surfaces are made of, and what happens when two of them meet: Physics/Material.h, MaterialManager.cpp and
+/// MMCell.cpp.
+namespace game.weapons.projectiles
+
+pub struct Material {
+    name: str = ""
+    kind: i32 = 1
+    friction: f32 = 1.0
+    elasticity: f32 = 0.0
+    resistance: f32 = 0.01
+    /// How much of a projectile's speed it takes.
+    hardness: f32 = 0.0
+    /// The share of a projectile's damage that is lost on the way through it, between two bounds. -1 lets nothing through.
+    damage_loss: f32 = -1.0
+    least_damage_loss: f32 = 0.0
+    most_damage_loss: f32 = 100000.0
+    /// How far a projectile is turned aside on its way through.
+    deviation: f32 = 0.1
+    never_pierced: bool = false
+    is_water: bool = false
+    is_wire: bool = false
+    is_one_sided: bool = false
+    is_seen_through: bool = false
+}
+
+/// The sound of a hit. C++ makes one of its template the first time it is asked for, and keeps it.
+@derive(Copy, Eq)
+pub struct CellSound { template: Option<u64> = .None, made: bool = false }
+
+/// What happens when one material hits another. The effects, decals and sounds are the objects' templates by a number;
+/// number 0 stands in for one that is missing.
+pub struct Cell {
+    /// -1 leaves it to the next one that is asked.
+    damage: f32 = -1.0
+    effects: game.objects.templates.reader.Table<Option<u64>> = game.objects.templates.reader.Table.new()
+    decals: game.objects.templates.reader.Table<Option<u64>> = game.objects.templates.reader.Table.new()
+    sounds: game.objects.templates.reader.Table<CellSound> = game.objects.templates.reader.Table.new()
+}
+
+pub struct Materials {
+    /// By their number.
+    list: game.objects.templates.reader.Table<Material>
+    /// By the number of what hits times 10,000, plus the number of what is hit.
+    cells: game.objects.templates.reader.Table<Cell>
+    /// The pair that the scripts are setting: what hits and what is hit.
+    active: u32
+    other: u32
+    speed_damage: f32
+    default_damage: f32
+}
+
+pub fn Materials.new() -> Materials {
+    Materials {
+        list: game.objects.templates.reader.Table.new(), cells: game.objects.templates.reader.Table.new()
+        active: 10001, other: 10001, speed_damage: 0.1, default_damage: 1.0
+    }
+}
+
+/// Makes a material under the first free number below 255. Without one the C++ keeps nothing of it.
+pub fn Materials.create(mut m: Materials, name: str) -> Option<u32> {
+    let id: u64 = 0
+    while m.list.find(id).is_some() {
+        id += 1
+        if id > 254 { return .None }
+    }
+    let _ = m.list.row(id, Material { name: name.clone() })
+    .Some(id.to_u32())
+}
+
+/// Chooses the material that the scripts set next, and makes it if it is new.
+pub fn Materials.choose(mut m: Materials, id: u32) {
+    if id >= 10000 { game.stop("a material with a number above 9999") }
+    let _ = m.list.row(id.to_u64(), Material {})
+    m.active = id
+}
+
+pub fn Materials.choose_other(mut m: Materials, id: u32) {
+    if id >= 10000 { game.stop("a material with a number above 9999") }
+    m.other = id
+}
+
+/// The place in `list.rows` of a material, or of material 0 when there is none of this number.
+pub fn Materials.place(m: Materials, id: u32) -> Option<u64> { if m.list.find(id.to_u64()) is .Some(i) { .Some(i) } else { m.list.find(0) } }
+
+/// The number of a material, or 0 without one of that name.
+pub fn Materials.number_of(m: Materials, name: str) -> u32 {
+    for i in 0..m.list.rows.len() {
+        if std.text.eq_ignore_ascii_case(m.list.rows[i].name, name) { return m.list.templates[i].to_u32() }
+    }
+    0
+}
+
+/// Whether a hit on it is a hit on water.
+pub fn Materials.is_water(m: Materials, id: u32) -> bool { if m.place(id) is .Some(i) { m.list.rows[i].is_water } else { false } }
+
+pub fn Materials.friction(m: Materials, id: u32) -> f32 { if m.place(id) is .Some(i) { m.list.rows[i].friction } else { 1.0 } }
+pub fn Materials.elasticity(m: Materials, id: u32) -> f32 { if m.place(id) is .Some(i) { m.list.rows[i].elasticity } else { 1.0 } }
+pub fn Materials.resistance(m: Materials, id: u32) -> f32 { if m.place(id) is .Some(i) { m.list.rows[i].resistance } else { 1.0 } }
+
+/// The place in `cells.rows` for `a` hitting `b`, if the scripts made one.
+pub fn Materials.cell(m: Materials, a: u32, b: u32) -> Option<u64> {
+    if a > 9999 || b > 9999 { return .None }
+    m.cells.find(key(a, b))
+}
+
+/// The same, made when it is not there. It chooses the pair for the scripts as well.
+pub fn Materials.make_cell(mut m: Materials, a: u32, b: u32) -> Option<u64> {
+    if a > 9999 || b > 9999 { return .None }
+    m.other = b
+    m.active = a
+    .Some(m.cells.row(key(a, b), Cell {}))
+}
+
+priv fn key(a: u32, b: u32) -> u64 { a.to_u64() * 10000 + b.to_u64() }
+
+/// What `a` does to the damage when it hits `b`.
+pub fn Materials.damage_of(m: Materials, a: u32, b: u32) -> f32 {
+    for hit in [b, 0] {
+        if m.cell(a, hit) is .Some(i) && m.cells.rows[i].damage != -1.0 { return m.cells.rows[i].damage }
+    }
+    m.default_damage
+}
+
+/// The template of the effect, decal or sound number `i` for `a` hitting `b`, or else for `a` hitting material 0.
+pub fn Materials.effect(m: Materials, a: u32, b: u32, i: i32) -> Option<u64> {
+    for hit in [b, 0] {
+        if m.cell(a, hit) is .Some(c) && numbered(m.cells.rows[c].effects, i) is .Some(t) { return .Some(t) }
+    }
+    .None
+}
+pub fn Materials.decal(m: Materials, a: u32, b: u32, i: i32) -> Option<u64> {
+    for hit in [b, 0] {
+        if m.cell(a, hit) is .Some(c) && numbered(m.cells.rows[c].decals, i) is .Some(t) { return .Some(t) }
+    }
+    .None
+}
+pub fn Materials.sound(m: Materials, a: u32, b: u32, i: i32) -> Option<u64> {
+    for hit in [b, 0] {
+        if m.cell(a, hit) is .Some(c) && sound_place(m.cells.rows[c], i) is .Some(s) && m.cells.rows[c].sounds.rows[s].template is .Some(t) {
+            return .Some(t)
+        }
+    }
+    .None
+}
+
+/// The sound itself, made the first time. With `stand_in` number 0 answers for a missing one.
+/// The answer is the pair's key, the place among its sounds, and whether it was made just now.
+pub fn Materials.play_sound(mut m: Materials, a: u32, b: u32, i: i32, stand_in: bool) -> Option<(u64, u64, bool)> {
+    for hit in [b, 0] {
+        let .Some(c) = m.cell(a, hit) else { continue }
+        let s = sound_place(m.cells.rows[c], i) ?? continue
+        let known = m.cells.rows[c].sounds.rows[s]
+        if !stand_in && (m.cells.rows[c].sounds.templates[s] != number(i) || known.template.is_none()) { continue }
+        if known.made { return .Some((key(a, hit), s, false)) }
+        if known.template.is_none() { continue }
+        m.cells.rows[c].sounds.rows[s].made = true
+        return .Some((key(a, hit), s, true))
+    }
+    .None
+}
+
+/// A negative number is a very high one in C++.
+priv fn number(i: i32) -> u64 { if i < 0 { (i.to_i64() + 4294967296).to_u64() } else { i.to_u64() } }
+
+priv fn numbered(t: game.objects.templates.reader.Table<Option<u64>>, i: i32) -> Option<u64> {
+    if t.find(number(i)) is .Some(at) && t.rows[at].is_some() { return t.rows[at] }
+    if t.find(0) is .Some(at) { t.rows[at] } else { .None }
+}
+
+priv fn sound_place(c: Cell, i: i32) -> Option<u64> {
+    if c.sounds.find(number(i)) is .Some(at) && c.sounds.rows[at].template.is_some() { return .Some(at) }
+    c.sounds.find(0)
+}
+
+pub fn Cell.set_effect(mut c: Cell, i: i32, template: Option<u64>) { c.effects.rows[c.effects.row(number(i), .None)] = template }
+pub fn Cell.set_decal(mut c: Cell, i: i32, template: Option<u64>) { c.decals.rows[c.decals.row(number(i), .None)] = template }
+
+/// Taking a sound's template away leaves the sound that was made of it. The answer is whether the sound's template has
+/// to be told that it is used. As shipped, one that takes the place of another is not told.
+pub fn Cell.set_sound(mut c: Cell, i: i32, template: Option<u64>) -> bool {
+    let old = c.sounds.find(number(i))
+    if template.is_none() {
+        if old is .Some(at) { c.sounds.rows[at].template = .None }
+        return false
+    }
+    c.sounds.rows[c.sounds.row(number(i), CellSound {})] = CellSound { template }
+    old.is_none()
+}

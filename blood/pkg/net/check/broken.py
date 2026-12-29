@@ -22,6 +22,12 @@ BROKEN = [
      "    if end > s.size * 8 {\n        s.error = true\n        s.code = OVER_READ\n        return false\n    }\n    let stop", "bits"),
     ("raw floats for far vectors", "bits", "const NORMAL_WIDTHS: [u32; 4] = [32, 20, 16, 12]", "const NORMAL_WIDTHS: [u32; 4] = [32, 21, 16, 12]", "bits"),
     ("the sign of a turn's angle", "bits", "let around = shrink_angle(Trig.atan2f(v.y, v.x) / PI, bits)", "let around = shrink_angle(Trig.atan2f(v.x, v.y) / PI, bits)", "bits"),
+    ("a limit below the stream's size", "bits", "(if s.limit != 0 { s.limit } else { s.size * 8 }) - s.write_at", "s.size * 8 - s.write_at", "bits"),
+    ("near vectors take fewer bits", "bits", "const FINE_WIDTHS: [u32; 7] = [28, 24, 20, 16, 12, 10, 8]", "const FINE_WIDTHS: [u32; 7] = [28, 24, 20, 16, 12, 10, 9]", "bits"),
+    ("near vectors of the high kind", "bits", "const HIGH_WIDTHS: [u32; 4] = [32, 12, 10, 8]", "const HIGH_WIDTHS: [u32; 4] = [32, 12, 11, 8]", "bits"),
+    ("the sign of w", "bits", "if v.w < 0.0 { 1 } else { 0 }", "if v.w < 0.0 { 0 } else { 1 }", "bits"),
+    ("a turn too long is brought to length 1", "bits", "let v = normal_turn(q)\n    write_part(mut s, v.w, bits, true)", "let v = q\n    write_part(mut s, v.w, bits, true)", "bits"),
+    ("wide numbers are rounded once", "bits", "if rest * 2 > under ||", "if rest > under ||", "bits"),
     ("a button is pressed above a half", "actions", "!(input.value[i] > 0.5)", "!(input.value[i] >= 0.5)", "actions"),
     ("the axes are hundredths", "actions", "let scaled = v * 100.0", "let scaled = v * 100.1", "actions"),
     ("each packet repeats three actions", "actions", "m.last[1] = m.last[2]", "m.last[1] = a", "actions"),
@@ -35,14 +41,18 @@ BROKEN = [
     ("a packet that came before is not taken", "client", "if counts.local == c.link.remote || far > 31 { return NOT_WANTED }", "if far > 31 { return NOT_WANTED }", "damage"),
     ("256 packets wait at most", "client", "if c.link.incoming.count >= 256 {", "if c.link.incoming.count >= 255 {", "client"),
     ("the server's last words are kept", "client", "    c.farewell = words\n", "", "client"),
+    ("the reason for being let go is given out", "client", "    c.tell(reason)\n", "", "client"),
+    ("every message counts as heard", "client", "        c.link.heard_ms = c.packet.at_ms\n", "", "client"),
+    ("the server's clock is asked in every ping", "client", "if c.answer_ping(theirs_ms) != OK {", "if c.answer_ping(0) != OK {", "client"),
     ("a leaving client says so three times", "client", "for i in 0..3 {", "for i in 0..2 {", "client"),
     ("missing packets are marked", "connection", "k.arrived = shifted(k.arrived, missing - 1)", "k.arrived = shifted(k.arrived, missing)", "client"),
     ("lost packets are counted", "connection", "if !came { k.lost_out += 1 }", "if came { k.lost_out += 1 }", "client"),
     ("30 unanswered packets stop the sending", "connection", "if ahead(slot.sequence, k.seen) > 30 {", "if ahead(slot.sequence, k.seen) > 29 {", "client"),
     ("a server that confirms too much is left", "connection", "    k.answered <= k.sent\n", "    true\n", "damage"),
-    ("traffic is measured every half second", "connection", "if passed <= 499 { return }", "if passed <= 500 { return }", "client"),
+    ("traffic is measured every half second", "connection", "if passed <= 499 { return }", "if passed <= 520 { return }", "client"),
     ("the speeds a player can choose", "sender", "Speed { rate: 30, size: 160 }\n", "Speed { rate: 30, size: 170 }\n", "client"),
     ("the mean round trip", "sender", "if before > t {", "if before >= t {", "client"),
+    ("the wait between two packets", "sender", "s.timer = 1.0 / s.rate.to_f32()", "s.timer = 1.0 / 20.0", "client"),
     ("a full queue holds the packet back", "sender", "if answer == FULL { s.stuck = true }", "if answer == FULL { s.stuck = false }", "client"),
     ("a stream that grows loses what it held", "streams", "m.set_room(if m.room() >= n { 2 * m.room() } else { m.room() + 2 * n })", "m.set_room(m.room() + 2 * n)", "memory"),
     ("the shipped sign mistake when seeking from the end", "streams", "m.at = m.size - by.to_u32()", "m.at = (m.size.to_i32() + by).to_u32()", "memory"),
@@ -80,15 +90,18 @@ def main():
     a.add_argument("--blood", default=os.environ.get("BLOOD", "blood"))
     a.add_argument("--seeds", type=int, default=4)
     a.add_argument("--jobs", type=int, default=4)
+    a.add_argument("--share", default="1/1", help="which part of the lines to break, as 2/3 for the second third")
     a = a.parse_args()
     a.work.mkdir(parents=True, exist_ok=True)
-    jobs = [(i, b, os.path.abspath(a.oracle), a.blood, a.work.resolve(), a.seeds) for i, b in enumerate(BROKEN)]
+    share, shares = map(int, a.share.split("/"))
+    jobs = [(i, b, os.path.abspath(a.oracle), a.blood, a.work.resolve(), a.seeds) for i, b in enumerate(BROKEN)
+            if i % shares == share - 1]
     failed = 0
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
         for what, answer in pool.map(one, jobs):
             failed += not answer.startswith("caught")
             print(f"{what}: {answer}", flush=True)
-    print(f"{len(BROKEN) - failed} of {len(BROKEN)} broken lines were caught")
+    print(f"{len(jobs) - failed} of {len(jobs)} broken lines were caught")
     return failed != 0
 
 

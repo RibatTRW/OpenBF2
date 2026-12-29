@@ -57,8 +57,10 @@ side there is no spawn point: the screen says so, and you spawn once your side t
 
 - The picture stays one and a half server ticks behind the newest one and moves between ticks by the server's own
   count, so that messages that come unevenly do not show. The mouse turns the picture at once.
-- The server does not say what other soldiers carry. All of a side show its rifleman's kit and rifle.
-- Other soldiers do not raise their sights, the dead lie down without falling, and bullets in flight are not shown.
+- Each soldier wears the part of his kit's mesh and holds the weapon that the server says, raises his sights when he
+  aims, and bends with his view. His spine does not twist and his head does not look around: the server does not say how
+  far his body is turned away from his view.
+- The dead lie down without falling, and bullets in flight are not shown.
 - Shots, hits and explosions show the effects that the game's own scripts name: the weapon's for its muzzle, its
   round's for an explosion, and `materialmanagersettings.con` for what a round raises on each kind of ground. The
   server says where rounds land. Their sparks, stones and empty cases are meshes, which are not drawn, and neither are
@@ -72,7 +74,9 @@ side there is no spawn point: the screen says so, and you spawn once your side t
 - `tools/linux/check-bf2-blood` checks which map the command starts, and that an install keeps the version before it.
   It needs no game files and takes about a second.
 - `--script --seconds 600 --log --pictures DIR` lets a scripted player choose, walk, aim, fire, reload, throw a grenade,
-  die and respawn. It ends with status 1 when a part did not happen. `--help` lists every option.
+  die and respawn. He then walks where soldiers have walked until he stands near an enemy, and holds his fire until a
+  bot shoots him; the log names the bot, its weapon and the distance. It ends with status 1 when a part did not happen.
+  `--help` lists every option.
 - `SDL_VIDEO_DRIVER=offscreen` draws without a window, and `ALSOFT_DRIVERS=null` plays without a sound. Without a
   window NVIDIA's driver keeps a list of what was drawn and never empties it, about 1.7 MiB a minute; with a window
   the client's memory stays level.

@@ -22,7 +22,7 @@ void expect(bool ok, const char* what)
 // Typed from the README: sequence 258, fire and sprint, forward 1, sideways -0.5, yaw 90.25,
 // pitch -3, weapon 3, kit 2, spawn point 513.
 const std::uint8_t kSample[bloodbridge::kInputSize] = {
-    1, 16, 2, 1, 0, 0, 33, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 191, 0, 128, 180, 66, 0, 0, 64, 192, 3, 2, 1, 2,
+    2, 16, 2, 1, 0, 0, 33, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 191, 0, 128, 180, 66, 0, 0, 64, 192, 3, 2, 1, 2,
 };
 
 bool refused(std::vector<std::uint8_t> bytes)
@@ -52,7 +52,7 @@ int main()
     bad.push_back(0);
     expect(refused(bad), "a message with a byte left over is refused");
     bad = good;
-    bad[0] = 2;
+    bad[0] = 1;
     expect(refused(bad), "another version is refused");
     bad = good;
     bad[1] = 1;

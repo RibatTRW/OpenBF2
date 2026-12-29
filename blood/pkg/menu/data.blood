@@ -1,0 +1,197 @@
+/// Data and expression hierarchy following Code/BF2/External/BFMeme:
+/// Data, BoolData, IntData, FloatData, StringData, ToggleData,
+/// LogicalData (AndData, OrData, NotData, ExclusiveOrData),
+/// EqualData, NotEqualData, LessData, LessEqualData, OperatorData.
+namespace menu
+
+pub enum DataKind {
+    Empty,
+    Bool { value: bool },
+    Int { value: i32 },
+    Float { value: f32 },
+    String { value: str },
+    Toggle { value: bool },
+    NamedVar { var_name: str },
+    And { first: Id, second: Id },
+    Or { first: Id, second: Id },
+    Not { first: Id },
+    Xor { first: Id, second: Id },
+    Equal { first: Id, second: Id },
+    NotEqual { first: Id, second: Id },
+    Less { first: Id, second: Id },
+    LessEqual { first: Id, second: Id },
+    Add { first: Id, second: Id },
+    Sub { first: Id, second: Id },
+    Mul { first: Id, second: Id },
+    Div { first: Id, second: Id },
+}
+
+pub struct DataObj {
+    id: Id
+    name: str
+    kind: DataKind
+}
+
+pub fn eval_data_float(sys: System, id: Id) -> f32 {
+    if id.is_none() { return 0.0 }
+    let idx = id.idx.to_u64()
+    if idx == 0 || idx > sys.datas.len() { return 0.0 }
+    let d = sys.datas[idx - 1]
+    if d.id.gen != id.gen { return 0.0 }
+    match d.kind {
+        DataKind.Empty => 0.0,
+        DataKind.Bool { value } => if value { 1.0 } else { 0.0 },
+        DataKind.Int { value } => value.to_f32(),
+        DataKind.Float { value } => value,
+        DataKind.String { value } => parse_f32_simple(value),
+        DataKind.Toggle { value } => if value { 1.0 } else { 0.0 },
+        DataKind.NamedVar { var_name } => sys.get_var_float(var_name),
+        DataKind.And { first, second } => {
+            if first.is_none() || second.is_none() { return 0.0 }
+            if eval_data_float(sys, first) == 0.0 { return 0.0 }
+            if eval_data_float(sys, second) != 0.0 { 1.0 } else { 0.0 }
+        },
+        DataKind.Or { first, second } => {
+            if first.is_none() || second.is_none() { return 0.0 }
+            if eval_data_float(sys, first) != 0.0 { return 1.0 }
+            if eval_data_float(sys, second) != 0.0 { 1.0 } else { 0.0 }
+        },
+        DataKind.Not { first } => {
+            if first.is_none() { return 0.0 }
+            if eval_data_float(sys, first) == 0.0 { 1.0 } else { 0.0 }
+        },
+        DataKind.Xor { first, second } => {
+            if first.is_none() || second.is_none() { return 0.0 }
+            let a = eval_data_float(sys, first) != 0.0
+            let b = eval_data_float(sys, second) != 0.0
+            if a != b { 1.0 } else { 0.0 }
+        },
+        DataKind.Equal { first, second } => {
+            if first.is_none() || second.is_none() { return 0.0 }
+            let a = eval_data_float(sys, first)
+            let b = eval_data_float(sys, second)
+            if a == b { 1.0 } else { 0.0 }
+        },
+        DataKind.NotEqual { first, second } => {
+            if first.is_none() || second.is_none() { return 0.0 }
+            let a = eval_data_float(sys, first)
+            let b = eval_data_float(sys, second)
+            if a != b { 1.0 } else { 0.0 }
+        },
+        DataKind.Less { first, second } => {
+            if first.is_none() || second.is_none() { return 0.0 }
+            let a = eval_data_float(sys, first)
+            let b = eval_data_float(sys, second)
+            if a < b { 1.0 } else { 0.0 }
+        },
+        DataKind.LessEqual { first, second } => {
+            if first.is_none() || second.is_none() { return 0.0 }
+            let a = eval_data_float(sys, first)
+            let b = eval_data_float(sys, second)
+            if a <= b { 1.0 } else { 0.0 }
+        },
+        DataKind.Add { first, second } => {
+            if first.is_none() || second.is_none() { return 0.0 }
+            (eval_data_float(sys, first).to_f64() + eval_data_float(sys, second).to_f64()).to_f32()
+        },
+        DataKind.Sub { first, second } => {
+            if first.is_none() || second.is_none() { return 0.0 }
+            (eval_data_float(sys, first).to_f64() - eval_data_float(sys, second).to_f64()).to_f32()
+        },
+        DataKind.Mul { first, second } => {
+            if first.is_none() || second.is_none() { return 0.0 }
+            (eval_data_float(sys, first).to_f64() * eval_data_float(sys, second).to_f64()).to_f32()
+        },
+        DataKind.Div { first, second } => {
+            if first.is_none() || second.is_none() { return 0.0 }
+            let denom = eval_data_float(sys, second).to_f64()
+            if denom == 0.0 { return 0.0 }
+            (eval_data_float(sys, first).to_f64() / denom).to_f32()
+        },
+    }
+}
+
+pub fn eval_data_string(sys: System, id: Id) -> str {
+    if id.is_none() { return "" }
+    let idx = id.idx.to_u64()
+    if idx == 0 || idx > sys.datas.len() { return "" }
+    let d = sys.datas[idx - 1]
+    if d.id.gen != id.gen { return "" }
+    match d.kind {
+        DataKind.Empty => "",
+        DataKind.Bool { value } => if value { "true" } else { "false" },
+        DataKind.Int { value } => "$value",
+        DataKind.Float { value } => "$value",
+        DataKind.String { value } => value.clone(),
+        DataKind.Toggle { value } => if value { "true" } else { "false" },
+        DataKind.NamedVar { var_name } => sys.get_var_string(var_name),
+        DataKind.And { .. } => if eval_data_float(sys, id) != 0.0 { "true" } else { "false" },
+        DataKind.Or { .. } => if eval_data_float(sys, id) != 0.0 { "true" } else { "false" },
+        DataKind.Not { .. } => if eval_data_float(sys, id) != 0.0 { "true" } else { "false" },
+        DataKind.Xor { .. } => if eval_data_float(sys, id) != 0.0 { "true" } else { "false" },
+        DataKind.Equal { .. } => if eval_data_float(sys, id) != 0.0 { "true" } else { "false" },
+        DataKind.NotEqual { .. } => if eval_data_float(sys, id) != 0.0 { "true" } else { "false" },
+        DataKind.Less { .. } => if eval_data_float(sys, id) != 0.0 { "true" } else { "false" },
+        DataKind.LessEqual { .. } => if eval_data_float(sys, id) != 0.0 { "true" } else { "false" },
+        DataKind.Add { .. } => { let v = eval_data_float(sys, id); "$v" },
+        DataKind.Sub { .. } => { let v = eval_data_float(sys, id); "$v" },
+        DataKind.Mul { .. } => { let v = eval_data_float(sys, id); "$v" },
+        DataKind.Div { .. } => { let v = eval_data_float(sys, id); "$v" },
+    }
+}
+
+pub fn eval_data_char(sys: System, id: Id, pos: i32) -> i32 {
+    if pos < 0 { return 0 }
+    let s = eval_data_string(sys, id)
+    let u = pos.to_u64()
+    if u >= s.len() { return 0 }
+    s.byte(u).to_i32()
+}
+
+pub fn eval_data_len(sys: System, id: Id) -> i32 {
+    eval_data_string(sys, id).len().to_i32()
+}
+
+/// Simple decimal float parser for string data and console arguments.
+pub fn parse_f32_simple(s: str) -> f32 {
+    let n = s.len()
+    let i = 0u64
+    while i < n && (s.byte(i) == 32 || s.byte(i) == 9) { i += 1 }
+    if i >= n { return 0.0 }
+    let neg = false
+    if s.byte(i) == 45 { neg = true; i += 1 }
+    else if s.byte(i) == 43 { i += 1 }
+    let int_part = 0.0f64
+    while i < n && s.byte(i) >= 48 && s.byte(i) <= 57 {
+        int_part = int_part * 10.0 + (s.byte(i) - 48).to_f64()
+        i += 1
+    }
+    let frac_part = 0.0f64
+    let frac_scale = 1.0f64
+    if i < n && s.byte(i) == 46 {
+        i += 1
+        while i < n && s.byte(i) >= 48 && s.byte(i) <= 57 {
+            frac_part = frac_part * 10.0 + (s.byte(i) - 48).to_f64()
+            frac_scale = frac_scale * 10.0
+            i += 1
+        }
+    }
+    let val = int_part + frac_part / frac_scale
+    if neg { (-val).to_f32() } else { val.to_f32() }
+}
+
+pub fn parse_i32_simple(s: str) -> i32 {
+    let n = s.len()
+    let i = 0u64
+    while i < n && (s.byte(i) == 32 || s.byte(i) == 9) { i += 1 }
+    if i >= n { return 0 }
+    let neg = false
+    if s.byte(i) == 45 { neg = true; i += 1 }
+    else if s.byte(i) == 43 { i += 1 }
+    let acc = 0i64
+    while i < n && s.byte(i) >= 48 && s.byte(i) <= 57 {
+        acc = acc * 10 + (s.byte(i) - 48).to_i64()
+        i += 1
+    }
+    if neg { (-acc).to_i32() } else { acc.to_i32() }
+}

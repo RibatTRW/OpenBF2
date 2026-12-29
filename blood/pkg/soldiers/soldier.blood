@@ -14,7 +14,7 @@ pub struct Report {
     /// The engine's own place of a soldier, one metre above his feet.
     pub place: Vec3
     /// Yaw, pitch and roll in degrees. Yaw 0 looks along z and grows toward x; a positive pitch
-    /// looks down.
+    /// looks down, and the upper body follows it.
     pub turn: Vec3
     pub health: f32
     pub flags: u16
@@ -84,6 +84,7 @@ pub fn new_soldier(s: Set, first_person: bool, seed: u32) -> Soldier {
 pub fn Soldier.take_weapon(mut s: Soldier, item: Moves) {
     s.item = new_mover(item)
     s.pin_pulled = false
+    s.until_shot = 0.0
 }
 
 /// Takes a report `dt` seconds after the one before it. The bridge sends no speed, so it comes
@@ -225,28 +226,32 @@ priv fn Soldier.act(mut s: Soldier, set: Set, lib: Library, dt: f32) {
     s.item.step(set.item, lib, mut s.dice, dt)
 }
 
-/// Soldier::updateThirdPersonAnimations and updateFirstPersonAnimations. Third person bones come
-/// out around the soldier's own place, which is one metre above his feet; first person bones come
-/// out around the camera, which looks along z.
-priv fn Soldier.place_bones(mut s: Soldier, set: Set, alive: bool) {
-    if s.first_person {
-        s.pose.place(set.skeleton, .Some(rigid_inverse(set.skeleton.rest[0])), [])
-        return
-    }
-    let root = identity()
-    root.m[13] = -1.0
-    let pitch = if s.now.turn.y < -70.0 { -70.0f32 } else if s.now.turn.y > 70.0 { 70.0f32 } else { s.now.turn.y }
-    // Lying down and dead, the spine does not follow the aim.
-    if (s.now.flags & LYING) != 0 || !alive { pitch = 0.0 }
-    let bend = turn_x(pitch * 0.25f32)
+/// Soldier::updateThirdPersonAnimations: places the bones while a soldier aims `pitch` degrees below
+/// level. The spine, the head and the weapon's bone share the bend; lying down he bends less far.
+/// They come out around the soldier's own place, which is one metre above his feet.
+pub fn Pose.place_aiming(mut p: Pose, s: Skeleton, pitch: f32, lying: bool) {
+    let quarter = (if lying { std.num.clamp(pitch, -30.0, 5.0) } else { std.num.clamp(pitch, -70.0, 70.0) }) * 0.25f32
+    let bend = turn_x(quarter)
     let turns = [
         Turn { bone: 11, turn: bend },
         Turn { bone: 12, turn: bend },
         Turn { bone: 13, turn: bend },
         Turn { bone: 47, turn: bend },
-        Turn { bone: 74, turn: turn_x(pitch * -0.25f32) },
+        Turn { bone: 74, turn: turn_x(0.0f32 - quarter) },
     ]
-    s.pose.place(set.skeleton, .Some(root), turns)
+    let root = identity()
+    root.m[13] = -1.0
+    p.place(s, .Some(root), turns)
+}
+
+/// First person bones come out around the camera, which looks along z.
+priv fn Soldier.place_bones(mut s: Soldier, set: Set, alive: bool) {
+    if s.first_person {
+        s.pose.place(set.skeleton, .Some(rigid_inverse(set.skeleton.rest[0])), [])
+        return
+    }
+    // Dead, the spine does not follow the aim.
+    s.pose.place_aiming(set.skeleton, if alive { s.now.turn.y } else { 0.0 }, (s.now.flags & LYING) != 0)
 }
 
 /// Whether the weapon and kit are drawn: a dead soldier has dropped them.

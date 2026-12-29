@@ -1,0 +1,907 @@
+/// SWF movie definition, timeline playlists, display list, and movie player.
+/// Follows Code/BF2/External/gameswf/gameswf_impl.cpp and gameswf_dlist.cpp.
+namespace flash
+
+pub struct PlaceObject2Tag {
+    pub has_char: bool,
+    pub flag_move: bool,
+    pub has_matrix: bool,
+    pub has_cxform: bool,
+    pub has_ratio: bool,
+    pub has_name: bool,
+    pub has_clip_depth: bool,
+    pub depth: u16,
+    pub char_id: i32,
+    pub matrix: Matrix,
+    pub cxform: Cxform,
+    pub ratio: f32,
+    pub name: str,
+    pub clip_depth: u16,
+}
+
+pub enum ExecuteTag {
+    PlaceObject2 { tag: PlaceObject2Tag },
+    RemoveObject2 { depth: u16 },
+    SetBackgroundColor { color: Rgba },
+    DoAction { bytecode_len: u64 },
+    DoInitAction { sprite_id: u16, bytecode_len: u64 },
+}
+
+pub struct SpriteDef {
+    pub frame_count: u16,
+    pub playlists: Vec<Vec<ExecuteTag>>,
+    pub labels: Map<str, u32>,
+}
+
+pub struct BitmapDef {
+    pub char_id: i32,
+    pub bitmap_id: i32,
+    pub tag_type: u16,
+    pub width: u16,
+    pub height: u16,
+    pub format: u8,
+}
+
+pub enum CharDefKind {
+    Shape { idx: u64 },
+    Sprite { idx: u64 },
+    Text { idx: u64 },
+    EditText { idx: u64 },
+    Button { idx: u64 },
+}
+
+pub struct MovieDef {
+    pub version: u8,
+    pub frame_size: Rect,
+    pub frame_rate: f32,
+    pub frame_count: u16,
+    pub root: SpriteDef,
+    pub shapes: Vec<ShapeDef>,
+    pub sprites: Vec<SpriteDef>,
+    pub texts: Vec<TextDef>,
+    pub edit_texts: Vec<EditTextDef>,
+    pub buttons: Vec<ButtonDef>,
+    pub fonts: Vec<FontDef>,
+    pub font_by_id: Map<i32, u64>,
+    pub bitmaps: Vec<BitmapDef>,
+    pub bitmap_by_char_id: Map<i32, i32>,
+    pub chars: Map<i32, CharDefKind>,
+    pub exports: Map<str, i32>,
+    pub export_name_by_id: Map<i32, str>,
+    pub next_bitmap_id: i32,
+}
+
+priv fn read_place_object2(mut s: SwfStream) -> PlaceObject2Tag fails { FlashError } {
+    let flags = read_u8(mut s)?
+    let has_clip_actions = (flags & 0x80) != 0
+    let has_clip_depth = (flags & 0x40) != 0
+    let has_name = (flags & 0x20) != 0
+    let has_ratio = (flags & 0x10) != 0
+    let has_cxform = (flags & 0x08) != 0
+    let has_matrix = (flags & 0x04) != 0
+    let has_char = (flags & 0x02) != 0
+    let flag_move = (flags & 0x01) != 0
+
+    let depth = read_u16(mut s)?
+    let char_id: i32 = if has_char { read_u16(mut s)?.to_i32() } else { -1 }
+    let matrix = if has_matrix { read_matrix(mut s)? } else { matrix_identity() }
+    let cxform = if has_cxform { read_cxform(mut s, true)? } else { cxform_identity() }
+    let ratio: f32 = if has_ratio { read_u16(mut s)?.to_f32() / 65535.0 } else { 0.0 }
+    let name: str = if has_name { read_string(mut s)? } else { "" }
+    let clip_depth: u16 = if has_clip_depth { read_u16(mut s)? } else { 0 }
+    let _ = has_clip_actions
+    PlaceObject2Tag {
+        has_char, flag_move, has_matrix, has_cxform, has_ratio, has_name, has_clip_depth,
+        depth, char_id, matrix, cxform, ratio, name, clip_depth,
+    }
+}
+
+priv fn read_sprite_def(mut s: SwfStream) -> SpriteDef fails { FlashError } {
+    let frame_count = read_u16(mut s)?
+    let playlists: Vec<Vec<ExecuteTag>> = Vec.with_capacity(std.num.max(frame_count.to_u64(), 1))
+    for _ in 0..frame_count.to_u64() {
+        playlists.push(Vec.new())
+    }
+    let labels: Map<str, u32> = Map.new()
+    let cur_frame: u64 = 0
+
+    loop {
+        if get_pos(s) >= tag_end(s) {
+            break
+        }
+        let tag = open_tag(mut s)?
+        if tag == 0 {
+            close_tag(mut s)?
+            break
+        } else if tag == 1 {
+            cur_frame = cur_frame + 1
+        } else if tag == 26 {
+            let po = read_place_object2(mut s)?
+            if cur_frame < playlists.len() {
+                playlists[cur_frame].push(ExecuteTag.PlaceObject2 { tag: po })
+            }
+        } else if tag == 28 {
+            let depth = read_u16(mut s)?
+            if cur_frame < playlists.len() {
+                playlists[cur_frame].push(ExecuteTag.RemoveObject2 { depth })
+            }
+        } else if tag == 43 {
+            let lbl = read_string(mut s)?
+            labels.insert(lbl, cur_frame.to_u32())
+        } else if tag == 12 {
+            let blen = tag_end(s) - get_pos(s)
+            if cur_frame < playlists.len() {
+                playlists[cur_frame].push(ExecuteTag.DoAction { bytecode_len: blen })
+            }
+        }
+        close_tag(mut s)?
+    }
+
+    SpriteDef { frame_count, playlists, labels }
+}
+
+/// Parses a complete SWF movie from raw bytes (FWS or CWS).
+pub fn load_movie_def(raw: [u8]) -> MovieDef fails { FlashError } {
+    let (version, _file_len, body) = unpack_swf_header(raw)?
+    let s = stream_new(move body)
+    let frame_size = read_rect(mut s)?
+    let frame_rate = read_u16(mut s)?.to_f32() / 256.0
+    let frame_count = read_u16(mut s)?
+
+    let root_playlists: Vec<Vec<ExecuteTag>> = Vec.with_capacity(std.num.max(frame_count.to_u64(), 1))
+    for _ in 0..frame_count.to_u64() {
+        root_playlists.push(Vec.new())
+    }
+    let root_labels: Map<str, u32> = Map.new()
+    let shapes: Vec<ShapeDef> = Vec.new()
+    let sprites: Vec<SpriteDef> = Vec.new()
+    let texts: Vec<TextDef> = Vec.new()
+    let edit_texts: Vec<EditTextDef> = Vec.new()
+    let buttons: Vec<ButtonDef> = Vec.new()
+    let fonts: Vec<FontDef> = Vec.new()
+    let font_by_id: Map<i32, u64> = Map.new()
+    let bitmaps: Vec<BitmapDef> = Vec.new()
+    let bitmap_by_char_id: Map<i32, i32> = Map.new()
+    let chars: Map<i32, CharDefKind> = Map.new()
+    let exports: Map<str, i32> = Map.new()
+    let export_name_by_id: Map<i32, str> = Map.new()
+    let next_bitmap_id: i32 = 1
+    let cur_frame: u64 = 0
+
+    loop {
+        if get_pos(s) + 2 > s.data.len() {
+            break
+        }
+        let tag = open_tag(mut s)?
+        if tag == 0 {
+            close_tag(mut s)?
+            break
+        } else if tag == 1 {
+            cur_frame = cur_frame + 1
+        } else if tag == 2 || tag == 22 || tag == 32 {
+            let cid = read_u16(mut s)?.to_i32()
+            let (sh, nb) = read_shape_def(mut s, tag, true, next_bitmap_id)?
+            next_bitmap_id = nb
+            let idx = shapes.len()
+            shapes.push(sh)
+            chars.insert(cid, CharDefKind.Shape { idx })
+        } else if tag == 6 || tag == 21 || tag == 35 {
+            let cid = read_u16(mut s)?.to_i32()
+            // gameswf creates named_bitmap_info with 256x256 placeholder (no render_handler bitmap id).
+            bitmaps.push(BitmapDef { char_id: cid, bitmap_id: 0, tag_type: tag, width: 256, height: 256, format: 0 })
+            bitmap_by_char_id.insert(cid, 0)
+        } else if tag == 20 || tag == 36 {
+            let cid = read_u16(mut s)?.to_i32()
+            let fmt = if get_pos(s) < tag_end(s) { read_u8(mut s)? } else { 0u8 }
+            let w = if get_pos(s) + 2 <= tag_end(s) { read_u16(mut s)? } else { 256u16 }
+            let h = if get_pos(s) + 2 <= tag_end(s) { read_u16(mut s)? } else { 256u16 }
+            bitmaps.push(BitmapDef { char_id: cid, bitmap_id: 0, tag_type: tag, width: w, height: h, format: fmt })
+            bitmap_by_char_id.insert(cid, 0)
+        } else if tag == 9 {
+            let color = read_rgb(mut s)?
+            if cur_frame < root_playlists.len() {
+                root_playlists[cur_frame].push(ExecuteTag.SetBackgroundColor { color })
+            }
+        } else if tag == 11 || tag == 33 {
+            let cid = read_u16(mut s)?.to_i32()
+            let td = read_text_def(mut s, tag)?
+            let idx = texts.len()
+            texts.push(td)
+            chars.insert(cid, CharDefKind.Text { idx })
+        } else if tag == 12 {
+            let blen = tag_end(s) - get_pos(s)
+            if cur_frame < root_playlists.len() {
+                root_playlists[cur_frame].push(ExecuteTag.DoAction { bytecode_len: blen })
+            }
+        } else if tag == 26 {
+            let po = read_place_object2(mut s)?
+            if cur_frame < root_playlists.len() {
+                root_playlists[cur_frame].push(ExecuteTag.PlaceObject2 { tag: po })
+            }
+        } else if tag == 28 {
+            let depth = read_u16(mut s)?
+            if cur_frame < root_playlists.len() {
+                root_playlists[cur_frame].push(ExecuteTag.RemoveObject2 { depth })
+            }
+        } else if tag == 34 {
+            let cid = read_u16(mut s)?.to_i32()
+            let bd = read_button2_def(mut s)?
+            let idx = buttons.len()
+            buttons.push(bd)
+            chars.insert(cid, CharDefKind.Button { idx })
+        } else if tag == 37 {
+            let cid = read_u16(mut s)?.to_i32()
+            let ed = read_edit_text_def(mut s)?
+            let idx = edit_texts.len()
+            edit_texts.push(ed)
+            chars.insert(cid, CharDefKind.EditText { idx })
+        } else if tag == 39 {
+            let cid = read_u16(mut s)?.to_i32()
+            let sd = read_sprite_def(mut s)?
+            let idx = sprites.len()
+            sprites.push(sd)
+            chars.insert(cid, CharDefKind.Sprite { idx })
+        } else if tag == 43 {
+            let lbl = read_string(mut s)?
+            root_labels.insert(lbl, cur_frame.to_u32())
+        } else if tag == 48 {
+            let cid = read_u16(mut s)?.to_i32()
+            let fd = read_font2_def(mut s, cid)?
+            let idx = fonts.len()
+            fonts.push(fd)
+            font_by_id.insert(cid, idx)
+        } else if tag == 56 {
+            let count = read_u16(mut s)?.to_u64()
+            for _ in 0..count {
+                let id = read_u16(mut s)?.to_i32()
+                let name = read_string(mut s)?
+                exports.insert(name.clone(), id)
+                export_name_by_id.insert(id, name)
+            }
+        } else if tag == 59 {
+            let sid = read_u16(mut s)?
+            let blen = tag_end(s) - get_pos(s)
+            if cur_frame < root_playlists.len() {
+                root_playlists[cur_frame].push(ExecuteTag.DoInitAction { sprite_id: sid, bytecode_len: blen })
+            }
+        }
+        close_tag(mut s)?
+    }
+
+    // Propagate exported font names across duplicate DefineFont2 definitions with the same
+    // case-insensitive font name, matching gameswf_impl.cpp:957-979.
+    let exported_by_font_name: Map<str, str> = Map.new()
+    for f in fonts {
+        match export_name_by_id.lookup(f.id) {
+            .Some(ename) => {
+                exported_by_font_name.insert(lower_ascii_str(f.name), ename.clone())
+            }
+            .None => {}
+        }
+    }
+    for f in fonts {
+        let already = match export_name_by_id.lookup(f.id) {
+            .Some(_) => true,
+            .None => false,
+        }
+        if !already {
+            match exported_by_font_name.lookup(lower_ascii_str(f.name)) {
+                .Some(ename) => {
+                    export_name_by_id.insert(f.id, ename.clone())
+                }
+                .None => {}
+            }
+        }
+    }
+
+    MovieDef {
+        version,
+        frame_size,
+        frame_rate,
+        frame_count,
+        root: SpriteDef { frame_count, playlists: root_playlists, labels: root_labels },
+        shapes,
+        sprites,
+        texts,
+        edit_texts,
+        buttons,
+        fonts,
+        font_by_id,
+        bitmaps,
+        bitmap_by_char_id,
+        chars,
+        exports,
+        export_name_by_id,
+        next_bitmap_id,
+    }
+}
+
+// ============================================================================
+// Runtime instances and display list (following plan.md §1: enum Kind + arena ids)
+// ============================================================================
+
+@derive(Copy)
+pub struct DisplayEntry {
+    pub is_ref: bool,
+    pub inst_id: u64,
+    pub depth: i32,
+}
+
+pub struct SpriteState {
+    /// -1 for root movie, otherwise index into MovieDef.sprites
+    pub sprite_idx: i64,
+    pub display_list: Vec<DisplayEntry>,
+    pub current_frame: u32,
+    pub next_frame: u32,
+    pub playing: bool,
+    pub has_looped: bool,
+    pub time_remainder: f32,
+    pub update_frame: bool,
+    pub force_frame_update: bool,
+    pub first_frame_initialized: bool,
+}
+
+pub enum CharKind {
+    Shape { shape_idx: u64 },
+    Sprite { rt_idx: u64 },
+    Text { text_idx: u64 },
+    EditText { edit_idx: u64, text: str, blink_time: f32 },
+    Button { button_idx: u64, mouse_state: u8, record_insts: Vec<u64> },
+}
+
+pub struct CharInst {
+    pub id: u64,
+    pub char_id: i32,
+    pub parent: i64,
+    pub depth: i32,
+    pub visible: bool,
+    pub matrix: Matrix,
+    pub cxform: Cxform,
+    pub ratio: f32,
+    pub clip_depth: u16,
+    pub name: str,
+    pub dead: bool,
+    pub kind: CharKind,
+}
+
+pub struct MoviePlayer {
+    pub def: MovieDef,
+    pub insts: Vec<CharInst>,
+    pub sprite_states: Vec<SpriteState>,
+    pub root_id: u64,
+    pub background_color: Rgba,
+    pub viewport_x0: i32,
+    pub viewport_y0: i32,
+    pub viewport_w: i32,
+    pub viewport_h: i32,
+    pub pixel_scale: f32,
+    pub timer: f32,
+    pub on_event_load_called: bool,
+    pub last_render_depth: i32,
+}
+
+pub fn player_new(move def: MovieDef) -> MoviePlayer {
+    let vw = (rect_width(def.frame_size) / 20.0).to_i32()
+    let vh = (rect_height(def.frame_size) / 20.0).to_i32()
+    let sprite_states: Vec<SpriteState> = Vec.new()
+    sprite_states.push(SpriteState {
+        sprite_idx: -1,
+        display_list: Vec.new(),
+        current_frame: 0,
+        next_frame: 0,
+        playing: true,
+        has_looped: false,
+        time_remainder: 0.0,
+        update_frame: false,
+        force_frame_update: true,
+        first_frame_initialized: false,
+    })
+    let insts: Vec<CharInst> = Vec.new()
+    insts.push(CharInst {
+        id: 0,
+        char_id: -1,
+        parent: -1,
+        depth: -1,
+        visible: true,
+        matrix: matrix_identity(),
+        cxform: cxform_identity(),
+        ratio: 0.0,
+        clip_depth: 0,
+        name: "",
+        dead: false,
+        kind: CharKind.Sprite { rt_idx: 0 },
+    })
+    MoviePlayer {
+        def,
+        insts,
+        sprite_states,
+        root_id: 0,
+        background_color: rgba(255, 255, 255, 255),
+        viewport_x0: 0,
+        viewport_y0: 0,
+        viewport_w: vw,
+        viewport_h: vh,
+        pixel_scale: 1.0,
+        timer: 0.0,
+        on_event_load_called: false,
+        last_render_depth: 0,
+    }
+}
+
+pub fn set_viewport(mut p: MoviePlayer, x0: i32, y0: i32, w: i32, h: i32) {
+    p.viewport_x0 = x0
+    p.viewport_y0 = y0
+    p.viewport_w = w
+    p.viewport_h = h
+    let fw = rect_width(p.def.frame_size)
+    let fh = rect_height(p.def.frame_size)
+    let sx = if fw > 0.0 { w.to_f32() / (fw / 20.0) } else { 1.0 }
+    let sy = if fh > 0.0 { h.to_f32() / (fh / 20.0) } else { 1.0 }
+    p.pixel_scale = if sx > sy { sx } else { sy }
+}
+
+priv fn world_matrix(p: MoviePlayer, inst_id: u64) -> Matrix {
+    let inst = p.insts[inst_id]
+    if inst.parent < 0 {
+        inst.matrix
+    } else {
+        let pm = world_matrix(p, inst.parent.to_u64())
+        matrix_concat(pm, inst.matrix)
+    }
+}
+
+priv fn world_cxform(p: MoviePlayer, inst_id: u64) -> Cxform {
+    let inst = p.insts[inst_id]
+    if inst.parent < 0 {
+        inst.cxform
+    } else {
+        let pc = world_cxform(p, inst.parent.to_u64())
+        cxform_concat(pc, inst.cxform)
+    }
+}
+
+priv fn create_char_inst(mut p: MoviePlayer, char_id: i32, parent_id: i64, name: str) -> Option<u64> {
+    let def_kind = match p.def.chars.lookup(char_id) {
+        .Some(k) => k,
+        .None => return .None,
+    }
+    let id = p.insts.len()
+    match def_kind {
+        .Shape { idx } => {
+            p.insts.push(CharInst {
+                id, char_id, parent: parent_id, depth: -1, visible: true,
+                matrix: matrix_identity(), cxform: cxform_identity(),
+                ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
+                kind: CharKind.Shape { shape_idx: idx },
+            })
+            .Some(id)
+        }
+        .Sprite { idx } => {
+            let rt_idx = p.sprite_states.len()
+            p.sprite_states.push(SpriteState {
+                sprite_idx: idx.to_i64(),
+                display_list: Vec.new(),
+                current_frame: 0,
+                next_frame: 0,
+                playing: true,
+                has_looped: false,
+                time_remainder: 0.0,
+                update_frame: false,
+                force_frame_update: true,
+                first_frame_initialized: false,
+            })
+            p.insts.push(CharInst {
+                id, char_id, parent: parent_id, depth: -1, visible: true,
+                matrix: matrix_identity(), cxform: cxform_identity(),
+                ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
+                kind: CharKind.Sprite { rt_idx },
+            })
+            .Some(id)
+        }
+        .Text { idx } => {
+            p.insts.push(CharInst {
+                id, char_id, parent: parent_id, depth: -1, visible: true,
+                matrix: matrix_identity(), cxform: cxform_identity(),
+                ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
+                kind: CharKind.Text { text_idx: idx },
+            })
+            .Some(id)
+        }
+        .EditText { idx } => {
+            let default_text = p.def.edit_texts[idx].default_text.clone()
+            p.insts.push(CharInst {
+                id, char_id, parent: parent_id, depth: -1, visible: true,
+                matrix: matrix_identity(), cxform: cxform_identity(),
+                ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
+                kind: CharKind.EditText { edit_idx: idx, text: default_text, blink_time: 0.0 },
+            })
+            .Some(id)
+        }
+        .Button { idx } => {
+            p.insts.push(CharInst {
+                id, char_id, parent: parent_id, depth: -1, visible: true,
+                matrix: matrix_identity(), cxform: cxform_identity(),
+                ratio: 0.0, clip_depth: 0, name: name.clone(), dead: false,
+                kind: CharKind.Button { button_idx: idx, mouse_state: 0, record_insts: Vec.new() },
+            })
+            let rec_count = p.def.buttons[idx].records.len()
+            let rec_insts: Vec<u64> = Vec.with_capacity(rec_count)
+            for r in 0..rec_count {
+                let rec = p.def.buttons[idx].records[r]
+                match create_char_inst(mut p, rec.character_id, id.to_i64(), "") {
+                    .Some(cid_inst) => {
+                        p.insts[cid_inst].matrix = rec.matrix
+                        p.insts[cid_inst].cxform = rec.cxform
+                        rec_insts.push(cid_inst)
+                    }
+                    .None => {
+                        rec_insts.push(0xFFFF_FFFF_FFFF_FFFFu64)
+                    }
+                }
+            }
+            p.insts[id].kind = CharKind.Button { button_idx: idx, mouse_state: 0, record_insts: rec_insts }
+            .Some(id)
+        }
+    }
+}
+
+priv fn sprite_rt_idx(p: MoviePlayer, inst_id: u64) -> Option<u64> {
+    match p.insts[inst_id].kind {
+        .Sprite { rt_idx } => .Some(rt_idx),
+        _ => .None,
+    }
+}
+
+priv fn dlist_find_index(dl: Vec<DisplayEntry>, depth: i32) -> u64 {
+    let size = dl.len()
+    if size == 0 { return 0 }
+    let jump = size >> 1
+    let idx = jump
+    loop {
+        jump = jump >> 1
+        if jump < 1 { jump = 1 }
+        let cur = dl[idx].depth
+        if depth > cur {
+            if idx == size - 1 { return size }
+            idx = if idx + jump >= size { size - 1 } else { idx + jump }
+        } else if depth < cur {
+            if idx == 0 || dl[idx - 1].depth < depth { return idx }
+            idx = if idx < jump { 0 } else { idx - jump }
+        } else {
+            if dl[idx].is_ref { return idx }
+            let cand = idx
+            loop {
+                if cand == 0 || dl[cand].depth != depth { break }
+                if dl[cand].is_ref { return cand }
+                cand = cand - 1
+            }
+            if dl[cand].depth != depth { cand = cand + 1 }
+            loop {
+                if cand >= size || dl[cand].depth != depth { return idx }
+                if dl[cand].is_ref { return cand }
+                cand = cand + 1
+            }
+        }
+    }
+}
+
+priv fn dlist_insert(mut dl: Vec<DisplayEntry>, idx: u64, entry: DisplayEntry) {
+    dl.push(entry)
+    let i = dl.len() - 1
+    loop {
+        if i <= idx { break }
+        dl[i] = dl[i - 1]
+        i = i - 1
+    }
+    dl[idx] = entry
+}
+
+priv fn sprite_on_event_load(mut p: MoviePlayer, inst_id: u64) {
+    let rt = match sprite_rt_idx(p, inst_id) {
+        .Some(r) => r,
+        .None => return,
+    }
+    execute_frame_tags(mut p, inst_id, 0)
+    p.sprite_states[rt].force_frame_update = false
+    p.sprite_states[rt].first_frame_initialized = true
+}
+
+priv fn sprite_place_object2(mut p: MoviePlayer, sprite_inst_id: u64, po: PlaceObject2Tag) {
+    let rt = match sprite_rt_idx(p, sprite_inst_id) {
+        .Some(r) => r,
+        .None => return,
+    }
+    let depth = po.depth.to_i32()
+    if po.flag_move {
+        if po.has_char {
+            let new_id = match create_char_inst(mut p, po.char_id, sprite_inst_id.to_i64(), po.name.clone()) {
+                .Some(id) => id,
+                .None => return,
+            }
+            let idx = dlist_find_index(p.sprite_states[rt].display_list, depth)
+            if idx < p.sprite_states[rt].display_list.len() && p.sprite_states[rt].display_list[idx].depth == depth {
+                let old_id = p.sprite_states[rt].display_list[idx].inst_id
+                let old_cx = p.insts[old_id].cxform
+                let old_mat = p.insts[old_id].matrix
+                p.insts[new_id].depth = depth
+                p.insts[new_id].cxform = if po.has_cxform { po.cxform } else { old_cx }
+                p.insts[new_id].matrix = if po.has_matrix { po.matrix } else { old_mat }
+                p.insts[new_id].ratio = po.ratio
+                p.insts[new_id].clip_depth = po.clip_depth
+                p.sprite_states[rt].display_list[idx] = DisplayEntry { is_ref: true, inst_id: new_id, depth }
+            } else {
+                p.insts[new_id].depth = depth
+                p.insts[new_id].cxform = po.cxform
+                p.insts[new_id].matrix = po.matrix
+                p.insts[new_id].ratio = po.ratio
+                p.insts[new_id].clip_depth = po.clip_depth
+                dlist_insert(mut p.sprite_states[rt].display_list, idx, DisplayEntry { is_ref: true, inst_id: new_id, depth })
+            }
+        } else {
+            let idx = dlist_find_index(p.sprite_states[rt].display_list, depth)
+            if idx < p.sprite_states[rt].display_list.len() && p.sprite_states[rt].display_list[idx].depth == depth {
+                let target_id = p.sprite_states[rt].display_list[idx].inst_id
+                p.sprite_states[rt].display_list[idx].is_ref = true
+                if po.has_cxform { p.insts[target_id].cxform = po.cxform }
+                if po.has_matrix { p.insts[target_id].matrix = po.matrix }
+                p.insts[target_id].ratio = po.ratio
+            }
+        }
+    } else if po.has_char {
+        let idx0 = dlist_find_index(p.sprite_states[rt].display_list, depth)
+        if idx0 < p.sprite_states[rt].display_list.len()
+            && p.sprite_states[rt].display_list[idx0].is_ref
+            && p.sprite_states[rt].display_list[idx0].depth == depth {
+            let old_id = p.sprite_states[rt].display_list[idx0].inst_id
+            if p.insts[old_id].char_id == po.char_id && p.insts[old_id].name == po.name {
+                return
+            }
+        }
+        let new_id = match create_char_inst(mut p, po.char_id, sprite_inst_id.to_i64(), po.name.clone()) {
+            .Some(id) => id,
+            .None => return,
+        }
+        let idx = dlist_find_index(p.sprite_states[rt].display_list, depth)
+        if idx < p.sprite_states[rt].display_list.len() && p.sprite_states[rt].display_list[idx].depth == depth {
+            let old_id = p.sprite_states[rt].display_list[idx].inst_id
+            p.sprite_states[rt].display_list[idx].is_ref = false
+            p.insts[old_id].parent = -1
+            p.insts[old_id].dead = true
+        }
+        p.insts[new_id].depth = depth
+        p.insts[new_id].cxform = po.cxform
+        p.insts[new_id].matrix = po.matrix
+        p.insts[new_id].ratio = po.ratio
+        p.insts[new_id].clip_depth = po.clip_depth
+        let idx2 = dlist_find_index(p.sprite_states[rt].display_list, depth)
+        dlist_insert(mut p.sprite_states[rt].display_list, idx2, DisplayEntry { is_ref: true, inst_id: new_id, depth })
+        sprite_on_event_load(mut p, new_id)
+    }
+}
+
+priv fn sprite_remove_object2(mut p: MoviePlayer, sprite_inst_id: u64, depth_u16: u16) {
+    let rt = match sprite_rt_idx(p, sprite_inst_id) {
+        .Some(r) => r,
+        .None => return,
+    }
+    let depth = depth_u16.to_i32()
+    let idx = dlist_find_index(p.sprite_states[rt].display_list, depth)
+    if idx < p.sprite_states[rt].display_list.len() && p.sprite_states[rt].display_list[idx].depth == depth {
+        let old_id = p.sprite_states[rt].display_list[idx].inst_id
+        p.sprite_states[rt].display_list[idx].is_ref = false
+        p.insts[old_id].parent = -1
+        p.insts[old_id].dead = true
+    }
+}
+
+priv fn execute_frame_tags(mut p: MoviePlayer, sprite_inst_id: u64, frame: u32) {
+    let rt = match sprite_rt_idx(p, sprite_inst_id) {
+        .Some(r) => r,
+        .None => return,
+    }
+    let sprite_idx = p.sprite_states[rt].sprite_idx
+    let f = frame.to_u64()
+    let tag_count = if sprite_idx < 0 {
+        if f >= p.def.root.playlists.len() { 0 } else { p.def.root.playlists[f].len() }
+    } else {
+        let s = p.def.sprites[sprite_idx.to_u64()]
+        if f >= s.playlists.len() { 0 } else { s.playlists[f].len() }
+    }
+    for i in 0..tag_count {
+        let tag = if sprite_idx < 0 {
+            p.def.root.playlists[f][i]
+        } else {
+            p.def.sprites[sprite_idx.to_u64()].playlists[f][i]
+        }
+        match tag {
+            .PlaceObject2 { tag: po } => sprite_place_object2(mut p, sprite_inst_id, po),
+            .RemoveObject2 { depth } => sprite_remove_object2(mut p, sprite_inst_id, depth),
+            .SetBackgroundColor { color } => { p.background_color = color },
+            .DoAction { .. } => {},
+            .DoInitAction { .. } => {},
+        }
+    }
+}
+
+priv fn dlist_sweep_unreferenced(mut p: MoviePlayer, rt: u64) {
+    let kept: Vec<DisplayEntry> = Vec.with_capacity(p.sprite_states[rt].display_list.len())
+    for e in p.sprite_states[rt].display_list {
+        if e.is_ref { kept.push(e) }
+    }
+    p.sprite_states[rt].display_list = kept
+}
+
+priv fn advance_inst(mut p: MoviePlayer, inst_id: u64, delta_time: f32) {
+    match p.insts[inst_id].kind {
+        .Sprite { rt_idx } => {
+            if p.sprite_states[rt_idx].playing {
+                p.sprite_states[rt_idx].time_remainder = p.sprite_states[rt_idx].time_remainder + delta_time
+            }
+            let frame_time = if p.def.frame_rate > 0.0 { 1.0 / p.def.frame_rate } else { 1.0 / 30.0 }
+            let sprite_idx = p.sprite_states[rt_idx].sprite_idx
+            let fcount: u32 = if sprite_idx < 0 {
+                p.def.root.frame_count.to_u32()
+            } else {
+                p.def.sprites[sprite_idx.to_u64()].frame_count.to_u32()
+            }
+            let single_frame = fcount == 1
+            if p.sprite_states[rt_idx].time_remainder >= frame_time {
+                p.sprite_states[rt_idx].update_frame = true
+                p.sprite_states[rt_idx].time_remainder = p.sprite_states[rt_idx].time_remainder - frame_time
+            }
+            p.sprite_states[rt_idx].update_frame = p.sprite_states[rt_idx].update_frame
+                || (p.sprite_states[rt_idx].playing && p.sprite_states[rt_idx].force_frame_update)
+            p.sprite_states[rt_idx].force_frame_update = false
+            if p.sprite_states[rt_idx].update_frame {
+                let cf = p.sprite_states[rt_idx].next_frame
+                p.sprite_states[rt_idx].current_frame = cf
+                p.sprite_states[rt_idx].update_frame = false
+                p.sprite_states[rt_idx].next_frame = cf + 1
+                if p.sprite_states[rt_idx].playing {
+                    if !single_frame || !p.sprite_states[rt_idx].first_frame_initialized {
+                        p.sprite_states[rt_idx].first_frame_initialized = true
+                        if fcount > 0 {
+                            execute_frame_tags(mut p, inst_id, cf)
+                        }
+                    }
+                }
+            }
+            dlist_sweep_unreferenced(mut p, rt_idx)
+            let children: Vec<u64> = Vec.with_capacity(p.sprite_states[rt_idx].display_list.len())
+            for e in p.sprite_states[rt_idx].display_list {
+                if e.is_ref { children.push(e.inst_id) }
+            }
+            for cid in children {
+                if !p.insts[cid].dead {
+                    advance_inst(mut p, cid, delta_time)
+                }
+            }
+            if fcount > 0 && p.sprite_states[rt_idx].next_frame >= fcount {
+                p.sprite_states[rt_idx].next_frame = 0
+                p.sprite_states[rt_idx].has_looped = true
+            }
+            if p.sprite_states[rt_idx].time_remainder >= frame_time {
+                p.sprite_states[rt_idx].update_frame = true
+                p.sprite_states[rt_idx].time_remainder = p.sprite_states[rt_idx].time_remainder - frame_time
+            }
+        }
+        .EditText { edit_idx, text, blink_time } => {
+            p.insts[inst_id].kind = CharKind.EditText { edit_idx, text: text.clone(), blink_time: blink_time + delta_time }
+        }
+        .Shape { .. } => {}
+        .Text { .. } => {}
+        .Button { .. } => {}
+    }
+}
+
+pub fn player_advance(mut p: MoviePlayer, delta_time: f32) {
+    if !p.on_event_load_called {
+        p.on_event_load_called = true
+        sprite_on_event_load(mut p, p.root_id)
+    }
+    p.timer = p.timer + delta_time
+    advance_inst(mut p, p.root_id, delta_time)
+}
+
+priv fn display_inst(mut p: MoviePlayer, inst_id: u64, mut out: Vec<DrawCmd>) {
+    if !p.insts[inst_id].visible {
+        return
+    }
+    match p.insts[inst_id].kind {
+        .Shape { shape_idx } => {
+            let mat = world_matrix(p, inst_id)
+            let cx = world_cxform(p, inst_id)
+            let depth = p.insts[inst_id].depth
+            p.last_render_depth = depth
+            let fills = p.def.shapes[shape_idx].fill_styles
+            let lines = p.def.shapes[shape_idx].line_styles
+            display_shape_def(
+                mut p.def.shapes[shape_idx],
+                mat, cx, p.pixel_scale,
+                fills, lines, depth,
+                p.def.bitmap_by_char_id,
+                mut out,
+            )
+        }
+        .Sprite { rt_idx } => {
+            let masked = false
+            let highest_masked: i32 = 0
+            let n = p.sprite_states[rt_idx].display_list.len()
+            for i in 0..n {
+                let cid = p.sprite_states[rt_idx].display_list[i].inst_id
+                if !p.insts[cid].visible {
+                    continue
+                }
+                let depth = p.insts[cid].depth
+                let clip_depth = p.insts[cid].clip_depth.to_i32()
+                if masked && depth > highest_masked {
+                    masked = false
+                    out.push(DrawCmd.MaskDisable)
+                }
+                if clip_depth > 0 {
+                    out.push(DrawCmd.MaskBegin)
+                }
+                display_inst(mut p, cid, mut out)
+                if clip_depth > 0 {
+                    out.push(DrawCmd.MaskEnd)
+                    highest_masked = clip_depth
+                    masked = true
+                }
+            }
+            if masked {
+                out.push(DrawCmd.MaskDisable)
+            }
+        }
+        .Text { .. } => {
+            // Matches gameswf_text.cpp text_character_def::display() (empty in shipped BF2).
+        }
+        .EditText { edit_idx, text, .. } => {
+            let def = p.def.edit_texts[edit_idx]
+            let has_export = match p.def.export_name_by_id.lookup(def.font_id) {
+                .Some(_) => true,
+                .None => false,
+            }
+            let font_name: str = match p.def.export_name_by_id.lookup(def.font_id) {
+                .Some(n) => n.clone(),
+                .None => "",
+            }
+            let mat = world_matrix(p, inst_id)
+            let cx = world_cxform(p, inst_id)
+            let depth = p.insts[inst_id].depth
+            display_edit_text(def, has_export, font_name, text, mat, cx, p.last_render_depth, depth, mut out)
+        }
+        .Button { button_idx, mouse_state, record_insts } => {
+            let recs = p.def.buttons[button_idx].records
+            for i in 0..recs.len() {
+                if i >= record_insts.len() { break }
+                let cid = record_insts[i]
+                if cid == 0xFFFF_FFFF_FFFF_FFFFu64 { continue }
+                let rec = recs[i]
+                let show = (mouse_state == 0 && rec.up)
+                    || (mouse_state == 1 && rec.down)
+                    || (mouse_state == 2 && rec.over)
+                if show {
+                    display_inst(mut p, cid, mut out)
+                }
+            }
+        }
+    }
+}
+
+pub fn player_display(mut p: MoviePlayer) -> Vec<DrawCmd> {
+    let out: Vec<DrawCmd> = Vec.new()
+    if !p.insts[p.root_id].visible {
+        return out
+    }
+    out.push(DrawCmd.BeginDisplay {
+        bg: p.background_color,
+        vx0: p.viewport_x0,
+        vy0: p.viewport_y0,
+        vw: p.viewport_w,
+        vh: p.viewport_h,
+        rect: p.def.frame_size,
+    })
+    display_inst(mut p, p.root_id, mut out)
+    out.push(DrawCmd.EndDisplay)
+    out
+}

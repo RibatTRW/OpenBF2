@@ -10,7 +10,7 @@ namespace bridge
 
 /// The input message typed from the README, byte by byte.
 const SAMPLE: [u8; 30] = [
-    1, 16, 2, 1, 0, 0, 33, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 191, 0, 128, 180, 66, 0, 0, 64, 192, 3, 2, 1, 2,
+    2, 16, 2, 1, 0, 0, 33, 0, 0, 0, 0, 0, 128, 63, 0, 0, 0, 191, 0, 128, 180, 66, 0, 0, 64, 192, 3, 2, 1, 2,
 ]
 
 const MATCH: str = "pkg/bridge/testdata/made_up_match.bin"
@@ -37,6 +37,11 @@ priv fn at(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x, y, z } }
 priv fn position_of(s: State, id: u16) -> Option<Vec3> {
     for e in s.entities { if e.id == id { return .Some(e.position) } }
     .None
+}
+
+priv fn outfit_of(s: State, id: u16) -> Outfit {
+    for e in s.entities { if e.id == id { return e.outfit } }
+    no_outfit()
 }
 
 test "input is the thirty bytes the server reads" {
@@ -75,11 +80,36 @@ test "a tick reads as it was written" {
     }
 }
 
+// The ask: each soldier has a kit, weapon and aim of their own on the client.
+test "every soldier says what they wear, hold and aim at, and the dead hold nothing" {
+    provide { std.sys.Host } {
+        let tables = no_tables()
+        let damaged: u64 = 0
+        let last: Option<State> = .None
+        for m in messages(MATCH)? { if absorb(mut tables, mut damaged, m) is .Some(s) { last = .Some(s) } }
+        let .Some(s) = last else { assert last.is_some(); return }
+        let own = outfit_of(s, 900)
+        assert name_of(tables, own.kit) == "blue_breaker"
+        assert own.kit_number == 14
+        assert name_of(tables, own.weapon) == "toy_rifle"
+        assert own.aim == -12.5
+        assert own.zoom == 0
+        let other = outfit_of(s, 701)
+        assert name_of(tables, other.kit) == "red_scout"
+        assert other.kit_number == 3
+        assert name_of(tables, other.weapon) == "toy_pistol"
+        assert other.aim == 5.25
+        assert other.zoom == 2
+        let dead = outfit_of(s, 702)
+        assert dead.kit == NONE && dead.weapon == NONE
+    }
+}
+
 test "a tick with a number that is not finite, or names after a gap, are refused" {
     provide { std.sys.Host } {
         let all = messages(MATCH)?
         let state = all[all.len() - 1].clone()
-        // The last four bytes are the last soldier's health.
+        // The last entity is a vehicle, whose last four bytes are its health.
         state[state.len() - 2] = 0xC0
         state[state.len() - 1] = 0x7F
         assert refused(state)

@@ -1,0 +1,120 @@
+/// SWF fill and line style definitions.
+/// Follows Code/BF2/External/gameswf/gameswf_styles.h and gameswf_styles.cpp.
+namespace flash
+
+@derive(Copy)
+pub struct GradientRecord {
+    pub ratio: u8,
+    pub color: Rgba,
+}
+
+pub struct FillStyle {
+    /// 0x00 solid, 0x10 linear gradient, 0x12 radial gradient, 0x40 tiled bitmap, 0x41 clipped bitmap.
+    pub kind: u8,
+    pub color: Rgba,
+    pub gradient_matrix: Matrix,
+    pub gradients: Vec<GradientRecord>,
+    pub gradient_bitmap_id: i32,
+    pub bitmap_char_id: i32,
+    pub bitmap_matrix: Matrix,
+}
+
+pub fn fill_style_solid(color: Rgba) -> FillStyle {
+    FillStyle {
+        kind: 0x00,
+        color,
+        gradient_matrix: matrix_identity(),
+        gradients: Vec.new(),
+        gradient_bitmap_id: 0,
+        bitmap_char_id: 0,
+        bitmap_matrix: matrix_identity(),
+    }
+}
+
+pub fn read_fill_style(mut s: SwfStream, tag_type: u16, next_bitmap_id_in: i32) -> (FillStyle, i32) fails { FlashError } {
+    let next_bitmap_id = next_bitmap_id_in
+    let kind = read_u8(mut s)?
+    let color = rgba(255, 255, 255, 255)
+    let grad_mat = matrix_identity()
+    let gradients: Vec<GradientRecord> = Vec.new()
+    let grad_bmp_id: i32 = 0
+    let bmp_char_id: i32 = 0
+    let bmp_mat = matrix_identity()
+
+    if kind == 0x00 {
+        color = read_color_for_tag(mut s, tag_type)?
+    } else if kind == 0x10 || kind == 0x12 {
+        let input_mat = read_matrix(mut s)?
+        if kind == 0x10 {
+            grad_mat = matrix_identity()
+            grad_mat = matrix_concat_translation(grad_mat, 128.0, 0.0)
+            grad_mat = matrix_concat_scale(grad_mat, 1.0 / 128.0)
+        } else {
+            grad_mat = matrix_identity()
+            grad_mat = matrix_concat_translation(grad_mat, 32.0, 32.0)
+            grad_mat = matrix_concat_scale(grad_mat, 1.0 / 512.0)
+        }
+        let inv = matrix_inverse(input_mat)
+        grad_mat = matrix_concat(grad_mat, inv)
+        let num_grad = (read_u8(mut s)? & 0x0F).to_u64()
+        for _ in 0..num_grad {
+            let ratio = read_u8(mut s)?
+            let c = read_color_for_tag(mut s, tag_type)?
+            gradients.push(GradientRecord { ratio, color: c })
+        }
+        if gradients.len() > 0 {
+            color = gradients[0].color
+        }
+        grad_bmp_id = next_bitmap_id
+        next_bitmap_id = next_bitmap_id + 1
+    } else if kind == 0x40 || kind == 0x41 || kind == 0x42 || kind == 0x43 {
+        bmp_char_id = read_u16(mut s)?.to_i32()
+        let m = read_matrix(mut s)?
+        bmp_mat = matrix_inverse(m)
+    }
+
+    let fs = FillStyle {
+        kind,
+        color,
+        gradient_matrix: grad_mat,
+        gradients,
+        gradient_bitmap_id: grad_bmp_id,
+        bitmap_char_id: bmp_char_id,
+        bitmap_matrix: bmp_mat,
+    }
+    (fs, next_bitmap_id)
+}
+
+@derive(Copy)
+pub struct LineStyle {
+    pub width: u16,
+    pub color: Rgba,
+}
+
+pub fn read_line_style(mut s: SwfStream, tag_type: u16) -> LineStyle fails { FlashError } {
+    let width = read_u16(mut s)?
+    let color = read_color_for_tag(mut s, tag_type)?
+    LineStyle { width, color }
+}
+
+pub fn sample_gradient(fs: FillStyle, ratio: i32) -> Rgba {
+    if fs.gradients.len() == 0 {
+        return fs.color
+    }
+    if ratio < fs.gradients[0].ratio.to_i32() {
+        return fs.gradients[0].color
+    }
+    for i in 1..fs.gradients.len() {
+        if fs.gradients[i].ratio.to_i32() >= ratio {
+            let g0 = fs.gradients[i - 1]
+            let g1 = fs.gradients[i]
+            let f: f32 = if g0.ratio != g1.ratio {
+                (ratio - g0.ratio.to_i32()).to_f32() / (g1.ratio.to_i32() - g0.ratio.to_i32()).to_f32()
+            } else {
+                0.0
+            }
+            return rgba_lerp(g0.color, g1.color, f)
+        }
+    }
+    fs.gradients[fs.gradients.len() - 1].color
+}

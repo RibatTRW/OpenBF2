@@ -1,0 +1,227 @@
+/// Detonation components: DefaultDetonation and ReplenishDetonation.
+namespace game.weapons.projectiles.parts
+
+pub fn detonation_has_update(c: DefaultDetonation) -> bool {
+    if c.detonate_distance_to_target > 0.0 { return true }
+    if c.trigger_radius > 0.0 { return true }
+    c.time_until_can_detonate > 0.0
+}
+
+fn det_check_object(mut w: game.World, id: game.objects.ObjectId, candidate: game.objects.ObjectId, blend: DefaultDetonation) -> bool {
+    let c = blend
+    let obj = game.objects.get(w, candidate)
+    if !obj.alive || obj.destroyed || obj.leaving { return false }
+    let tpl = w.objects.templates[obj.template]
+    let is_soldier = tpl.class == .Soldier
+    let is_pco = tpl.class == .PlayerControlObject
+    let trigger: i32 = match c.radius_trigger_type { .None => 0, .Personnel => 1, .Vehicle => 2, .Pco => 3 }
+    if trigger == 0 { return false }
+    if trigger == 2 && is_pco && tpl.name == "Parachute" { return false }
+    if trigger == 1 && !is_soldier { return false }
+    if trigger == 2 && is_soldier { return false }
+    if c.time_left > 0.0 { return false }
+    if c.trigger_angle > 0.0 {
+        let local = game.Mat4.back(game.objects.placement(mut w, id)).carry(game.objects.position(mut w, candidate))
+        if local.z < 0.0 { return false }
+    }
+    if !is_soldier {
+        let distance = game.objects.position(mut w, candidate).x - game.objects.position(mut w, id).x
+        let _ = distance
+    }
+    // The ray test and candidate speed live in the game logic; the world has no physics query yet.
+    true
+}
+
+pub fn detonation_update(mut w: game.World, id: game.objects.ObjectId, seconds: f32, replenishing: bool) {
+    let part = game.weapons.projectiles.get(w, id).parts.detonation.clone()
+    let c = match part.clone() {
+        .Some(.Default(c)) => c
+        .Some(.Replenish(r)) => r.base
+        _ => return
+    }
+    let replenish = match part {
+        .Some(.Replenish(r)) => r
+        _ => ReplenishDetonation { base: c.clone(), replenishing_strength: 0.0, replenishing_type: .Heal, replenish_target: .None, replenish_tick: 0 }
+    }
+    if c.float28 > 0.0 { c.float28 -= seconds }
+    if c.time_left > 0.0 { c.time_left -= seconds }
+    let poll = c.poll_timer.to_f64() - seconds.to_f64()
+    c.poll_timer = poll.to_f32()
+    if !(poll < 0.0) {
+        if replenishing { replenish.base = c; put_detonation(mut w, id, .Replenish(replenish)) }
+        else { put_detonation(mut w, id, .Default(c)) }
+        return
+    }
+    c.poll_timer = DETONATION_POLL_INTERVAL
+    if c.detonate_distance_to_target > 0.0 {
+        if c.target is .Some(tweak) && game.objects.find_weak(w, tweak) is .Some(target) && c.time_left <= 0.0 {
+            let pp = game.objects.position(mut w, id)
+            let tp = game.objects.position(mut w, target)
+            let dx = tp.x - pp.x
+            let dy = tp.y - pp.y
+            let dz = tp.z - pp.z
+            let length = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+            if length < c.detonate_distance_to_target {
+                let at = game.objects.position(mut w, id)
+                let material = game.weapons.projectiles.template_of(w, id).material
+                let normal = game.NOWHERE
+                if replenishing { replenish.base = c.clone(); put_detonation(mut w, id, .Replenish(replenish.clone())) }
+                else { put_detonation(mut w, id, .Default(c.clone())) }
+                detonate_apply(mut w, id, .None, material, at, 0, normal, replenishing, replenish)
+                return
+            }
+        }
+    }
+    if c.trigger_radius != 0.0 {
+        let pp = game.objects.position(mut w, id)
+        for i in 0..w.objects.list.len() {
+            let o = w.objects.list[i]
+            if !o.alive || o.destroyed || o.leaving || i == id.at { continue }
+            let oid = game.objects.ObjectId { at: i, generation: o.generation }
+            let op = game.objects.position(mut w, oid)
+            let dx = op.x - pp.x
+            let dy = op.y - pp.y
+            let dz = op.z - pp.z
+            if dx * dx + dy * dy + dz * dz > c.trigger_radius * c.trigger_radius { continue }
+            if !det_check_object(mut w, id, oid, c) { continue }
+            let triggered_replenish = replenishing && replenish.replenishing_strength > 0.0
+            if !triggered_replenish && replenishing { continue }
+            if c.float28 <= 0.0 {
+                collision_say(mut w, "postMessage 31")
+            }
+            break
+        }
+        c.byte2c = true
+    }
+    if replenishing { replenish.base = c; put_detonation(mut w, id, .Replenish(replenish)) }
+    else { put_detonation(mut w, id, .Default(c)) }
+}
+
+pub fn detonation_activate(mut w: game.World, id: game.objects.ObjectId, _replenishing: bool) {
+    match game.weapons.projectiles.get(w, id).parts.detonation.clone() {
+        .Some(.Default(c)) => {
+            let out = c
+            out.detonate = false
+            put_detonation(mut w, id, .Default(out))
+        }
+        .Some(.Replenish(r)) => {
+            let out = r
+            out.base.detonate = false
+            out.replenish_target = .None
+            out.replenish_tick = 0
+            put_detonation(mut w, id, .Replenish(out))
+        }
+        _ => ()
+    }
+}
+
+pub fn detonation_set_target(mut w: game.World, id: game.objects.ObjectId, target: Option<game.objects.ObjectId>) {
+    let weak: Option<game.objects.WeakId> = if target is .Some(t) { .Some(game.objects.weak(w, t)) } else { .None }
+    match game.weapons.projectiles.get(w, id).parts.detonation.clone() {
+        .Some(.Default(c)) => {
+            let out = c
+            out.target = weak
+            put_detonation(mut w, id, .Default(out))
+        }
+        .Some(.Replenish(r)) => {
+            let r2 = r
+            r2.base.target = weak
+            put_detonation(mut w, id, .Replenish(r2))
+        }
+        _ => ()
+    }
+}
+
+pub fn detonation_time_left(w: game.World, id: game.objects.ObjectId) -> f32 {
+    match game.weapons.projectiles.get(w, id).parts.detonation.clone() {
+        .Some(.Default(c)) => c.time_left
+        .Some(.Replenish(r)) => r.base.time_left
+        _ => 0.0
+    }
+}
+
+pub fn detonation_done(w: game.World, id: game.objects.ObjectId) -> bool {
+    match game.weapons.projectiles.get(w, id).parts.detonation.clone() {
+        .Some(.Default(c)) => c.detonate
+        .Some(.Replenish(r)) => r.base.detonate
+        _ => false
+    }
+}
+
+pub fn detonation_set_done(mut w: game.World, id: game.objects.ObjectId, value: bool) {
+    match game.weapons.projectiles.get(w, id).parts.detonation.clone() {
+        .Some(.Default(c)) => {
+            let out = c
+            out.detonate = value
+            put_detonation(mut w, id, .Default(out))
+        }
+        .Some(.Replenish(r)) => {
+            let r2 = r
+            r2.base.detonate = value
+            put_detonation(mut w, id, .Replenish(r2))
+        }
+        _ => ()
+    }
+}
+
+/// DefaultDetonationComp::detonate, with the Replenish override's tail.
+pub fn detonate_apply(mut w: game.World, id: game.objects.ObjectId, source: Option<game.objects.ObjectId>, material: i32,
+                      position: game.Vec3, tick: u32, normal: game.Vec3, replenishing: bool, replenish: ReplenishDetonation) {
+    let c = match game.weapons.projectiles.get(w, id).parts.detonation.clone() {
+        .Some(.Default(c)) => c
+        .Some(.Replenish(r)) => r.base
+        _ => return
+    }
+    let along_normal = if game.weapons.projectiles.speed_of(w, id) is .Some(v) {
+        -(v.x * normal.x + v.y * normal.y + v.z * normal.z)
+    } else { 0.0 }
+    let under_water = game.weapons.projectiles.under_water(w, id)
+    if under_water > c.max_depth_for_explosion { return }
+    let pos = position
+    let t = std.f32.abs(along_normal) / DETONATION_SPEED_CAP
+    if t > 1.0 { t = 1.0 }
+    let push_out = t * DETONATION_PUSH_RANGE + DETONATION_PUSH_BASE
+    pos.x += normal.x * push_out
+    pos.y += normal.y * push_out
+    pos.z += normal.z * push_out
+    c.detonate = true
+    let explosion_material = c.explosion_material
+    if c.explosion_material != -1 {
+        collision_say(mut w, "gameLogic explosion")
+    }
+    if c.use_mm_on_end_effect && tick + 10 >= w.tick && (w.weapons.projectiles.materials.is_water(material.to_u32()) || !(under_water > 0.5)) {
+        let impact_position = pos
+        let impact_normal = normal
+        let transform = game.objects.placement(mut w, id)
+        let impact_direction = game.Vec3 { x: -transform.m[8], y: -transform.m[9], z: -transform.m[10] }
+        if under_water > 0.0 && c.play_material_effect_at_surface {
+            impact_position.y = 0.0
+            impact_normal = game.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+            impact_direction = game.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+        }
+        let _ = game.objects.placement(mut w, id)
+        collision_say(mut w, "gameLogic impact")
+    }
+    let here = game.objects.position(mut w, id)
+    let end_effect = c.end_effect
+    let below_water = !(here.y - 0.0 >= 0.0)
+    if below_water && c.water_end_effect is .Some(_) { end_effect = c.water_end_effect }
+    let effect_direction = if c.use_collision_normal { normal } else {
+        let transform = game.objects.placement(mut w, id)
+        game.Vec3 { x: transform.m[8], y: transform.m[9], z: transform.m[10] }
+    }
+    let _ = effect_direction
+    collision_say(mut w, "detonation effect")
+    if replenishing {
+        let r2 = ReplenishDetonation { base: c, replenishing_strength: replenish.replenishing_strength, replenishing_type: replenish.replenishing_type, replenish_target: replenish.replenish_target, replenish_tick: replenish.replenish_tick }
+        if r2.replenish_tick != 0 && r2.replenish_tick + 5 > w.tick {
+            if r2.replenish_target is .Some(weak) && game.objects.find_weak(w, weak) is .Some(target) {
+                // doReplenish refuses on a client: it needs gameLogic->isServer().
+                let _ = target
+            }
+        }
+        put_detonation(mut w, id, .Replenish(r2))
+    } else {
+        put_detonation(mut w, id, .Default(c))
+    }
+}

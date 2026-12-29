@@ -2,9 +2,10 @@
 /// fires, dies and respawns, and says what the server answered.
 ///
 /// ```text
-/// play [seconds] [--record FILE] [--positions FILE]
+/// play [seconds] [--record FILE] [--soldiers FILE]
 /// check FILE              says what a recording holds
-/// compare SERVER CLIENT   the server's position log against the client's
+/// soldiers FILE OUT       writes the soldiers of a recording as `play --soldiers` does
+/// compare SERVER CLIENT   the server's log of its soldiers against the client's
 /// ```
 /// The socket's path comes from BF2_BLOOD_BRIDGE.
 namespace bridge
@@ -243,12 +244,35 @@ priv fn turn_when_stuck(mut p: Script, at: Vec3, now: u64) {
     }
 }
 
-priv fn note_positions(mut out: std.bytes.Bytes, s: State) {
+/// A line for each soldier of a tick, as the server's own log has it, and then what only a check of
+/// the drawing reads: the flags, and the bits of the yaw and of the health.
+priv fn note_soldiers(mut out: std.bytes.Bytes, s: State, t: Tables) {
     for e in s.entities {
-        if e.kind == SOLDIER {
-            out.push_str("${s.tick} ${e.id} ${std.f32.to_bits(e.position.x)} ${std.f32.to_bits(e.position.y)} ${std.f32.to_bits(e.position.z)}\n")
-        }
+        if e.kind != SOLDIER { continue }
+        let o = e.outfit
+        let place = "${std.f32.to_bits(e.position.x)} ${std.f32.to_bits(e.position.y)} ${std.f32.to_bits(e.position.z)}"
+        let kit = if o.kit == NONE { "-" } else { name_of(t, o.kit) }
+        let weapon = if o.weapon == NONE { "-" } else { name_of(t, o.weapon) }
+        out.push_str("${s.tick} ${e.id} $place $kit ${o.kit_number} $weapon ${std.f32.to_bits(o.aim)} ${o.zoom} ${e.flags} ${std.f32.to_bits(e.rotation.x)} ${std.f32.to_bits(e.health)}\n")
     }
+}
+
+/// Writes the soldiers of a recording, so that a message can be compared without a running server.
+priv fn note_recording(from: str, to: str) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(from)?
+    let r = read_recording(move bytes) catch { Damaged { .. } => { say("not a recording"); return false } }
+    let at = first_message()
+    let tables = no_tables()
+    let damaged: u64 = 0
+    let out = std.bytes.Bytes.new()
+    while true {
+        let next_one = next(r, mut at) catch { Damaged { .. } => { say("the file is cut short"); return false } }
+        let .Some(m) = next_one else { break }
+        if absorb(mut tables, mut damaged, m.message) is .Some(s) { note_soldiers(mut out, s, tables) }
+    }
+    std.sys.Fs.write(to, out.view_of().to_vec())?
+    say("$damaged damaged messages")
+    damaged == 0
 }
 
 // The server opens its socket on its first step, which may be long after it was started.
@@ -266,7 +290,7 @@ priv fn pause() needs { Sock } {
     let _ = Sock.poll(mut none, 0, 250)
 }
 
-priv fn play(seconds: u64, record_to: str, positions_to: str) -> bool needs { Sock, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+priv fn play(seconds: u64, record_to: str, soldiers_to: str) -> bool needs { Sock, std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let path = default_path()
     let .Some(link) = open_when_ready(path) else { say("no server on $path"); return false }
     say("client in Blood, server and bots in C++; linked through $path")
@@ -282,7 +306,7 @@ priv fn play(seconds: u64, record_to: str, positions_to: str) -> bool needs { So
     let total = Totals { states: 0, first_tick: 0, last_tick: 0, missed_ticks: 0, longest_gap_us: 0, most_bots: 0, hits: 0, kills: 0, own_deaths: 0, round_ends: 0, landed: 0, blown_up: 0 }
     let recording = std.bytes.Bytes.new()
     start_recording(mut recording)
-    let positions = std.bytes.Bytes.new()
+    let soldiers = std.bytes.Bytes.new()
     let lost = ""
     while lost.is_empty() {
         let now = now_us()
@@ -309,7 +333,7 @@ priv fn play(seconds: u64, record_to: str, positions_to: str) -> bool needs { So
                 total.states += 1
                 total.last_tick = s.tick
                 total.most_bots = std.num.max(total.most_bots, bots(s))
-                if !positions_to.is_empty() { note_positions(mut positions, s) }
+                if !soldiers_to.is_empty() { note_soldiers(mut soldiers, s, link.tables) }
                 act(mut p, s, link.tables, came)
             }
             for e in take_events(mut link.tables) { tell(mut total, e, link.tables) }
@@ -325,7 +349,7 @@ priv fn play(seconds: u64, record_to: str, positions_to: str) -> bool needs { So
     let team = link.tables.own_team
     close(move link)
     if !record_to.is_empty() { std.sys.Fs.write(record_to, recording.view_of().to_vec())? }
-    if !positions_to.is_empty() { std.sys.Fs.write(positions_to, positions.view_of().to_vec())? }
+    if !soldiers_to.is_empty() { std.sys.Fs.write(soldiers_to, soldiers.view_of().to_vec())? }
     say("${total.states} states, ticks ${total.first_tick} to ${total.last_tick}, ${total.missed_ticks} missed, longest gap ${total.longest_gap_us / 1000} ms, $damaged damaged")
     say("most bots alive at once ${total.most_bots}; player spawned ${p.spawns} times, died ${p.deaths} times")
     say("told of ${total.hits} hits, ${total.kills} kills, ${total.own_deaths} of them the player's, and ${total.round_ends} round ends; the player is on team $team")
@@ -362,20 +386,25 @@ priv fn check(path: str) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { std
     whole && damaged == 0 && states > 0
 }
 
-/// A position log's lines without who it is, each with the round it belongs to in front: ticks start
-/// again at 0 with every round.
-priv fn positions_in(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+/// The numbers and names of one soldier on one tick.
+const LOGGED: u64 = 10
+
+/// A log's lines without who it is, each with the round it belongs to in front: ticks start again at
+/// 0 with every round.
+priv fn soldiers_in(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let lines: Vec<str> = []
     let round: u64 = 1
     let last: u64 = 0
     for line in std.sys.Fs.read_text(path)?.lines() {
         let f = line.split(" ")
-        if f.len() < 5 { continue }
+        if f.len() < LOGGED { continue }
         // One that is not a number stays in the line, which then equals no other.
         let tick = std.num.parse_u64(f[0]) ?? last
         if tick < last { round += 1 }
         last = tick
-        lines.push("$round ${f[0]} ${f[1]} ${f[2]} ${f[3]} ${f[4]}")
+        let kept = "$round"
+        for i in 0..LOGGED { kept = "$kept ${f[i]}" }
+        lines.push(kept)
     }
     lines
 }
@@ -385,12 +414,12 @@ priv fn tick_of(line: str) -> str {
     "${f[0]} ${f[1]}"
 }
 
-/// On every tick the client received, the soldiers and their positions must be exactly those in the
-/// server's own log, bit for bit. The client must have joined in the server's first round.
+/// On every tick the client received, the soldiers with their places, kits, weapons and aim must be
+/// exactly those in the server's own log, bit for bit. The client must have joined in the server's first round.
 priv fn compare(server: str, client: str) -> bool needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let ours = std.Set.new<str>()
     let ticks = std.Set.new<str>()
-    for line in positions_in(client)? {
+    for line in soldiers_in(client)? {
         let _ = ticks.insert(tick_of(line))
         let _ = ours.insert(line.clone())
     }
@@ -398,7 +427,7 @@ priv fn compare(server: str, client: str) -> bool needs { std.sys.Stdio, std.sys
     let missing: u64 = 0
     let ids = std.Set.new<str>()
     let first = ""
-    for line in positions_in(server)? {
+    for line in soldiers_in(server)? {
         if !ticks.contains(tick_of(line)) { continue }
         if ours.contains(line) {
             let _ = same.insert(line.clone())
@@ -409,7 +438,7 @@ priv fn compare(server: str, client: str) -> bool needs { std.sys.Stdio, std.sys
         }
     }
     let extra = ours.len() - same.len()
-    say("${same.len()} soldier positions equal the server's, of ${ids.len()} soldiers on ${ticks.len()} ticks; $missing differ or are missing, $extra are not the server's")
+    say("${same.len()} soldiers equal the server's, of ${ids.len()} soldiers on ${ticks.len()} ticks; $missing differ or are missing, $extra are not the server's")
     if missing > 0 { say("first difference: $first") }
     same.len() > 0 && missing == 0 && extra == 0
 }
@@ -424,12 +453,13 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
     let command = args.get_cloned(0) ?? "play"
     provide { Sock } {
         let passed = if command == "check" && args.len() == 2 { check(args[1])? }
+            else if command == "soldiers" && args.len() == 3 { note_recording(args[1], args[2])? }
             else if command == "compare" && args.len() == 3 { compare(args[1], args[2])? }
             else if command == "play" {
                 let seconds = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 90 } else { 90u64 }
-                play(seconds, option(args, "--record"), option(args, "--positions"))?
+                play(seconds, option(args, "--record"), option(args, "--soldiers"))?
             } else {
-                say("play [seconds] [--record FILE] [--positions FILE] | check FILE | compare SERVER CLIENT")
+                say("play [seconds] [--record FILE] [--soldiers FILE] | check FILE | soldiers FILE OUT | compare SERVER CLIENT")
                 false
             }
         if passed { 0 } else { 1 }

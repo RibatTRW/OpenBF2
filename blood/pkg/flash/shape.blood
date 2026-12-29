@@ -1,0 +1,342 @@
+/// SWF quadratic bezier shape definitions and mesh caching.
+/// Follows Code/BF2/External/gameswf/gameswf_shape.h and gameswf_shape.cpp.
+namespace flash
+
+@derive(Copy)
+pub struct Edge {
+    pub cx: f32,
+    pub cy: f32,
+    pub ax: f32,
+    pub ay: f32,
+}
+
+pub struct Path {
+    pub fill0: i32,
+    pub fill1: i32,
+    pub line: i32,
+    pub ax: f32,
+    pub ay: f32,
+    pub edges: Vec<Edge>,
+    pub new_shape: bool,
+}
+
+pub fn path_new() -> Path {
+    Path {
+        fill0: 0, fill1: 0, line: 0,
+        ax: 0.0, ay: 0.0,
+        edges: Vec.new(),
+        new_shape: false,
+    }
+}
+
+pub struct ShapeDef {
+    pub bound: Rect,
+    pub fill_styles: Vec<FillStyle>,
+    pub line_styles: Vec<LineStyle>,
+    pub paths: Vec<Path>,
+    pub cached_meshes: Vec<MeshSet>,
+}
+
+priv fn read_fill_styles(mut styles: Vec<FillStyle>, mut s: SwfStream, tag_type: u16, next_bmp_id_in: i32) -> i32 fails { FlashError } {
+    let next_bmp_id = next_bmp_id_in
+    let count: u64 = read_u8(mut s)?.to_u64()
+    if tag_type > 2 && count == 0xFF {
+        count = read_u16(mut s)?.to_u64()
+    }
+    for _ in 0..count {
+        let (fs, nb) = read_fill_style(mut s, tag_type, next_bmp_id)?
+        next_bmp_id = nb
+        styles.push(fs)
+    }
+    next_bmp_id
+}
+
+priv fn read_line_styles(mut styles: Vec<LineStyle>, mut s: SwfStream, tag_type: u16) fails { FlashError } {
+    let count: u64 = read_u8(mut s)?.to_u64()
+    if count == 0xFF {
+        count = read_u16(mut s)?.to_u64()
+    }
+    for _ in 0..count {
+        let ls = read_line_style(mut s, tag_type)?
+        styles.push(ls)
+    }
+}
+
+priv fn push_current_path(mut paths: Vec<Path>, mut cur: Path) {
+    if cur.edges.len() > 0 {
+        let copy_edges: Vec<Edge> = Vec.with_capacity(cur.edges.len())
+        for e in cur.edges { copy_edges.push(e) }
+        paths.push(Path {
+            fill0: cur.fill0,
+            fill1: cur.fill1,
+            line: cur.line,
+            ax: cur.ax,
+            ay: cur.ay,
+            edges: copy_edges,
+            new_shape: false,
+        })
+        cur.edges = Vec.new()
+    }
+}
+
+pub fn read_shape_def(mut s: SwfStream, tag_type: u16, with_style: bool, next_bmp_id_in: i32) -> (ShapeDef, i32) fails { FlashError } {
+    let next_bmp_id = next_bmp_id_in
+    let bound = rect_zero()
+    let fill_styles: Vec<FillStyle> = Vec.new()
+    let line_styles: Vec<LineStyle> = Vec.new()
+    if with_style {
+        bound = read_rect(mut s)?
+        next_bmp_id = read_fill_styles(mut fill_styles, mut s, tag_type, next_bmp_id)?
+        read_line_styles(mut line_styles, mut s, tag_type)?
+    }
+    let num_fill_bits = read_uint(mut s, 4)?
+    let num_line_bits = read_uint(mut s, 4)?
+    let fill_base: i32 = 0
+    let line_base: i32 = 0
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let cur = path_new()
+    let paths: Vec<Path> = Vec.new()
+
+    loop {
+        let type_flag = read_uint(mut s, 1)?
+        if type_flag == 0 {
+            let flags = read_uint(mut s, 5)?
+            if flags == 0 {
+                push_current_path(mut paths, mut cur)
+                break
+            }
+            if (flags & 0x01) != 0 {
+                push_current_path(mut paths, mut cur)
+                let nb = read_uint(mut s, 5)?
+                let mx = read_sint(mut s, nb)?
+                let my = read_sint(mut s, nb)?
+                x = mx.to_f32()
+                y = my.to_f32()
+                cur.ax = x
+                cur.ay = y
+            }
+            if (flags & 0x02) != 0 && num_fill_bits > 0 {
+                if cur.edges.len() > 0 {
+                    push_current_path(mut paths, mut cur)
+                    cur.ax = x
+                    cur.ay = y
+                }
+                let st = read_uint(mut s, num_fill_bits)?.to_i32()
+                if st > 0 { st = st + fill_base }
+                cur.fill0 = st
+            }
+            if (flags & 0x04) != 0 && num_fill_bits > 0 {
+                if cur.edges.len() > 0 {
+                    push_current_path(mut paths, mut cur)
+                    cur.ax = x
+                    cur.ay = y
+                }
+                let st = read_uint(mut s, num_fill_bits)?.to_i32()
+                if st > 0 { st = st + fill_base }
+                cur.fill1 = st
+            }
+            if (flags & 0x08) != 0 && num_line_bits > 0 {
+                if cur.edges.len() > 0 {
+                    push_current_path(mut paths, mut cur)
+                    cur.ax = x
+                    cur.ay = y
+                }
+                let st = read_uint(mut s, num_line_bits)?.to_i32()
+                if st > 0 { st = st + line_base }
+                cur.line = st
+            }
+            if (flags & 0x10) != 0 {
+                if cur.edges.len() > 0 {
+                    push_current_path(mut paths, mut cur)
+                    cur.fill0 = -1
+                    cur.fill1 = -1
+                    cur.line = -1
+                }
+                let ns = path_new()
+                ns.new_shape = true
+                paths.push(ns)
+                fill_base = fill_styles.len().to_i32()
+                line_base = line_styles.len().to_i32()
+                next_bmp_id = read_fill_styles(mut fill_styles, mut s, tag_type, next_bmp_id)?
+                read_line_styles(mut line_styles, mut s, tag_type)?
+                num_fill_bits = read_uint(mut s, 4)?
+                num_line_bits = read_uint(mut s, 4)?
+            }
+        } else {
+            let edge_flag = read_uint(mut s, 1)?
+            if edge_flag == 0 {
+                let nb = 2 + read_uint(mut s, 4)?
+                let cx = x + read_sint(mut s, nb)?.to_f32()
+                let cy = y + read_sint(mut s, nb)?.to_f32()
+                let ax = cx + read_sint(mut s, nb)?.to_f32()
+                let ay = cy + read_sint(mut s, nb)?.to_f32()
+                cur.edges.push(Edge { cx, cy, ax, ay })
+                x = ax
+                y = ay
+            } else {
+                let nb = 2 + read_uint(mut s, 4)?
+                let line_flag = read_uint(mut s, 1)?
+                let dx: f32 = 0.0
+                let dy: f32 = 0.0
+                if line_flag != 0 {
+                    dx = read_sint(mut s, nb)?.to_f32()
+                    dy = read_sint(mut s, nb)?.to_f32()
+                } else {
+                    let vert_flag = read_uint(mut s, 1)?
+                    if vert_flag == 0 {
+                        dx = read_sint(mut s, nb)?.to_f32()
+                    } else {
+                        dy = read_sint(mut s, nb)?.to_f32()
+                    }
+                }
+                cur.edges.push(Edge {
+                    cx: x + dx * 0.5,
+                    cy: y + dy * 0.5,
+                    ax: x + dx,
+                    ay: y + dy,
+                })
+                x = x + dx
+                y = y + dy
+            }
+        }
+    }
+
+    let def = ShapeDef {
+        bound,
+        fill_styles,
+        line_styles,
+        paths,
+        cached_meshes: Vec.new(),
+    }
+    (def, next_bmp_id)
+}
+
+pub fn tesselate_shape(sh: ShapeDef, error_tolerance: f32) -> MeshSet {
+    let t = tesselator_new(error_tolerance)
+    tess_begin_subshape(mut t)
+    for p in sh.paths {
+        if p.new_shape {
+            tess_end_subshape(mut t)
+            tess_begin_subshape(mut t)
+        } else {
+            tess_begin_path(mut t, p.fill0 - 1, p.fill1 - 1, p.line - 1, p.ax, p.ay)
+            for e in p.edges {
+                tess_add_curve(mut t, e.cx, e.cy, e.ax, e.ay)
+            }
+            tess_end_path(mut t)
+        }
+    }
+    tess_end_subshape(mut t)
+    tess_finish(move t)
+}
+
+/// Resolves a FillStyle into a DrawFill (matching gameswf fill_style::apply).
+pub fn resolve_fill(fs: FillStyle, bmp_lookup: Map<i32, i32>) -> DrawFill {
+    if fs.kind == 0x00 {
+        DrawFill.Color { color: fs.color }
+    } else if fs.kind == 0x10 || fs.kind == 0x12 {
+        DrawFill.Bitmap {
+            bitmap_id: fs.gradient_bitmap_id,
+            wrap_clamp: true,
+            matrix: fs.gradient_matrix,
+        }
+    } else if fs.kind == 0x40 || fs.kind == 0x41 || fs.kind == 0x42 || fs.kind == 0x43 {
+        match bmp_lookup.lookup(fs.bitmap_char_id) {
+            .Some(bid) => DrawFill.Bitmap {
+                bitmap_id: bid,
+                wrap_clamp: fs.kind == 0x41 || fs.kind == 0x43,
+                matrix: fs.bitmap_matrix,
+            },
+            .None => DrawFill.None,
+        }
+    } else {
+        DrawFill.None
+    }
+}
+
+pub fn emit_mesh_set(
+    ms: MeshSet,
+    mat: Matrix,
+    cx: Cxform,
+    fills: Vec<FillStyle>,
+    lines: Vec<LineStyle>,
+    depth: i32,
+    bmp_lookup: Map<i32, i32>,
+    mut out: Vec<DrawCmd>,
+) {
+    for i in 0..ms.meshes.len() {
+        let m = ms.meshes[i]
+        if m.triangle_strip.len() > 0 {
+            let fill = if i < fills.len() {
+                resolve_fill(fills[i], bmp_lookup)
+            } else {
+                DrawFill.None
+            }
+            let coords = Vec.with_capacity(m.triangle_strip.len())
+            for c in m.triangle_strip { coords.push(c) }
+            out.push(DrawCmd.Mesh { depth, fill, matrix: mat, cxform: cx, coords })
+        }
+    }
+    for ls in ms.line_strips {
+        let st_idx = ls.style.to_u64()
+        let color = if ls.style >= 0 && st_idx < lines.len() {
+            lines[st_idx].color
+        } else {
+            rgba(255, 255, 255, 255)
+        }
+        let width: f32 = if ls.style >= 0 && st_idx < lines.len() {
+            lines[st_idx].width.to_f32() * 0.05
+        } else {
+            0.0
+        }
+        let coords = Vec.with_capacity(ls.coords.len())
+        for c in ls.coords { coords.push(c) }
+        out.push(DrawCmd.Line { depth, color, width, matrix: mat, cxform: cx, coords })
+    }
+}
+
+/// Displays a ShapeDef using gameswf's exact error tolerance and mesh-set cache lookup.
+pub fn display_shape_def(
+    mut sh: ShapeDef,
+    mat: Matrix,
+    cx: Cxform,
+    pixel_scale: f32,
+    fills: Vec<FillStyle>,
+    lines: Vec<LineStyle>,
+    depth: i32,
+    bmp_lookup: Map<i32, i32>,
+    mut out: Vec<DrawCmd>,
+) {
+    let max_scale = matrix_max_scale(mat)
+    if max_scale == 0.0 {
+        max_scale = 0.001
+    }
+    let obj_max_err = ((1.0 / pixel_scale) / max_scale) * 20.0
+    for i in 0..sh.cached_meshes.len() {
+        let tol = sh.cached_meshes[i].error_tolerance
+        if tol * 3.0 < obj_max_err {
+            break
+        }
+        if tol < obj_max_err {
+            emit_mesh_set(sh.cached_meshes[i], mat, cx, fills, lines, depth, bmp_lookup, mut out)
+            return
+        }
+    }
+    let ms = tesselate_shape(sh, obj_max_err * 0.75)
+    emit_mesh_set(ms, mat, cx, fills, lines, depth, bmp_lookup, mut out)
+    sh.cached_meshes.push(ms)
+    // Keep cached_meshes sorted by decreasing error_tolerance.
+    let n = sh.cached_meshes.len()
+    if n > 1 {
+        let i = n - 1
+        loop {
+            if i == 0 { break }
+            if sh.cached_meshes[i - 1].error_tolerance >= sh.cached_meshes[i].error_tolerance {
+                break
+            }
+            sh.cached_meshes.swap(i, i - 1)
+            i = i - 1
+        }
+    }
+}

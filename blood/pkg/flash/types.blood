@@ -1,0 +1,243 @@
+/// Core geometric, color and error types for the Blood Flash player.
+/// Follows Code/BF2/External/gameswf/gameswf_types.h and gameswf_types.cpp.
+namespace flash
+
+@derive(Show)
+pub enum FlashError {
+    Io { path: str }
+    InvalidSignature { reason: str }
+    Truncated { at: u64, reason: str }
+    BadCompression { reason: str }
+    BadTag { tag: u16, reason: str }
+}
+
+@derive(Copy)
+pub struct Rgba {
+    pub r: u8 = 255,
+    pub g: u8 = 255,
+    pub b: u8 = 255,
+    pub a: u8 = 255,
+}
+
+pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba {
+    Rgba { r, g, b, a }
+}
+
+pub fn rgba_lerp(a: Rgba, b: Rgba, f: f32) -> Rgba {
+    let r = (a.r.to_f32() + (b.r.to_f32() - a.r.to_f32()) * f).to_i32()
+    let g = (a.g.to_f32() + (b.g.to_f32() - a.g.to_f32()) * f).to_i32()
+    let bl = (a.b.to_f32() + (b.b.to_f32() - a.b.to_f32()) * f).to_i32()
+    let al = (a.a.to_f32() + (b.a.to_f32() - a.a.to_f32()) * f).to_i32()
+    Rgba {
+        r: clamp_u8(r),
+        g: clamp_u8(g),
+        b: clamp_u8(bl),
+        a: clamp_u8(al),
+    }
+}
+
+pub fn clamp_u8(v: i32) -> u8 {
+    if v < 0 { 0u8 } else if v > 255 { 255u8 } else { v.to_u8() }
+}
+
+pub fn lower_ascii_str(s: str) -> str {
+    let src = std.bytes.of_str(s)
+    let out = Vec.with_capacity(src.len())
+    for i in 0..src.len() {
+        let b = src[i]
+        if b >= 'A' && b <= 'Z' {
+            out.push(b + 32)
+        } else {
+            out.push(b)
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Packs RGBA as 0xAARRGGBB (matching gameswf_text.cpp pack_color).
+pub fn pack_color(c: Rgba) -> u32 {
+    (c.a.to_u32() << 24) | (c.r.to_u32() << 16) | (c.g.to_u32() << 8) | c.b.to_u32()
+}
+
+@derive(Copy)
+pub struct Point {
+    pub x: f32 = 0.0,
+    pub y: f32 = 0.0,
+}
+
+pub fn point(x: f32, y: f32) -> Point {
+    Point { x, y }
+}
+
+pub fn point_bitwise_equal(a: Point, b: Point) -> bool {
+    std.f32.to_bits(a.x) == std.f32.to_bits(b.x) && std.f32.to_bits(a.y) == std.f32.to_bits(b.y)
+}
+
+pub fn point_equal(a: Point, b: Point) -> bool {
+    a.x == b.x && a.y == b.y
+}
+
+/// Matches gameswf shape_coord / text_coord: truncate float to i64, take low 16 bits as i16.
+pub fn shape_coord(v: f32) -> i16 {
+    let i = v.to_i64()
+    (i & 0xFFFF).to_u16().to_i16()
+}
+
+@derive(Copy)
+pub struct Rect {
+    pub x_min: f32 = 0.0,
+    pub x_max: f32 = 0.0,
+    pub y_min: f32 = 0.0,
+    pub y_max: f32 = 0.0,
+}
+
+pub fn rect_zero() -> Rect {
+    Rect { x_min: 0.0, x_max: 0.0, y_min: 0.0, y_max: 0.0 }
+}
+
+pub fn rect_width(r: Rect) -> f32 { r.x_max - r.x_min }
+pub fn rect_height(r: Rect) -> f32 { r.y_max - r.y_min }
+
+pub fn rect_corner(r: Rect, i: i32) -> Point {
+    if i == 0 { Point { x: r.x_min, y: r.y_min } }
+    else if i == 1 { Point { x: r.x_max, y: r.y_min } }
+    else if i == 2 { Point { x: r.x_max, y: r.y_max } }
+    else { Point { x: r.x_min, y: r.y_max } }
+}
+
+pub fn rect_expand_point(mut r: Rect, x: f32, y: f32) {
+    if x < r.x_min { r.x_min = x }
+    if x > r.x_max { r.x_max = x }
+    if y < r.y_min { r.y_min = y }
+    if y > r.y_max { r.y_max = y }
+}
+
+/// 2x3 affine matrix in gameswf's row-major layout:
+/// | m00 m01 m02 |
+/// | m10 m11 m12 |
+@derive(Copy)
+pub struct Matrix {
+    pub m00: f32 = 1.0,
+    pub m01: f32 = 0.0,
+    pub m02: f32 = 0.0,
+    pub m10: f32 = 0.0,
+    pub m11: f32 = 1.0,
+    pub m12: f32 = 0.0,
+}
+
+pub fn matrix_identity() -> Matrix {
+    Matrix { m00: 1.0, m01: 0.0, m02: 0.0, m10: 0.0, m11: 1.0, m12: 0.0 }
+}
+
+/// Concatenate b onto a: when transforming points, b happens first, then a.
+pub fn matrix_concat(a: Matrix, b: Matrix) -> Matrix {
+    Matrix {
+        m00: b.m00 * a.m00 + a.m01 * b.m10,
+        m10: a.m10 * b.m00 + a.m11 * b.m10,
+        m01: b.m01 * a.m00 + b.m11 * a.m01,
+        m11: b.m11 * a.m11 + b.m01 * a.m10,
+        m02: (b.m02 * a.m00 + b.m12 * a.m01) + a.m02,
+        m12: (b.m12 * a.m11 + b.m02 * a.m10) + a.m12,
+    }
+}
+
+pub fn matrix_concat_translation(a: Matrix, tx: f32, ty: f32) -> Matrix {
+    Matrix {
+        m00: a.m00,
+        m01: a.m01,
+        m02: a.m02 + a.m00 * tx + a.m01 * ty,
+        m10: a.m10,
+        m11: a.m11,
+        m12: a.m12 + a.m10 * tx + a.m11 * ty,
+    }
+}
+
+pub fn matrix_concat_scale(a: Matrix, s: f32) -> Matrix {
+    Matrix {
+        m00: a.m00 * s,
+        m01: a.m01 * s,
+        m02: a.m02,
+        m10: a.m10 * s,
+        m11: a.m11 * s,
+        m12: a.m12,
+    }
+}
+
+pub fn matrix_inverse(m: Matrix) -> Matrix {
+    let det = m.m00 * m.m11 - m.m01 * m.m10
+    if det == 0.0 {
+        Matrix {
+            m00: 1.0, m01: 0.0, m02: -m.m02,
+            m10: 0.0, m11: 1.0, m12: -m.m12,
+        }
+    } else {
+        let inv_det = 1.0 / det
+        let r00 = m.m11 * inv_det
+        let r11 = m.m00 * inv_det
+        let r01 = -m.m01 * inv_det
+        let r10 = -m.m10 * inv_det
+        let r02 = -(r00 * m.m02 + r01 * m.m12)
+        let r12 = -(r10 * m.m02 + r11 * m.m12)
+        Matrix { m00: r00, m01: r01, m02: r02, m10: r10, m11: r11, m12: r12 }
+    }
+}
+
+pub fn matrix_max_scale(m: Matrix) -> f32 {
+    let b0 = m.m00 * m.m00 + m.m01 * m.m01
+    let b1 = m.m10 * m.m10 + m.m11 * m.m11
+    let mx = if b0 < b1 { b1 } else { b0 }
+    std.f32.sqrt(mx)
+}
+
+pub fn matrix_transform(m: Matrix, p: Point) -> Point {
+    Point {
+        x: m.m00 * p.x + m.m01 * p.y + m.m02,
+        y: m.m10 * p.x + m.m11 * p.y + m.m12,
+    }
+}
+
+/// Color transform: mul (r,g,b,a) and add (r,g,b,a).
+@derive(Copy)
+pub struct Cxform {
+    pub r_mul: f32 = 1.0,
+    pub g_mul: f32 = 1.0,
+    pub b_mul: f32 = 1.0,
+    pub a_mul: f32 = 1.0,
+    pub r_add: f32 = 0.0,
+    pub g_add: f32 = 0.0,
+    pub b_add: f32 = 0.0,
+    pub a_add: f32 = 0.0,
+}
+
+pub fn cxform_identity() -> Cxform {
+    Cxform {
+        r_mul: 1.0, g_mul: 1.0, b_mul: 1.0, a_mul: 1.0,
+        r_add: 0.0, g_add: 0.0, b_add: 0.0, a_add: 0.0,
+    }
+}
+
+pub fn cxform_concat(a: Cxform, b: Cxform) -> Cxform {
+    Cxform {
+        r_add: a.r_add + a.r_mul * b.r_add,
+        g_add: a.g_add + a.g_mul * b.g_add,
+        b_add: a.b_add + a.b_mul * b.b_add,
+        a_add: a.a_add + a.a_mul * b.a_add,
+        r_mul: a.r_mul * b.r_mul,
+        g_mul: a.g_mul * b.g_mul,
+        b_mul: a.b_mul * b.b_mul,
+        a_mul: a.a_mul * b.a_mul,
+    }
+}
+
+pub fn cxform_transform(cx: Cxform, c: Rgba) -> Rgba {
+    let r = (c.r.to_f32() * cx.r_mul + cx.r_add).to_i32()
+    let g = (c.g.to_f32() * cx.g_mul + cx.g_add).to_i32()
+    let b = (c.b.to_f32() * cx.b_mul + cx.b_add).to_i32()
+    let a = (c.a.to_f32() * cx.a_mul + cx.a_add).to_i32()
+    Rgba {
+        r: clamp_u8(r),
+        g: clamp_u8(g),
+        b: clamp_u8(b),
+        a: clamp_u8(a),
+    }
+}
