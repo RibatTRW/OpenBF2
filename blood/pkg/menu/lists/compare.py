@@ -778,8 +778,8 @@ def diff_rows(a, b, limit=12):
 def run_pair(oracle, runner, script: pathlib.Path, work: pathlib.Path, tag: str):
     a = work / f"{tag}-cpp.tsv"
     b = work / f"{tag}-blood.tsv"
-    subprocess.run([str(oracle), str(script), str(a)], check=True)
-    subprocess.run([str(runner), str(script), str(b)], check=True)
+    subprocess.run([str(oracle), str(script), str(a)], check=True, timeout=10)
+    subprocess.run([str(runner), str(script), str(b)], check=True, timeout=10)
     return read_rows(a), read_rows(b)
 
 
@@ -829,12 +829,15 @@ def main():
         try:
             _, mrows = run_pair(oracle, mrunner, script, work, "mut-" + name)
         except subprocess.CalledProcessError:
-            print(f"MUTATION {name}: caught (runner failed)")
+            print(f"MUTATION {name}: caught (runner failed)", flush=True)
+            continue
+        except subprocess.TimeoutExpired:
+            print(f"MUTATION {name}: caught (runner timed out)", flush=True)
             continue
         if diff_rows(cpp_rows, mrows, limit=1):
-            print(f"MUTATION {name}: caught")
+            print(f"MUTATION {name}: caught", flush=True)
         else:
-            print(f"MUTATION {name}: MISSED")
+            print(f"MUTATION {name}: MISSED", flush=True)
             missed.append(name)
     if missed:
         print(f"MUTATIONS FAILED: {missed}")
