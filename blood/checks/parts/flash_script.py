@@ -459,6 +459,19 @@ def library_case(r):
             f"key {r.choice([13, 65])} 0", f"run 0 {(after + act(0)).hex()}", "dump"]
 
 
+def edge_cases():
+    """Every math function and every action on two values, on every pair of NUMBERS."""
+    told = lambda actions: actions + push(1) + push("say") + act(0x3D) + act(0x17)
+    math = [(name, push(2) + push("Math") + act(0x1C) + push(name) + act(0x52)) for name in MATH if name != "random"]
+    two = [(f"{code:02x}", act(code)) for code in sorted(set(TWO))]
+    out = []
+    for name, ending in math + two:
+        for n, x in enumerate(NUMBERS):
+            steps = b"".join(told(push(y) + push(x) + ending) for y in NUMBERS)
+            out.append((f"{name}.{n}", "bare", [f"run 0 {(steps + act(0)).hex()}"]))
+    return out
+
+
 def random_cases(first, last):
     """Cases `first` up to `last`: each depends only on its own number."""
     out = []
@@ -640,6 +653,13 @@ def random_row(ctx, oracle, program, tag, count=CASES):
     return compared, different, note
 
 
+def edge_row(ctx, oracle, program, tag):
+    cases = edge_cases()
+    compared, out, _, different = compare_many(oracle, program, [(ctx.work / f"flash-script{tag}" / "edges", cases)], 60)
+    note = f"every math function and action on two values, each on {len(NUMBERS) ** 2:,} pairs; {out} left out"
+    return compared * len(NUMBERS), different, note
+
+
 def movie_row(ctx, oracle, program, tag):
     cases = movie_cases(ctx.data)
     scripts = sum(len(c[2]) - 3 for c in cases)
@@ -664,6 +684,9 @@ def check(ctx, damaged):
     compared, different, note = random_row(ctx, oracle, program, tag)
     rows = [common.Row(NAME, "random scripts", cases=compared, differences=len(different),
                        note=note + report(ctx, tag, "random", different))]
+    compared, different, note = edge_row(ctx, oracle, program, tag)
+    rows.append(common.Row(NAME, "numbers at the edges", cases=compared, differences=len(different),
+                           note=note + report(ctx, tag, "edges", different)))
     if not all((ctx.data / m).is_file() for m in MOVIES):
         return rows + [common.Row(NAME, "menu movies", note=f"no menu movies under {ctx.data}")]
     scripts, different, note = movie_row(ctx, oracle, program, tag)
