@@ -1,0 +1,215 @@
+/// Runs every x87 operation over a deterministic random stream and prints two hashes and the
+/// total nanoseconds for each operation. The C++ judge in blood/checks/cpp/x87_judge.cpp runs the
+/// same stream through the processor's own x87 instructions.
+namespace check_x87
+
+const OPS: u32 = 20
+const INT_BIT: u64 = 0x8000_0000_0000_0000
+
+@derive(Copy)
+priv struct Rng { s: u64 }
+
+@derive(Copy)
+priv struct H { a: u64, b: u64 }
+
+@overflow(wrap)
+priv fn next(mut r: Rng) -> u64 {
+    r.s = r.s + 0x9e37_79b9_7f4a_7c15
+    let z = r.s
+    let z = (z ^ (z >> 30)) * 0xbf58_476d_1ce4_e5b9
+    let z = (z ^ (z >> 27)) * 0x94d0_49bb_1331_11eb
+    z ^ (z >> 31)
+}
+
+@overflow(wrap)
+priv fn feed(mut h: H, v: u64) {
+    h.a = (h.a ^ v) * 1099511628211
+    h.b = h.b ^ (v + 0x9e37_79b9_7f4a_7c15)
+    h.b = (h.b ^ (h.b >> 29)) * 0xbf58_476d_1ce4_e5b9
+    h.b = h.b ^ (h.b >> 32)
+}
+
+priv fn feed_x(mut h: H, a: x87.X80) {
+    feed(mut h, a.sig)
+    feed(mut h, a.se.to_u64())
+}
+
+priv fn special(i: u64) -> x87.X80 {
+    match i {
+        0 => x87.POS_ZERO
+        1 => x87.NEG_ZERO
+        2 => x87.POS_INF
+        3 => x87.NEG_INF
+        4 => x87.X80 { se: 0x7fff, sig: 0xc000_0000_0000_0000 }
+        5 => x87.X80 { se: 0x7fff, sig: 0xc000_0000_0000_0005 }
+        6 => x87.X80 { se: 0xffff, sig: 0xc000_0000_0000_0010 }
+        7 => x87.X80 { se: 0x7fff, sig: 0x8000_0000_0000_0002 }
+        8 => x87.X80 { se: 0, sig: 1 }
+        9 => x87.X80 { se: 0x7ffe, sig: 0xffff_ffff_ffff_ffff }
+        10 => x87.X80 { se: 0x0001, sig: INT_BIT }
+        11 => x87.INDEFINITE
+        12 => x87.X80 { se: 0x3fff, sig: INT_BIT }
+        13 => x87.X80 { se: 0xbfff, sig: INT_BIT }
+        14 => x87.X80 { se: 0x4000, sig: 0xc90f_daa2_2168_c235 }
+        _ => x87.X80 { se: 0x8000, sig: 0x7fff_ffff_ffff_ffff }
+    }
+}
+
+priv fn rand_x80(mut r: Rng) -> x87.X80 {
+    let a = next(mut r)
+    let b = next(mut r)
+    let pick = a & 63
+    if pick == 0 {
+        return special((a >> 6) & 15)
+    }
+    if pick < 24 {
+        return x87.from_f32_bits(b.to_u32())
+    }
+    if pick < 34 {
+        return x87.from_f64_bits(b)
+    }
+    let sign = ((a >> 20) & 1) != 0
+    let kind = (a >> 21) & 7
+    let sbit: u16 = if sign { 0x8000 } else { 0 }
+    if kind == 0 {
+        let sig = if ((a >> 24) & 1) == 0 { 0u64 } else { b & 0x7fff_ffff_ffff_ffff }
+        return x87.X80 { se: sbit, sig }
+    }
+    if kind == 1 {
+        if ((a >> 24) & 3) == 0 { return x87.inf(sign) }
+        let payload = b & 0x3fff_ffff_ffff_ffff
+        if payload == 0 { payload = 1 }
+        return x87.X80 { se: sbit | 0x7fff, sig: INT_BIT | payload }
+    }
+    let e: u16 = (((a >> 25) & 0x7ffd) + 1).to_u16()
+    let sig = b | INT_BIT
+    x87.X80 { se: sbit | e, sig }
+}
+
+@overflow(wrap)
+priv fn seed_for(which: u32) -> u64 {
+    0x1234_5678_9abc_def0 + which.to_u64() * 0x9e37_79b9_7f4a_7c15
+}
+
+fn run_op(which: u32, count: u64) -> (u64, u64) {
+    let r = Rng { s: seed_for(which) }
+    let h = H { a: 14695981039346656037, b: 0x6a09_e667_f3bc_c908 }
+    for _ in 0..count {
+        match which {
+            0 => {
+                let v = x87.from_f32_bits(next(mut r).to_u32())
+                feed_x(mut h, v)
+            }
+            1 => {
+                let v = x87.from_f64_bits(next(mut r))
+                feed_x(mut h, v)
+            }
+            2 => {
+                let v = x87.from_i32(next(mut r).to_u32().to_i32())
+                feed_x(mut h, v)
+            }
+            3 => {
+                let v = x87.from_u32(next(mut r).to_u32())
+                feed_x(mut h, v)
+            }
+            4 => {
+                let v = x87.from_i64(next(mut r).to_i64())
+                feed_x(mut h, v)
+            }
+            5 => {
+                let a = rand_x80(mut r)
+                feed(mut h, std.f32.to_bits(x87.store(a)).to_u64())
+            }
+            6 => {
+                let a = rand_x80(mut r)
+                feed(mut h, std.f64.to_bits(x87.storeDouble(a)))
+            }
+            7 => {
+                let a = rand_x80(mut r)
+                feed(mut h, x87.toIntTruncate(a).to_u32().to_u64())
+            }
+            8 => {
+                let a = rand_x80(mut r)
+                feed(mut h, x87.lowUInt32(a).to_u64())
+            }
+            9 => {
+                let a = rand_x80(mut r)
+                feed(mut h, x87.toInt64Truncate(a).to_u64())
+            }
+            10 => {
+                let a = rand_x80(mut r)
+                let b = rand_x80(mut r)
+                feed_x(mut h, x87.add(a, b))
+            }
+            11 => {
+                let a = rand_x80(mut r)
+                let b = rand_x80(mut r)
+                feed_x(mut h, x87.sub(a, b))
+            }
+            12 => {
+                let a = rand_x80(mut r)
+                let b = rand_x80(mut r)
+                feed_x(mut h, x87.mul(a, b))
+            }
+            13 => {
+                let a = rand_x80(mut r)
+                let b = rand_x80(mut r)
+                feed_x(mut h, x87.div(a, b))
+            }
+            14 => {
+                let a = rand_x80(mut r)
+                feed_x(mut h, x87.squareRoot(a))
+            }
+            15 => {
+                let a = rand_x80(mut r)
+                let b = rand_x80(mut r)
+                let bits = 0u64
+                if x87.less(a, b) { bits |= 1 }
+                if x87.lessEqual(a, b) { bits |= 2 }
+                if x87.greater(a, b) { bits |= 4 }
+                if x87.greaterEqual(a, b) { bits |= 8 }
+                if x87.unordered(a, b) { bits |= 16 }
+                if x87.ordered(a, b) { bits |= 32 }
+                if x87.quietLess(a, b) { bits |= 64 }
+                if x87.quietGreater(a, b) { bits |= 128 }
+                if x87.notLess(a, b) { bits |= 256 }
+                if x87.greaterOrUnordered(a, b) { bits |= 512 }
+                feed(mut h, bits)
+            }
+            16 => {
+                let a = rand_x80(mut r)
+                feed_x(mut h, x87.negate(a))
+            }
+            17 => {
+                let a = rand_x80(mut r)
+                feed_x(mut h, x87.abs(a))
+            }
+            18 => {
+                let a = rand_x80(mut r)
+                feed_x(mut h, x87.round(a))
+            }
+            _ => {
+                let a = rand_x80(mut r)
+                feed_x(mut h, x87.trunc(a))
+            }
+        }
+    }
+    (h.a, h.b)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    let count: u64 = if args.len() > 0 { std.num.parse_u64(args[0]) ?? 10000000 } else { 10000000 }
+    for which in 0..OPS {
+        let t0 = std.sys.Clock.now()
+        let (a, b) = run_op(which, count)
+        let ns = std.sys.Clock.now() - t0
+        let line = "${which} $a $b $ns\n"
+        try {
+            std.sys.Stdio.write_out(std.bytes.of_str(line))?
+        } catch {
+            _ => return 2
+        }
+    }
+    0
+}
