@@ -78,7 +78,7 @@ CALLS = [
     "getQuestionManager", "getBuilder", "getScoreboard", "getVoip", "getVoteMap", "getSquadRadio",
     "getVehicleRadio", "getInfantryRadio", "getSquadLeaderRadio", "getCommanderRadio", "getKitSelection",
     "getInformationAdapter", "getAmmo", "getVehicleInformation", "getMap", "getSquad", "getCommander",
-    "getMessages", "selectBoolColor", "selectFloatColor", "unignorePlayer", "isPlayerIgnored",
+    "getMessages", "selectBoolColor", "selectFloatColor", "enablePointer", "unignorePlayer", "isPlayerIgnored",
     "setSquadOrder",
 ]
 
@@ -86,9 +86,9 @@ OWNERS = ["map", "builder", "question", "kit", "score", "voip", "votemap", "ammo
           "squad", "commander", "chatleft", "chat", "messages", "init"]
 RADIO_OWNERS = ["radio_infantry", "radio_vehicle", "radio_squad", "radio_leader", "radio_commander"]
 FIELDS = ["mode", "prev", "sqtxt", "f350", "f354", "f358", "f35c", "oid", "onet", "oflag", "sayall", "sayteam", "saysquad", "rename", "create", "fe6", "fe7", "paint", "upd",
-          "loading", "f2fc", "f300", "f328", "f240", "f241", "f242", "f244", "f228", "f229", "f22a"]
+          "loading", "f2fc", "c089", "f300", "f328", "f240", "f241", "f242", "f244", "f228", "f229", "f22a"]
 BOOL_FIELDS = {"sayall", "sayteam", "saysquad", "rename", "create", "fe6", "fe7", "paint", "upd", "loading",
-               "f2fc", "f240", "f241", "f242", "f228", "f229", "f22a", "f35c", "oflag"}
+               "f2fc", "c089", "f240", "f241", "f242", "f228", "f229", "f22a", "f35c", "oflag"}
 
 
 class Script:
@@ -164,6 +164,8 @@ class Script:
             return f"call setSpottedObjectId {self.i()}"
         if name == "setSpottedPosition":
             return f"call setSpottedPosition {r.choice(FLOATS)} {r.choice(FLOATS)} {r.choice(FLOATS)}"
+        if name == "enablePointer":
+            return f"call enablePointer {self.i()} {r.randrange(30)}"
         if name == "updateOrderPositionColor":
             return f"call updateOrderPositionColor {r.choice(FLOATS)} {r.choice(FLOATS)} {r.choice(FLOATS)}"
         if name in ("unignorePlayer", "isPlayerIgnored"):
@@ -213,10 +215,88 @@ class Script:
                 self.lines.append("events")
 
 
+def edges(s):
+    """Fixed setup reaching every true branch of the display manager's predicates and getters."""
+    L = s.lines.append
+    L("new")
+    L("owner adapter 1")
+    L("abool 1")
+    L("call enablePointer 7 0")
+    L("call isPointerEnabled")
+    for mode in range(32):
+        L(f"field mode {mode}")
+        L(f"field prev {mode}")
+        L("call isSquadMode")
+        L("call wasCommanderMode")
+        L("call isScoreboardMode")
+        L("call isOrderMode")
+        L(f"call isCommanderMode {mode}")
+        L("call unknown1E8")
+        L("call isCommanderShown")
+    L("field prev 15")
+    L("field sayall 1")
+    L("field mode 9")
+    L("call isCommanderMode 9")
+    L("field mode 1")
+    L("call hasActiveMenu")
+    L("field mode 0")
+    L("call hasActiveMenu")
+    for key, getter in (("sayall", "isSayAllActive"), ("sayteam", "isSayTeamActive"),
+                        ("saysquad", "isSaySquadActive"), ("rename", "isSquadRenameActive"),
+                        ("create", "isSquadCreateActive"), ("f229", "getFlag229"),
+                        ("f22a", "getFlag22A"), ("c089", "getChatFlag089")):
+        L(f"field {key} 1")
+        L(f"call {getter}")
+    L("field sqtxt alpha")
+    L("call getSquadText")
+    for setter, getter in (("setSatelliteEnabled", "getSatelliteEnabled"),
+                           ("setUAVEnabled", "getUAVEnabled"),
+                           ("setArtilleryEnabled", "getArtilleryEnabled"),
+                           ("setMenuLoading", "isMenuLoading")):
+        L(f"call {setter} 1")
+        L(f"call {getter}")
+    for setter, getter in (("setSatelliteAvailability", "getSatelliteAvailability"),
+                           ("setArtilleryAvailability", "getArtilleryAvailability"),
+                           ("setUAVAvailability", "getUAVAvailability"),
+                           ("setVehicleDropAvailability", "getVehicleDropAvailability")):
+        L(f"call {setter} 1.5")
+        L(f"call {getter}")
+    for sel in range(5):
+        L(f"call getEditData {sel}")
+        L(f"call getStringData {sel}")
+    L("call getMaximumNrOfCPs")
+    for owner, getter in (("system", "getSystem"), ("map", "getMap"), ("builder", "getBuilder"),
+                          ("question", "getQuestionManager"), ("kit", "getKitSelection"),
+                          ("score", "getScoreboard"), ("voip", "getVoip"),
+                          ("votemap", "getVoteMap"), ("ammo", "getAmmo"),
+                          ("vehicleinfo", "getVehicleInformation"), ("squad", "getSquad"),
+                          ("commander", "getCommander"), ("messages", "getMessages")):
+        L(f"owner {owner} 7")
+        L(f"call {getter}")
+    L("owner adapter 1")
+    L("call getInformationAdapter")
+    for owner, token, getter in (("radio_infantry", 1, "getInfantryRadio"),
+                                 ("radio_vehicle", 2, "getVehicleRadio"),
+                                 ("radio_squad", 3, "getSquadRadio"),
+                                 ("radio_leader", 4, "getSquadLeaderRadio"),
+                                 ("radio_commander", 5, "getCommanderRadio")):
+        L(f"owner {owner} {token}")
+        L(f"call {getter}")
+    L("field mode 4")
+    L("field prev 7")
+    L("owner radio_infantry 1")
+    L("radio 1 0 0")
+    L("call updateRadioMode")
+    L("call activateRadio 1")
+    L("call resetRadio 1")
+    L("call unignorePlayer 99")
+
+
 def script_text(seed=113, scenarios=24):
     s = Script(seed)
     for _ in range(scenarios):
         s.scenario()
+    edges(s)
     return "\n".join(s.lines) + "\n"
 
 
@@ -360,7 +440,7 @@ def check(ctx, damaged):
         finally:
             shutil.rmtree(ctx.work / "ws" / "D6-damage", ignore_errors=True)
         if missed:
-            raise common.Failed(f"{len(missed)} damaged copies went unnoticed: " + "; ".join(missed[:5]))
+            raise common.Failed(f"{len(missed)} damaged copies went unnoticed: " + "; ".join(missed))
         rows.append(common.Row(NAME, "functions", len(cpp_text.splitlines()), total, None, None,
                                f"{len(damages)} damaged copies, every function in the manager files broken, "
                                "each caught"))

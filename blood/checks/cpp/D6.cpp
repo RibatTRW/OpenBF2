@@ -331,6 +331,7 @@ int main(int argc, char** argv)
             else if (k == "loading") m->m_field0bf = std::stoi(w[2]) != 0;
             else if (k == "sqtxt") m->m_field0c0 = w[2];
             else if (k == "f2fc") m->m_field2fc = std::stoi(w[2]) != 0;
+            else if (k == "c089") m->m_field089 = std::stoi(w[2]) != 0;
             else if (k == "f300") m->m_field300 = parseF(w[2]);
             else if (k == "f328") m->m_field328 = std::stoi(w[2]);
             else if (k == "f240") m->m_field240 = std::stoi(w[2]) != 0;
@@ -444,6 +445,7 @@ int main(int argc, char** argv)
             else if (f == "setPaint") { m->setPaint(arg(2) != 0); }
             else if (f == "setUpdate") { m->setUpdate(arg(2) != 0); }
             else if (f == "refresh") b(m->refresh());
+            else if (f == "enablePointer") m->enablePointer(arg(2), arg(3));
             else if (f == "hasActiveMenu") b(m->hasActiveMenu());
             else if (f == "queueConsoleCommand") { m->queueConsoleCommand(w.size() > 2 ? w[2] : ""); }
             else if (f == "addTextureAtlas") { m->addTextureAtlas(w.size() > 2 ? w[2] : ""); }
