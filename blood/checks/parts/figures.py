@@ -2,8 +2,8 @@
 selection and the ammunition display state.
 
 The same random scripts are played by the game's own HudBlinker family, HudColors tables,
-HudWidescreen policy, BfOccupiedVehicleData, BfOccupiedVehicleNode, HudKitSelection and HudAmmo
-(cpp/figures.cpp) and by pkg/menu/figures (programs/check_figures), and every field is printed
+HudWidescreen policy, BfOccupiedVehicleData, BfOccupiedVehicleNode, HudKitSelection, HudAmmo and
+HudVehicleInformation (cpp/figures.cpp) and by pkg/menu/figures (programs/check_figures), and every field is printed
 after every call. A case is one printed line. The names and numbers are made up here; no game file
 is read.
 """
@@ -21,7 +21,7 @@ BFMEME = ENGINE / "External/BFMeme"
 FLAGS = objects.FLAGS
 INCLUDES = objects.INCLUDES
 SOURCES = [
-    "Menu/HudBlinker.cpp", "Menu/HudColors.cpp", "Menu/HudWidescreen.cpp", "Menu/HudKitSelection.cpp", "Menu/HudAmmo.cpp", "Core/StringUtil.cpp",
+    "Menu/HudBlinker.cpp", "Menu/HudColors.cpp", "Menu/HudWidescreen.cpp", "Menu/HudKitSelection.cpp", "Menu/HudAmmo.cpp", "Menu/HudVehicleInformation.cpp", "Core/StringUtil.cpp",
     "Menu/BfOccupiedVehicleData.cpp", "Menu/BfOccupiedVehicleNode.cpp",
     *(f"External/BFMeme/{f}" for f in (
         "Object.cpp", "TypeDescriptor.cpp", "Node.cpp", "Quad.cpp", "Effect.cpp", "Data.cpp",
@@ -37,6 +37,7 @@ DAMAGES = {
     "occupied": ("pkg/menu/figures/occupied.blood", "if icon > 7 { icon = 7 }", "if icon > 7 { icon = 6 }"),
     "kit": ("pkg/menu/figures/kit.blood", "k.selected_kit[1] = kit", "k.selected_kit[1] = kit + 1"),
     "ammo": ("pkg/menu/figures/ammo.blood", "a.field132 = clips > 1", "a.field132 = clips > 2"),
+    "vehicle": ("pkg/menu/figures/vehicle.blood", "v.killed_state = v.game_status != 4", "v.killed_state = v.game_status == 4"),
 }
 
 
@@ -244,9 +245,43 @@ def ammo_script(seed, scenarios, steps):
     return "\n".join(lines) + "\n"
 
 
+def vehicle_script(seed, scenarios, steps):
+    r = random.Random(seed)
+    lines = []
+    for _ in range(scenarios):
+        lines.append("new")
+        lines.append("world {} {} {} {} {} {} {}".format(
+            r.randrange(2), r.choice([0, 1, 3, 4, 5, 9]), r.randrange(2), r.randrange(2),
+            r.randrange(2), r.randrange(2), r.randrange(2)))
+        for _ in range(steps):
+            op = r.random()
+            if op < 0.12:
+                lines.append(f"warn {r.choice([0, 1, 2, 3, 7])}")
+            elif op < 0.22:
+                lines.append("clear")
+            elif op < 0.50:
+                lines.append(f"reset {r.randrange(2)}")
+            elif op < 0.64:
+                lines.append(f"medic {r.randrange(2)}")
+            elif op < 0.76:
+                lines.append(f"repair {r.randrange(2)}")
+            elif op < 0.88:
+                lines.append(f"ammo {r.randrange(2)}")
+            elif op < 0.96:
+                lines.append("gui")
+            else:
+                lines.append("world {} {} {} {} {} {} {}".format(
+                    r.randrange(2), r.choice([0, 1, 3, 4, 5, 9]), r.randrange(2), r.randrange(2),
+                    r.randrange(2), r.randrange(2), r.randrange(2)))
+        lines.append("clear")
+        lines.append("reset 0")
+        lines.append("clear")
+    return "\n".join(lines) + "\n"
+
+
 SCRIPTS = {"blink": blink_script(41, 80, 30), "widescreen": widescreen_script(42, 40, 40),
            "occupied": occupied_script(43, 60, 30), "kit": kit_script(44, 40, 20),
-           "ammo": ammo_script(45, 40, 30)}
+           "ammo": ammo_script(45, 40, 30), "vehicle": vehicle_script(46, 30, 25)}
 
 
 def play(program, args, out):
@@ -294,4 +329,4 @@ def check(ctx, damaged):
     if not lines:
         raise common.Failed(f"{NAME}: nothing was printed")
     return [common.Row(NAME, "functions", lines, different, seconds[0] * 1e9 / lines, seconds[1] * 1e9 / lines,
-                       "blinking, colours, widescreen layout, occupied vehicle data and node, kit selection, ammo display state, every field after every call")]
+                       "blinking, colours, widescreen layout, occupied vehicle data and node, kit selection, ammo and vehicle display state, every field after every call")]

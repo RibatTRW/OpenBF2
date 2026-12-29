@@ -1,6 +1,6 @@
 /// Plays a script against the HUD figures port and prints every field after every call.
 /// checks/cpp/figures.cpp plays the same script with the C++ classes and must print the same.
-/// Usage: check_figures <blink|colors|widescreen|occupied|kit|ammo> <script>
+/// Usage: check_figures <blink|colors|widescreen|occupied|kit|ammo|vehicle> <script>
 namespace check_figures
 
 priv fn num(s: str) -> i32 { (std.num.parse_i64(s) ?? 0).to_i32() }
@@ -574,6 +574,87 @@ priv fn ammo_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     0
 }
 
+// ---------- vehicle ----------
+
+priv fn vehicle_line(v: menu.figures.Vehicle) -> str {
+    let health = bits(v.player_health)
+    let armor = bits(v.vehicle_armor)
+    let f01c = bits(v.field01c)
+    let f018 = bits(v.field018)
+    let warnings_text = ""
+    let wcount = v.warnings.len()
+    let wi = 0u64
+    while wi < wcount {
+        let w = "${v.warnings[wi]}"
+        warnings_text = if warnings_text.len() == 0 { w } else { "${warnings_text},${w}" }
+        wi += 1u64
+    }
+    let warns = if warnings_text.len() == 0 { "-".clone() } else { warnings_text }
+    let mine_key = if v.adapter_mine_key.len() == 0 { "-".clone() } else { v.adapter_mine_key.clone() }
+    let trace = if v.trace.len() == 0 { "-".clone() } else { v.trace.clone() }
+    "vehicle gui=${v.gui_index} a4=${v.field0a4} f170=${v.field170} f294=${yes(v.field294)} killed=${yes(v.killed_state)} health=${health} armor=${armor} pass=${yes(v.vehicle_passengers_show)} turret=${yes(v.turret_icon_show)} para=${yes(v.using_parachute)} f020=${yes(v.field020)} f01c=${f01c} f018=${f018} | close=${yes(v.close_to_medic)}${yes(v.close_to_repair)}${yes(v.close_to_ammo)} | active=${yes(v.ability_heal_active)}${yes(v.ability_repair_active)}${yes(v.ability_ammo_active)} | warnings=${wcount}:${warns} | adapter=${yes(v.adapter_mine_set)}:${yes(v.adapter_mine_value)}:${mine_key} | trace=${trace}"
+}
+
+priv fn add_warning(mut v: menu.figures.Vehicle, id: i32) {
+    let dup = false
+    for w in v.warnings { if w == id { dup = true } }
+    if !dup {
+        let at = v.warnings.len()
+        let j = 0u64
+        while j < v.warnings.len() {
+            if at == v.warnings.len() && id < v.warnings[j] { at = j }
+            j += 1u64
+        }
+        v.warnings.push(0)
+        let k = v.warnings.len() - 1
+        while k > at {
+            v.warnings[k] = v.warnings[k - 1]
+            k -= 1u64
+        }
+        v.warnings[at] = id
+    }
+}
+
+priv fn vehicle_main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let text = std.sys.Fs.read_text(args[0]) catch { _ => return 2 }
+    let v = menu.figures.Vehicle.new()
+    let out: Vec<str> = []
+    for line in text.lines() {
+        let f = line.split(" ")
+        let op = f[0]
+        v.trace = ""
+        if op == "new" {
+            v = menu.figures.Vehicle.new()
+        } else if op == "world" {
+            v.has_player = num(f[1]) != 0
+            v.game_status = num(f[2])
+            v.kit_present = num(f[3]) != 0
+            v.ability_present = num(f[4]) != 0
+            v.heal_sound = num(f[5]) != 0
+            v.repair_sound = num(f[6]) != 0
+            v.ammo_sound = num(f[7]) != 0
+        } else if op == "warn" {
+            add_warning(mut v, num(f[1]))
+        } else if op == "clear" {
+            menu.figures.clear(mut v)
+        } else if op == "reset" {
+            menu.figures.reset_vehicle(mut v, num(f[1]) != 0)
+        } else if op == "medic" {
+            menu.figures.set_close_to_medic(mut v, num(f[1]) != 0)
+        } else if op == "repair" {
+            menu.figures.set_close_to_repair(mut v, num(f[1]) != 0)
+        } else if op == "ammo" {
+            menu.figures.set_close_to_ammo(mut v, num(f[1]) != 0)
+        } else if op == "gui" {
+            let _ = menu.figures.get_gui_index(v)
+        }
+        out.push(vehicle_line(v))
+    }
+    out.push("")
+    std.sys.Stdio.write_out(std.bytes.of_str(std.text.join(out, "\n"))) catch { _ => return 1 }
+    0
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 1 { return 2 }
@@ -587,5 +668,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if mode == "occupied" { return occupied_main(rest) }
     if mode == "kit" { return kit_main(rest) }
     if mode == "ammo" { return ammo_main(rest) }
+    if mode == "vehicle" { return vehicle_main(rest) }
     2
 }
