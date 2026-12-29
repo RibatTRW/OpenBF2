@@ -12,6 +12,62 @@ priv fn yes(b: bool) -> i32 { if b { 1 } else { 0 } }
 priv fn bytes(s: str) -> Vec<u8> { if s == "-" { [] } else { std.text.from_hex(s) ?? [] } }
 priv fn hex(b: Vec<u8>) -> str { if b.is_empty() { "-" } else { std.text.to_hex(b) } }
 
+/// Text as "s" and the digits of its bytes, so that any letter can be in it.
+priv fn digits(s: str) -> str { "s${std.text.to_hex(game.network.events.bytes_of(s))}" }
+
+/// What `Show` made of an event or a description, with each float as "f" and the digits of its bits.
+priv fn plain(shown: str) -> str {
+    let out: Vec<str> = []
+    for word in std.text.split(shown, " ") {
+        let from: u64 = if word.starts_with("[") { 1 } else { 0 }
+        let to = word.len()
+        while to > from && (word.byte(to - 1) == ']' || word.byte(to - 1) == ',') { to -= 1 }
+        let v = word[from..to].clone()
+        let first = if v.is_empty() { 0 } else { v.byte(0) }
+        let is_float = (first == '-' || (first >= '0' && first <= '9')) && (v.contains(".") || v.contains("e"))
+        if is_float { out.push("${word[0..from]}${float(std.num.parse_f32(v) ?? 0.0)}${word[to..word.len()]}") } else { out.push(word.clone()) }
+    }
+    std.text.join(out, " ")
+}
+priv fn float(v: f32) -> str {
+    let digits: Vec<u8> = ['f']
+    digits.push_hex(std.f32.to_bits(v).to_u64(), 8, .Lower)
+    std.bytes.to_str(digits) ?? ""
+}
+priv fn show(e: game.network.events.Event) -> str {
+    let shown: game.network.events.Event = match e {
+        .Challenge { question, mod_name } => .Challenge { question: question.clone(), mod_name: digits(mod_name) }
+        .CreatePlayer { team, spawn_group, remote, player, net, unknown, is_bot, name } => {
+            .CreatePlayer { team, spawn_group, remote, player, net, unknown, is_bot, name: digits(name) }
+        }
+        .ChangePlayerName { player, name } => .ChangePlayerName { player, name: digits(name) }
+        .ChangeSquadName { squad, team, player, name } => .ChangeSquadName { squad, team, player, name: digits(name) }
+        _ => e.clone()
+    }
+    plain("$shown")
+}
+priv fn show_server(info: Option<game.network.join.ServerInfo>) -> str {
+    let .Some(i) = info else { return "damaged" }
+    i.name = digits(i.name)
+    i.welcome = [digits(line) for line in i.welcome]
+    "$i"
+}
+priv fn show_map(info: Option<game.network.join.MapInfo>) -> str {
+    let .Some(i) = info else { return "damaged" }
+    i.game_mode = digits(i.game_mode)
+    i.level_path = digits(i.level_path)
+    i.name = digits(i.name)
+    "$i"
+}
+priv fn show_maps(list: Option<game.network.join.MapList>) -> str {
+    let .Some(l) = list else { return "damaged" }
+    for i in 0..l.maps.len() {
+        l.maps[i].name = digits(l.maps[i].name)
+        l.maps[i].game_mode = digits(l.maps[i].game_mode)
+    }
+    "$l"
+}
+
 /// One end of a connection, and the packets it made.
 struct End { queue: game.network.join.Queue, parcels: game.network.join.Parcels, packets: Vec<Packet> }
 struct Packet { bytes: Vec<u8>, any: bool }
@@ -28,7 +84,7 @@ priv fn event(mut out: Vec<str>, v: Vec<str>) {
         out.push("refused")
         return
     }
-    out.push("$e at ${s.at()}")
+    out.push("${show(e)} at ${s.at()}")
     let back = net.stream(400)
     back.set_origin(origin)
     out.push(if game.network.events.write(e, mut back) { "again ${back.high} ${hex(back.bytes.slice(0, back.byte_count().to_u64()))}" } else { "not written" })
@@ -37,7 +93,7 @@ priv fn event(mut out: Vec<str>, v: Vec<str>) {
 /// Everything a message holds, in the order it came.
 priv fn take(mut out: Vec<str>, mut e: End) {
     for event in std.mem.replace(mut e.queue.received, []) {
-        out.push("got $event")
+        out.push("got ${show(event)}")
         match event {
             .DataBlock { is_new, block, length, data } => {
                 if e.parcels.take_block(is_new, block, length, data) is .Some(p) { out.push("block ${p.number} ${hex(p.bytes)}") }
@@ -98,9 +154,9 @@ priv fn run(mut out: Vec<str>, mut a: End, mut b: End, v: Vec<str>) needs { std.
             a = end()
             b = end()
         }
-        "server" => out.push(if game.network.join.read_server(bytes(v[1])) is .Some(i) { "$i" } else { "damaged" })
-        "map" => out.push(if game.network.join.read_map(bytes(v[1])) is .Some(i) { "$i" } else { "damaged" })
-        "maps" => out.push(if game.network.join.read_maps(bytes(v[1])) is .Some(i) { "$i" } else { "damaged" })
+        "server" => out.push(show_server(game.network.join.read_server(bytes(v[1]))))
+        "map" => out.push(show_map(game.network.join.read_map(bytes(v[1]))))
+        "maps" => out.push(show_maps(game.network.join.read_maps(bytes(v[1]))))
         "client" => out.push(hex(game.network.join.write_client(game.network.join.ClientInfo {
             name: game.network.events.letters(bytes(v[1])), clan_tag: game.network.events.letters(bytes(v[2])), name_hash: word(v[3])
             profile: number(v[4]), account: game.network.events.letters(bytes(v[5])), voice: v[6] == "1"

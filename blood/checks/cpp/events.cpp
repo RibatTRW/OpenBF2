@@ -19,6 +19,7 @@
 
 #include "Core/EventManager.h"
 #include "Core/System.h"
+#include "Game/Common/ClientConnection.h"
 #include "Game/Common/CreateObjectEvent.h"
 #include "Game/Common/DataBlockManager.h"
 #include "Game/Common/GameEvent.h"
@@ -85,6 +86,7 @@
 #include "Game/GameEvents/VoipSessionEvent.h"
 #include "Game/GameServer/ClientInfo.h"
 #include "Game/GameServer/ServerInfo.h"
+#include "Game/IGameLogic.h"
 #include "Game/MapInfo.h"
 #include "Game/MapList.h"
 #include "IO/BitStream.h"
@@ -147,7 +149,7 @@ static string show(unsigned v) { return text("%u", v); }
 static string show(unsigned char v) { return text("%d", v); }
 static string show(short v) { return text("%d", v); }
 static string show(unsigned short v) { return text("%d", v); }
-static string show(float v) { unsigned n; memcpy(&n, &v, 4); return text("f%08x", n); }
+static string show(float v) { unsigned n; memcpy(&n, &v, 4); return v != v ? "NaN" : v - v != 0 ? (v < 0 ? "-inf" : "inf") : text("f%08x", n); }
 static string show(const string& v) { return "s" + hex(v.data(), v.size(), false); }
 static string show(const char* v) { return show(string(v)); }
 static string show(const Vec3& v) { return "Vec3 { x: " + show(v.x) + ", y: " + show(v.y) + ", z: " + show(v.z) + " }"; }
@@ -158,6 +160,7 @@ template <class T> static string many(const T* v, size_t n)
     return s + "]";
 }
 template <class T, size_t N> static string show(const T (&v)[N]) { return many(v, N); }
+static string show(const vector<unsigned char>& v) { return many(v.data(), v.size()); }
 
 struct Shown
 {
@@ -174,7 +177,6 @@ struct Shown
     operator string() const { return any ? s + " }" : s; }
 };
 static vector<unsigned char> part(const unsigned char* b, size_t n) { return vector<unsigned char>(b, b + n); }
-static string list(const vector<unsigned char>& b) { return many(b.data(), b.size()); }
 static Vec3 row(const Mat4& t, int at) { Vec3 v; v.x = t.m[at]; v.y = t.m[at + 1]; v.z = t.m[at + 2]; return v; }
 
 static string show_event(GameEvent* event)
@@ -440,6 +442,10 @@ static void sums(vector<string>& out, const vector<string>& v)
 
 static string server(const vector<unsigned char>& b)
 {
+    // It is told how to reach the voice server.
+    static Table logic;
+    static File here = {logic.slots};
+    gameLogic = reinterpret_cast<IGameLogic*>(&here);
     ServerInfo info;
     info.updateFromDataBlock(b.data(), b.size());
     const ServerInfoBlock& i = info.m_block;
@@ -530,11 +536,10 @@ int main(int, char** args)
         else if (v[0] == "client") out.push_back(client(v));
         else if (v[0] == "turned")
         {
-            Mat4 m;
-            setIdentity(m);
+            Mat4 m = Mat4::getIdentity();
             setRotationZXY(m, real(v[1]), real(v[2]), real(v[3]));
             string s;
-            for (float f : m.m) { unsigned n; memcpy(&n, &f, 4); s += (s.empty() ? "" : " ") + text("%u", n); }
+            for (const float f : m.m) { unsigned n; memcpy(&n, &f, 4); s += (s.empty() ? "" : " ") + text("%u", n); }
             out.push_back(s);
         }
         else if (v[0] == "answer")
