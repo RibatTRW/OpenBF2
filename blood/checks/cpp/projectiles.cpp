@@ -155,7 +155,7 @@ struct Table
         return *this;
     }
 };
-struct Answers { bool has, updates, yes, state; int number; float wait; IObject* target; };
+struct Answers { bool has, updates, yes, state; int number; float wait; WeakPtr<IObject> target; };
 struct StandIn { void** table; IObject* object; Answers answers; float radius; void* control; };
 static StandIn* stand_in(Table& table, IObject* object = 0) { return new StandIn{table.slots, object}; }
 template <class T> static T* as(StandIn* s) { return reinterpret_cast<T*>(s); }
@@ -202,7 +202,7 @@ static Table* part_tables()
     typedef IProjectileSeekComp S;
     t[2] = component<S>();
     part_calls<S>(t[2], "seek update", "seek on");
-    t[2].on(&S::getTargetObject, +[](StandIn* s) { return s->answers.target; })
+    t[2].on(&S::getTargetObject, +[](StandIn* s) { return s->answers.target.get(); })
         .on(&S::getTrackingDelayTick, +[](StandIn* s) { return s->answers.number; });
     typedef IProjectileFollowComp F;
     t[3] = component<F>();
@@ -462,6 +462,13 @@ static IObject* pick(const string& s)
     return it->second;
 }
 static bool pooled(IObject* o) { return (o->m_flags & 0x20) != 0; }
+// A projectile keeps a bare pointer to its trail: only the projectile itself may delete it.
+static bool holds_a_trail(IObject* above)
+{
+    for (Shot* s : shots())
+        for (IObject* o = s->m_trailEffectObject; o; o = o->m_parent) if (o == above) return true;
+    return false;
+}
 static PointPhysicsNode* node_of(Shot* s) { return static_cast<PointPhysicsNode*>(static_cast<IPhysicsNode*>(L::physicsNode(s))); }
 
 // The words of a property as the console reads them.
@@ -527,7 +534,7 @@ static void declare(const Words& w)
     if (w[0] == "draw") { std::istringstream in(w[1]); in >> static_cast<EffectBundleTemplate*>(templates.back())->m_dist2E0; return; }
     if (w[0] == "slot")
     {
-        shot->parts[part_named(w[1])] = Answers{true, w[2] == "1", w[3] == "1", w[4] == "1", number(w[5]), from_bits(w[6]), 0};
+        shot->parts[part_named(w[1])] = Answers{true, w[2] == "1", w[3] == "1", w[4] == "1", number(w[5]), from_bits(w[6]), {}};
         return;
     }
     if (w[0] == "tpart") { PartTemplate* p = new PartTemplate(flag_word(w[1]), w[2] == "1"); templates.back()->setComponent(p->id, p); return; }
@@ -599,6 +606,7 @@ static void shoot(const Words& w)
         Words clock = {"", std::to_string(WorldPref::mTickCount + 1), text("%.17g", WorldPref::mWorldTime + 1.0 / 30), text("%.17g", exact_time + 1.0 / 30), std::to_string(bits(1.0f / 30))};
         pass(clock);
     }
+    if (number_of(s) != self) { out.push_back("over at the end"); return; }
     out.push_back("flies on");
     objectManager->destroyObject(s);
 }
@@ -636,7 +644,7 @@ static void run(const Words& w)
         above->addChild(below);
         return;
     }
-    if (op == "kill") { IObject* o = pick(w[1]); SKIP_IF(!o || pooled(o)); objectManager->destroyObject(o); return; }
+    if (op == "kill") { IObject* o = pick(w[1]); SKIP_IF(!o || pooled(o) || holds_a_trail(o)); objectManager->destroyObject(o); return; }
     vector<Shot*> all;
     for (Shot* s : shots()) if (!pooled(s) && !s->isObjectDestroyed()) all.push_back(s);
     SKIP_IF(all.empty());
@@ -666,7 +674,7 @@ static void run(const Words& w)
     if (op == "damage") { out.push_back(text("= %u", bits(s->getDamage(vec_at(w, 2))))); return; }
     if (op == "ask") { const float left = s->getTimeToLive(); out.push_back(text("= %d %u", s->canTK(), bits(left))); return; }
     if (op == "water") { s->setUnderWater(from_bits(w[2])); return; }
-    if (op == "aim") { if (s->parts[2]) s->parts[2]->answers.target = pick(w[2]); return; }
+    if (op == "aim") { if (s->parts[2]) { IObject* const o = pick(w[2]); s->parts[2]->answers.target = o ? o->getWeakPtr() : WeakPtr<IObject>(); } return; }
     if (op == "round")
     {
         Shot* const o = all[number(w[2]) % all.size()];

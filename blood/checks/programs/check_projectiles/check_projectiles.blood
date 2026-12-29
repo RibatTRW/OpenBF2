@@ -49,6 +49,17 @@ priv fn shots(w: game.World) -> Vec<game.objects.ObjectId> {
     }
     found
 }
+/// A projectile keeps the bare place of its trail: only the projectile itself may delete it.
+priv fn holds_a_trail(w: game.World, above: game.objects.ObjectId) -> bool {
+    for id in shots(w) {
+        let next = game.weapons.projectiles.get(w, id).trail
+        while next is .Some(o) {
+            if o == above { return true }
+            next = game.objects.get(w, o).parent
+        }
+    }
+    false
+}
 
 // Making things.
 
@@ -206,6 +217,7 @@ priv fn shoot(mut w: game.World, v: Vec<str>) {
         let exact_time = s.exact_time + 1.0 / 30.0
         pass(mut w, w.tick + 1, round_time, exact_time, 1.0 / 30.0)
     }
+    if game.objects.number_of(w, id) != mine { return say(mut w, "over at the end") }
     say(mut w, "flies on")
     game.objects.destroy_object(mut w, id)
 }
@@ -249,7 +261,7 @@ priv fn run(mut w: game.World, mut play: Play, v: Vec<str>) {
         }
         "kill" => {
             let .Some(id) = pick(w, v[1]) else { return say(mut w, "skip") }
-            if pooled(w, id) { return say(mut w, "skip") }
+            if pooled(w, id) || holds_a_trail(w, id) { return say(mut w, "skip") }
             return game.objects.destroy_object(mut w, id)
         }
         _ => ()
