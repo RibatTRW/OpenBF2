@@ -125,7 +125,8 @@ class Script:
         self.there.append(n)
         self.net += 1
         local = not self.local and r.random() < 0.7
-        self.local = self.local or local
+        if local:
+            self.local = n
         return f"created {n} {PEOPLE[n]} {r.randint(0, 2)} {0 if local else r.randint(0, 1)} {int(not local)} {self.net}"
 
     def gone(self):
@@ -158,7 +159,7 @@ class Script:
         name = r.choice(SQUADS)
         return r.choice([
             self.time, self.time, self.time, self.tick, self.tick, self.tick, self.tick, self.update, self.update, self.update, self.update, self.update,
-            self.update, self.update, self.set, self.set, self.set, self.set, self.set, self.set, self.created, self.gone, self.checks, self.messages, self.leaders,
+            self.update, self.update, self.set, self.set, self.set, self.set, self.set, self.set, self.created, self.gone, self.checks, self.messages, self.leaders, self.marks,
             lambda: f"renamed {p} {r.choice(PEOPLE)}{r.choice(['', '_2'])}",
             lambda: f"teamfix {p} {r.randint(0, 2)} {self.player()} {r.randint(0, 2)}",
             lambda: f"named {team} {squad} {name}", lambda: f"private {team} {squad} {yes}", lambda: f"leader {team} {squad} {r.choice([p, p, 255])}",
@@ -200,6 +201,14 @@ class Script:
             lines += [f"set {p} team {team} 0", f"set {p} squad {squad}", f"set {p} leader 1", f"score {p} {r.randint(0, 9)} 0"]
         return "\n".join([*lines, f"who-leads {team} {squad}"])
 
+    def marks(self):
+        """The local player changes team only. The old mark stays until something marks orders again, which a
+        commander's order does for a leader alone."""
+        r, p, team, squad = self.r, self.local or self.player(), self.r.randint(1, 2), self.r.randint(1, 9)
+        return "\n".join([f"set {p} team {team} 0", f"set {p} squad {squad}", f"set {p} leader {r.randint(0, 1)}",
+                          f"order {team} {squad} 0 {self.order(0)}", f"set {p} team {3 - team} 0",
+                          f"order {3 - team} {squad} 1 {self.order(1)}"])
+
     def time(self):
         r = self.r
         passed = r.choice([33, 33, 200, 1000, 5000, 11000, r.randint(1, 40000)])
@@ -213,7 +222,7 @@ class Script:
 
     def scenario(self, steps):
         r = self.r
-        self.there, self.local, self.ticks, self.passed = [], False, 0, 0
+        self.there, self.local, self.ticks, self.passed = [], 0, 0, 0
         self.lines += ["new", self.time(), f"level {int(r.random() < 0.8)}", f"night {int(r.random() < 0.7)}"]
         self.lines += [self.created() for _ in range(r.randint(2, 7))]
         self.lines += [self.step() for _ in range(steps)]
