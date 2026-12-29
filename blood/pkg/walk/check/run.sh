@@ -3,7 +3,8 @@
 #
 # usage: check/run.sh [engine | record]
 #   (nothing)  compares with the engine paths kept in check/paths, every tenth tick
-#   engine     builds the C++ engine's own soldier and compares every tick, and 60 random walks too
+#   engine     builds the C++ engine's own soldier and compares every tick, and 200 random walks, 20 falls,
+#              20 meetings of soldiers, 20 crowds and 70 ladder climbs too
 #   record     as engine, and writes check/paths again
 #
 # Needs blood 0.0.26 and python3 on PATH, and BF2_BLOOD_DATA, the game folder. Unpacked game files, the
@@ -38,14 +39,14 @@ damaged=$("$walk" open "$WALK_WORK/damaged")
 echo "half a mesh: $(echo "$damaged" | head -1)"
 case $damaged in *"opened 0, refused 1;"*) ;; *) failed=1 ;; esac
 
-walks=0
+counts=0
 if [ "$mode" != recorded ]; then
-    walks=60
+    counts="200 20 20 20 45 25"
     make -s -j"${JOBS:-8}" -C "$WALK_WORK/engine" -f "$check/engine.mk"
 fi
 rm -f "$WALK_WORK"/scenes/*.scene
-$py "$check/make_scenes.py" "$BF2_BLOOD_DATA" "$WALK_WORK/scenes" $walks
-same=0
+$py "$check/make_scenes.py" "$BF2_BLOOD_DATA" "$WALK_WORK/scenes" $counts
+: > "$WALK_WORK/same.txt"
 for scene in "$WALK_WORK"/scenes/*.scene; do
     name=$(basename "$scene" .scene)
     "$walk" replay "$scene" > "$WALK_WORK/$name.blood.txt"
@@ -53,9 +54,9 @@ for scene in "$WALK_WORK"/scenes/*.scene; do
     if [ "$mode" != recorded ]; then
         path=$WALK_WORK/$name.engine.txt
         "$WALK_WORK/engine/engine" "$scene" > "$path"
-        case $name in random*)
+        case $name in *[0-9])
             if $py "$check/compare.py" "$name" "$path" "$WALK_WORK/$name.blood.txt" > "$WALK_WORK/answer.txt"; then
-                same=$((same + 1))
+                echo "$name" >> "$WALK_WORK/same.txt"
             else
                 cat "$WALK_WORK/answer.txt"
                 failed=1
@@ -71,7 +72,14 @@ for scene in "$WALK_WORK"/scenes/*.scene; do
     $py "$check/compare.py" "$name" "$path" "$WALK_WORK/$name.blood.txt" || failed=1
 done
 
-if [ $walks != 0 ]; then echo "random walks: $same of $walks the same on every number"; fi
+if [ "$mode" != recorded ]; then
+    for kind in random fall meeting crowd ladder corner; do
+        all=$(ls "$WALK_WORK/scenes" | grep -c "^$kind[0-9]*\.scene$" || true)
+        same=$(grep -c "^$kind[0-9]*$" "$WALK_WORK/same.txt" || true)
+        echo "$kind: $same of $all the same on every number"
+        if [ "$all" = 0 ]; then failed=1; fi
+    done
+fi
 
 # With the walls taken out of the scene the path has to differ.
 grep -v '^solid' "$WALK_WORK/scenes/wall.scene" > "$WALK_WORK/no_wall.scene"

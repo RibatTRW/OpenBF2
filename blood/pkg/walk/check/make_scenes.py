@@ -219,14 +219,16 @@ def corner(rnd, number, ladders, maps):
         runs = [up, climbing, (3, 0, 0, 0, 0, JUMP), looking(80), climbing]
         in_the_way = [ladder.beside(0.75, 0, ladder.length), ladder.beside(-0.75, 0, ladder.length / 2 + 1)]
     elif number % 5 == 3:
-        # The body still turns after the eyes when the soldier gets on.
+        # The body still turns after the eyes when the soldier gets on; then quick looks down and up again.
         aside, away = rnd.choice([-1, 1]) * rnd.uniform(25, 38), away * 0.8
         yaw -= aside
-        runs = [looking(-20, aside), climbing]
+        runs = [looking(-20, aside), (60, 1, 0, 0, 0, 0), (40, 1, 0, 0, 2.1, 0), (10, 1, 0, 0, -2.1, 0), climbing]
     else:
-        # A jump onto the ladder, then jumps and sprints until out of breath.
-        runs = [up, (2, 1, 0, 0, 0, JUMP), climbing] + [(2, 1, 0, 0.5, 0, JUMP), (40, 1, 0, 0.5, 0, SPRINT)] * 6
-        runs.append((400, 1, 0, 0.5, 0, SPRINT))
+        # A leaning ladder: a run-up, a jump onto it, off again at once, and a sprint until out of breath.
+        ladder.turn = (ladder.turn[0], rnd.uniform(-12, 12), rnd.uniform(-8, 8))
+        away, yaw = -rnd.uniform(4, 5.5), ladder.turn[0]
+        runs = [up, (24, 1, 0, 0, 0, SPRINT), (2, 1, 0, 0, 0, JUMP), (14, 1, 0, 0, 0, 0), (2, 0, 0, 0, 0, JUMP)]
+        runs += [(4, 0, 0, 180 / 4 / LOOK, 0, 0), (760, 1, 0, 0, 0, SPRINT)]
     x, _, z = ladder.beside(away, rnd.uniform(-0.1, 0.1))
     near = [(ladder.template, ladder.at, ladder.turn)] + [(ladder.template, p, ladder.turn, 'solid') for p in in_the_way]
     return (x, z, feet, yaw, runs + pressing(rnd, 60)), near

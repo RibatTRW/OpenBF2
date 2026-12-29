@@ -9,7 +9,7 @@ EXT := $(CODE)/External
 WHOLE := Animation/BoneAnimation Game/GameLogic Game/Objects Physics Scene/Object
 FLAT := Core Game/Utility IO IO/File IO/Stream Math
 SOURCES := $(shell cd $(CODE) && find $(WHOLE) -name '*.cpp' ! -name SoldierHapticProfile.cpp; cd $(CODE) && find $(FLAT) -maxdepth 1 -name '*.cpp' ! -name 'Dll*' ! -name 'Win32*') \
-	Sound/BfSound.cpp
+	Sound/BfSound.cpp IO/Network/NetworkableBase.cpp IO/Network/INetworkable.cpp IO/Network/NetworkManager.cpp Game/Common/PlayerAction.cpp
 OBJECTS := $(SOURCES:%.cpp=o/%.o)
 CXXFLAGS := -std=gnu++14 -O1 -w -fno-devirtualize -fno-devirtualize-speculatively -fno-strict-aliasing \
 	-fwrapv -fno-delete-null-pointer-checks -ffp-contract=off -fno-omit-frame-pointer -fms-extensions \

@@ -1,17 +1,47 @@
 /// A path that needs no game files. `check/run.sh` compares the paths over gaza_2.
 namespace walk
 
+const NO_KEYS: Input = Input {
+    forward: 0.0, strafe: 0.0, look_x: 0.0, look_y: 0.0
+    jump: false, sprint: false, crouch: false, prone: false
+}
+
+/// Level ground at 20 m, and east of it a second height map with these heights from west to east.
+priv fn made_up_world(east: [u16; 3]) -> World {
+    let land = new_land(1024.0, 3)
+    let rows: Vec<u16> = []
+    for _ in 0..3 { for h in east { rows.push(h) } }
+    lay(mut land, Field { size: 3, step: 512.0, rise: 1.0, heights: [20, 20, 20, 20, 20, 20, 20, 20, 20], surfaces: [] }, 0, 0)
+    lay(mut land, Field { size: 3, step: 512.0, rise: 1.0, heights: rows, surfaces: [] }, 1, 0)
+    let world = new_world(move land, -14.73, 12.0)
+    // Made-up frictions and resistances, of the ground and of the soldier's own material.
+    world.materials = [
+        Material { id: 0, friction: 0.4, elasticity: 0.0, resistance: 0.08, barbed: false }
+        Material { id: OWN_MATERIAL, friction: 0.7, elasticity: 0.0, resistance: 0.05, barbed: false }
+    ]
+    world
+}
+
+/// An unarmed soldier. The eyes' heights are made up: no path here depends on them.
+priv fn made_up_soldier(at: V3, yaw: f32) -> Soldier {
+    let eyes = [v3(0.0, 0.5, 0.0), v3(0.0, -0.1, 0.0), v3(0.0, -0.6, 0.0), v3(0.0, 0.25, 0.0)]
+    let s = new_soldier(move soldier_kind(eyes), at, yaw)
+    s.armed = false
+    s
+}
+
+priv fn same_place(s: Soldier, want: V3) -> bool {
+    let at = translation(s.body.at)
+    at.x == want.x && at.y == want.y && at.z == want.z
+}
+
 /// Input for some ticks and where the C++ engine's soldier is after them.
 @derive(Copy) priv struct Leg { ticks: u64, input: Input, place: V3, pose: Pose }
 
 // The task asks that the same recorded input gives the same path as the C++ engine. The places are what
 // check/engine.cpp printed for the same ground, materials, start and input.
 test "a soldier walks, sprints, jumps, turns, crouches and crawls on level ground as in the C++ engine" {
-    let still = Input {
-        forward: 0.0, strafe: 0.0, look_x: 0.0, look_y: 0.0
-        jump: false, sprint: false, crouch: false, prone: false
-    }
-    let ahead = Input { forward: 1.0, ..still }
+    let ahead = Input { forward: 1.0, ..NO_KEYS }
     let legs = [
         Leg { ticks: 30, input: ahead, place: v3(1.46610868, 21.0, 2.53937483), pose: .Stand }
         Leg { ticks: 40, input: Input { sprint: true, ..ahead }, place: v3(5.8847146, 21.0, 10.192625), pose: .Stand }
@@ -19,26 +49,40 @@ test "a soldier walks, sprints, jumps, turns, crouches and crawls on level groun
         Leg { ticks: 18, input: Input { strafe: 0.5, look_x: 0.4, ..ahead }, place: v3(8.91735172, 21.9732876, 13.0340052), pose: .Stand }
         Leg { ticks: 30, input: Input { strafe: 0.5, look_x: 0.4, ..ahead }, place: v3(12.9175129, 21.0, 12.3144846), pose: .Stand }
         Leg { ticks: 30, input: Input { crouch: true, ..ahead }, place: v3(14.7189331, 21.0, 10.8349895), pose: .Crouch }
-        Leg { ticks: 2, input: Input { prone: true, ..still }, place: v3(14.820365, 21.0, 10.7612944), pose: .Prone }
+        Leg { ticks: 2, input: Input { prone: true, ..NO_KEYS }, place: v3(14.820365, 21.0, 10.7612944), pose: .Prone }
         Leg { ticks: 48, input: ahead, place: v3(16.00284, 21.0, 9.90217686), pose: .Prone }
     ]
-    let land = new_land(1024.0, 1)
-    lay(mut land, Field { size: 3, step: 512.0, rise: 1.0, heights: [20, 20, 20, 20, 20, 20, 20, 20, 20], surfaces: [] }, 0, 0)
-    let world = new_world(move land, -14.73, 12.0)
-    // Made-up frictions and resistances, of the ground and of the soldier's own material.
-    world.materials = [
-        Material { id: 0, friction: 0.4, elasticity: 0.0, resistance: 0.08, barbed: false }
-        Material { id: OWN_MATERIAL, friction: 0.7, elasticity: 0.0, resistance: 0.05, barbed: false }
-    ]
-    // Made up: the path does not depend on where the eyes are.
-    let eyes = [v3(0.0, 0.5, 0.0), v3(0.0, -0.1, 0.0), v3(0.0, -0.6, 0.0), v3(0.0, 0.25, 0.0)]
-    let s = new_soldier(move soldier_kind(eyes), v3(0.0, 21.02, 0.0), 30.0)
-    s.armed = false
-    let all: Vec<Soldier> = [move s]
+    let world = made_up_world([20, 20, 20])
+    let all: Vec<Soldier> = [made_up_soldier(v3(0.0, 21.02, 0.0), 30.0)]
     for leg in legs {
         for _ in 0..leg.ticks { step(mut world, mut all, [Word.Keys(leg.input)], TICK) }
-        let place = translation(all[0].body.at)
-        assert place.x == leg.place.x && place.y == leg.place.y && place.z == leg.place.z
+        assert same_place(all[0], leg.place)
         assert all[0].pose == leg.pose
     }
+}
+
+// The task asks that soldiers push each other as in the C++ client. The places are what check/engine.cpp printed.
+test "a sprinting soldier pushes a standing one aside and passes, as in the C++ engine" {
+    let ahead = Input { forward: 1.0, ..NO_KEYS }
+    let world = made_up_world([20, 20, 20])
+    let all: Vec<Soldier> = [
+        made_up_soldier(v3(0.0, 21.02, 0.0), 30.0), made_up_soldier(v3(1.2, 21.02, 1.9), 200.0)
+    ]
+    for _ in 0..30 { step(mut world, mut all, [Word.Keys(ahead), Word.Keys(NO_KEYS)], TICK) }
+    assert same_place(all[0], v3(1.42148209, 21.0, 2.91840005))
+    assert same_place(all[1], v3(1.57432985, 21.0, 2.0920372))
+    for _ in 0..30 { step(mut world, mut all, [Word.Keys(Input { sprint: true, ..ahead }), Word.Keys(NO_KEYS)], TICK) }
+    assert same_place(all[0], v3(4.69213247, 21.0, 8.58333397))
+    assert same_place(all[1], v3(1.57432985, 21.0, 2.0920372))
+}
+
+// The task asks for the height maps around the middle one. The places are what check/engine.cpp printed.
+test "a soldier walks off the middle height map onto the next, as in the C++ engine" {
+    let world = made_up_world([20, 60, 60])
+    let all: Vec<Soldier> = [made_up_soldier(v3(509.0, 21.02, 3.0), 90.0)]
+    let ahead = Input { forward: 1.0, ..NO_KEYS }
+    for _ in 0..30 { step(mut world, mut all, [Word.Keys(ahead)], TICK) }
+    assert same_place(all[0], v3(511.932159, 21.0, 3.0))
+    for _ in 0..30 { step(mut world, mut all, [Word.Keys(ahead)], TICK) }
+    assert same_place(all[0], v3(515.76825, 21.2943916, 3.0))
 }
