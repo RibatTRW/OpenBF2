@@ -32,6 +32,9 @@ damaged or whose picture is missing is left out, and `load` says how many of the
 | `shaders.blood` | The six shader programs, in GLSL 3.30 |
 | `effects.blood` | Smoke and fire: the emitters' scripts, where each sprite is at a given time, drawing them |
 | `bursts.blood` | Effects that something starts: which one a round makes on which ground, loading and starting them |
+| `lights.blood` | The level's lamps: which are on, which light a thing and which of them may cast shadows. Not used by `draw.blood` yet |
+| `shadows.blood` | Moving shadows: who casts, the shadow map's place, drawing it and looking it up in a shader. Not used by `draw.blood` yet |
+| `water.blood` | The water sheet: which cells show, waves, colour, shore, and drawing it. Not used by `draw.blood` yet |
 | `draw.blood` | One frame: sky, ground, roads, solid objects, water, see-through objects with smoke and fire |
 
 Metres, Y up, left-handed. A rotation is yaw, pitch, roll in degrees; yaw 0 looks along +Z and positive
