@@ -64,12 +64,13 @@ test "a new map takes the objects away and keeps the players" {
         let w = game.World.new()
         let s = fresh()
         in_game(mut s, mut w)
-        assert game.network.object_of(w, 702).is_some()
+        let .Some(crate) = game.network.object_of(w, 702) else { assert false; return }
         assert s.steps_now(1) == 1
         // Between two maps the server names none.
         name_map(mut s, mut w, "", "")
         assert !w.rules.level_loaded
         assert game.network.object_of(w, 702) is .None
+        assert !game.objects.is_there(w, crate)
         assert w.players.playing.len() == 2
         assert s.steps_now(1) == 0
         name_map(mut s, mut w, "gpm_skirmish", "asad_khal")
@@ -102,5 +103,83 @@ test "after a long wait the world takes one step, then more again" {
         assert s.steps_now(2) == 1
         assert s.steps_now(1) == 1
         assert s.steps_now(2) == 2
+    }
+}
+
+// The rest are faults that a review found by reading this next to the C++.
+
+test "a player who leaves the server does not take the vehicle along" {
+    provide { net.Os } {
+        let w = game.World.new()
+        let s = fresh()
+        in_game(mut s, mut w)
+        let .Some(bo) = game.rules.players.from_number(w, 1) else { assert false; return }
+        w.players.list[game.rules.players.at(w, bo)].vehicle = game.network.object_of(w, 702)
+        s.hear(mut w, .DestroyPlayer { player: 1 })
+        assert game.rules.players.from_number(w, 1) is .None
+        assert game.network.object_of(w, 702).is_some()
+    }
+}
+
+test "the server cannot end the game with an object that it destroyed" {
+    provide { net.Os } {
+        let w = game.World.new()
+        let s = fresh()
+        in_game(mut s, mut w)
+        let plane = game.objects.add_template(mut w, game.objects.Template { name: "plane", number: 2, class: .PlayerControlObject, kind: .Bundle })
+        let id = game.objects.create(mut w, plane, 0, .None)
+        game.objects.set_net(mut w, id, .Some(0))
+        let _ = game.network.add_object(mut w, id, 703)
+        s.hear(mut w, .DestroyObject { net: 703 })
+        assert game.network.object_of(w, 703) == .Some(id)
+        assert game.objects.get(w, id).flags & game.objects.POOLED != 0
+        s.hear(mut w, .EnterVehicle { player: 0, net: 703 })
+        assert game.objects.get(w, id).flags & game.objects.DISABLED != 0
+    }
+}
+
+test "the time of a vote runs while the client sends" {
+    provide { net.Os } {
+        let w = game.World.new()
+        let s = fresh()
+        in_game(mut s, mut w)
+        w.network.join.server.votes = true
+        s.hear(mut w, .Vote { kind: game.network.join.MAP_VOTE, status: 0, caster: 1, item: 2, needed: 3, time: 90.0 })
+        for _ in 0..60 { s.send(mut w, 1, 1.0 / 30.0) }
+        // No time passes in a frame without a step.
+        s.send(mut w, 0, 1.0)
+        assert (w.network.join.votes.left - 88.0).abs() < 0.001
+        assert w.network.join.votes.said.len() == 1
+    }
+}
+
+test "what was not sent before leaving is not said to the next server" {
+    provide { net.Os } {
+        let w = game.World.new()
+        let s = fresh()
+        in_game(mut s, mut w)
+        game.network.join.ask_team(mut w, 2)
+        game.rules.players.squads.ask_private(mut w, 1, 1, true)
+        s.leave(mut w)
+        assert w.network.join.outbox.is_empty() && w.players.outbox.is_empty()
+    }
+}
+
+test "the server's reason for throwing us out is still known when the connection ends" {
+    let shown: i32 = 0
+    let first = game.network.join.after(.None, mut shown, 24, [])
+    assert first is .None
+    let .Some(over) = game.network.join.after(.None, mut shown, 10, []) else { assert false; return }
+    assert over.message == 9
+}
+
+test "a map onto a map loads neither" {
+    provide { net.Os } {
+        let w = game.World.new()
+        let s = fresh()
+        in_game(mut s, mut w)
+        name_map(mut s, mut w, "gpm_skirmish", "asad_khal")
+        assert !s.is_loading && !w.rules.level_loaded
+        assert s.steps_now(1) == 0
     }
 }

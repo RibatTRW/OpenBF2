@@ -44,8 +44,11 @@ pub fn make(mut w: game.World, template: u32, net: u32, position: net.Vec3, rota
 /// hears of each deletion, network event 17; here it is done before an id is needed.
 pub fn free_ids(mut w: game.World) {
     let kept: Vec<game.network.Known> = []
-    for k in w.network.known { if game.objects.is_there(w, k.id) { kept.push(k) } }
-    if kept.len() < w.network.known.len() { w.network.known = move kept }
+    let gone: Vec<u32> = []
+    for k in w.network.known { if game.objects.is_there(w, k.id) { kept.push(k) } else { gone.push(k.net) } }
+    if gone.is_empty() { return }
+    w.network.known = move kept
+    for net in gone { forget_ghost(mut w, net) }
 }
 
 /// A template by the number the server uses.
@@ -59,7 +62,8 @@ pub fn switch_off(mut w: game.World, id: game.objects.ObjectId) {
     if game.objects.get(w, id).parent.is_none() || is_control(w, id) { game.objects.update_flags(mut w, id, game.objects.DISABLED, 0) }
 }
 pub fn switch_on(mut w: game.World, id: game.objects.ObjectId) {
-    if game.objects.get(w, id).flags & game.objects.POOLED != 0 { game.stop("an object in the pool was switched on") }
+    // The C++ ends the game here. A server can cause it, by naming an object that it destroyed.
+    if game.objects.get(w, id).flags & game.objects.POOLED != 0 { return }
     if game.objects.get(w, id).parent.is_none() || is_control(w, id) { game.objects.update_flags(mut w, id, 0, game.objects.DISABLED) }
 }
 

@@ -77,6 +77,11 @@ pub fn act(mut w: game.World, e: Event) {
         .DestroyObject { net } => if object_of(w, net) is .Some(id) {
             game.objects.destroy_object(mut w, id)
             game.objects.delete_leaving(mut w)
+            // One of the pool sleeps on under its id until the server makes it again.
+            if game.objects.is_there(w, id) && game.objects.get(w, id).flags & game.objects.POOLED != 0 {
+                stop_ghost(mut w, id)
+                if !is_always_sent(mut w, id) { switch_off(mut w, id) }
+            }
         }
         .EnterVehicle { player, net, as_soldier } => {
             let .Some(id) = game.rules.players.from_number(w, player) else { return }
@@ -146,6 +151,7 @@ pub fn act(mut w: game.World, e: Event) {
         }
         .PythonCommand { command, values, .. } => if command == SCREEN_COMMAND { show_command(mut w, e, values) }
         .EndOfRound { winner, victory, .. } => {
+            reset_camera(mut w)
             game.rules.players.teams.set_result(mut w, winner, victory)
             w.network.events.news.push(e.clone())
         }
@@ -202,15 +208,12 @@ priv fn show_command(mut w: game.World, e: Event, values: [i32; 4]) {
 
 /// A player left the server. `GameClient.destroyPlayer`.
 priv fn say_goodbye(mut w: game.World, id: game.rules.players.PlayerId) {
-    if game.rules.players.get(w, id).vehicle.is_some() {
-        kill(mut w, id)
-        if game.rules.players.is_there(w, id) && game.rules.players.get(w, id).vehicle is .Some(still) && game.objects.is_there(w, still) {
-            game.objects.destroy_object(mut w, still)
-        }
-    }
+    // The C++ also destroys what the player sits in after that, which only his free camera can be. Here that is no object.
+    if game.rules.players.get(w, id).vehicle.is_some() { kill(mut w, id, true, false) }
     if !game.rules.players.is_there(w, id) { return }
     let name = game.rules.players.get(w, id).name.clone()
     w.network.events.left.push(name)
+    forget_ghost(mut w, game.rules.players.get(w, id).net)
     let player = game.rules.players.number_of(w, id)
     game.rules.players.hear(mut w, .Gone { player })
 }

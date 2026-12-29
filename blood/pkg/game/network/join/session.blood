@@ -56,6 +56,8 @@ pub struct Session {
     /// The packet in `input` still has its part about the objects.
     objects_next: bool
     over: Option<Over>
+    /// What the game would show, by the C++ number. The server can name it before it ends the connection.
+    message: i32
     /// How many steps of the world a frame may take now.
     steps: i32
 }
@@ -65,7 +67,7 @@ pub fn session(move client: net.Client, me: ClientInfo, keys: Keys, speed: u32) 
         client, sender: net.sender(), queue: Queue.new(), parcels: Parcels.new(), speed, input: net.stream(1)
         me: ClientInfo { name: me.name.clone(), clan_tag: me.clan_tag.clone(), name_hash: me.name_hash, profile: me.profile, account: me.account.clone() }
         keys: Keys { game: keys.game.clone(), extra: keys.extra.clone() }
-        is_running: false, is_ready: false, is_loading: false, objects_next: false, over: .None, steps: 1
+        is_running: false, is_ready: false, is_loading: false, objects_next: false, over: .None, message: 0, steps: 1
     }
 }
 
@@ -81,6 +83,7 @@ pub fn Session.join(mut s: Session, to: net.Address, join: net.Join, wait_ms: u3
     s.is_loading = false
     s.objects_next = false
     s.over = .None
+    s.message = 0
     s.set_speed(0)
     answer
 }
@@ -106,13 +109,16 @@ pub fn Session.receive(mut s: Session, mut w: game.World) -> Next needs { net.Os
         let code = s.client.receive(mut s.input)
         if code == net.EMPTY || code == net.NOT_READY { break }
         if code != net.OK {
-            end = after(move end, code, s.client.farewell)
+            end = after(move end, mut s.message, code, s.client.farewell)
             continue
         }
         let good = s.sender.actions.read(mut s.input)
         if !s.queue.read(mut s.input) { good = false }
         s.objects_next = true
-        if !good { end = .Some(Over { reason: DAMAGED, message: 23 }) }
+        if !good {
+            s.message = 23
+            end = .Some(Over { reason: DAMAGED, message: s.message })
+        }
         if !s.hear_packet(mut w) { break }
     }
     if end.is_some() && s.over.is_none() { s.over = move end }
@@ -124,14 +130,17 @@ pub fn Session.receive(mut s: Session, mut w: game.World) -> Next needs { net.Os
 }
 
 /// What the server's last word, or its silence, means. Some of these numbers do not end the connection.
-priv fn after(move before: Option<Over>, code: i32, words: Vec<u8>) -> Option<Over> {
-    let was = before ?? Over {}
-    let is_over = match code { 10 | 13 | 19 | 20 | 21 | 22 | 25 | 26 | 27 | 34 | 35 | 37 => true, _ => false }
-    if !is_over { return if was.reason == 0 && was.message == 0 { .None } else { .Some(move was) } }
-    let reason = match code { 19 => 3, 20 => 2, 21 => 4, 22 => 6, 26 => 10, 27 => 11, 34 => 5, 35 => 15, 37 => 16, _ => was.reason }
-    let message = match code {
-        19 => 4, 20 => 5, 21 => 1, 22 => 2, 25 => 10, 26 => 7, 27 => 6, 34 => 22, 35 => 24, 37 => 25
-        _ => if was.message == 0 { 3 } else { was.message }
+pub fn after(move before: Option<Over>, mut message: i32, code: i32, words: Vec<u8>) -> Option<Over> {
+    message = match code {
+        19 => 4, 20 => 5, 21 => 1, 22 => 2, 23 => 8, 24 => 9, 25 => 10, 26 => 7, 27 => 6, 34 => 22, 35 => 24, 37 => 25
+        10 | 13 => if message == 0 { 3 } else { message }
+        _ => message
+    }
+    let was = match before { .Some(o) => o.reason, .None => 0 }
+    let reason = match code {
+        19 => 3, 20 => 2, 21 => 4, 22 => 6, 26 => 10, 27 => 11, 34 => 5, 35 => 15, 37 => 16
+        10 | 13 | 25 => was
+        _ => return before
     }
     .Some(Over { reason, message, words: words.clone() })
 }
@@ -203,8 +212,11 @@ priv fn Session.open(mut s: Session, mut w: game.World, p: Parcel) {
         }
         MAP => {
             let .Some(info) = read_map(p.bytes) else { return }
-            s.is_loading = !info.name.is_empty()
-            if s.is_loading { s.is_ready = false } else {
+            let is_named = !info.name.is_empty()
+            // Between two maps the server names none. The C++ refuses to load one map onto another, and then has neither.
+            s.is_loading = is_named && !w.rules.level_loaded
+            if is_named { s.is_ready = false }
+            if !s.is_loading {
                 s.is_running = false
                 unload(mut w)
             }
@@ -270,7 +282,8 @@ priv fn Session.hear_network(mut s: Session, mut w: game.World, id: u32, data: V
         }
         KILLED => if who is .Some(id) {
             game.rules.players.set_mask(mut w, id, 2)
-            game.network.events.kill(mut w, id)
+            game.network.events.end_effects(mut w, id)
+            game.network.events.kill(mut w, id, false, (data.get(4) ?? 0) != 0)
         }
         _ => ()
     }
@@ -298,6 +311,8 @@ pub fn Session.steps_now(mut s: Session, steps: i32) -> i32 {
 /// Sends what there is to say. The last thing in a frame: `steps` steps of the world were due and `seconds` went by.
 pub fn Session.send(mut s: Session, mut w: game.World, steps: i32, seconds: f64) needs { net.Os } {
     if s.over.is_some() { return }
+    // The C++ votes count one step of time for a frame, however many it takes.
+    if steps > 0 { update_votes(mut w, 1.0 / 30.0) }
     s.collect(mut w)
     while s.client.link.delivery() is .Some(arrived) {
         let .Some(parts) = s.sender.settle(arrived, s.client.link.ping.to_i32()) else {
@@ -368,6 +383,9 @@ pub fn Session.leave(mut s: Session, mut w: game.World) needs { net.Os } {
     }
     w.network.known.clear()
     count_again(mut w)
+    // What was still to be said was meant for this server.
+    w.players.outbox.clear()
+    w.network.join.outbox.clear()
     let _ = s.client.close(net.DISCONNECTED.to_u32())
     s.client.shut_down()
 }
@@ -377,7 +395,7 @@ pub fn Session.leave(mut s: Session, mut w: game.World) needs { net.Os } {
 pub fn unload(mut w: game.World) {
     w.rules.level_loaded = false
     let _ = game.events.post(mut w, .Logic, 6, .Nothing, 0.0)
-    for id in w.players.playing.clone() { game.network.events.kill(mut w, id) }
+    for id in w.players.playing.clone() { game.network.events.kill(mut w, id, false, true) }
     game.objects.delete_all(mut w)
     for id in w.players.playing.clone() {
         w.players.list[game.rules.players.at(w, id)].vehicle = .None

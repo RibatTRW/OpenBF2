@@ -9,6 +9,9 @@ namespace game.network.events
 /// `disableGhosting` and `removeActiveDescriptor`.
 pub fn stop_ghost(mut w: game.World, id: game.objects.ObjectId) { miss(mut w, "ghost stop", net_of(w, id)) }
 
+/// An object or player is gone, and its id can mean another one from now on. `removeGhostable`.
+pub fn forget_ghost(mut w: game.World, net: u32) { miss(mut w, "ghost removal", net.to_u64()) }
+
 /// Whether the server never sends the object by its nearness, as with what a map destroys. Such an object is not switched
 /// off while it waits for its first update. A base priority below 0.
 pub fn is_always_sent(mut w: game.World, id: game.objects.ObjectId) -> bool {
@@ -25,15 +28,16 @@ pub fn set_default_team(mut w: game.World, seat: game.objects.ObjectId, team: i3
 }
 
 /// A player takes a seat, or becomes the soldier `seat`. Besides what is done here, `GameClient.enterVehicle` takes the
-/// player off a ladder, tells the seat left behind, and for the local player chooses the controls and keeps the angle of
-/// the camera.
+/// player off a ladder, tells the seat left behind, points the player's free camera at what was entered, and for the local
+/// player chooses the controls, keeps the angle of the camera and forgets that he asked to get out (`clearPendingExit`).
 pub fn sit(mut w: game.World, id: game.rules.players.PlayerId, seat: game.objects.ObjectId) {
     w.players.list[game.rules.players.at(w, id)].vehicle = .Some(seat)
     miss(mut w, "seat", net_of(w, seat))
 }
 
 /// A player gets up and is the soldier again. With `whole` the player leaves the vehicle, else only this seat.
-/// `internal_exitPlayerPco` and `internal_exitPco` also move the soldier to the exit and switch on what belongs to him.
+/// `internal_exitPlayerPco` and `internal_exitPco` also move the soldier to the exit and switch on what belongs to him, and
+/// `exitVehicle` points the free camera at the vehicle and forgets that the local player asked to get out.
 pub fn stand(mut w: game.World, id: game.rules.players.PlayerId, seat: game.objects.ObjectId, whole: bool) {
     let i = game.rules.players.at(w, id)
     let soldier = w.players.list[i].soldier
@@ -43,11 +47,23 @@ pub fn stand(mut w: game.World, id: game.rules.players.PlayerId, seat: game.obje
 
 // Dying: game.damage.
 
-/// `GameLogic.killPlayer`: the player drops the kit, leaves the vehicle and falls.
-pub fn kill(mut w: game.World, id: game.rules.players.PlayerId) {
+/// `GameLogic.killPlayer`: the player drops the kit, leaves every vehicle and falls. `whole` and `flag` are its two other
+/// arguments: how he leaves the vehicle, and what game event 8 says besides the player.
+pub fn kill(mut w: game.World, id: game.rules.players.PlayerId, _whole: bool, _flag: bool) {
     game.rules.players.set_living(mut w, id, false)
+    // As after the C++ way out. Whoever goes on with the player must not take the vehicle for his.
+    w.players.list[game.rules.players.at(w, id)].vehicle = .None
     miss(mut w, "death", game.rules.players.number_of(w, id).to_i64().to_u64())
 }
+
+/// What ends for a player whom the server calls dead, before `kill`: the way along a zipline, the used up night vision, the
+/// flash of a grenade, and `Player.resetOnDeath`.
+pub fn end_effects(mut w: game.World, id: game.rules.players.PlayerId) {
+    miss(mut w, "effects end", game.rules.players.number_of(w, id).to_i64().to_u64())
+}
+
+/// The round is over: the local player's free camera goes back to its place. `resetPlayerFreeCameraPosition`.
+pub fn reset_camera(mut w: game.World) { miss(mut w, "camera reset", 0) }
 
 /// Where the shot hit that killed a soldier, for the way he falls. `IArmorGLComp.setLastHitBoneIndex` and `setLastHitDirection`.
 pub fn set_last_hit(mut w: game.World, soldier: game.objects.ObjectId, _bone: u32, _direction: game.Vec3) {

@@ -97,7 +97,7 @@ class Script:
                 m.put(1, 1)
                 near = r.random() < 0.7
                 for _ in range(3):
-                    m.put(int(bits(r.choice([0.0, 1e-7, -1e-7, 1.5e-7, -1.5e-7])) if near else self.float()), 32)
+                    m.put(int(bits(r.choice([0.0, 1.1e-7, -1.1e-7, 1.5e-7, -1.5e-7])) if near else self.float()), 32)
             self.lines.append(f"event {m.hex()} 0 0 0")
         for number in [*NUMBERS, 0, 18, 33, 44, 52, 53, 67, 70, 127]:
             for _ in range(each if number in NUMBERS else 5):

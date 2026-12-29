@@ -51,8 +51,8 @@ priv fn until(
     false
 }
 
-/// From being in the game to being alive in it, on the given team.
-priv fn play(mut s: game.network.join.Session, mut w: game.World, mut seen: Seen, team: i32) needs { net.Os, std.sys.Stdio } {
+/// From being in the game to being alive in it, on the given team. True when that worked.
+priv fn play(mut s: game.network.join.Session, mut w: game.World, mut seen: Seen, team: i32) -> bool needs { net.Os, std.sys.Stdio } {
     let there = until(mut s, mut w, mut seen, 60, |w, _| w.players.local.is_some())
     let who = if w.players.local is .Some(id) { game.rules.players.get(w, id).name.clone() } else { "nobody" }
     say("  player $there as $who among ${w.players.playing.len()}, server '${w.network.join.server.name}', maps ${std.text.join(seen.maps, ", ")}")
@@ -66,8 +66,9 @@ priv fn play(mut s: game.network.join.Session, mut w: game.World, mut seen: Seen
         game.network.join.ask_spawn_group(mut w, group)
         let _ = until(mut s, mut w, mut seen, 2, |w, _| living(w))
     }
-    let p = if w.players.local is .Some(id) { game.rules.players.get(w, id) } else { return }
+    let p = if w.players.local is .Some(id) { game.rules.players.get(w, id) } else { return false }
     say("  team ${p.team} kit ${p.kit} living ${p.living} with group $group; chats ${w.network.join.chats.len()}, objects ${w.network.known.len()}")
+    p.living && p.team == team
 }
 
 priv fn report(w: game.World, seen: Seen) needs { std.sys.Stdio } {
@@ -95,14 +96,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             say("$n: join answered $answer")
             if answer != net.OK { continue }
             let team = 1 + n % 2
-            play(mut s, mut w, mut seen, team)
-            if living(w) { good += 1 }
+            let is_good = play(mut s, mut w, mut seen, team)
             if n == times {
                 say("change the map")
                 let changed = until(mut s, mut w, mut seen, 240, |_, seen| seen.maps.len() > 1)
                 say("  map changed $changed: ${std.text.join(seen.maps, ", ")}")
-                if changed { play(mut s, mut w, mut seen, team) }
+                // The old soldier is gone, so this one was made on the new map.
+                if !changed || living(w) || !play(mut s, mut w, mut seen, team) { is_good = false }
             }
+            if is_good { good += 1 }
             report(w, seen)
             s.leave(mut w)
             say("  left; players ${w.players.playing.len()}, objects ${w.network.known.len()}")
