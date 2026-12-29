@@ -72,6 +72,11 @@ priv fn player_at(s: Script, k: str) -> Option<game.rules.players.PlayerId> {
     let i = number(k)
     if k == "-" || i < 0 || i.to_u64() >= s.people.len() { .None } else { .Some(s.people[i.to_u64()]) }
 }
+priv fn guns_of(w: game.World) -> Vec<game.weapons.GunId> {
+    let out: Vec<game.weapons.GunId> = []
+    for g in w.weapons.guns { if g.object is .Some(o) && game.weapons.gun.gun_of(w, o) is .Some(id) { out.push(id) } }
+    out
+}
 priv fn gun_at(w: game.World, s: Script, k: str) -> Option<game.weapons.GunId> {
     if object_at(w, s, k) is .Some(o) { game.weapons.gun.gun_of(w, o) } else { .None }
 }
@@ -226,7 +231,13 @@ priv fn play(mut w: game.World, mut s: Script, v: Vec<str>) {
             w.weapons.fire.around.speeds.rows[row] = vec_at(v, 2)
             return
         }
-        "flush" => return game.objects.delete_leaving(mut w)
+        "flush" => {
+            for o in w.objects.leaving[w.objects.leaving_at] {
+                if !game.objects.is_there(w, o) || game.weapons.fire.shell_of_object(w, o) is .None { continue }
+                for id in guns_of(w) { game.weapons.gun.projectile_reset(mut w, id, o) }
+            }
+            return game.objects.delete_leaving(mut w)
+        }
         "events" => return game.events.update(mut w, real(v[1]))
         "all" => return game.objects.update_objects(mut w, real(v[1]), number(v[2]))
         _ => ()

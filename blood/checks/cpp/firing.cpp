@@ -949,9 +949,12 @@ static void play(const Words& w)
     {
         IObject* o = objectManager->createObject(templates[number(w[1])], 0, 0);
         made.push_back(o->getObjectId());
-        // The clock gives the first seed. Every draw sets its own before it.
+        // Two fields start as whatever was in memory. Neither is read before it is set: every draw sets its own seed.
         if (GenericFireArm* g = gun_at(std::to_string(made.size() - 1)))
+        {
             if (FireComp* f = static_cast<FireComp*>(g->m_fireComp)) f->m_random.m_seed = 0;
+            if (SingleFireComp* c = dynamic_cast<SingleFireComp*>(static_cast<FireComp*>(g->m_fireComp))) c->m_fireLaunchDelayStartedAtTick = 0;
+        }
         return;
     }
     if (op == "hang")
@@ -1017,7 +1020,14 @@ static void play(const Words& w)
         return;
     }
     if (op == "speed") { IObject* o = object_at(w[1]); SKIP_IF(!o); around.speeds[1000 + o->getObjectId()] = vec_at(w, 2); return; }
-    if (op == "flush") { objectManager->destroyObjects(); return; }
+    if (op == "flush")
+    {
+        // A projectile that ends tells its weapon, or the weapon would go on with a charge that is gone.
+        for (IObject* o : vector<IObject*>(*objectManager->m_currentDestroyList))
+            if (o->queryInterface(IID_IProjectileObject)) for (GenericFireArm* g : guns) if (g) g->projectileWasReset(o);
+        objectManager->destroyObjects();
+        return;
+    }
     if (op == "events") { eventManager->processEvents(real(w[1])); return; }
     if (op == "all") { objectManager->updateObjects(real(w[1]), UpdateFreqencyType(number(w[2])), 3); return; }
     if (op == "kill")
