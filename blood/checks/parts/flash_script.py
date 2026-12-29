@@ -68,6 +68,7 @@ TEXTS = ["", "0", "1", "-1", "12", "3.5", "0x1F", "1e3", " 7", "7 ", "abc", "ABC
 NUMBERS = [0.0, -0.0, 1.0, -1.0, 2.0, 3.0, 0.5, -0.5, 1.5, 2.5, 0.1, 100.0, 255.0, 256.0, 65535.0, 65536.0, 1e6, 1e15, 1e16, 1e21, 1e300,
            1e-7, 1.0 / 3, 123456.789, 2147483647.0, 2147483648.0, -2147483648.0, -2147483649.0, 4294967295.0, 4294967296.0, 9.3e18,
            float("inf"), float("-inf"), float("nan"), 5e-324, 16777217.0, -123.456]
+WIDE = ["\u00e4\u00f6\u20ac", "\U0001f600x", "a\u00e9b\u20acc", "\u4e2d\u6587"]
 EDGES = NUMBERS + TEXTS + [True, False, (2, b""), (3, b"")]
 # The C library's pow is one step off the nearest number here; exact.blood gives the nearest.
 LIBRARY_ROUNDS = ("pow", 1e21, "10")
@@ -431,14 +432,14 @@ def library_case(r):
     just past an edge. Every result and every list or text afterwards is told."""
     w = Writer(r)
     whole = lambda: push(r.choice([r.randrange(-6, 9), r.randrange(-6, 9), r.choice(NUMBERS), (2, b""), (3, b"")]))
-    word = lambda: push(r.choice(TEXTS))
+    word = lambda: push(r.choice(TEXTS if r.random() < 0.7 else WIDE))
     told = lambda actions: actions + push(1) + push("say") + act(0x3D) + act(0x17)
     given = lambda *kinds: b"".join(r.choice(kinds)() for _ in range(n)) + push(n)
     out = []
-    for _ in range(r.randrange(8, 20)):
-        k, n = r.randrange(9), r.choice([0, 1, 1, 2, 2, 2, 3])
+    for i in range(r.randrange(8, 20)):
+        k, n = r.randrange(9) if i else 0, r.choice([0, 1, 1, 2, 2, 2, 3])
         if k == 0:
-            size = r.randrange(7)
+            size = r.randrange(1, 7) if i == 0 else r.randrange(7)
             out.append(push("list") + b"".join(r.choice([whole, word, w.literal])() for _ in range(size)) + push(size) + act(0x42) + act(0x1D))
         elif k < 4:
             name = r.choice(LIST_METHODS)
