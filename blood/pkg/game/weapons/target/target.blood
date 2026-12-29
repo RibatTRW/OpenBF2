@@ -67,30 +67,33 @@ pub fn init_component(mut t: Target, on_lock_found: bool, connection_effect_foun
 
 pub fn pre_update() -> bool { false }
 
-/// The lock is dropped when the target is no longer active or is out of range; the connection effect's
-/// flags follow the missile connection state.
+/// The lock is dropped when the target is no longer active or is out of range, keeping the same target. When a
+/// connection effect exists, returns whether it is shown this tick: `Some(true)` sets its flags and
+/// `Some(false)` clears them, as TargetComp::updateComponent calls updateFlags.
 pub fn update_component(
     mut t: Target,
     tt: TargetTemplate,
     target: Option<(i32, game.Vec3, bool)>,
     weapon_position: game.Vec3,
-) {
+) -> Option<bool> {
     if target is .Some(info) {
         let x = info.1.x - weapon_position.x
         let y = info.1.y - weapon_position.y
         let z = info.1.z - weapon_position.z
         let distance = std.f32.sqrt(x * x + y * y + z * z)
-        if s_lock_active(t) && (!info.2 || distance > tt.max_distance) {
-            set_target_object(mut t, tt, .None, false, .None, true, .None)
+        let current = get_target_object(t)
+        if t.target_lock && (!info.2 || distance > tt.max_distance) {
+            set_target_object(mut t, tt, current, false, .None, false, .None)
         }
+    }
+    if t.connection_effect {
+        .Some(has_missile_connection(t, tt))
+    } else {
+        .None
     }
 }
 
-priv fn s_lock_active(t: Target) -> bool { t.target_lock }
-
 pub fn is_selectable() -> bool { true }
-
-@derive(Copy, Eq) pub enum FireOutcome { Fired, Blocked }
 
 /// requestFire: when the weapon is an on-lock alternate, firing may toggle the alternate weapon. The
 /// tick of the toggle and whether busy stopped it are recorded in the result.
@@ -150,7 +153,7 @@ pub fn enable_base(mut t: Target, player_id: Option<i32>, target_exists: bool) -
 }
 
 pub fn disable_base(mut t: Target, tt: TargetTemplate) {
-    set_target_object(mut t, tt, .None, false, .None, true, .None)
+    set_target_object(mut t, tt, .None, false, .None, false, .None)
 }
 
 pub fn stop_base() {}
@@ -369,7 +372,8 @@ pub fn multi_update_component(mut s: MultiTarget, t: MultiTemplate, env: SeekEnv
     if system == .LaserGuided {
         if get_target_object(s.base) is .Some(_) {
             if env.target_active {
-                if s.acquired_feedback_pending && (s.target_change_tick + 35).to_u32() < env.tick {
+                let now_signed = env.tick.to_i32()
+                if s.acquired_feedback_pending && s.target_change_tick + 35 < now_signed {
                     if env.player_present && env.local_human && !env.is_ai {
                         out.radio.push(1)
                     }
@@ -388,24 +392,25 @@ pub fn multi_update_component(mut s: MultiTarget, t: MultiTemplate, env: SeekEnv
         if candidate == current {
             if s.losing_lock { s.losing_lock = false }
         } else if !has_target_lock(s.base) {
-            set_target_object(mut s.base, t.base, candidate, false, env.candidate_root, true, .None)
+            multi_set_target_object(mut s, t, candidate, false, env.candidate_root, env.tick, candidate.is_some(), mut out)
         } else {
             if !s.losing_lock {
                 s.losing_lock = true
                 s.transition_tick = env.tick
             }
             if s.transition_tick + t.lose_lock_delay_ticks.to_u32() < env.tick {
-                set_target_object(mut s.base, t.base, candidate, false, .None, true, .None)
+                multi_set_target_object(mut s, t, candidate, false, .None, env.tick, candidate.is_some(), mut out)
                 s.losing_lock = false
             }
         }
     }
 
     let current = get_target_object(s.base)
+    let now_signed = env.tick.to_i32()
     if current.is_some() && !has_target_lock(s.base)
-        && (s.target_change_tick + t.lock_delay_ticks).to_u32() < env.tick
+        && s.target_change_tick + t.lock_delay_ticks < now_signed
     {
-        multi_set_target_object(mut s, t, current, true, env.current_root, env.tick, true, mut out)
+        multi_set_target_object(mut s, t, current, true, env.current_root, env.tick, current.is_some(), mut out)
         s.acquired_feedback_pending = true
     }
 }
@@ -423,7 +428,7 @@ pub fn multi_set_target_object(
     mut out: MultiOutput,
 ) {
     let changed = target != get_target_object(s.base)
-    set_target_object(mut s.base, t.base, target, locked, vehicle, true, .None)
+    set_target_object(mut s.base, t.base, target, locked, vehicle, false, .None)
     if (target.is_none() || target_is_target_object_template) && changed {
         if target.is_some() { s.target_change_tick = tick.to_i32() }
         s.acquired_feedback_pending = false
@@ -457,20 +462,16 @@ pub fn multi_post_fire(
     mut out: MultiOutput,
 ) {
     if projectile is .None { return }
-    let id = projectile ?? 0
     let target = get_target_object(s.base)
     if target.is_some() && env.player_present && env.local_human {
         out.radio.push(3)
     }
     if target.is_some() { s.target_change_tick = -70 }
     out.projectile_target = .Some(if has_target_lock(s.base) { target } else { .None })
-    multi_projectile_note(id)
 }
 
-priv fn multi_projectile_note(_id: i32) {}
-
-pub fn multi_disable(mut s: MultiTarget, t: MultiTemplate) {
-    set_target_object(mut s.base, t.base, .None, false, .None, true, .None)
+pub fn multi_disable(mut s: MultiTarget, t: MultiTemplate, mut out: MultiOutput) {
+    multi_set_target_object(mut s, t, .None, false, .None, 0, false, mut out)
 }
 
 pub fn multi_busy() -> bool { false }
@@ -532,7 +533,8 @@ pub struct LpEnv {
     weapon_root_radius: f32,
     weapon_team: Option<i32>,
     projectile: Option<LpProjectile>,
-    target_root_radius: f32,
+    /// The range from the projectile template's seek component, which limits getMaxTargetDistance.
+    projectile_seek_max_distance: Option<f32>,
 }
 
 pub struct LpCalls {
@@ -540,7 +542,8 @@ pub struct LpCalls {
     projectile_target: Option<Option<i32>> = .None
     toggled: bool = false
     destroyed: Option<i32> = .None
-    fire_message: Option<(i32, i32)> = .None
+    fire_message: Option<(i32, i32, f32)> = .None
+    direction_event: Option<(game.Vec3, game.Vec3)> = .None
     camera_disabled: bool = false
     target_player_set: Option<(i32, i32)> = .None
     created_target: bool = false
@@ -554,6 +557,8 @@ pub struct LpTarget {
     last_update_tick: u32 = 0
     current_projectile: Option<i32> = .None
     owned_target: Option<i32> = .None
+    /// The target object's active state, as last seen by this component.
+    target_active: bool = false
 }
 
 pub fn LpTarget.new() -> LpTarget { LpTarget { base: Target {} } }
@@ -591,7 +596,7 @@ pub fn lp_projectile_was_reset(
     mut calls: LpCalls,
 ) {
     if s.current_projectile.is_some() && s.current_projectile == projectile {
-        set_target_object(mut s.base, t.base, get_target_object(s.base), false, .None, true, .None)
+        lp_set_target_object(mut s, t, get_target_object(s.base), false, .None, s.target_active, mut calls)
     }
     if s.current_projectile.is_some() {
         s.current_projectile = .None
@@ -604,36 +609,32 @@ pub fn lp_projectile_was_reset(
 
 pub fn lp_destroy(mut s: LpTarget, t: LpTemplate, mut calls: LpCalls) {
     if s.owned_target is .Some(id) { calls.destroyed = .Some(id) }
-    set_target_object(mut s.base, t.base, .None, false, .None, true, .None)
+    lp_set_target_object(mut s, t, .None, false, .None, s.target_active, mut calls)
 }
 
-pub fn lp_fire_stop(s: LpTarget, tt: TargetTemplate, target_time_to_live: f32, child: bool, mut calls: LpCalls) {
+pub fn lp_fire_stop(s: LpTarget, tt: TargetTemplate, target_time_to_live: f32, mut calls: LpCalls) {
     let system = get_target_system(tt)
     let target = get_target_object(s.base)
-    if system != .WireGuided && system != .TVGuided && target is .Some(id) && child {
-        calls.fire_message = .Some((id, 30))
+    if system != .WireGuided && system != .TVGuided && target is .Some(id) {
+        calls.fire_message = .Some((id, 30, target_time_to_live))
     }
 }
 
 pub fn lp_enable(mut s: LpTarget, player_id: Option<i32>, mut calls: LpCalls) {
     s.base.target_object = s.owned_target
-    let existing = s.base.target_object
-    if existing.is_some() {
-        if player_id is .Some(id) { calls.target_player_set = .Some((existing ?? 0, id)) }
+    if enable_base(mut s.base, player_id, s.base.target_object.is_some()) is .Some(set) {
+        calls.target_player_set = .Some(set)
     }
-    let _ = enable_base(mut s.base, player_id, s.base.target_object.is_some())
 }
 
-pub fn lp_disable(mut s: LpTarget, t: LpTemplate, mut calls: LpCalls) {
-    if s.current_projectile is .Some(id) && lp_in_camera(s, id) { calls.camera_disabled = true }
+pub fn lp_disable(mut s: LpTarget, t: LpTemplate, projectile_in_camera: bool, mut calls: LpCalls) {
+    if s.current_projectile.is_some() && projectile_in_camera { calls.camera_disabled = true }
     s.current_projectile = .None
-    set_target_object(mut s.base, t.base, .None, false, .None, true, .None)
+    lp_set_target_object(mut s, t, .None, false, .None, s.target_active, mut calls)
 }
 
-priv fn lp_in_camera(_s: LpTarget, _id: i32) -> bool { false }
-
-pub fn lp_reload(mut s: LpTarget, t: LpTemplate) {
-    set_target_object(mut s.base, t.base, get_target_object(s.base), false, .None, true, .None)
+pub fn lp_reload(mut s: LpTarget, t: LpTemplate, mut calls: LpCalls) {
+    lp_set_target_object(mut s, t, get_target_object(s.base), false, .None, s.target_active, mut calls)
     if t.disable_guidance_on_reload { s.current_projectile = .None }
     s.base.reload_latch = true
 }
@@ -644,14 +645,17 @@ pub fn lp_post_fire(
     projectile: Option<i32>,
     start: game.Vec3,
     end: game.Vec3,
+    env: LpEnv,
+    tick: u32,
+    mut traces: QueueTraces,
+    mut calls: LpCalls,
 ) {
     s.current_projectile = projectile
-    let empty_env = LpEnv {
-        is_server: true, weapon_root: 0, weapon_root_radius: 0.0, weapon_team: .None, projectile: .None, target_root_radius: 0.0
+    if projectile is .Some(_) {
+        calls.projectile_target = .Some(get_target_object(s.base))
     }
-    let empty_traces = QueueTraces.new([])
-    let empty_calls = LpCalls {}
-    lp_update_target_object(mut s, t, start, end, empty_env, 0, mut empty_traces, mut empty_calls)
+    let e = env.clone()
+    lp_update_target_object(mut s, t, start, end, e, tick, mut traces, mut calls)
 }
 
 pub fn lp_set_current_projectile(mut s: LpTarget, projectile: Option<i32>) {
@@ -672,10 +676,11 @@ pub fn lp_request_fire(
     has_player: bool,
     player_vehicle_is_pco: bool,
     alternate_busy: bool,
+    mut calls: LpCalls,
 ) -> FireResult {
     if alternate {
         if is_server {
-            set_target_object(mut s.base, t.base, get_target_object(s.base), false, .None, true, .None)
+            lp_set_target_object(mut s, t, get_target_object(s.base), false, .None, s.target_active, mut calls)
         }
         return FireResult { fired: true, toggled: false, last_tick: .None }
     }
@@ -696,12 +701,15 @@ pub fn lp_set_target_object(
     mut calls: LpCalls,
 ) {
     let _ = get_weapon_state(s.base, t.base)
-    set_target_object(mut s.base, t.base, target, locked, vehicle, true, .None)
+    set_target_object(mut s.base, t.base, target, locked, vehicle, false, .None)
     let current = get_target_object(s.base)
     if locked {
-        if current is .Some(id) { calls.target_active_calls.push((id, true)) }
+        if current is .Some(id) { calls.target_active_calls.push((id, true)); s.target_active = true }
     } else if current is .Some(id) && target_active {
         calls.target_active_calls.push((id, false))
+        s.target_active = false
+    } else if current.is_none() {
+        s.target_active = false
     }
 }
 
@@ -717,14 +725,14 @@ pub fn lp_set_target_direction(
     mut calls: LpCalls,
 ) {
     if get_target_system(t.base) == .TVGuided && !is_server {
-        calls.radio.push(4)
+        calls.direction_event = .Some((start, end))
     }
     let e = env.clone()
     lp_update_target_object(mut s, t, start, end, e, tick, mut traces, mut calls)
 }
 
 /// One updateComponent: the wire-guided ray refresh runs when the update interval plus the tick count
-/// exceeds the last update tick, then the base update runs.
+/// exceeds the last update tick, then the base update runs. Returns the connection effect flags change.
 pub fn lp_update_component(
     mut s: LpTarget,
     t: LpTemplate,
@@ -736,7 +744,7 @@ pub fn lp_update_component(
     end: game.Vec3,
     mut traces: QueueTraces,
     mut calls: LpCalls,
-) {
+) -> Option<bool> {
     if get_target_system(t.base) == .WireGuided
         && t.update_interval_ticks.to_u32() + tick > s.last_update_tick
     {
@@ -767,28 +775,27 @@ pub fn lp_update_target_object(
         return
     }
 
-    let weapon_root = env.weapon_root
     let lock_candidate = false
     let no_projectile: Option<LpProjectile> = .None
     let projectile = if s.current_projectile.is_some() { env.projectile.clone() } else { no_projectile }
+    let seek_max = env.projectile_seek_max_distance
+    let target_distance_limit = get_max_target_distance(t.base, seek_max)
 
     if get_target_system(t.base) != .WireGuided {
         lock_candidate = true
     } else if projectile is .Some(p) {
         let delta = vec_sub(p.position, start)
         let distance = vec_length(delta)
-        if distance > get_max_target_distance(t.base, .None) {
-            set_target_object(mut s.base, t.base, get_target_object(s.base), false, .None, env.is_server, .None)
+        if distance > target_distance_limit {
+            lp_set_target_object(mut s, t, get_target_object(s.base), false, .None, s.target_active, mut calls)
             return
         }
         let answer = queue_next(mut traces)
         if answer.terrain_hit {
-            set_target_object(mut s.base, t.base, get_target_object(s.base), false, .None, env.is_server, .None)
+            lp_set_target_object(mut s, t, get_target_object(s.base), false, .None, s.target_active, mut calls)
             return
         }
-        let root_radius = weapon_root
-        let _ = root_radius
-        let root_radius_value = env.target_root_radius
+        let root_radius_value = env.weapon_root_radius
         if distance > root_radius_value + p.radius {
             let along = vec_normalise(delta)
             let line_start = vec_add_scaled(start, along, root_radius_value)
@@ -797,7 +804,7 @@ pub fn lp_update_target_object(
             let _ = line_dir
             let answer = queue_next(mut traces)
             if answer.line_hit is .Some(hit) && hit != p.id {
-                set_target_object(mut s.base, t.base, get_target_object(s.base), false, .None, env.is_server, .None)
+                lp_set_target_object(mut s, t, get_target_object(s.base), false, .None, s.target_active, mut calls)
                 return
             }
         }
@@ -805,12 +812,12 @@ pub fn lp_update_target_object(
     }
 
     if get_target_object(s.base) is .None {
-        set_target_object(mut s.base, t.base, .None, false, .None, env.is_server, .None)
+        lp_set_target_object(mut s, t, .None, false, .None, s.target_active, mut calls)
         return
     }
 
     let direction = vec_normalise(vec_sub(end, start))
-    let maximum = get_max_target_distance(t.base, .None)
+    let maximum = target_distance_limit
     let maximum_end = vec_add_scaled(start, direction, maximum)
     let terrain = queue_next(mut traces)
     let hit_terrain = terrain.terrain_hit
@@ -829,20 +836,19 @@ pub fn lp_update_target_object(
     let target = get_target_object(s.base)
     if hit_object is .Some(hit) {
         chosen = line.line_point
-        set_target_object(mut s.base, t.base, target, lock_candidate, line.line_root, env.is_server, .None)
+        lp_set_target_object(mut s, t, target, lock_candidate, line.line_root, s.target_active, mut calls)
         let _ = hit
     } else if hit_terrain {
         chosen = terrain.terrain_point
-        set_target_object(mut s.base, t.base, target, lock_candidate, .None, env.is_server, .None)
+        lp_set_target_object(mut s, t, target, lock_candidate, .None, s.target_active, mut calls)
     } else if !t.base.set_target_at_max_distance {
-        set_target_object(mut s.base, t.base, target, false, .None, env.is_server, .None)
+        lp_set_target_object(mut s, t, target, false, .None, s.target_active, mut calls)
     } else {
         let target_distance = 1000.0
         if projectile is .Some(p) { target_distance = p.max_target_distance }
         chosen = vec_add_scaled(start, direction, target_distance - env.weapon_root_radius)
-        set_target_object(mut s.base, t.base, target, lock_candidate, .None, env.is_server, .None)
+        lp_set_target_object(mut s, t, target, lock_candidate, .None, s.target_active, mut calls)
     }
-    let _ = weapon_root;
 
     if get_target_object(s.base) is .Some(id) {
         calls.positioned = .Some((id, chosen))

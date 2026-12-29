@@ -91,17 +91,16 @@ pub fn calc_recoil_vectors(mut t: SoldierBasedTemplate) {
 }
 
 /// One draw of a distribution, as sampleDistribution in SoldierBasedRecoilComp.cpp does it on the client:
-/// the sign draw comes before the value draw.
-pub fn sample_distribution(d: Distribution, mut r: game.weapons.spread.Random, mut cache: game.weapons.spread.NormalCache) -> f32 {
-    let sign = if d.relative && game.weapons.spread.random_unit(mut r) <= 0.5 { -1.0 } else { 1.0 }
-    let result: f32 = 0.0
-    match d.kind {
-        .None => { result = d.value }
-        .Uniform => { result = d.value + (d.variation - d.value) * game.weapons.spread.random_unit(mut r) }
-        .Exponential => { result = -d.value * std.f32.ln(game.weapons.spread.random_unit(mut r)) }
-        .Normal => { result = (d.value.to_f64() + game.weapons.spread.get_normal(mut r, mut cache).to_f64() * d.variation.to_f64()).to_f32() }
+/// the sign draw comes before the value draw, and the second normal sample travels in `second`.
+pub fn sample_distribution(d: Distribution, mut seed: u32, mut second: Option<f32>) -> f32 {
+    let draw = match d.kind {
+        .None => game.weapons.fire.Draw.Fixed
+        .Uniform => game.weapons.fire.Draw.Uniform
+        .Exponential => game.weapons.fire.Draw.Exponential
+        .Normal => game.weapons.fire.Draw.Normal
     }
-    result * sign
+    game.weapons.fire.draw(mut seed, mut second,
+        game.weapons.fire.Spread { draw: draw, value: d.value, variation: d.variation, relative: d.relative })
 }
 
 // WeaponBasedRecoilComp.
@@ -112,12 +111,14 @@ pub struct WeaponBasedRecoil {
     return_end_tick: u32 = 0
 }
 
-/// The client's tick conversion of TickConversion.h: 0 minus the truncated count.
+/// The client's tick conversion of TickConversion.h: 0 minus the truncated count. The subtraction wraps.
+@overflow(wrap)
 pub fn recoil_ticks(period: f32) -> u32 {
     let product = period * -30.0
     0 - std.f32.trunc(product * 0.5).to_i64().to_u32()
 }
 
+@overflow(wrap)
 pub fn recoil_return_ticks(period: f32) -> u32 {
     let product = period * -30.0
     0 - std.f32.trunc(product).to_i64().to_u32()
@@ -183,7 +184,7 @@ pub struct WeaponFireSide {
     /// The radius of the explosion that force above 5 asks for (at most 12).
     explosion_radius: Option<f32>
     /// Camera recoil impulse speed and size when the weapon's parent chain has a player-control object.
-    camera_impulse: Option<f32>
+    camera_impulse: Option<(f32, f32)>
 }
 
 /// The timer and snapshot part of WeaponBasedRecoilComp::postFire. `has_camera` is whether the parent chain
@@ -220,7 +221,7 @@ pub fn weapon_post_fire(
     let ret = recoil_return_ticks(t.recoil_speed_gb_period)
     s.return_end_tick = s.recoil_end_tick + ret
     if has_camera && camera_has_recoil && t.camera_recoil_size > 0.0 {
-        side.camera_impulse = .Some(t.camera_recoil_speed)
+        side.camera_impulse = .Some((t.camera_recoil_speed, t.camera_recoil_size))
     }
     side
 }
@@ -280,29 +281,25 @@ pub fn soldier_get_recoil(s: SoldierBasedRecoil, t: SoldierBasedTemplate, recoil
 
 /// One recalculation of the two recoil samples: a local seeded generator discards one draw because the
 /// game's input index seeds it. `input_index` is game->getCurrentInputIndex().
-pub fn soldier_calc_recoil(mut s: SoldierBasedRecoil, t: SoldierBasedTemplate, input_index: u32, cache: game.weapons.spread.NormalCache) -> game.weapons.spread.NormalCache {
-    if !t.has_recoil_force { return cache }
-    let r = game.weapons.spread.Random { seed: input_index & 0x7FFFFFFF }
-    let _ = game.weapons.spread.get_raw(mut r)
-    r.seed = r.seed & 0x7FFFFFFF
-    let c = cache.clone()
+pub fn soldier_calc_recoil(mut s: SoldierBasedRecoil, t: SoldierBasedTemplate, input_index: u32, mut second: Option<f32>) {
+    if !t.has_recoil_force { return }
+    let seed: u32 = input_index & 0x7FFFFFFF
+    let _ = game.weapons.fire.unit(mut seed)
+    seed = seed & 0x7FFFFFFF
     let modifier = soldier_get_recoil_force_modifier(s, t)
-    s.pitch_recoil = sample_distribution(t.recoil_force_up, mut r, mut c) * modifier
-    s.yaw_recoil = sample_distribution(t.recoil_force_left_right, mut r, mut c) * modifier
-    c
+    s.pitch_recoil = sample_distribution(t.recoil_force_up, mut seed, mut second) * modifier
+    s.yaw_recoil = sample_distribution(t.recoil_force_left_right, mut seed, mut second) * modifier
 }
 
 /// One postFire: sample a new recoil, advance the ring and write the tick when the parent chain holds a
 /// soldier. `parent_is_soldier` is whether any ancestor answers IID_ISoldier.
-pub fn soldier_post_fire(mut s: SoldierBasedRecoil, t: SoldierBasedTemplate, input_index: u32, tick: u32, parent_is_soldier: bool, cache: game.weapons.spread.NormalCache) -> game.weapons.spread.NormalCache {
+pub fn soldier_post_fire(mut s: SoldierBasedRecoil, t: SoldierBasedTemplate, input_index: u32, tick: u32, parent_is_soldier: bool, mut second: Option<f32>) {
     if t.has_recoil_force && parent_is_soldier {
-        let c = soldier_calc_recoil(mut s, t, input_index, cache)
+        soldier_calc_recoil(mut s, t, input_index, mut second)
         s.current_recoil_index += 1
         if s.current_recoil_index > 9 { s.current_recoil_index = 0 }
         s.recoil_ticks_at[s.current_recoil_index.to_u64()] = tick
-        return c
     }
-    cache
 }
 
 pub fn soldier_get_pitch_recoil(s: SoldierBasedRecoil, t: SoldierBasedTemplate, tick: u32, dev_mod: f32) -> f32 {
@@ -321,16 +318,14 @@ pub fn soldier_update(
     flags: u32,
     parent_is_soldier: bool,
     input_index: u32,
-    cache: game.weapons.spread.NormalCache,
-) -> game.weapons.spread.NormalCache {
-    let c = cache.clone()
-    if flags & 4 == 0 || !t.has_recoil_force { return c }
+    mut second: Option<f32>,
+) {
+    if flags & 4 == 0 || !t.has_recoil_force { return }
     for i in 0..10 {
         if s.recoil_ticks_at[i] == tick && parent_is_soldier {
-            c = soldier_calc_recoil(mut s, t, input_index, c)
+            soldier_calc_recoil(mut s, t, input_index, mut second)
         }
     }
-    c
 }
 
 /// The recoil template and the component's own state, kept together inside the gun's parts.

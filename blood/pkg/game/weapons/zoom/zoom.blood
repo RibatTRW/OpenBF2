@@ -95,7 +95,6 @@ pub struct DefaultZoom {
     pending_fov: bool = false
     dword28: i32 = 0
     waiting_for_busy: bool = false
-    zoom_lod_now: i32 = 0
 }
 
 pub fn DefaultZoom.new() -> DefaultZoom { DefaultZoom {} }
@@ -333,8 +332,8 @@ pub struct ToggleCameraTemplate {
 
 pub struct ToggleCamera {
     prev_camera_id: i32 = 0
+    /// The weak pointer holds a projectile; whether it is in its camera is asked live by the caller.
     projectile: bool = false
-    in_projectile_camera: bool = false
 }
 
 pub fn ToggleCamera.new() -> ToggleCamera { ToggleCamera {} }
@@ -350,8 +349,8 @@ pub fn fire_allowed(t: ToggleCameraTemplate, has_pco: bool, active_camera_id: i3
     allowed || t.allow_untoggled_fire
 }
 
-pub fn request_fire(t: ToggleCameraTemplate, s: ToggleCamera, released: bool, alternate: bool, has_pco: bool, active_camera_id: i32, player_is_ai: bool) -> bool {
-    if s.projectile && s.in_projectile_camera { return false }
+pub fn request_fire(t: ToggleCameraTemplate, s: ToggleCamera, released: bool, alternate: bool, has_pco: bool, active_camera_id: i32, player_is_ai: bool, in_projectile_camera: bool) -> bool {
+    if s.projectile && in_projectile_camera { return false }
     fire_allowed(t, has_pco, active_camera_id, player_is_ai)
 }
 
@@ -359,8 +358,8 @@ pub fn allow_target_seek(t: ToggleCameraTemplate, has_pco: bool, active_camera_i
     fire_allowed(t, has_pco, active_camera_id, player_is_ai)
 }
 
-pub fn get_change_camera_id(t: ToggleCameraTemplate, s: ToggleCamera, has_pco: bool, active_camera_id: i32) -> i32 {
-    if !s.projectile || !s.in_projectile_camera { return t.change_camera_id }
+pub fn get_change_camera_id(t: ToggleCameraTemplate, s: ToggleCamera, has_pco: bool, active_camera_id: i32, in_projectile_camera: bool) -> i32 {
+    if !s.projectile || !in_projectile_camera { return t.change_camera_id }
     if !has_pco { return t.change_camera_id }
     active_camera_id
 }
@@ -368,11 +367,11 @@ pub fn get_change_camera_id(t: ToggleCameraTemplate, s: ToggleCamera, has_pco: b
 pub fn get_camera_nr_camera() -> i32 { 0 }
 pub fn get_prev_camera_id(s: ToggleCamera) -> i32 { s.prev_camera_id }
 
-pub fn toggle_reset(mut s: ToggleCamera) { s.projectile = false; s.in_projectile_camera = false }
+pub fn toggle_reset(mut s: ToggleCamera) { s.projectile = false }
 
-/// A projectile event sets or clears the weak projectile the toggle camera follows.
-pub fn post_fire(mut s: ToggleCamera, has_projectile: bool, in_projectile_camera: bool) {
-    if has_projectile { s.projectile = true; s.in_projectile_camera = in_projectile_camera }
+/// A projectile event sets the weak projectile the toggle camera follows. A null projectile leaves it as it was.
+pub fn post_fire(mut s: ToggleCamera, has_projectile: bool) {
+    if has_projectile { s.projectile = true }
 }
 
 /// The camera side effects of enable/toggle/changeTarget, recorded as calls for the caller.
@@ -395,10 +394,11 @@ pub fn toggle_toggle(
     active_camera_id: i32,
     first_person: bool,
     has_alt_gui: bool,
+    in_projectile_camera: bool,
 ) -> CameraCalls {
     let calls = CameraCalls.none()
     if message != 7 { return calls }
-    if s.projectile && s.in_projectile_camera {
+    if s.projectile && in_projectile_camera {
         if has_pco { calls.set_camera = .Some(s.prev_camera_id) }
         s.prev_camera_id = 0
     } else if t.change_camera_id != -1 {
@@ -420,7 +420,7 @@ pub fn toggle_toggle(
     calls
 }
 
-pub fn enable(t: ToggleCameraTemplate, has_pco: bool, first_person: bool, has_alt_gui: bool) -> CameraCalls {
+pub fn enable(t: ToggleCameraTemplate, has_pco: bool, is_first_person: bool) -> CameraCalls {
     let calls = CameraCalls.none()
     if t.start_camera_id == -1 { return calls }
     if !has_pco { return calls }
@@ -428,13 +428,21 @@ pub fn enable(t: ToggleCameraTemplate, has_pco: bool, first_person: bool, has_al
     if t.start_camera_view_mode != -1 {
         calls.set_view_mode = .Some((t.start_camera_view_mode, 0))
     }
-    if first_person && has_alt_gui { calls.hud_event = true }
+    if is_first_person { calls.hud_event = true }
     calls
 }
 
-pub fn change_target(t: ToggleCameraTemplate, target_id: i32, has_pco: bool, camera_exists: bool) -> CameraCalls {
+pub fn change_target(
+    s: ToggleCamera,
+    t: ToggleCameraTemplate,
+    target_id: i32,
+    has_pco: bool,
+    camera_exists: bool,
+    active_camera_id: i32,
+    in_projectile_camera: bool,
+) -> CameraCalls {
     let calls = CameraCalls.none()
-    let camera_id = t.change_camera_id
+    let camera_id = get_change_camera_id(t, s, has_pco, active_camera_id, in_projectile_camera)
     if camera_id == -1 { return calls }
     if has_pco && camera_exists {
         calls.set_trace_object = .Some(target_id)
