@@ -5,13 +5,6 @@ namespace game.damage
 @overflow(wrap) priv fn plus32(a: u32, b: u32) -> u32 { a + b }
 
 pub fn is_dedicated() -> bool { false }
-/// The client's own settings that the C++ client reads before it plays an effect.
-pub fn use_force_destroy() -> bool { false }
-pub fn game_status() -> i32 { 1 }
-pub fn invulnerable_time() -> f32 { 1.0 }
-pub fn invulnerable_time_after_wreck() -> f32 { 1.0 }
-pub fn max_soldier_wreck_time() -> f32 { 60.0 }
-pub fn team_damage_limit() -> f32 { 0.0 }
 
 pub fn ceil_f32(x: f32) -> f32 {
     let t = x.to_i32()
@@ -23,6 +16,13 @@ pub fn ceil_f32(x: f32) -> f32 {
 
 pub fn world_time(w: game.World) -> f32 { w.events.time.to_f32() }
 
+/// The terrain height at a world position. A loaded heightmap supplies it; with none attached it is 0.
+pub fn ground_height_at(w: game.World, x: f32, z: f32) -> f32 {
+    let _ = x
+    let _ = z
+    w.damage.ground_height
+}
+
 pub fn trow(w: game.World, a: Armor) -> u64 { w.damage.templates.find(a.template) ?? 0 }
 
 pub fn add_armor(mut w: game.World, object: game.objects.ObjectId, template: u64) -> u64 {
@@ -32,11 +32,31 @@ pub fn add_armor(mut w: game.World, object: game.objects.ObjectId, template: u64
     let i = w.damage.armors.len()
     w.damage.armors.push(Armor {
         object: .Some(object), template, hit_points: hp, previous_hit_points: hp
-        invulnerable_until_tick: plus32(w.tick, (30.0 * invulnerable_time()).to_i32().to_u32())
+        invulnerable_until_tick: plus32(w.tick, (30.0 * w.damage.invulnerable_time).to_i32().to_u32())
         col_objects: [0; 16], col_values: [0.0; 16]
     })
+    game.objects.set_armour(mut w, object, .Some(i))
     w.damage.armors[i].status = status_of(w, i)
+    init_damage(mut w, i);
     i
+}
+
+/// `ArmorGLComp::init`'s geometry arm: initialise the root's damage state and show damage as dirt
+/// when hit points exceed the threshold. `ResetStrategicObject` runs at the end of init.
+priv fn init_damage(mut w: game.World, i: u64) {
+    let a = w.damage.armors[i]
+    let tr = trow(w, a)
+    if a.object is .Some(o) {
+        let root = game.objects.root_of(mut w, o)
+        if game.damage.geometry_of(w, root) is .Some(_) {
+            game.damage.geometry_init_damage_state(mut w, root)
+            if a.hit_points > w.damage.templates.rows[tr].show_damage_as_dirt {
+                game.damage.geometry_show_damage(mut w, root, 1, 0)
+                w.damage.armors[i].damage_dirt_shown = true
+            }
+        }
+    }
+    reset_strategic_object(mut w, i)
 }
 
 /// 0 alive, 1 a wreck, 2 gone (at or below the wreck floor).
@@ -151,6 +171,101 @@ pub fn is_inside_repair_radius(w: game.World, i: u64, position: game.Vec3) -> bo
     false
 }
 
+// Wreck shape and collision.
+
+/// `setUseDestroyedLod`: soldiers keep their shape; others switch the whole root tree, collision and the
+/// destroyable-event reset.
+pub fn set_use_destroyed_lod(mut w: game.World, i: u64, use_destroyed: bool, from_init: bool) {
+    let a = w.damage.armors[i]
+    let .Some(o) = a.object else { return }
+    if game.objects.class_of(w, o) == .Soldier { return }
+    let root = game.objects.root_of(mut w, o)
+    let tr = trow(w, a)
+    let hide = w.damage.templates.rows[tr].hide_children_on_spectacular_death
+    game.damage.set_lod_recursive(mut w, a.object, root, use_destroyed, a.byte238, hide)
+    let can_repair = w.damage.templates.rows[tr].can_be_repaired_when_wreck
+    let destroyable = game.objects.class_of(w, o) == .DestroyableObject
+    game.damage.set_collision_recursive(mut w, o, root, use_destroyed, can_repair, destroyable)
+    if !use_destroyed && !from_init && game.objects.class_of(w, o) == .DestroyableObject {
+        if w.damage.recording {
+            w.damage.started.push(Started { what: "event", numbers: [3, 18], floats: [], text: "" })
+        }
+    }
+    w.damage.armors[i].wreck_lod = use_destroyed
+    if game.damage.geometry_of(w, o) is .Some(g) {
+        w.damage.armors[i].wreck_collision = w.damage.geometries[g].collision_geometry ?? false
+    }
+}
+
+/// `ArmorGLComp::handleMessage`: message 39 re-applies the destroyed LOD and collision.
+pub fn handle_message(mut w: game.World, i: u64, message: i32) {
+    if message == 39 { set_use_destroyed_lod(mut w, i, true, false) }
+}
+
+/// Called from the object's message path: the nearest armour up the parent chain hears message 39 or 40.
+pub fn object_message(mut w: game.World, object: game.objects.ObjectId, message: i32) {
+    if message != 39 && message != 40 { return }
+    if message == 39 {
+        let above: Option<game.objects.ObjectId> = .Some(object)
+        while above is .Some(o) {
+            if game.objects.get(w, o).armour is .Some(armour) {
+                handle_message(mut w, armour, message)
+                return
+            }
+            above = game.objects.get(w, o).parent
+        }
+    }
+}
+
+/// The strategic key the C++ builds: name plus the index as one character.
+fn strategic_key(w: game.World, i: u64) -> Option<str> {
+    let a = w.damage.armors[i]
+    if a.strategic_name.is_empty() || a.strategic_index < 0 { return .None }
+    let digit = a.strategic_index + 48
+    .Some("${a.strategic_name}${digit}")
+}
+
+/// Gives an armour the strategic component's name and index, as the object's component holds it.
+pub fn set_strategic_object(mut w: game.World, i: u64, name: str, index: i32) {
+    w.damage.armors[i].strategic_name = name.clone()
+    w.damage.armors[i].strategic_index = index
+}
+
+fn local_human_present(w: game.World) -> bool {
+    w.players.local is .Some(id) && game.rules.players.is_there(w, id)
+}
+
+fn holder_at(w: game.World, key: str) -> Option<i32> {
+    for k in 0..w.damage.strategic_holders.len() {
+        if w.damage.strategic_holders[k].key == key { return .Some(k.to_i32()) }
+    }
+    .None
+}
+
+/// `ResetStrategicObject`: with a local human and a strategic component, the holder's count returns to zero.
+pub fn reset_strategic_object(mut w: game.World, i: u64) {
+    if !local_human_present(w) { return }
+    let key = strategic_key(w, i) ?? return
+    match holder_at(w, key) {
+        .None => ()
+        .Some(k) => { w.damage.strategic_holders[k.to_u64()].destroyed = 0 }
+    }
+}
+
+/// `updateStrategicObject`: +1 when the object became a wreck, -1 when repaired, gated on the local human.
+pub fn update_strategic_object(mut w: game.World, i: u64, destroyed: bool) {
+    if !local_human_present(w) { return }
+    let key = strategic_key(w, i) ?? return
+    match holder_at(w, key) {
+        .None => ()
+        .Some(k) => {
+            let at = k.to_u64()
+            if destroyed { w.damage.strategic_holders[at].destroyed += 1 }
+            else { w.damage.strategic_holders[at].destroyed -= 1 }
+        }
+    }
+}
+
 // The tick and the effects.
 
 pub fn stop_all_effects(mut w: game.World, i: u64) {
@@ -161,7 +276,7 @@ pub fn stop_all_effects(mut w: game.World, i: u64) {
         let live = false
         for c in w.damage.armors[i].children { if c == id { live = true } }
         if live {
-            w.damage.stopped.push(id)
+            if w.damage.recording { w.damage.stopped.push(id) }
             let kept: Vec<u64> = []
             for c in w.damage.armors[i].children { if c != id { kept.push(c) } }
             w.damage.armors[i].children = kept
@@ -213,33 +328,42 @@ pub fn get_effect(mut w: game.World, i: u64) -> Option<i32> {
 }
 
 /// `getWreckEffect`: nonpositive states take an exact key with 0 as fallback; positive states scan backwards.
+/// The answer is the row whose effects run, or none when the state has no row or its row is `none`.
 pub fn get_wreck_effect(w: game.World, i: u64, state: i32) -> Option<i32> {
     let a = w.damage.armors[i]
     if a.cleared { return .None }
     let tr = trow(w, a)
     let rows = w.damage.templates.rows[tr].wreck_effects
     if rows.is_empty() { return .None }
+    let found: u64 = 0
+    let have = false
     if state <= 0 {
-        for k in 0..rows.len() { if rows[k].state == state { return .Some(state) } }
-        for k in 0..rows.len() { if rows[k].state == 0 { return .Some(0) } }
-        return .None
+        for k in 0..rows.len() { if rows[k].state == state { found = k; have = true; break } }
+        if !have {
+            for k in 0..rows.len() { if rows[k].state == 0 { found = k; have = true; break } }
+        }
+        if !have { return .None }
+    } else {
+        if rows[rows.len() - 1].state < state { return .None }
+        found = rows.len() - 1
+        let k = rows.len()
+        while k > 0 {
+            k -= 1
+            if rows[k].state < state { break }
+            found = k
+        }
     }
-    if rows[rows.len() - 1].state < state { return .None }
-    let found = rows[rows.len() - 1].state
-    let k = rows.len()
-    while k > 0 {
-        k -= 1
-        if rows[k].state < state { break }
-        found = rows[k].state
-    }
-    .Some(found)
+    if rows[found].none { return .None }
+    .Some(rows[found].state)
 }
 
 /// `playEffect`, client arm: plays the effects of the state getEffect selects, once per state change.
+/// Attached effects keep their own rotation and offset relative to the owner; world effects use an
+/// absolute transform, aligned to the last hit direction when the template asks for it.
 pub fn play_effect(mut w: game.World, i: u64) {
-    if use_force_destroy() || is_dedicated() { return }
+    if w.damage.force_destroy || is_dedicated() { return }
     if w.objects.precaching { return }
-    if game_status() != 1 { return }
+    if w.damage.game_status != 1 { return }
     let a = w.damage.armors[i]
     if a.cleared { return }
     let tr = trow(w, a)
@@ -259,26 +383,86 @@ pub fn play_effect(mut w: game.World, i: u64) {
             let world_space = w.damage.armors[i].byte188
             let owner = w.damage.armors[i].object
             let count: i32 = 0
+            let owner_matrix = if owner is .Some(o) { game.objects.placement(mut w, o) } else { game.IDENTITY }
             for e in effects {
-                // createObject always makes an object in the check's stand-in world; a real client drops a null.
                 let id = w.damage.next_effect_id
                 w.damage.next_effect_id += 1
                 if !world_space {
-                    w.damage.armors[i].effect_ids.push(id)
-                    w.damage.armors[i].children.push(id)
+                    if w.damage.recording {
+                        w.damage.armors[i].effect_ids.push(id)
+                        w.damage.armors[i].children.push(id)
+                    }
                     count += 1
-                    let origin = if owner is .Some(o) { game.objects.position(mut w, o) } else { game.NOWHERE }
-                    w.damage.played.push(PlayedEffect { name: e.name.clone(), attached: true, origin, right: game.NOWHERE, up: game.NOWHERE, forward: game.NOWHERE })
+                    let transform = game.damage.object_rotation(e.direction)
+                    transform.m[12] = e.position.x
+                    transform.m[13] = e.position.y
+                    transform.m[14] = e.position.z
+                    if w.damage.recording {
+                        w.damage.played.push(PlayedEffect { name: e.name.clone(), attached: true, transform })
+                    }
                 } else {
-                    let origin = if owner is .Some(o) { game.objects.position(mut w, o) } else { game.NOWHERE }
-                    let at = game.Vec3 { x: origin.x + e.position.x, y: origin.y + e.position.y, z: origin.z + e.position.z }
-                    w.damage.played.push(PlayedEffect { name: e.name.clone(), attached: false, origin: at, right: game.NOWHERE, up: game.NOWHERE, forward: game.NOWHERE })
+                    let align = w.damage.templates.rows[tr2].align_last_effect_to_hit_direction
+                    let transform = game.IDENTITY
+                    if align {
+                        let right = game.damage.row_of(transform, 0)
+                        let up = game.damage.row_of(transform, 4)
+                        let forward = game.damage.row_of(transform, 8)
+                        let hit = w.damage.armors[i].last_hit_direction
+                        if std.f32.abs(hit.x) < 0.000099999997 && std.f32.abs(hit.y) < 0.000099999997 {
+                            transform.m[0] = 0.0; transform.m[1] = 1.0; transform.m[2] = 0.0
+                            transform.m[4] = 0.0; transform.m[5] = 0.0; transform.m[6] = 0.0
+                            transform.m[8] = 0.0; transform.m[9] = 0.0; transform.m[10] = 0.0
+                            if hit.z < 0.0 {
+                                transform.m[8] = -1.0; transform.m[6] = -1.0
+                            } else {
+                                transform.m[8] = 1.0; transform.m[6] = 1.0
+                            }
+                        } else {
+                            let (r, f, u) = game.damage.make_orthonormal_basis(right, hit, up)
+                            transform.m[0] = r.x; transform.m[1] = r.y; transform.m[2] = r.z
+                            transform.m[4] = u.x; transform.m[5] = u.y; transform.m[6] = u.z
+                            transform.m[8] = f.x; transform.m[9] = f.y; transform.m[10] = f.z
+                        }
+                        let base = game.Vec3 { x: owner_matrix.m[12], y: owner_matrix.m[13], z: owner_matrix.m[14] }
+                        let o1 = game.damage.add_scaled(base, game.damage.row_of(owner_matrix, 8), e.position.z)
+                        let o2 = game.damage.add_scaled(o1, game.damage.row_of(owner_matrix, 4), e.position.y)
+                        let o3 = game.damage.add_scaled(o2, game.damage.row_of(owner_matrix, 0), e.position.x)
+                        transform.m[12] = o3.x
+                        transform.m[13] = o3.y
+                        transform.m[14] = o3.z
+                    } else {
+                        let local = game.damage.object_rotation(e.direction)
+                        let origin = game.damage.row_of(local, 12)
+                        let o1 = game.damage.add_scaled(origin, game.damage.row_of(local, 8), e.position.z)
+                        let o2 = game.damage.add_scaled(o1, game.damage.row_of(local, 4), e.position.y)
+                        let o3 = game.damage.add_scaled(o2, game.damage.row_of(local, 0), e.position.x)
+                        local.m[12] = o3.x
+                        local.m[13] = o3.y
+                        local.m[14] = o3.z
+                        let placed = local.then(owner_matrix)
+                        transform.m[0] = placed.m[0]; transform.m[1] = placed.m[1]; transform.m[2] = placed.m[2]
+                        transform.m[4] = placed.m[4]; transform.m[5] = placed.m[5]; transform.m[6] = placed.m[6]
+                        transform.m[8] = placed.m[8]; transform.m[9] = placed.m[9]; transform.m[10] = placed.m[10]
+                        transform.m[12] = placed.m[12]; transform.m[13] = placed.m[13]; transform.m[14] = placed.m[14]
+                    }
+                    if w.damage.recording {
+                        w.damage.played.push(PlayedEffect { name: e.name.clone(), attached: false, transform })
+                    }
                 }
             }
-            w.damage.armors[i].effect_count = count
+            if w.damage.recording { w.damage.armors[i].effect_count = count }
         }
     }
     w.damage.armors[i].last_damage_effects = chosen
+}
+
+/// `ArmorGLComp::destroy`: folds hit points to the wreck floor and plays the effects, twice on purpose.
+pub fn destroy(mut w: game.World, i: u64) {
+    if !w.damage.force_destroy && (!is_dedicated() || w.damage.game_status == 1) {
+        let wreck = game.damage.get_wreck_hit_points(w, i)
+        game.damage.set_hit_points(mut w, i, -wreck)
+        game.damage.play_effect(mut w, i)
+    }
 }
 
 /// `setHitPoints`: delegates and then clears the destroyed-effect suppression latch.
@@ -338,36 +522,37 @@ pub fn update_status(mut w: game.World, i: u64, hit_points: f32, notify: bool) {
         w.damage.armors[i].critically_damaged = true
         w.damage.armors[i].byte58 = true
         if w.damage.templates.rows[tr].can_be_destroyed {
-            let window = 30.0 * invulnerable_time_after_wreck()
+            let window = 30.0 * w.damage.invulnerable_time_after_wreck
             w.damage.armors[i].invulnerable_until_tick = plus32((window.to_i32()).to_u32(), w.tick)
         }
         w.damage.armors[i].last_hit_timeout = 10.0
         w.damage.armors[i].wreck_time = world_time(w)
         if w.damage.templates.rows[tr].wreck_delay <= 0.0099999998 {
-            // setUseDestroyedLod(true, false): geometry, collision and AI are absent in the check's stand-ins.
+            game.damage.set_use_destroyed_lod(mut w, i, true, false)
         } else if obj is .Some(o) {
             game.objects.post_message(mut w, o, 39, w.damage.templates.rows[tr].wreck_delay)
         }
         if notify && root_is_live && obj is .Some(o) {
-            w.damage.started.push(Started { what: "message", numbers: [24], floats: [], text: "" })
+            if w.damage.recording { w.damage.started.push(Started { what: "message", numbers: [24], floats: [], text: "" }) }
             game.objects.handle_message(mut w, o, 24)
         }
         if w.damage.templates.rows[tr].explosion_damage > 0.0 && obj is .Some(o) {
             let pos = game.objects.position(mut w, o)
-            w.damage.started.push(Started {
+            if w.damage.recording { w.damage.started.push(Started {
                 what: "explosion", numbers: [w.damage.templates.rows[tr].explosion_material],
                 floats: [std.f32.to_bits(w.damage.templates.rows[tr].explosion_radius), std.f32.to_bits(pos.x), std.f32.to_bits(pos.y), std.f32.to_bits(pos.z), std.f32.to_bits(w.damage.templates.rows[tr].explosion_damage), std.f32.to_bits(w.damage.templates.rows[tr].explosion_force)],
                 text: if w.damage.armors[i].last_hit_player is .Some(p) { "p" } else { "" }
-            })
+            }) }
             if w.damage.templates.rows[tr].use_mm_on_death {
                 // The heightmap query returns the ground at the object's x and z; the impact runs when the
                 // ground reaches the object's underside (ground >= pos.y - radius).
-                let ground = w.damage.ground_height
-                if ground >= pos.y - w.damage.armors[i].bounding_radius {
-                    w.damage.started.push(Started {
+                let ground = ground_height_at(w, pos.x, pos.z)
+                let radius = if obj is .Some(o) { game.objects.get(w, o).mesh ?? 0.0 } else { 0.0 }
+                if ground >= pos.y - radius {
+                    if w.damage.recording { w.damage.started.push(Started {
                         what: "impact", numbers: [w.damage.templates.rows[tr].explosion_material],
                         floats: [std.f32.to_bits(pos.x), std.f32.to_bits(ground), std.f32.to_bits(pos.z)], text: ""
-                    })
+                    }) }
                 }
             }
         }
@@ -375,11 +560,11 @@ pub fn update_status(mut w: game.World, i: u64, hit_points: f32, notify: bool) {
     } else if hit_points > 0.0 && w.damage.armors[i].destroyed {
         let soldier = if obj is .Some(o) { game.objects.class_of(w, o) == .Soldier } else { false }
         if !soldier {
-            // setUseDestroyedLod(false, false): absent stand-ins make it unobservable here.
+            game.damage.set_use_destroyed_lod(mut w, i, false, false)
             w.damage.armors[i].destroyed = false
             w.damage.armors[i].byte188 = false
             if root_is_live && obj is .Some(o) {
-                w.damage.started.push(Started { what: "message", numbers: [25], floats: [], text: "" })
+                if w.damage.recording { w.damage.started.push(Started { what: "message", numbers: [25], floats: [], text: "" }) }
                 game.objects.handle_message(mut w, o, 25)
             }
         }
@@ -393,11 +578,11 @@ pub fn update_status(mut w: game.World, i: u64, hit_points: f32, notify: bool) {
         } else {
             if w.damage.templates.rows[tr].wreck_explosion_damage > 0.0 && obj is .Some(o) {
                 let pos = game.objects.position(mut w, o)
-                w.damage.started.push(Started {
+                if w.damage.recording { w.damage.started.push(Started {
                     what: "explosion", numbers: [w.damage.templates.rows[tr].wreck_explosion_material],
                     floats: [std.f32.to_bits(w.damage.templates.rows[tr].wreck_explosion_radius), std.f32.to_bits(pos.x), std.f32.to_bits(pos.y), std.f32.to_bits(pos.z), std.f32.to_bits(w.damage.templates.rows[tr].wreck_explosion_damage), std.f32.to_bits(w.damage.templates.rows[tr].wreck_explosion_force)],
                     text: if w.damage.armors[i].last_hit_player is .Some(p) { "p" } else { "" }
-                })
+                }) }
             }
             hp = w.damage.armors[i].hit_points
         }
@@ -411,12 +596,14 @@ pub fn update_status(mut w: game.World, i: u64, hit_points: f32, notify: bool) {
         if status != w.damage.armors[i].status && !w.damage.armors[i].byte59 {
             w.damage.armors[i].byte59 = true
             w.damage.armors[i].byte5a = false
+            game.damage.update_strategic_object(mut w, i, true)
             w.damage.armors[i].status = status
         }
     } else {
         if status != w.damage.armors[i].status && !w.damage.armors[i].byte5a {
             w.damage.armors[i].byte59 = false
             w.damage.armors[i].byte5a = true
+            game.damage.update_strategic_object(mut w, i, false)
             w.damage.armors[i].status = status
         }
     }
@@ -424,32 +611,52 @@ pub fn update_status(mut w: game.World, i: u64, hit_points: f32, notify: bool) {
 
 /// `destroyOrResetObject`: the client has no soldier occupant to check, so it destroys the object.
 pub fn destroy_or_reset_object(mut w: game.World, i: u64) {
-    if w.damage.armors[i].object is .Some(o) {
+    let a = w.damage.armors[i]
+    let .Some(o) = a.object else { return }
+    if game.objects.class_of(w, o) != .Soldier {
+        if w.damage.recording {
+            w.damage.started.push(Started { what: "destroy_object", numbers: [game.objects.number_of(w, o).to_i32()], floats: [], text: "" })
+        }
+        game.objects.destroy_object(mut w, o)
+        return
+    }
+    // A soldier is destroyed unless a player-control component has an occupying player; this client
+    // model attaches no player-control component, so the destroy arm runs.
+    if w.damage.recording {
         w.damage.started.push(Started { what: "destroy_object", numbers: [game.objects.number_of(w, o).to_i32()], floats: [], text: "" })
     }
+    game.objects.destroy_object(mut w, o)
 }
 
 /// `updateDestroy`, client part: wreck expiry time, the soldier fade and the geometry fade.
 pub fn update_destroy(mut w: game.World, i: u64) {
-    let a = w.damage.armors[i]
-    let tr = trow(w, a)
+    let tr = trow(w, w.damage.armors[i])
     let time = world_time(w)
     let stay = w.damage.templates.rows[tr].time_to_stay_as_wreck
     let wreck_hp = w.damage.templates.rows[tr].wreck_hit_points
-    let ready = time > stay + w.damage.armors[i].wreck_time
-    let below_floor = -wreck_hp >= w.damage.armors[i].hit_points
-    let soldier = if a.object is .Some(o) { game.objects.class_of(w, o) == .Soldier } else { false }
+    let wreck_time = w.damage.armors[i].wreck_time
+    let hit_points = w.damage.armors[i].hit_points
+    let object = w.damage.armors[i].object
+    let ready = time > stay + wreck_time
+    let below_floor = -wreck_hp >= hit_points
+    let soldier = if object is .Some(o) { game.objects.class_of(w, o) == .Soldier } else { false }
     if !soldier {
         if below_floor { ready = true }
     } else {
-        // A soldier needs its ragdoll and no occupant; the check's stand-in soldiers always have both absent.
-        if time > max_soldier_wreck_time() + w.damage.armors[i].wreck_time { ready = true }
+        if object is .Some(o) && !w.damage.armors[i].soldier_ragdoll_landed { ready = false }
+        if w.damage.armors[i].occupied { ready = false }
+        if time > w.damage.max_soldier_wreck_time + wreck_time { ready = true }
     }
     if ready && w.damage.armors[i].destroyed_time == -1.0 { w.damage.armors[i].destroyed_time = time }
     if ready {
         let left = w.damage.templates.rows[tr].time_to_stay_after_destroyed + w.damage.armors[i].destroyed_time - time
         if left <= 0.0 { left = 0.0 }
-        // The client stops here; the geometry fade needs a geometry object and expiry is server-only.
+        if object is .Some(o) && soldier && game.damage.geometry_of(w, o) is .Some(_) {
+            let fraction = left / w.damage.templates.rows[tr].time_to_stay_after_destroyed
+            if fraction < 0.0 { fraction = 0.0 }
+            else if fraction > 1.0 { fraction = 1.0 }
+            game.damage.geometry_set_damage_fade(mut w, o, fraction)
+        }
     }
 }
 
@@ -580,7 +787,7 @@ pub fn set_soldier_is_revived(mut w: game.World, i: u64) {
     w.damage.armors[i].destroyed = false
     w.damage.armors[i].byte188 = false
     if obj is .Some(o) {
-        w.damage.started.push(Started { what: "message", numbers: [25], floats: [], text: "" })
+        if w.damage.recording { w.damage.started.push(Started { what: "message", numbers: [25], floats: [], text: "" }) }
         game.objects.handle_message(mut w, o, 25)
     }
     w.damage.armors[i].wreck_time = 0.0
@@ -618,13 +825,17 @@ pub fn reset(mut w: game.World, i: u64) {
     w.damage.armors[i].heal_accumulated = 0.0
     w.damage.armors[i].byte25c = true
     w.damage.armors[i].last_water_check_time = 0.0
-    w.damage.armors[i].invulnerable_until_tick = plus32(w.tick, (30.0 * invulnerable_time()).to_i32().to_u32())
+    w.damage.armors[i].invulnerable_until_tick = plus32(w.tick, (30.0 * w.damage.invulnerable_time).to_i32().to_u32())
 }
 
 /// Where the terrain is under the object, and how wide it is, as the check asks the world.
 pub fn set_ground(mut w: game.World, height: f32, radius: f32) {
     w.damage.ground_height = height
-    w.damage.armors[w.damage.armors.len() - 1].bounding_radius = radius
+    if w.damage.armors.len() > 0 {
+        if w.damage.armors[w.damage.armors.len() - 1].object is .Some(o) {
+            game.objects.set_mesh(mut w, o, .Some(radius))
+        }
+    }
 }
 
 /// Marks the hit that just landed as spectacular, as `damage()` stores `checkIfSpectacularHit` at +0x238.

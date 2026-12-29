@@ -80,6 +80,16 @@ static Vec3 vec_from_text(const string& s)
     return v;
 }
 static string show(const Vec3& v) { return text("%u,%u,%u", bits(v.x), bits(v.y), bits(v.z)); }
+static string show_matrix(const Mat4& t)
+{
+    string out;
+    for (int i = 0; i < 16; ++i)
+    {
+        if (i > 0) out += ",";
+        out += text("%u", bits(t.m[i]));
+    }
+    return out;
+}
 
 static vector<string> stopped, played, started, output;
 static size_t seen_stopped, seen_played, seen_started;
@@ -151,11 +161,7 @@ struct TestObject : public Object
         if (message == static_cast<TemplateMessage>(0))
         {
             const bool attached = getParent() != 0;
-            const Vec3 origin = attached ? current_owner->getAbsolutePosition()
-                                         : Vec3{ getAbsoluteTransformation().m[12],
-                                                 getAbsoluteTransformation().m[13],
-                                                 getAbsoluteTransformation().m[14] };
-            played.push_back("play " + getTemplate()->getName() + (attached ? " 1 " : " 0 ") + show(origin));
+            played.push_back("play " + getTemplate()->getName() + (attached ? " 1 " : " 0 ") + show_matrix(getAbsoluteTransformation()));
         }
     }
     void destroy(bool force) override

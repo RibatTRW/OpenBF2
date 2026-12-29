@@ -1,0 +1,168 @@
+/// The client-side geometry record the damage code touches: damage state, LOD switching, part hiding,
+/// destroyable collision and the wreck fade. A geometry that no loader attached is simply absent.
+namespace game.damage
+
+pub fn geometry_attach(mut w: game.World, object: game.objects.ObjectId, geom_count: i32, part_count: i32) {
+    for i in 0..w.damage.geometries.len() {
+        if w.damage.geometries[i].object == object {
+            w.damage.geometries[i].geom_count = geom_count
+            w.damage.geometries[i].part_count = part_count
+            let zeroed: Vec<bool> = []
+            for _ in 0..part_count.to_u64() { zeroed.push(false) }
+            w.damage.geometries[i].part_zeroed = zeroed
+            return
+        }
+    }
+    let zeroed: Vec<bool> = []
+    for _ in 0..part_count.to_u64() { zeroed.push(false) }
+    w.damage.geometries.push(GeometryState {
+        object, geom_count, part_count, part_zeroed: zeroed
+    })
+}
+
+pub fn geometry_of(w: game.World, object: game.objects.ObjectId) -> Option<u64> {
+    for i in 0..w.damage.geometries.len() {
+        if w.damage.geometries[i].object == object { return .Some(i) }
+    }
+    .None
+}
+
+/// Records that this object has a collision mesh whose setGeometry answers true.
+pub fn geometry_attach_collision(mut w: game.World, object: game.objects.ObjectId) {
+    match geometry_of(w, object) {
+        .Some(i) => { w.damage.geometries[i].collision_geometry = .Some(false); w.damage.geometries[i].collision_set = true }
+        .None => {
+            w.damage.geometries.push(GeometryState {
+                object, collision_geometry: .Some(false), collision_set: true
+            })
+        }
+    }
+}
+
+pub fn geometry_count(w: game.World, object: game.objects.ObjectId) -> i32 {
+    match geometry_of(w, object) { .Some(i) => w.damage.geometries[i].geom_count, .None => 0 }
+}
+pub fn geometry_parts(w: game.World, object: game.objects.ObjectId) -> i32 {
+    match geometry_of(w, object) { .Some(i) => w.damage.geometries[i].part_count, .None => 0 }
+}
+
+/// `geometryInitDamageState`: the base opacity returns to 1 and the cull factor is submitted.
+pub fn geometry_init_damage_state(mut w: game.World, object: game.objects.ObjectId) {
+    match geometry_of(w, object) {
+        .Some(i) => {
+            w.damage.geometries[i].init_done = true
+            w.damage.geometries[i].base_opacity = 1.0
+            w.damage.geometries[i].opacity = w.damage.geometries[i].base_opacity * w.damage.geometries[i].cull_opacity
+        }
+        .None => ()
+    }
+}
+
+/// `geometryShowDamage`: sets the show-damage flags.
+pub fn geometry_show_damage(mut w: game.World, object: game.objects.ObjectId, set: u32, clear: u32) {
+    match geometry_of(w, object) {
+        .Some(i) => {
+            w.damage.geometries[i].dirt_shown = (set & 1) != 0
+            w.damage.geometries[i].damage_flags = (w.damage.geometries[i].damage_flags | set) & ~clear
+        }
+        .None => ()
+    }
+}
+
+/// `geometrySetPartTransform(geometry, &Mat4::getZero(), part)`.
+pub fn geometry_zero_part(mut w: game.World, object: game.objects.ObjectId, part: i32) {
+    match geometry_of(w, object) {
+        .Some(i) => {
+            if part >= 0 && part.to_u64() < w.damage.geometries[i].part_zeroed.len() {
+                w.damage.geometries[i].part_zeroed[part.to_u64()] = true
+            }
+        }
+        .None => ()
+    }
+}
+
+/// `geometrySetDamageFade`: stores the destruction factor, then submits its product with the cull factor.
+pub fn geometry_set_damage_fade(mut w: game.World, object: game.objects.ObjectId, fraction: f32) {
+    match geometry_of(w, object) {
+        .Some(i) => {
+            w.damage.geometries[i].base_opacity = fraction
+            w.damage.geometries[i].opacity = fraction * w.damage.geometries[i].cull_opacity
+        }
+        .None => ()
+    }
+}
+
+pub fn geometry_set_fade_factors(mut w: game.World, object: game.objects.ObjectId, cull: f32) {
+    match geometry_of(w, object) { .Some(i) => { w.damage.geometries[i].cull_opacity = cull }, .None => () }
+}
+
+pub fn geometry_show_event(mut w: game.World, object: game.objects.ObjectId, text: str) {
+    match geometry_of(w, object) { .Some(i) => { w.damage.geometries[i].event = text.clone() }, .None => () }
+}
+
+/// `setUseDestroyedLodRecursive`: this object, then each child in sibling order.
+pub fn set_lod_recursive(mut w: game.World, owner: Option<game.objects.ObjectId>, object: game.objects.ObjectId, use_destroyed: bool, spectacular: bool, hide_children: bool) {
+    if owner is .Some(o) && o == object {
+        if w.damage.recording {
+            w.damage.started.push(Started { what: "decal", numbers: [game.objects.number_of(w, object).to_i32()], floats: [], text: "" })
+        }
+        // wakeUpObjects is a broad phase over physics nodes; no node is attached in this client model.
+    }
+    match geometry_of(w, object) {
+        .Some(i) => {
+            if w.damage.geometries[i].geom_count > 1 {
+                w.damage.geometries[i].lod = if use_destroyed { 1 } else { 0 }
+            } else if use_destroyed {
+                game.objects.update_flags(mut w, object, 0, 2)
+            } else {
+                game.objects.update_flags(mut w, object, 2, 0)
+            }
+            if use_destroyed && spectacular && hide_children {
+                let parts = w.damage.geometries[i].part_count
+                let p: i32 = 1
+                while p < parts {
+                    w.damage.geometries[i].part_zeroed[p.to_u64()] = true
+                    p += 1
+                }
+            }
+        }
+        .None => ()
+    }
+    let child = game.objects.get(w, object).child
+    if child is .Some(c) {
+        set_lod_recursive(mut w, owner, c, use_destroyed, spectacular, hide_children)
+        let sibling = game.objects.get(w, c).sibling
+        while sibling is .Some(s) {
+            set_lod_recursive(mut w, owner, s, use_destroyed, spectacular, hide_children)
+            sibling = game.objects.get(w, s).sibling
+        }
+    }
+}
+
+/// `setUseDestroyedCollision`: the object's collision mesh, then its children and siblings.
+pub fn set_collision_recursive(mut w: game.World, owner: game.objects.ObjectId, object: game.objects.ObjectId, use_destroyed: bool, can_repair: bool, destroyable: bool) {
+    match geometry_of(w, object) {
+        .Some(i) => {
+            if w.damage.geometries[i].collision_geometry is .Some(_) {
+                w.damage.geometries[i].collision_geometry = .Some(use_destroyed)
+                if w.damage.geometries[i].collision_set {
+                    if use_destroyed { game.objects.update_flags(mut w, object, 0x100, 0) }
+                    else { game.objects.update_flags(mut w, object, 0, 0x100) }
+                } else {
+                    if use_destroyed { game.objects.update_flags(mut w, object, 0, 0x100) }
+                    else { game.objects.update_flags(mut w, object, 0x100, 0) }
+                }
+                let owner_flags = game.objects.get(w, owner).flags
+                if (can_repair && (owner_flags & 8) == 0) || destroyable {
+                    // The soldier lift asks the grid for soldiers and a downward collision ray; no
+                    // soldiers or collision grid are attached to this client world.
+                }
+            }
+        }
+        .None => ()
+    }
+    let child = game.objects.get(w, object).child
+    if child is .Some(c) { set_collision_recursive(mut w, owner, c, use_destroyed, can_repair, destroyable) }
+    let sibling = game.objects.get(w, object).sibling
+    if sibling is .Some(s) { set_collision_recursive(mut w, owner, s, use_destroyed, can_repair, destroyable) }
+}

@@ -13,11 +13,41 @@ priv fn class_is(w: game.World, template: u64, c: game.objects.Class) -> bool {
     w.objects.templates[template].class == c
 }
 
-/// A float property value: an unreadable word sets zero, as the C++ console's fresh temporary does.
-priv fn f32_of(words: Vec<str>, i: u64) -> f32 { game.objects.templates.reader.number(words, i) ?? 0.0 }
-priv fn i32_of(words: Vec<str>, i: u64) -> i32 { game.objects.templates.reader.whole(words, i) ?? 0 }
-priv fn bool_of(words: Vec<str>, i: u64) -> bool { game.objects.templates.reader.yes_or_no(words, i) ?? false }
-priv fn str_of(words: Vec<str>, i: u64) -> str { words.get_cloned(i) ?? "" }
+/// The property word readers. A word that fails to read keeps what the last line for this template
+/// and property read, or zero/empty before the first one, as the C++ console's static temporaries do.
+priv fn retained_key(template: u64, property: str) -> str { "${template}:${property}" }
+
+priv fn f32_of(mut w: game.World, template: u64, property: str, words: Vec<str>, i: u64) -> f32 {
+    let key = retained_key(template, property)
+    let prior = w.damage.retained.get_cloned(key.clone()) ?? Retained {}
+    let value = game.objects.templates.reader.number(words, i) ?? prior.f
+    w.damage.retained.insert(key, Retained { f: value, i: prior.i, b: prior.b, s: prior.s.clone() })
+    value
+}
+
+priv fn i32_of(mut w: game.World, template: u64, property: str, words: Vec<str>, i: u64) -> i32 {
+    let key = retained_key(template, property)
+    let prior = w.damage.retained.get_cloned(key.clone()) ?? Retained {}
+    let value = game.objects.templates.reader.whole(words, i) ?? prior.i
+    w.damage.retained.insert(key, Retained { f: prior.f, i: value, b: prior.b, s: prior.s.clone() })
+    value
+}
+
+priv fn bool_of(mut w: game.World, template: u64, property: str, words: Vec<str>, i: u64) -> bool {
+    let key = retained_key(template, property)
+    let prior = w.damage.retained.get_cloned(key.clone()) ?? Retained {}
+    let value = game.objects.templates.reader.yes_or_no(words, i) ?? prior.b
+    w.damage.retained.insert(key, Retained { f: prior.f, i: prior.i, b: value, s: prior.s.clone() })
+    value
+}
+
+priv fn str_of(mut w: game.World, template: u64, property: str, words: Vec<str>, i: u64) -> str {
+    let key = retained_key(template, property)
+    let prior = w.damage.retained.get_cloned(key.clone()) ?? Retained {}
+    let value = words.get_cloned(i) ?? prior.s.clone()
+    w.damage.retained.insert(key, Retained { f: prior.f, i: prior.i, b: prior.b, s: value.clone() })
+    value
+}
 
 /// Gives one property of one template to this family, answering whether the C++ console knows it for this template.
 /// See `game.objects.templates.reader.set` for the arguments and the order of families.
@@ -27,59 +57,59 @@ pub fn set(mut w: game.World, template: u64, property: str, words: Vec<str>) -> 
         let row = w.damage.templates.row(template, ArmorTemplate {})
         match property {
             "armor.wreckhitpoints" => {
-                let v = f32_of(words, 0)
+                let v = f32_of(mut w, template, property, words, 0)
                 w.damage.templates.rows[row].wreck_hit_points = v
                 w.damage.templates.rows[row].max_wreck_hit_points = v
                 return true
             }
-            "armor.hitpoints" => { w.damage.templates.rows[row].hit_points = f32_of(words, 0); return true }
-            "armor.maxhitpoints" => { w.damage.templates.rows[row].max_hit_points = f32_of(words, 0); return true }
-            "armor.attackdamage" => { w.damage.templates.rows[row].attack_damage = f32_of(words, 0); return true }
-            "armor.anglemod" => { w.damage.templates.rows[row].angle_mod = f32_of(words, 0); return true }
-            "armor.speedmod" => { w.damage.templates.rows[row].speed_mod = f32_of(words, 0); return true }
-            "armor.defaultmaterial" => { w.damage.templates.rows[row].default_material = i32_of(words, 0); return true }
-            "armor.explosionradius" => { w.damage.templates.rows[row].explosion_radius = f32_of(words, 0); return true }
-            "armor.explosiondamage" => { w.damage.templates.rows[row].explosion_damage = f32_of(words, 0); return true }
-            "armor.explosionmaterial" => { w.damage.templates.rows[row].explosion_material = i32_of(words, 0); return true }
-            "armor.explosionforce" => { w.damage.templates.rows[row].explosion_force = f32_of(words, 0); return true }
-            "armor.explosionforcemod" => { w.damage.templates.rows[row].explosion_force_mod = f32_of(words, 0); return true }
-            "armor.explosionforcemax" => { w.damage.templates.rows[row].explosion_force_max = f32_of(words, 0); return true }
-            "armor.wreckexplosionradius" => { w.damage.templates.rows[row].wreck_explosion_radius = f32_of(words, 0); return true }
-            "armor.wreckexplosiondamage" => { w.damage.templates.rows[row].wreck_explosion_damage = f32_of(words, 0); return true }
-            "armor.wreckexplosionmaterial" => { w.damage.templates.rows[row].wreck_explosion_material = i32_of(words, 0); return true }
-            "armor.wreckexplosionforce" => { w.damage.templates.rows[row].wreck_explosion_force = f32_of(words, 0); return true }
-            "armor.wreckexplosionforcemod" => { w.damage.templates.rows[row].wreck_explosion_force_mod = f32_of(words, 0); return true }
-            "armor.wreckexplosionforcemax" => { w.damage.templates.rows[row].wreck_explosion_force_max = f32_of(words, 0); return true }
-            "armor.hplostwhilecriticaldamage" => { w.damage.templates.rows[row].hp_lost_while_critical_damage = f32_of(words, 0); return true }
-            "armor.hplostwhileupsidedown" => { w.damage.templates.rows[row].hp_lost_while_up_side_down = f32_of(words, 0); return true }
-            "armor.hplostwhileinwater" => { w.damage.templates.rows[row].hp_lost_while_in_water = f32_of(words, 0); return true }
-            "armor.hplostwhileindeepwater" => { w.damage.templates.rows[row].hp_lost_while_in_deep_water = f32_of(words, 0); return true }
-            "armor.waterdamagedelay" => { w.damage.templates.rows[row].water_damage_delay = f32_of(words, 0); return true }
-            "armor.deepwaterdamagedelay" => { w.damage.templates.rows[row].deep_water_damage_delay = f32_of(words, 0); return true }
-            "armor.waterlevel" => { w.damage.templates.rows[row].water_level = f32_of(words, 0); return true }
-            "armor.deepwaterlevel" => { w.damage.templates.rows[row].deep_water_level = f32_of(words, 0); return true }
-            "armor.canberepairedwhenwreck" => { w.damage.templates.rows[row].can_be_repaired_when_wreck = bool_of(words, 0); return true }
-            "armor.criticaldamage" => { w.damage.templates.rows[row].critical_damage = f32_of(words, 0); return true }
-            "armor.timetostayaswreck" => { w.damage.templates.rows[row].time_to_stay_as_wreck = f32_of(words, 0); return true }
-            "armor.timetostayafterdestroyed" => { w.damage.templates.rows[row].time_to_stay_after_destroyed = f32_of(words, 0); return true }
-            "armor.alignlasteffecttohitdirection" => { w.damage.templates.rows[row].align_last_effect_to_hit_direction = bool_of(words, 0); return true }
-            "armor.wreckdelay" => { w.damage.templates.rows[row].wreck_delay = f32_of(words, 0); return true }
-            "armor.hidechildrenonspectaculardeath" => { w.damage.templates.rows[row].hide_children_on_spectacular_death = bool_of(words, 0); return true }
-            "armor.destroyonspectaculardeath" => { w.damage.templates.rows[row].destroy_on_spectacular_death = bool_of(words, 0); return true }
-            "armor.canbedestroyed" => { w.damage.templates.rows[row].can_be_destroyed = bool_of(words, 0); return true }
-            "armor.showdamageasdirt" => { w.damage.templates.rows[row].show_damage_as_dirt = f32_of(words, 0); return true }
-            "armor.usemmondeath" => { w.damage.templates.rows[row].use_mm_on_death = bool_of(words, 0); return true }
+            "armor.hitpoints" => { w.damage.templates.rows[row].hit_points = f32_of(mut w, template, property, words, 0); return true }
+            "armor.maxhitpoints" => { w.damage.templates.rows[row].max_hit_points = f32_of(mut w, template, property, words, 0); return true }
+            "armor.attackdamage" => { w.damage.templates.rows[row].attack_damage = f32_of(mut w, template, property, words, 0); return true }
+            "armor.anglemod" => { w.damage.templates.rows[row].angle_mod = f32_of(mut w, template, property, words, 0); return true }
+            "armor.speedmod" => { w.damage.templates.rows[row].speed_mod = f32_of(mut w, template, property, words, 0); return true }
+            "armor.defaultmaterial" => { w.damage.templates.rows[row].default_material = i32_of(mut w, template, property, words, 0); return true }
+            "armor.explosionradius" => { w.damage.templates.rows[row].explosion_radius = f32_of(mut w, template, property, words, 0); return true }
+            "armor.explosiondamage" => { w.damage.templates.rows[row].explosion_damage = f32_of(mut w, template, property, words, 0); return true }
+            "armor.explosionmaterial" => { w.damage.templates.rows[row].explosion_material = i32_of(mut w, template, property, words, 0); return true }
+            "armor.explosionforce" => { w.damage.templates.rows[row].explosion_force = f32_of(mut w, template, property, words, 0); return true }
+            "armor.explosionforcemod" => { w.damage.templates.rows[row].explosion_force_mod = f32_of(mut w, template, property, words, 0); return true }
+            "armor.explosionforcemax" => { w.damage.templates.rows[row].explosion_force_max = f32_of(mut w, template, property, words, 0); return true }
+            "armor.wreckexplosionradius" => { w.damage.templates.rows[row].wreck_explosion_radius = f32_of(mut w, template, property, words, 0); return true }
+            "armor.wreckexplosiondamage" => { w.damage.templates.rows[row].wreck_explosion_damage = f32_of(mut w, template, property, words, 0); return true }
+            "armor.wreckexplosionmaterial" => { w.damage.templates.rows[row].wreck_explosion_material = i32_of(mut w, template, property, words, 0); return true }
+            "armor.wreckexplosionforce" => { w.damage.templates.rows[row].wreck_explosion_force = f32_of(mut w, template, property, words, 0); return true }
+            "armor.wreckexplosionforcemod" => { w.damage.templates.rows[row].wreck_explosion_force_mod = f32_of(mut w, template, property, words, 0); return true }
+            "armor.wreckexplosionforcemax" => { w.damage.templates.rows[row].wreck_explosion_force_max = f32_of(mut w, template, property, words, 0); return true }
+            "armor.hplostwhilecriticaldamage" => { w.damage.templates.rows[row].hp_lost_while_critical_damage = f32_of(mut w, template, property, words, 0); return true }
+            "armor.hplostwhileupsidedown" => { w.damage.templates.rows[row].hp_lost_while_up_side_down = f32_of(mut w, template, property, words, 0); return true }
+            "armor.hplostwhileinwater" => { w.damage.templates.rows[row].hp_lost_while_in_water = f32_of(mut w, template, property, words, 0); return true }
+            "armor.hplostwhileindeepwater" => { w.damage.templates.rows[row].hp_lost_while_in_deep_water = f32_of(mut w, template, property, words, 0); return true }
+            "armor.waterdamagedelay" => { w.damage.templates.rows[row].water_damage_delay = f32_of(mut w, template, property, words, 0); return true }
+            "armor.deepwaterdamagedelay" => { w.damage.templates.rows[row].deep_water_damage_delay = f32_of(mut w, template, property, words, 0); return true }
+            "armor.waterlevel" => { w.damage.templates.rows[row].water_level = f32_of(mut w, template, property, words, 0); return true }
+            "armor.deepwaterlevel" => { w.damage.templates.rows[row].deep_water_level = f32_of(mut w, template, property, words, 0); return true }
+            "armor.canberepairedwhenwreck" => { w.damage.templates.rows[row].can_be_repaired_when_wreck = bool_of(mut w, template, property, words, 0); return true }
+            "armor.criticaldamage" => { w.damage.templates.rows[row].critical_damage = f32_of(mut w, template, property, words, 0); return true }
+            "armor.timetostayaswreck" => { w.damage.templates.rows[row].time_to_stay_as_wreck = f32_of(mut w, template, property, words, 0); return true }
+            "armor.timetostayafterdestroyed" => { w.damage.templates.rows[row].time_to_stay_after_destroyed = f32_of(mut w, template, property, words, 0); return true }
+            "armor.alignlasteffecttohitdirection" => { w.damage.templates.rows[row].align_last_effect_to_hit_direction = bool_of(mut w, template, property, words, 0); return true }
+            "armor.wreckdelay" => { w.damage.templates.rows[row].wreck_delay = f32_of(mut w, template, property, words, 0); return true }
+            "armor.hidechildrenonspectaculardeath" => { w.damage.templates.rows[row].hide_children_on_spectacular_death = bool_of(mut w, template, property, words, 0); return true }
+            "armor.destroyonspectaculardeath" => { w.damage.templates.rows[row].destroy_on_spectacular_death = bool_of(mut w, template, property, words, 0); return true }
+            "armor.canbedestroyed" => { w.damage.templates.rows[row].can_be_destroyed = bool_of(mut w, template, property, words, 0); return true }
+            "armor.showdamageasdirt" => { w.damage.templates.rows[row].show_damage_as_dirt = f32_of(mut w, template, property, words, 0); return true }
+            "armor.usemmondeath" => { w.damage.templates.rows[row].use_mm_on_death = bool_of(mut w, template, property, words, 0); return true }
             "armor.addarmoreffect" | "armor.addarmoreffectspectacular" => {
-                let state = i32_of(words, 0)
-                let name = str_of(words, 1)
+                let state = i32_of(mut w, template, property, words, 0)
+                let name = str_of(mut w, template, property, words, 1)
                 let pos = game.objects.templates.reader.vec3(words, 2)
                 let dir = game.objects.templates.reader.vec3(words, 3)
                 w.damage.templates.rows[row].queued_effects.push(QueuedEffect { state, name, position: pos, direction: dir, spectacular: property == "armor.addarmoreffectspectacular" })
                 return true
             }
             "armor.addwreckarmoreffect" => {
-                let state = i32_of(words, 0)
-                let name = str_of(words, 1)
+                let state = i32_of(mut w, template, property, words, 0)
+                let name = str_of(mut w, template, property, words, 1)
                 let vec = game.objects.templates.reader.vec3(words, 2)
                 let unused = game.objects.templates.reader.vec3(words, 3)
                 w.damage.templates.rows[row].queued_wreck.push(QueuedWreck { state, name, position: vec, unused })
@@ -92,10 +122,10 @@ pub fn set(mut w: game.World, template: u64, property: str, words: Vec<str>) -> 
     if has_comp(w, template, .Ability) {
         let row = w.damage.abilities.row(template, AbilityTemplate {})
         match property {
-            "ability.hashealingability" => { w.damage.abilities.rows[row].has_healing_ability = bool_of(words, 0); return true }
-            "ability.hasrepairingability" => { w.damage.abilities.rows[row].has_repairing_ability = bool_of(words, 0); return true }
-            "ability.hasammoability" => { w.damage.abilities.rows[row].has_ammo_ability = bool_of(words, 0); return true }
-            "ability.radarradius" => { w.damage.abilities.rows[row].radar_radius = i32_of(words, 0); return true }
+            "ability.hashealingability" => { w.damage.abilities.rows[row].has_healing_ability = bool_of(mut w, template, property, words, 0); return true }
+            "ability.hasrepairingability" => { w.damage.abilities.rows[row].has_repairing_ability = bool_of(mut w, template, property, words, 0); return true }
+            "ability.hasammoability" => { w.damage.abilities.rows[row].has_ammo_ability = bool_of(mut w, template, property, words, 0); return true }
+            "ability.radarradius" => { w.damage.abilities.rows[row].radar_radius = i32_of(mut w, template, property, words, 0); return true }
             _ => ()
         }
     }
@@ -103,11 +133,11 @@ pub fn set(mut w: game.World, template: u64, property: str, words: Vec<str>) -> 
     if has_comp(w, template, .Radio) {
         let row = w.damage.radios.row(template, RadioTemplate {})
         match property {
-            "radio.failmessage" => { w.damage.radios.rows[row].fail_message = str_of(words, 0); return true }
-            "radio.usemessage" => { w.damage.radios.rows[row].use_message = str_of(words, 0); return true }
-            "radio.destroyedmessage" => { w.damage.radios.rows[row].destroyed_message = str_of(words, 0); return true }
-            "radio.repairedmessage" => { w.damage.radios.rows[row].repaired_message = str_of(words, 0); return true }
-            "radio.spottedmessage" => { w.damage.radios.rows[row].spotted_message = str_of(words, 0); return true }
+            "radio.failmessage" => { w.damage.radios.rows[row].fail_message = str_of(mut w, template, property, words, 0); return true }
+            "radio.usemessage" => { w.damage.radios.rows[row].use_message = str_of(mut w, template, property, words, 0); return true }
+            "radio.destroyedmessage" => { w.damage.radios.rows[row].destroyed_message = str_of(mut w, template, property, words, 0); return true }
+            "radio.repairedmessage" => { w.damage.radios.rows[row].repaired_message = str_of(mut w, template, property, words, 0); return true }
+            "radio.spottedmessage" => { w.damage.radios.rows[row].spotted_message = str_of(mut w, template, property, words, 0); return true }
             _ => ()
         }
     }
@@ -115,10 +145,10 @@ pub fn set(mut w: game.World, template: u64, property: str, words: Vec<str>) -> 
     if class_is(w, template, .DestroyableObject) {
         let row = w.damage.destroyables.row(template, DestroyableTemplate {})
         match property {
-            "respawndelay" => { w.damage.destroyables.rows[row].respawn_delay = f32_of(words, 0); return true }
-            "nrofrespawns" => { w.damage.destroyables.rows[row].nr_of_respawns = i32_of(words, 0); return true }
-            "usedbyai" => { w.damage.destroyables.rows[row].used_by_ai = bool_of(words, 0); return true }
-            "initiallywalkable" => { w.damage.destroyables.rows[row].initially_walkable = bool_of(words, 0); return true }
+            "respawndelay" => { w.damage.destroyables.rows[row].respawn_delay = f32_of(mut w, template, property, words, 0); return true }
+            "nrofrespawns" => { w.damage.destroyables.rows[row].nr_of_respawns = i32_of(mut w, template, property, words, 0); return true }
+            "usedbyai" => { w.damage.destroyables.rows[row].used_by_ai = bool_of(mut w, template, property, words, 0); return true }
+            "initiallywalkable" => { w.damage.destroyables.rows[row].initially_walkable = bool_of(mut w, template, property, words, 0); return true }
             "mincorner" => { w.damage.destroyables.rows[row].min_corner = game.objects.templates.reader.vec3(words, 0); return true }
             "maxcorner" => { w.damage.destroyables.rows[row].max_corner = game.objects.templates.reader.vec3(words, 0); return true }
             _ => ()
@@ -128,11 +158,11 @@ pub fn set(mut w: game.World, template: u64, property: str, words: Vec<str>) -> 
     if class_is(w, template, .DestroyableWindowsBundle) {
         let row = w.damage.windows.row(template, WindowsTemplate {})
         match property {
-            "respawndelay" => { w.damage.windows.rows[row].respawn_delay = f32_of(words, 0); return true }
-            "effecttemplatebasename" => { w.damage.windows.rows[row].effect_template_base_name = str_of(words, 0); return true }
-            "clienthitdetection" => { w.damage.windows.rows[row].client_hit_detection = bool_of(words, 0); return true }
+            "respawndelay" => { w.damage.windows.rows[row].respawn_delay = f32_of(mut w, template, property, words, 0); return true }
+            "effecttemplatebasename" => { w.damage.windows.rows[row].effect_template_base_name = str_of(mut w, template, property, words, 0); return true }
+            "clienthitdetection" => { w.damage.windows.rows[row].client_hit_detection = bool_of(mut w, template, property, words, 0); return true }
             "windowsizevector" => { w.damage.windows.rows[row].window_size_vector = game.objects.templates.reader.vec3(words, 0); return true }
-            "setnumwindows" => { w.damage.windows.rows[row].num_windows = i32_of(words, 0); return true }
+            "setnumwindows" => { w.damage.windows.rows[row].num_windows = i32_of(mut w, template, property, words, 0); return true }
             _ => ()
         }
     }
@@ -140,12 +170,21 @@ pub fn set(mut w: game.World, template: u64, property: str, words: Vec<str>) -> 
     if class_is(w, template, .Item) {
         let row = w.damage.items.row(template, ItemTemplate {})
         match property {
-            "itemtype" => { w.damage.items.rows[row].item_type = i32_of(words, 0); return true }
-            "team" => { w.damage.items.rows[row].team = i32_of(words, 0); return true }
-            "teamchange" => { w.damage.items.rows[row].team_change = bool_of(words, 0); return true }
+            "itemtype" => { w.damage.items.rows[row].item_type = i32_of(mut w, template, property, words, 0); return true }
+            "team" => { w.damage.items.rows[row].team = i32_of(mut w, template, property, words, 0); return true }
+            "teamchange" => { w.damage.items.rows[row].team_change = bool_of(mut w, template, property, words, 0); return true }
             // ItemTemplate::yawSpeed: the shipped console body only asks for the active template.
             "yawspeed" => { return true }
-            "itemindex" => { w.damage.items.rows[row].item_index = i32_of(words, 0); return true }
+            "itemindex" => { w.damage.items.rows[row].item_index = i32_of(mut w, template, property, words, 0); return true }
+            _ => ()
+        }
+    }
+    // GENERIC FIREARM: the IItemTemplate item type and index, ModuleWorldObjTemplGame.cpp:2702-2704.
+    if class_is(w, template, .GenericFireArm) {
+        let row = w.damage.items.row(template, ItemTemplate {})
+        match property {
+            "itemtype" => { w.damage.items.rows[row].item_type = i32_of(mut w, template, property, words, 0); return true }
+            "itemindex" => { w.damage.items.rows[row].item_index = i32_of(mut w, template, property, words, 0); return true }
             _ => ()
         }
     }
@@ -153,9 +192,9 @@ pub fn set(mut w: game.World, template: u64, property: str, words: Vec<str>) -> 
     if class_is(w, template, .ItemContainer) {
         let row = w.damage.item_containers.row(template, ItemContainerTemplate {})
         match property {
-            "unlocklevel" => { w.damage.item_containers.rows[row].unlock_level = i32_of(words, 0); return true }
+            "unlocklevel" => { w.damage.item_containers.rows[row].unlock_level = i32_of(mut w, template, property, words, 0); return true }
             "replaceitem" => {
-                let item = str_of(words, 0)
+                let item = str_of(mut w, template, property, words, 0)
                 w.damage.item_containers.rows[row].items.push(item)
                 return true
             }
@@ -166,11 +205,11 @@ pub fn set(mut w: game.World, template: u64, property: str, words: Vec<str>) -> 
     if class_is(w, template, .KitPart) {
         let row = w.damage.kit_parts.row(template, KitPartTemplate {})
         match property {
-            "bonename" => { w.damage.kit_parts.rows[row].bone_name = str_of(words, 0); return true }
-            "copylinkscount" => { w.damage.kit_parts.rows[row].copy_links_count = i32_of(words, 0); return true }
+            "bonename" => { w.damage.kit_parts.rows[row].bone_name = str_of(mut w, template, property, words, 0); return true }
+            "copylinkscount" => { w.damage.kit_parts.rows[row].copy_links_count = i32_of(mut w, template, property, words, 0); return true }
             "setteamgeometry" | "teamgeometry" => {
-                let team = i32_of(words, 0)
-                let geometry = str_of(words, 1)
+                let team = i32_of(mut w, template, property, words, 0)
+                let geometry = str_of(mut w, template, property, words, 1)
                 w.damage.kit_parts.rows[row].team_geometry.push(TeamGeometry { team, geometry })
                 return true
             }
@@ -181,29 +220,29 @@ pub fn set(mut w: game.World, template: u64, property: str, words: Vec<str>) -> 
     if class_is(w, template, .Kit) {
         let row = w.damage.kits.row(template, KitTemplate {})
         match property {
-            "timetoliveafterdeath" => { w.damage.kits.rows[row].time_to_live_after_death = f32_of(words, 0); return true }
-            "kittype" => { w.damage.kits.rows[row].kit_type = i32_of(words, 0); return true }
-            "kitteam" => { w.damage.kits.rows[row].kit_team = i32_of(words, 0); return true }
-            "unlockindex" => { w.damage.kits.rows[row].creation_index = i32_of(words, 0); return true }
-            "defaultweaponindex" => { w.damage.kits.rows[row].default_weapon_index = i32_of(words, 0); return true }
-            "sprintstaminadissipationfactor" => { w.damage.kits.rows[row].sprint_stamina_dissipation_factor = f32_of(words, 0); return true }
-            "geometry.kit" => { w.damage.kits.rows[row].default_geom_index = i32_of(words, 0); return true }
-            "geometry.dropgeom" => { w.damage.kits.rows[row].drop_geom = i32_of(words, 0); return true }
+            "timetoliveafterdeath" => { w.damage.kits.rows[row].time_to_live_after_death = f32_of(mut w, template, property, words, 0); return true }
+            "kittype" => { w.damage.kits.rows[row].kit_type = i32_of(mut w, template, property, words, 0); return true }
+            "kitteam" => { w.damage.kits.rows[row].kit_team = i32_of(mut w, template, property, words, 0); return true }
+            "unlockindex" => { w.damage.kits.rows[row].creation_index = i32_of(mut w, template, property, words, 0); return true }
+            "defaultweaponindex" => { w.damage.kits.rows[row].default_weapon_index = i32_of(mut w, template, property, words, 0); return true }
+            "sprintstaminadissipationfactor" => { w.damage.kits.rows[row].sprint_stamina_dissipation_factor = f32_of(mut w, template, property, words, 0); return true }
+            "geometry.kit" => { w.damage.kits.rows[row].default_geom_index = i32_of(mut w, template, property, words, 0); return true }
+            "geometry.dropgeom" => { w.damage.kits.rows[row].drop_geom = i32_of(mut w, template, property, words, 0); return true }
             "abilityrestorerate" => {
-                let v = f32_of(words, 0)
+                let v = f32_of(mut w, template, property, words, 0)
                 // KitTemplate::setAbilityRestoreRate aborts at 0.2 and above in the client build.
                 if v >= 0.2 { game.stop("kit ability restore rate 0.2 or more abort") }
                 w.damage.kits.rows[row].ability_restore_rate = v
                 w.damage.kits.rows[row].ability_update = v / 30.0
                 return true
             }
-            "dropheadwear" => { w.damage.kits.rows[row].drop_headwear = str_of(words, 0); return true }
-            "abilityinvehicleradius" => { w.damage.kits.rows[row].ability_in_vehicle_radius = f32_of(words, 0); return true }
-            "abilityinvehiclestrength" => { w.damage.kits.rows[row].ability_in_vehicle_strength = f32_of(words, 0); return true }
-            "abilityinvehiclematerial" => { w.damage.kits.rows[row].ability_in_vehicle_material = i32_of(words, 0); return true }
+            "dropheadwear" => { w.damage.kits.rows[row].drop_headwear = str_of(mut w, template, property, words, 0); return true }
+            "abilityinvehicleradius" => { w.damage.kits.rows[row].ability_in_vehicle_radius = f32_of(mut w, template, property, words, 0); return true }
+            "abilityinvehiclestrength" => { w.damage.kits.rows[row].ability_in_vehicle_strength = f32_of(mut w, template, property, words, 0); return true }
+            "abilityinvehiclematerial" => { w.damage.kits.rows[row].ability_in_vehicle_material = i32_of(mut w, template, property, words, 0); return true }
             "addkitvehiclemod" => {
-                let name = str_of(words, 0)
-                let vehicle_mod = i32_of(words, 1)
+                let name = str_of(mut w, template, property, words, 0)
+                let vehicle_mod = i32_of(mut w, template, property, words, 1)
                 w.damage.kits.rows[row].kit_vehicle_mods.push(KitVehicleMod { name, vehicle_mod })
                 return true
             }
@@ -214,10 +253,47 @@ pub fn set(mut w: game.World, template: u64, property: str, words: Vec<str>) -> 
     if class_is(w, template, .SupplyDepot) {
         let row = w.damage.depots.row(template, SupplyDepotTemplate {})
         match property {
-            "radius" => { w.damage.depots.rows[row].radius = f32_of(words, 0); return true }
-            "team" => { w.damage.depots.rows[row].team = i32_of(words, 0); return true }
-            "workonvehicles" => { w.damage.depots.rows[row].work_on_vehicles = bool_of(words, 0); return true }
-            "workonsoldiers" => { w.damage.depots.rows[row].work_on_soldiers = bool_of(words, 0); return true }
+            "radius" => { w.damage.depots.rows[row].radius = f32_of(mut w, template, property, words, 0); return true }
+            "team" => { w.damage.depots.rows[row].team = i32_of(mut w, template, property, words, 0); return true }
+            "workonvehicles" => { w.damage.depots.rows[row].work_on_vehicles = bool_of(mut w, template, property, words, 0); return true }
+            "workonsoldiers" => { w.damage.depots.rows[row].work_on_soldiers = bool_of(mut w, template, property, words, 0); return true }
+            "addammotype" => {
+                let kind = i32_of(mut w, template, property, words, 0)
+                let amount = i32_of(mut w, template, property, words, 1)
+                let rate = f32_of(mut w, template, property, words, 2)
+                let regeneration = f32_of(mut w, template, property, words, 3)
+                let initial = amount.to_f32()
+                w.damage.depots.rows[row].ammo_types.push(kind)
+                w.damage.depots.rows[row].ammo.push(DepotAmmo {
+                    ammo_type: kind, initial, max: initial, rate
+                    inverse_rate: 1.0 / rate, regeneration
+                })
+                return true
+            }
+            "addvehicletype" => {
+                let name = str_of(mut w, template, property, words, 0)
+                let amount = i32_of(mut w, template, property, words, 1)
+                let rate = f32_of(mut w, template, property, words, 2)
+                let regeneration = f32_of(mut w, template, property, words, 3)
+                let initial = amount.to_f32()
+                w.damage.depots.rows[row].vehicle_names.push(name.clone())
+                w.damage.depots.rows[row].repairs.push(DepotRepair {
+                    name, initial, max: initial, rate, inverse_rate: 1.0 / rate, regeneration
+                })
+                return true
+            }
+            "sethealth" => {
+                let amount = i32_of(mut w, template, property, words, 0)
+                let rate = f32_of(mut w, template, property, words, 1)
+                let regeneration = f32_of(mut w, template, property, words, 2)
+                let initial = amount.to_f32()
+                w.damage.depots.rows[row].heal_rate = rate
+                w.damage.depots.rows[row].inverse_heal_rate = 1.0 / rate
+                w.damage.depots.rows[row].initial_health = initial
+                w.damage.depots.rows[row].max_health = initial
+                w.damage.depots.rows[row].health_regeneration = regeneration
+                return true
+            }
             _ => ()
         }
     }
@@ -225,22 +301,22 @@ pub fn set(mut w: game.World, template: u64, property: str, words: Vec<str>) -> 
     if class_is(w, template, .SupplyObject) {
         let row = w.damage.supplies.row(template, SupplyObjectTemplate {})
         match property {
-            "radius" => { w.damage.supplies.rows[row].radius = f32_of(words, 0); return true }
-            "team" => { w.damage.supplies.rows[row].team = i32_of(words, 0); return true }
-            "workonvehicles" => { w.damage.supplies.rows[row].work_on_vehicles = bool_of(words, 0); return true }
-            "workonsoldiers" => { w.damage.supplies.rows[row].work_on_soldiers = bool_of(words, 0); return true }
-            "healspeed" => { w.damage.supplies.rows[row].heal_speed = f32_of(words, 0); return true }
-            "damagespeed" => { w.damage.supplies.rows[row].damage_speed = f32_of(words, 0); return true }
-            "refillammospeed" => { w.damage.supplies.rows[row].refill_ammo_speed = f32_of(words, 0); return true }
-            "restorespeed" => { w.damage.supplies.rows[row].restore_speed = f32_of(words, 0); return true }
-            "healstoragesize" => { w.damage.supplies.rows[row].heal_storage_size = f32_of(words, 0); return true }
-            "ammostoragesize" => { w.damage.supplies.rows[row].ammo_storage_size = f32_of(words, 0); return true }
-            "sharedstoragesize" => { w.damage.supplies.rows[row].shared_storage_size = f32_of(words, 0); return true }
-            "destroywhenemptystorage" => { w.damage.supplies.rows[row].destroy_when_empty_storage = bool_of(words, 0); return true }
-            "teamfromclosestcp" => { w.damage.supplies.rows[row].team_from_closest_cp = bool_of(words, 0); return true }
-            "visibleon3dmap" => { w.damage.supplies.rows[row].visible_on_3d_map = bool_of(words, 0); return true }
-            "3dmapicon" => { w.damage.supplies.rows[row].map_icon_3d = i32_of(words, 0); return true }
-            "addvehicletype" => { w.damage.supplies.rows[row].vehicle_types.push(i32_of(words, 0)); return true }
+            "radius" => { w.damage.supplies.rows[row].radius = f32_of(mut w, template, property, words, 0); return true }
+            "team" => { w.damage.supplies.rows[row].team = i32_of(mut w, template, property, words, 0); return true }
+            "workonvehicles" => { w.damage.supplies.rows[row].work_on_vehicles = bool_of(mut w, template, property, words, 0); return true }
+            "workonsoldiers" => { w.damage.supplies.rows[row].work_on_soldiers = bool_of(mut w, template, property, words, 0); return true }
+            "healspeed" => { w.damage.supplies.rows[row].heal_speed = f32_of(mut w, template, property, words, 0); return true }
+            "damagespeed" => { w.damage.supplies.rows[row].damage_speed = f32_of(mut w, template, property, words, 0); return true }
+            "refillammospeed" => { w.damage.supplies.rows[row].refill_ammo_speed = f32_of(mut w, template, property, words, 0); return true }
+            "restorespeed" => { w.damage.supplies.rows[row].restore_speed = f32_of(mut w, template, property, words, 0); return true }
+            "healstoragesize" => { w.damage.supplies.rows[row].heal_storage_size = f32_of(mut w, template, property, words, 0); return true }
+            "ammostoragesize" => { w.damage.supplies.rows[row].ammo_storage_size = f32_of(mut w, template, property, words, 0); return true }
+            "sharedstoragesize" => { w.damage.supplies.rows[row].shared_storage_size = f32_of(mut w, template, property, words, 0); return true }
+            "destroywhenemptystorage" => { w.damage.supplies.rows[row].destroy_when_empty_storage = bool_of(mut w, template, property, words, 0); return true }
+            "teamfromclosestcp" => { w.damage.supplies.rows[row].team_from_closest_cp = bool_of(mut w, template, property, words, 0); return true }
+            "visibleon3dmap" => { w.damage.supplies.rows[row].visible_on_3d_map = bool_of(mut w, template, property, words, 0); return true }
+            "3dmapicon" => { w.damage.supplies.rows[row].map_icon_3d = i32_of(mut w, template, property, words, 0); return true }
+            "addvehicletype" => { w.damage.supplies.rows[row].vehicle_types.push(i32_of(mut w, template, property, words, 0)); return true }
             _ => ()
         }
     }

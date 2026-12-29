@@ -1,0 +1,173 @@
+/// Placement arithmetic shared by the armour effects and the breakable-window glass: after Math/Mat4.cpp
+/// and Math/Vec3.cpp as the client is built.
+namespace game.damage
+
+/// The degrees-to-radians factor both shipped client builds store.
+const DEG_TO_RAD: f32 = 0.0174532924
+
+/// A three-by-three rotation in the C++'s row-major order.
+@derive(Copy, Eq)
+pub struct Rot3 { m: [f32; 9] }
+
+fn rot_identity() -> Rot3 { Rot3 { m: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] } }
+
+/// `matrixarith::full3` by value: the nine products add in the shipped per-cell order.
+fn rot_mul(left: Rot3, right: Rot3) -> Rot3 {
+    // Rows by three plus column; each list is the order of products added in the client image.
+    let order: [[u64; 3]; 9] = [
+        [0, 2, 1], [2, 1, 0], [0, 2, 1],
+        [2, 1, 0], [2, 1, 0], [2, 1, 0],
+        [1, 2, 0], [1, 0, 2], [1, 2, 0]
+    ]
+    let out = Rot3 { m: [0.0; 9] }
+    for row in 0..3 {
+        for col in 0..3 {
+            let o = order[row * 3 + col]
+            let sum = left.m[row * 3 + o[0]] * right.m[o[0] * 3 + col]
+            sum = sum + left.m[row * 3 + o[1]] * right.m[o[1] * 3 + col]
+            sum = sum + left.m[row * 3 + o[2]] * right.m[o[2] * 3 + col]
+            out.m[row * 3 + col] = sum
+        }
+    }
+    out
+}
+
+/// `setRotationZXY`: turn about Z, then X, then Y, in degrees, with the shipped combination order.
+pub fn set_rotation_zxy(z_degrees: f32, x_degrees: f32, y_degrees: f32) -> game.Mat4 {
+    let rz = rot_identity()
+    let rx = rot_identity()
+    let ry = rot_identity()
+    let present: u32 = 0
+    if z_degrees != 0.0 {
+        let radians = z_degrees * DEG_TO_RAD
+        let sine = std.f32.sin(radians)
+        let cosine = std.f32.cos(radians)
+        rz.m[0] = cosine
+        rz.m[1] = -sine
+        rz.m[3] = sine
+        rz.m[4] = cosine
+        present = present | 1
+    }
+    if x_degrees != 0.0 {
+        let radians = x_degrees * DEG_TO_RAD
+        let sine = std.f32.sin(radians)
+        let cosine = std.f32.cos(radians)
+        rx.m[4] = cosine
+        rx.m[5] = -sine
+        rx.m[7] = sine
+        rx.m[8] = cosine
+        present = present | 2
+    }
+    if y_degrees != 0.0 {
+        let radians = y_degrees * DEG_TO_RAD
+        let sine = std.f32.sin(radians)
+        let cosine = std.f32.cos(radians)
+        ry.m[0] = cosine
+        ry.m[2] = sine
+        ry.m[6] = -sine
+        ry.m[8] = cosine
+        present = present | 4
+    }
+    let rotation = match present {
+        0 => rot_identity()
+        1 => rz
+        2 => rx
+        3 => rot_mul(rz, rx)
+        4 => ry
+        5 => rot_mul(rz, ry)
+        6 => rot_mul(rx, ry)
+        _ => rot_mul(rz, rot_mul(rx, ry))
+    }
+    let out = game.IDENTITY
+    out.m[0] = rotation.m[0]; out.m[1] = rotation.m[1]; out.m[2] = rotation.m[2]
+    out.m[4] = rotation.m[3]; out.m[5] = rotation.m[4]; out.m[6] = rotation.m[5]
+    out.m[8] = rotation.m[6]; out.m[9] = rotation.m[7]; out.m[10] = rotation.m[8]
+    out
+}
+
+/// `setObjectRotation`: the client negates the three components and passes them z, y, x.
+pub fn object_rotation(rotation: game.Vec3) -> game.Mat4 {
+    let x = -rotation.x
+    let y = -rotation.y
+    let z = -rotation.z
+    set_rotation_zxy(z, y, x)
+}
+
+/// Adds a 3-vector times a scale to a vector, as `addScaledRow` does.
+pub fn add_scaled(v: game.Vec3, row: game.Vec3, scale: f32) -> game.Vec3 {
+    game.Vec3 { x: v.x + row.x * scale, y: v.y + row.y * scale, z: v.z + row.z * scale }
+}
+
+/// A row vector copied out of a matrix at the given row start (0 right, 4 up, 8 forward).
+pub fn row_of(m: game.Mat4, at: u64) -> game.Vec3 {
+    game.Vec3 { x: m.m[at], y: m.m[at + 1], z: m.m[at + 2] }
+}
+
+/// `MatrixArithmetic::returned4` as `Mat4::operator*` uses it on the client: the transposed product.
+pub fn returned_product(left: game.Mat4, right: game.Mat4) -> game.Mat4 {
+    let order: [[u64; 4]; 16] = [
+        [2, 0, 1, 3], [2, 0, 1, 3], [2, 0, 1, 3], [2, 1, 3, 0],
+        [3, 2, 1, 0], [3, 2, 1, 0], [3, 2, 1, 0], [2, 0, 3, 1],
+        [1, 3, 2, 0], [1, 3, 2, 0], [1, 3, 2, 0], [1, 3, 2, 0],
+        [3, 2, 1, 0], [3, 2, 1, 0], [3, 2, 1, 0], [2, 0, 1, 3]
+    ]
+    let out = game.IDENTITY
+    for column in 0..4 {
+        let c = 3 - column
+        for row in 0..4 {
+            let o = order[row * 4 + c]
+            let sum = left.m[row * 4 + o[0]] * right.m[o[0] * 4 + c]
+            sum = sum + left.m[row * 4 + o[1]] * right.m[o[1] * 4 + c]
+            sum = sum + left.m[row * 4 + o[2]] * right.m[o[2] * 4 + c]
+            sum = sum + left.m[row * 4 + o[3]] * right.m[o[3] * 4 + c]
+            out.m[c * 4 + row] = sum
+        }
+    }
+    out
+}
+
+/// Whether two floats count as the same basis component: FLT_EPSILON is the shipped threshold.
+const EPS: f32 = 1.1920929e-7
+
+fn normalise_if_needed(v: game.Vec3) -> (game.Vec3, bool) {
+    let lengthsq = v.x * v.x + v.y * v.y + v.z * v.z
+    if std.f32.abs(lengthsq - 1.0) < EPS { return (v, true) }
+    if std.f32.abs(lengthsq) < EPS { return (v, false) }
+    let inverse = 1.0 / std.f32.sqrt(lengthsq)
+    (game.Vec3 { x: v.x * inverse, y: v.y * inverse, z: v.z * inverse }, true)
+}
+
+fn cross(a: game.Vec3, b: game.Vec3) -> game.Vec3 {
+    game.Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+fn snap(v: game.Vec3) -> game.Vec3 {
+    let out = v
+    if std.f32.abs(out.x) < EPS { out.x = 0.0 }
+    if std.f32.abs(out.y) < EPS { out.y = 0.0 }
+    if std.f32.abs(out.z) < EPS { out.z = 0.0 }
+    out
+}
+
+/// `Vec3::makeOrthonormalBasis` on the client: this is right, modified in place, with forward and up.
+pub fn make_orthonormal_basis(right: game.Vec3, forward_in: game.Vec3, up_in: game.Vec3) -> (game.Vec3, game.Vec3, game.Vec3) {
+    let forward = forward_in
+    let up = up_in
+    let (f, ok) = normalise_if_needed(forward)
+    forward = f
+    if !ok { forward = game.NOWHERE; return (right, forward, up) }
+    let (u, ok2) = normalise_if_needed(up)
+    up = u
+    if !ok2 { up = game.NOWHERE; return (right, forward, up) }
+    let r = cross(forward, up)
+    let (r2, ok3) = normalise_if_needed(r)
+    if !ok3 { return (game.NOWHERE, forward, up) }
+    let u2 = cross(r2, forward)
+    let (u4, ok4) = normalise_if_needed(u2)
+    let up_final = if ok4 { u4 } else { game.NOWHERE }
+    let f2 = cross(up_final, r2)
+    let (f3, ok5) = normalise_if_needed(f2)
+    let forward_final = if ok5 { f3 } else { game.NOWHERE }
+    if !ok5 { return (snap(r2), snap(forward_final), snap(up_final)) }
+    (snap(r2), snap(forward_final), snap(up_final))
+}

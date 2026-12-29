@@ -179,16 +179,43 @@ pub struct SupplyObjectTemplate {
 pub struct CollisionRecord { timer: f32, first: i32, other: u64 }
 pub struct HandledGroup { material: i32, list: Vec<CollisionRecord> }
 
-/// A played effect: what the client started, and whether it was attached or placed in the world.
+/// A played effect: what the client started, whether it was attached or placed in the world, and the
+/// full transform set on it (relative to the owner when attached, absolute otherwise).
 pub struct PlayedEffect {
     name: str
     attached: bool
-    /// The origin in world space (the transform's last row).
-    origin: game.Vec3
-    /// The transform's three axes after the choice above.
-    right: game.Vec3
-    up: game.Vec3
-    forward: game.Vec3
+    transform: game.Mat4
+}
+
+/// What a property word that failed to read keeps from the last one that read, as the C++ console does.
+pub struct Retained { f: f32 = 0.0, i: i32 = 0, b: bool = false, s: str = "" }
+
+/// One strategic-object holder's destroyed-part count for a key (name plus index digit).
+pub struct StrategicHolder { key: str, destroyed: i32 = 0 }
+
+/// The client geometry record of one object: what the damage code switches, fades and zeroes.
+pub struct GeometryState {
+    object: game.objects.ObjectId
+    geom_count: i32 = 1
+    part_count: i32 = 0
+    /// Set by geometryInitDamageState: base opacity reset to 1.
+    init_done: bool = false
+    /// Set by geometryShowDamage(1, 0) when hit points exceed showDamageAsDirt.
+    dirt_shown: bool = false
+    damage_flags: u32 = 0
+    base_opacity: f32 = 1.0
+    cull_opacity: f32 = 1.0
+    opacity: f32 = 1.0
+    /// The active LOD index (SetActiveLod on an object with more than one geometry).
+    lod: i32 = 0
+    /// Parts whose transform was set to zero by a spectacular hide.
+    part_zeroed: Vec<bool> = []
+    /// The collision mesh's geometry boolean; None when the object has no collision mesh.
+    collision_geometry: Option<bool> = .None
+    /// Whether mesh->setGeometry answers true when asked (the harness's mesh does).
+    collision_set: bool = false
+    /// An AI/reset event the code asked for, kept as the check prints it.
+    event: str = ""
 }
 
 /// One ArmorGLComp. Its fields carry the C++ names in small letters.
@@ -257,8 +284,17 @@ pub struct Armor {
     built: bool = false
     /// The damage state whose effects are running, for the tick comparison.
     effects_running: Option<i32> = .None
-    /// The object's physical bounding radius, as the C++ asks the object for it.
-    bounding_radius: f32 = 0.0
+    /// The damage-as-dirt threshold test ArmorGLComp::init runs on the root geometry.
+    damage_dirt_shown: bool = false
+    /// The strategic-object component's name and index, when the object has one.
+    strategic_name: str = ""
+    strategic_index: i32 = -1
+    /// The wreck LOD/collision state the client switches the object tree to.
+    wreck_lod: bool = false
+    wreck_collision: bool = false
+    /// The soldier's ragdoll has landed and a seat has an occupying player, as the victim update sees them.
+    soldier_ragdoll_landed: bool = false
+    occupied: bool = false
 }
 
 /// What the server told the client, or what the client asked its game for, kept as the check prints it.
@@ -286,6 +322,21 @@ pub struct State {
     next_effect_id: u64
     /// The terrain height under the world, which the C++ asks the heightmap cluster for.
     ground_height: f32 = 0.0
+    /// The live game settings the client reads before playing an effect, and the damage tunables.
+    force_destroy: bool = false
+    game_status: i32 = 1
+    invulnerable_time: f32 = 1.0
+    invulnerable_time_after_wreck: f32 = 1.0
+    max_soldier_wreck_time: f32 = 60.0
+    team_damage_limit: f32 = 0.0
+    /// True only while a check wants the lists of started effects and messages; play keeps them empty.
+    recording: bool = false
+    /// The last value that read for each template property, by template and property.
+    retained: Map<str, Retained>
+    /// The strategic-object holders of the round that pieces count themselves into.
+    strategic_holders: Vec<StrategicHolder>
+    /// Per-object geometry state for LOD, damage fade and destroyable collision.
+    geometries: Vec<GeometryState>
 }
 
 pub fn State.new() -> State {
@@ -297,15 +348,42 @@ pub fn State.new() -> State {
         kits: game.objects.templates.reader.Table.new(), depots: game.objects.templates.reader.Table.new()
         supplies: game.objects.templates.reader.Table.new(), armors: [], played: [], started: [], stopped: []
         next_effect_id: 1, ground_height: 0.0
+        force_destroy: false, game_status: 1, invulnerable_time: 1.0, invulnerable_time_after_wreck: 1.0
+        max_soldier_wreck_time: 60.0, team_damage_limit: 0.0, recording: false
+        retained: Map.new(), strategic_holders: [], geometries: []
     }
 }
 
 /// The armour component attached to an object. At most one per object; the index in `State.armors`.
 pub fn armor_id(at: u64) -> u64 { at }
 
-/// Whether the armour of the nearest object up from this one tells others that it broke.
-/// Until this system keeps armour, an object's armour number says it by being odd.
-pub fn tells_others(mut w: game.World, armour: u64) -> bool {
-    game.check.note(mut w, "armour tells ", armour)
-    armour % 2 == 1
+/// `ArmorGLComp::isSendingMessage`: the destroyed-state notification is running, which is the gate
+/// Bundle::handleMessage uses to launch an exploding part.
+pub fn is_sending_message(w: game.World, armour: u64) -> bool {
+    armour < w.damage.armors.len() && w.damage.armors[armour].sending_message
+}
+
+/// The check asks the damage code to keep the lists of started effects and messages.
+pub fn set_recording(mut w: game.World, on: bool) { w.damage.recording = on }
+
+/// The settings the client reads: live game values in play, set by a check.
+pub fn set_force_destroy(mut w: game.World, v: bool) { w.damage.force_destroy = v }
+pub fn set_game_status(mut w: game.World, v: i32) { w.damage.game_status = v }
+pub fn set_invulnerable_time(mut w: game.World, v: f32) { w.damage.invulnerable_time = v }
+pub fn set_invulnerable_time_after_wreck(mut w: game.World, v: f32) { w.damage.invulnerable_time_after_wreck = v }
+pub fn set_max_soldier_wreck_time(mut w: game.World, v: f32) { w.damage.max_soldier_wreck_time = v }
+pub fn set_team_damage_limit(mut w: game.World, v: f32) { w.damage.team_damage_limit = v }
+
+/// Adds or resets a strategic holder to zero, as the round's holder map starts empty.
+pub fn set_strategic_holder(mut w: game.World, key: str, destroyed: i32) {
+    for i in 0..w.damage.strategic_holders.len() {
+        if w.damage.strategic_holders[i].key == key { w.damage.strategic_holders[i].destroyed = destroyed; return }
+    }
+    w.damage.strategic_holders.push(StrategicHolder { key: key.clone(), destroyed })
+}
+pub fn get_strategic_holder(w: game.World, key: str) -> Option<i32> {
+    for i in 0..w.damage.strategic_holders.len() {
+        if w.damage.strategic_holders[i].key == key { return .Some(w.damage.strategic_holders[i].destroyed) }
+    }
+    .None
 }

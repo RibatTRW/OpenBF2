@@ -13,6 +13,14 @@ priv fn vec_at(v: Vec<str>, i: u64) -> game.Vec3 {
     game.Vec3 { x: real(v[i]), y: real(v[i + 1]), z: real(v[i + 2]) }
 }
 priv fn show(v: game.Vec3) -> str { "${bits(v.x)},${bits(v.y)},${bits(v.z)}" }
+priv fn show_matrix(t: game.Mat4) -> str {
+    let out = ""
+    for i in 0..16 {
+        if i > 0 { out = "${out}," }
+        out = "${out}${bits(t.m[i])}"
+    }
+    out
+}
 
 priv fn state_line(w: game.World) -> str {
     let a = w.damage.armors[0]
@@ -48,6 +56,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
     let args = std.os.args()
     let text = std.sys.Fs.read_text(args[0]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${args[0]}"); return 2 } }
     let w = game.World.new()
+    game.damage.set_recording(mut w, true)
     let out: Vec<str> = []
     let tpl: u64 = 0
     let obj: Option<game.objects.ObjectId> = .None
@@ -58,6 +67,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
         let f = line.split(" ")
         if f[0] == "new" {
             w = game.World.new()
+            game.damage.set_recording(mut w, true)
             seen_stopped = 0
             seen_played = 0
             seen_started = 0
@@ -98,7 +108,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
             "inner" => game.damage.set_hit_points_inner(mut w, 0, real(f[1]))
             "update" => game.damage.handle_update(mut w, 0, real(f[1]))
             "play" => game.damage.play_effect(mut w, 0)
-            "destroy" => { if !game.damage.use_force_destroy() { game.damage.set_hit_points(mut w, 0, -game.damage.get_wreck_hit_points(w, 0)); game.damage.play_effect(mut w, 0) } }
+            "destroy" => game.damage.destroy(mut w, 0)
             "full" => game.damage.full_destroy(mut w, 0)
             "reset" => game.damage.reset(mut w, 0)
             "revive" => game.damage.set_soldier_is_revived(mut w, 0)
@@ -134,7 +144,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
         seen = seen_played
         while seen < w.damage.played.len() {
             let p = w.damage.played[seen]
-            out.push("play ${p.name} ${bit(p.attached)} ${show(p.origin)}")
+            out.push("play ${p.name} ${bit(p.attached)} ${show_matrix(p.transform)}")
             seen += 1
         }
         seen_played = seen

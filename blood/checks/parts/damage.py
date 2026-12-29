@@ -127,9 +127,7 @@ def Script(seed):
             state = r.choice(STATES)
             name = r.choice([*live, "NoSuch"])
             pos = vec(r.uniform(-3, 3), r.uniform(-3, 3), r.uniform(-3, 3))
-            # The effect's direction is a rotation; the check keeps it the identity rotation, where the
-            # C++ transform reduces to the owner position plus the offset that Blood computes.
-            dirv = vec(0.0, 0.0, 0.0)
+            dirv = vec(r.uniform(-180, 180), r.uniform(-90, 90), r.uniform(-180, 180))
             kind = r.choice(["armor.addarmoreffect", "armor.addarmoreffect", "armor.addarmoreffectspectacular",
                              "armor.addwreckarmoreffect"])
             if kind == "armor.addwreckarmoreffect":
