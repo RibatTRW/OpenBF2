@@ -30,6 +30,7 @@
 #include "Game/Objects/IItemObject.h"
 #include "Game/Objects/IWeaponObject.h"
 #include "Game/Objects/Networkables/Networkables.h"
+#include "Game/Objects/RotationalBundleTemplate.h"
 #include "IO/BitStream.h"
 #include "IO/Network/NetworkStats.h"
 #include "Physics/SoldierResponse.h"
@@ -389,6 +390,20 @@ static void declare_kind(const Words& w)
     const Extra extra = {k.id, k.node, k.response, 0, false};
     ObjectTemplate* t;
     if (w[3] == "S") { auto* p = new OwnTemplate<SimpleObjectTemplate, SimpleObject>; p->extra = extra; t = p; }
+    else if (w[3] == "T")
+    {
+        auto* p = new OwnTemplate<RotationalBundleTemplate, Bundle>;
+        p->extra = extra;
+        p->m_automaticReset = w[16] == "1";
+        p->m_inputToYaw = io::PlayerInputMap(number(w[17]));
+        p->m_inputToPitch = io::PlayerInputMap(number(w[18]));
+        p->m_inputToRoll = io::PlayerInputMap(number(w[19]));
+        p->m_maxRotation = vec_at(w, 20);
+        p->m_minRotation = vec_at(w, 23);
+        p->m_maxSpeed = vec_at(w, 26);
+        p->m_acceleration = vec_at(w, 29);
+        t = p;
+    }
     else
     {
         auto* p = new OwnTemplate<BundleTemplate, Bundle>;
@@ -823,6 +838,12 @@ static unsigned net_of(const Made& m)
     IObject* const o = find(std::to_string(m.number));
     return o && o->getNetworkable() ? o->getNetworkable()->m_networkableId : 0;
 }
+static int parts_below(IObject* o)
+{
+    int n = 0;
+    for (IObject* c = o ? o->getChild() : 0; c; c = c->getSibling()) n += 1 + parts_below(c);
+    return n;
+}
 static Wire write_control(const Vec3& origin, unsigned net, unsigned parachute)
 {
     Wire w;
@@ -843,9 +864,12 @@ static Wire write_control(const Vec3& origin, unsigned net, unsigned parachute)
         if (with_kit) w.put(kit && !one_in(6) ? unsigned(kit->getNetworkable()->m_networkableId) : below(9), 16);
     }
     const bool goes_on = one_in(2);
-    const int slot = below(8);
+    // A vehicle with many parts reads on past its baseline, and past the last one lies memory that is not the reader's.
+    const int slot = below(parts_below(o) + parts_below(network->getObject(parachute)) > 13 ? 7 : 8);
     w.put(goes_on, 1); w.put(slot, 3);
-    io::BaseLineData kept = reinterpret_cast<io::BaseLineData*>(ghosts->m_baseLineData)[slot];
+    static io::BaseLineData all[8];
+    memcpy(all, ghosts->m_baseLineData, sizeof all);
+    io::BaseLineData& kept = all[slot];
     kept.m_cursor = 0;
     w.add(write_state(net, io::StatePrecisionFull, &origin, goes_on ? &kept : 0));
     if (parachute) w.add(write_state(parachute, io::StatePrecisionFull, &origin, goes_on ? &kept : 0));
@@ -875,18 +899,18 @@ static void message(unsigned tick, bool recording, int damage)
     w.put(chosen.size(), 8);
     const Vec3 origin = near(last_place, 5);
     unsigned own = 0, chute = 0;
-    if (one_in(3))
+    if (one_in(3) || damage == 4)
     {
         for (const Made& m : made)
         {
             const Kind& k = kinds[templates[m.template_number]];
             if (k.id == CID_ParachuteTemplate && one_in(2)) chute = net_of(m);
-            else if ((k.id == CID_SoldierTemplate || k.id == CID_PlayerControlObjectTemplate) && one_in(2)) own = net_of(m);
+            else if ((k.id == CID_SoldierTemplate || k.id == CID_PlayerControlObjectTemplate) && (one_in(2) || damage == 4)) own = net_of(m);
         }
         if (one_in(10)) own = 900;
         const Wire c = write_control(origin, own, chute);
         w.put(1, 1);
-        w.put(c.bits.size() + (damage == 1 && one_in(3) ? 1 : 0), 12);
+        w.put(c.bits.size() + ((damage == 1 || damage == 4) && one_in(3) ? 1 : 0), 12);
         w.add(c);
     }
     else w.put(0, 1);
@@ -909,6 +933,16 @@ static void message(unsigned tick, bool recording, int damage)
     say("message " + w.words());
 }
 
+// How far a turning part goes: often the same, so that parts of different templates share records. The smallest change
+// here still counts as the same.
+static string some_limits()
+{
+    const bool usual = one_in(2);
+    string s = text(" %d", one_in(4));
+    for (int axis = 0; axis < 3; ++axis) s += text(" %d", !usual && one_in(9) ? 7 : axis);
+    for (int i = 0; i < 12; ++i) s += text(" %u", bits((i % 3 ? 0 : 30.0f * (i / 3)) + (!usual && one_in(12) ? 0.001f : one_in(9) ? 1e-8f : 0)));
+    return s;
+}
 static void kind_line(const char* name, unsigned id, const char* class_name, char base, char net, int items, bool own_id = one_in(6))
 {
     const bool armour = !one_in(3), node = !one_in(6);
@@ -918,7 +952,8 @@ static void kind_line(const char* name, unsigned id, const char* class_name, cha
     const char* const modes[] = {"linear", "linear", "linear", "still", "off"};
     say(text("kind %s%s %u %c %d %d %d %d ", name, fixed ? "_fixed" : "", id, base, items, node, !fixed, !one_in(4))
         + (armour ? std::to_string(bits(most)) + " " + std::to_string(bits(wreck)) : "- 0")
-        + text(" %c %u %s %d %d %s", net, bits(one_in(5) ? -1.0f : 1.0f), modes[below(5)], one_in(5), own_id, class_name));
+        + text(" %c %u %s %d %d %s", net, bits(one_in(5) ? -1.0f : 1.0f), modes[below(5)], one_in(5), own_id, class_name)
+        + (base == 'T' ? some_limits() : ""));
 }
 
 static void scenario()
@@ -928,7 +963,7 @@ static void scenario()
     last_place = any_vec(500);
     const bool recording = one_in(5);
     say(string("new ") + (recording ? "recording" : "game"));
-    const int carried = below(14);
+    const int carried = one_in(4) ? 14 + below(60) : below(14);
     vector<string> names;
     const auto entry = [&](int which) {
         say(text("entry %s %d ", kinds[templates[which]].name.c_str(), below(9) - 1) + words(any_place(4)));
@@ -936,28 +971,34 @@ static void scenario()
     kind_line("crate", CID_SimpleObjectTemplate, "Simple", 'S', 'O', 0);                    // 0
     kind_line("lamp", CID_SimpleObjectTemplate, "Simple", 'S', one_in(2) ? 'O' : '-', 0);   // 1
     kind_line("winch", CID_GenericFireArmTemplate, "GenericFireArm", 'S', 'O', 0);          // 2
-    kind_line("walker", CID_SoldierTemplate, "Soldier", 'B', 'S', carried);                 // 3
+    kind_line("turret", CID_RotationalBundleTemplate, "RotationalBundle", 'T', 'O', 0);     // 3
+    kind_line("eyepiece", CID_CameraTemplate, "Camera", 'T', 'O', 0);                       // 4
+    kind_line("motor", CID_EngineTemplate, "Engine", 'T', 'O', 0);                          // 5
+    kind_line("walker", CID_SoldierTemplate, "Soldier", 'B', 'S', carried);                 // 6
     if (one_in(3)) entry(below(3));
-    kind_line("canopy", CID_ParachuteTemplate, "Parachute", 'B', 'O', 0);                   // 4
-    kind_line("barrel", CID_SupplyObjectTemplate, "SupplyObject", 'B', 'O', 0);             // 5
-    kind_line("bag", CID_KitTemplate, "Kit", 'B', 'K', 0);                                  // 6
+    kind_line("canopy", CID_ParachuteTemplate, "Parachute", 'B', 'O', 0);                   // 7
+    kind_line("barrel", CID_SupplyObjectTemplate, "SupplyObject", 'B', 'O', 0);             // 8
+    kind_line("bag", CID_KitTemplate, "Kit", 'B', 'K', 0);                                  // 9
     if (one_in(3)) entry(0);
     // A seat on a vehicle that asks for an id of its own gets none, and with something below it the C++ stops the game.
     const bool lonely = one_in(4);
-    kind_line("bench", CID_PlayerControlObjectTemplate, "PlayerControlObject", 'B', 'O', 0, lonely); // 7
-    if (!lonely) for (int i = below(3); i--; ) entry(below(3));
-    kind_line("cart", CID_PlayerControlObjectTemplate, "PlayerControlObject", 'B', 'O', 0); // 8
-    for (int i = 1 + below(4); i--; ) entry(one_in(3) ? 7 : below(3));
-    kind_line("raft", CID_BundleTemplate, "Bundle", 'B', 'O', 0);                           // 9
-    for (int i = below(4); i--; ) entry(below(3));
-    kind_line("eye", CID_FreeCameraTemplate, "FreeCamera", 'B', 'O', 0);                    // 10
+    kind_line("bench", CID_PlayerControlObjectTemplate, "PlayerControlObject", 'B', 'O', 0, lonely); // 10
+    if (!lonely) for (int i = below(3); i--; ) entry(below(6));
+    kind_line("cart", CID_PlayerControlObjectTemplate, "PlayerControlObject", 'B', 'O', 0); // 11
+    for (int i = 1 + below(4); i--; ) entry(one_in(3) ? 10 : below(6));
+    // So many equal parts that what is kept of them does not fit into one baseline.
+    if (one_in(5) && !kinds[templates[0]].info->getIsUnique()) for (int i = 13 + below(9); i--; ) entry(0);
+    kind_line("raft", CID_BundleTemplate, "Bundle", 'B', 'O', 0);                           // 12
+    for (int i = below(4); i--; ) entry(below(6));
+    kind_line("eye", CID_FreeCameraTemplate, "FreeCamera", 'B', 'O', 0);                    // 13
     say(text("ways %d %d", below(5), below(5)));
     for (int i = 0; i < 3; ++i) say(text("person %d %d", i, below(2)));
 
     const auto spawn = [&](int which) {
         const size_t had = objectManager->m_allRegisteredObjects.empty() ? 0 : objectManager->m_allRegisteredObjects.rbegin()->first;
+        // One damaged bit would turn id 1 into the id of the team scores, which are not registered on this side.
         static unsigned next;
-        if (made.empty()) next = 1;
+        if (made.empty()) next = 3;
         const unsigned net = one_in(5) ? 0 : next;
         next += 12;
         say(text("spawn %d %u ", which, net) + words(any_place(500)));
@@ -969,8 +1010,8 @@ static void scenario()
         const Made m = {number_of(o), which, false};
         made.push_back(m);
     };
-    for (int which : {3, 3, 2, 2, 2, 6, 8, 4, 5}) spawn(which);
-    for (int i = below(5); i--; ) spawn(below(11));
+    for (int which : {6, 6, 2, 2, 2, 9, 11, 7, 8}) spawn(which);
+    for (int i = below(5); i--; ) spawn(below(14));
     if (!alive) return;
     int item[3];
     for (int& n : item) n = below(carried + 1);
@@ -988,7 +1029,7 @@ static void scenario()
     if (one_in(4)) say(text("times %d %d %d", 50 * below(5), 100 * below(15), 1 + below(2)));
 
     unsigned tick = 100 + below(100000);
-    const int damaged = one_in(5) ? 1 + below(3) : 0;
+    const int damaged = one_in(4) ? 1 + below(4) : 0;
     const int steps = 10 + below(30);
     for (int i = 0; i < steps && alive; ++i)
     {
@@ -1012,9 +1053,10 @@ static void scenario()
             message(++tick, recording, 0);
             say("pooled " + who + " 0");
         }
-        else if (k < 88 && one_in(2) && !find(who)->getParent())
+        else if (k < 88 && one_in(2) && !find(who)->getParent() && !find(std::to_string(made[0].number))->getParent())
         {
-            // The server takes the id of an object back and gives it another one.
+            // The server takes the id of an object back and gives it another one. Nobody may sit in it then: the C++
+            // groups the parts once for each template, and reads past that list when a soldier is one part more.
             say("untold " + who);
             message(++tick, recording, 0);
             say("told " + who + text(" %d", 2000 + 12 * i));
@@ -1030,7 +1072,7 @@ static void scenario()
             if (s->getParent()) say(text("free %u", made[0].number));
             else say(text("stick %u %u", made[6].number, made[0].number));
         }
-        else if (k < 98) spawn(below(11));
+        else if (k < 98) spawn(below(14));
         else if (!m.busy)
         {
             for (size_t n = 0; n < made.size(); ++n) if (made[n].number == m.number) { made.erase(made.begin() + n); break; }

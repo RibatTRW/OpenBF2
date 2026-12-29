@@ -33,6 +33,9 @@ struct Kind { response: bool, armour: Option<(f32, f32)>, net: str, info: game.n
 priv fn class_named(name: str) -> game.objects.Class {
     match name {
         "Simple" => .Simple
+        "RotationalBundle" => .RotationalBundle
+        "Camera" => .Camera
+        "Engine" => .Engine
         "GenericFireArm" => .GenericFireArm
         "Soldier" => .Soldier
         "Parachute" => .Parachute
@@ -42,6 +45,13 @@ priv fn class_named(name: str) -> game.objects.Class {
         "FreeCamera" => .FreeCamera
         _ => .Bundle
     }
+}
+priv fn limits_at(v: Vec<str>) -> Option<game.network.ghosts.Limits> {
+    if v.len() < 32 { return .None }
+    .Some(game.network.ghosts.Limits {
+        resets: v[16] == "1", inputs: [number(v[17]), number(v[18]), number(v[19])]
+        most: vec_at(v, 20), least: vec_at(v, 23), speed: vec_at(v, 26), push: vec_at(v, 29)
+    })
 }
 priv fn declare(mut w: game.World, mut kinds: Vec<Kind>, v: Vec<str>) {
     let last = w.objects.templates.len()
@@ -55,11 +65,11 @@ priv fn declare(mut w: game.World, mut kinds: Vec<Kind>, v: Vec<str>) {
         name: v[1].clone(), number: last.to_u32() + 1, class: class_named(v[15]), kind: if v[3] == "S" { .Simple } else { .Bundle }
         has_node: v[5] == "1", has_response: v[7] == "1"
     })
-    if v[10] == "S" { w.network.soldiers.items = number(v[4]) }
+    if v[10] == "S" { game.network.soldier.set_items(mut w, last.to_u32() + 1, number(v[4])) }
     let mode: game.network.ghosts.Mode = match v[12] { "linear" => .Linear, "off" => .Off, _ => .Still }
     kinds.push(Kind {
         response: v[7] == "1", armour: if v[8] == "-" { .None } else { .Some((real(v[8]), real(v[9]))) }, net: v[10].clone()
-        info: game.network.ghosts.Info { priority: real(v[11]), mode, unique: v[13] == "1", own_id: v[14] == "1" }
+        info: game.network.ghosts.Info { priority: real(v[11]), mode, unique: v[13] == "1", own_id: v[14] == "1", limits: limits_at(v) }
     })
 }
 
