@@ -423,6 +423,42 @@ def listener_case(r):
     return steps + ["dump"]
 
 
+def library_case(r):
+    """Scripts that call the built-in objects the way menus do: with arguments of the expected kind, often
+    just past an edge. Every result and every list or text afterwards is told."""
+    w = Writer(r)
+    whole = lambda: push(r.choice([r.randrange(-6, 9), r.randrange(-6, 9), r.choice(NUMBERS), (2, b""), (3, b"")]))
+    word = lambda: push(r.choice(TEXTS))
+    told = lambda actions: actions + push(1) + push("say") + act(0x3D) + act(0x17)
+    given = lambda *kinds: b"".join(r.choice(kinds)() for _ in range(n)) + push(n)
+    out = []
+    for _ in range(r.randrange(8, 20)):
+        k, n = r.randrange(9), r.choice([0, 1, 1, 2, 2, 2, 3])
+        if k == 0:
+            size = r.randrange(7)
+            out.append(push("list") + b"".join(r.choice([whole, word, w.literal])() for _ in range(size)) + push(size) + act(0x42) + act(0x1D))
+        elif k < 4:
+            name = r.choice(LIST_METHODS)
+            args = given(whole) if name in ("slice", "splice") else given(whole, word)
+            out.append(told(args + push("list") + act(0x1C) + push(name) + act(0x52)) + told(push("list") + act(0x1C)))
+        elif k < 7:
+            name = r.choice(TEXT_METHODS)
+            args = given(word) if name in ("split", "concat", "indexOf", "lastIndexOf") else given(whole)
+            of = push("String") + act(0x1C) if name == "fromCharCode" else word()
+            out.append(told(args + of + push(name) + act(0x52)))
+        elif k == 7:
+            out.append(told(given(lambda: push(r.choice(NUMBERS + [r.uniform(-9, 9)]))) + push("Math") + act(0x1C) + push(r.choice(MATH)) + act(0x52)))
+        else:
+            out.append(told(r.choice([whole, word, w.literal])() + r.choice([whole, word, w.literal])() + act(r.choice(TWO))))
+    if r.random() < 0.5:
+        ears = push("obj") + push("onKeyDown") + push("say") + act(0x1C) + push(1) + act(0x43) + act(0x1D)
+        out.append(ears + (push("obj") + act(0x1C) + push(1) + push("Key") + act(0x1C) + push("addListener") + act(0x52) + act(0x17)) * r.randrange(1, 3))
+    key = lambda name: told(push(r.choice([13, 65, 200])) + push(1) + push("Key") + act(0x1C) + push(name) + act(0x52))
+    after = b"".join(key(name) for name in KEY[:3])
+    return [f"run 0 {(b''.join(out) + act(0)).hex()}", f"key {r.choice([13, 65])} 1", f"run 0 {(after + act(0)).hex()}",
+            f"key {r.choice([13, 65])} 0", f"run 0 {(after + act(0)).hex()}", "dump"]
+
+
 def random_cases(first, last):
     """Cases `first` up to `last`: each depends only on its own number."""
     out = []
@@ -430,6 +466,9 @@ def random_cases(first, last):
         r = random.Random(SEED * 1000003 + n)
         if n % 8 == 7:
             out.append((f"r{n}", "drops", listener_case(r)))
+            continue
+        if n % 8 == 3:
+            out.append((f"r{n}", "bare", library_case(r)))
             continue
         w = Writer(r)
         steps = [f"run {r.choice([0, 0, 0, 1, 2]) if i else 0} {w.script().hex()}" for i in range(r.randrange(1, 4))]
