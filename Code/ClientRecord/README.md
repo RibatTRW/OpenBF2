@@ -28,7 +28,7 @@ Code/ClientRecord/play.py --server SERVER --client CLIENT --game GAME --out OUT 
     --map gaza_2 --mode gpm_coop --settings ssbots.con --set 'sv.roundsPerMap 3' \
     --set 'sv.timeLimit 270' --input Code/ClientRecord/sessions/on-foot.txt
 Code/ClientRecord/check.sh OUT
-Code/ClientRecord/read.py show OUT/client.record --tick 9000
+Code/ClientRecord/read.py show OUT/client.record --tick 3000
 Code/ClientRecord/read.py compare OUT/client.record OTHER/client.record
 ```
 
@@ -117,6 +117,10 @@ in ten minutes.
 
 - A player's six counts are the six numbers before the rank in the client's score record. The code
   does not say what each means, so they have no names here.
+- The tick count starts again at zero when a map loads, also for the next round, and it stands still
+  while the map loads. So one file can hold a tick number several times: go through it in its order.
+  `show --tick` gives the first of them. After a frame that took too long, and when the client follows
+  the server's clock, the count can move further than the steps say.
 - Objects built ahead of use wait at the origin of the map until the game needs them. They are left out.
 - An object that only this client knows, such as a tree or a shell case, is left out of the objects.
   It is in the list of drawn things.
