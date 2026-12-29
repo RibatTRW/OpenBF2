@@ -34,11 +34,13 @@ Code/ClientRecord/read.py compare OUT/client.record OTHER/client.record
 
 `play.py --help` says what each folder has to hold. SERVER must be a copy of your own, because
 `play.py` writes two settings files into it. Its files and folders need names in small letters, outside
-`python`: the Linux server asks for them that way. CLIENT needs one saved player profile, which joins,
-and gets a made-up game key when it has none. Both programs run in a network of their own, so no port
-of this computer is used. The input commands are in `docs/macos-c-input-script.md`; `play.py` adds
-`include NAME N`, the lines of the script NAME beside it N times, and after `--seconds` it writes
-`TIME IS OVER` to the client's log, for a script to wait on.
+`python`: the Linux server asks for them that way. A server with the lists `std_archive.md5`,
+`std_archive_mod.md5`, `bst_archive.md5` and `bst_archive_mod.md5` refuses a client whose game files
+are not exactly the ones listed; without them it does not check. CLIENT needs one saved player profile,
+which joins, and gets a made-up game key when it has none. Both programs run in a network of their own,
+so no port of this computer is used. The input commands are in `docs/macos-c-input-script.md`;
+`play.py` adds `include NAME N`, the lines of the script NAME beside it N times, and after `--seconds`
+it writes `TIME IS OVER` to the client's log, for a script to wait on.
 
 | Session | What the player does |
 |---|---|

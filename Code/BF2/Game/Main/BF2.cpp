@@ -13,6 +13,9 @@
 #include "../../IO/SettingsManager.h"               // [INFERRED] IO/SettingsManager.cpp attested
 #include "../../Core/SettingsRepostitory.h"
 #include "CommandLineJoin.h"                         // [CHOSEN] the argv join of the console entries
+#if defined(BF2_LINUX_CLIENT)
+#include "../../../ClientRecord/Hooks.h"
+#endif
 
 // [UNRESOLVED] memory_update_modules takes const char*, but this call omits it.
 // The declaration's default preserves the current call until argument evidence resolves it.
@@ -338,6 +341,7 @@ static void restoreDesktopSettings()
 // do not run, so anything the client has to keep must be written before this call.
 static void endClientProcess(int status)
 {
+    CLIENT_RECORD(End);                             // [CHOSEN, not recovered] Code/ClientRecord/README.md
     std::cout.flush();
     std::fflush(nullptr);
     std::_Exit(status);
