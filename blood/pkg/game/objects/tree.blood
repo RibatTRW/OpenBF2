@@ -22,6 +22,11 @@ pub enum Test {
 /// The test that leaves out the whole family that `id` belongs to now.
 pub fn not_family_of(mut w: game.World, id: ObjectId, flags: u32) -> Test { .NotUnder { root: root_of(mut w, id), flags } }
 
+/// Whether the C++ object gives the interface of this class. What a player can control is a family of classes.
+priv fn answers(w: game.World, id: ObjectId, class: Class) -> bool {
+    if class == .PlayerControlObject { game.network.ghosts.has_seat(w, id) } else { class_of(w, id) == class }
+}
+
 pub fn passes(mut w: game.World, id: ObjectId, want: Test) -> bool {
     match want {
         .Any => true
@@ -29,8 +34,8 @@ pub fn passes(mut w: game.World, id: ObjectId, want: Test) -> bool {
         .FlagsAndNot { set, clear } => all_of(w, id, set) && !has(w, id, clear)
         .Not { id: other, flags } => id != other && all_of(w, id, flags)
         .NotUnder { root, flags } => root_of(mut w, id) != root && all_of(w, id, flags)
-        .Is { class, flags } => class_of(w, id) == class && all_of(w, id, flags)
-        .IsNot { class, flags } => class_of(w, id) != class && all_of(w, id, flags)
+        .Is { class, flags } => answers(w, id, class) && all_of(w, id, flags)
+        .IsNot { class, flags } => !answers(w, id, class) && all_of(w, id, flags)
         .Hittable { root, ignore_soldiers } => {
             if ignore_soldiers && class_of(w, id) == .Soldier { return false }
             // The root is looked up, and so kept, also when there is nothing to compare it with.

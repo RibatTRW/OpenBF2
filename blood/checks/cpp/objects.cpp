@@ -340,11 +340,17 @@ static const struct { const char* name; unsigned id; } classes[] = {
     {"GenericFireArm", CID_GenericFireArmTemplate}, {"EffectBundle", CID_EffectBundleTemplate},
     {"AirDraftEffectBundle", CID_AirDraftEffectBundleTemplate}, {"WheelEffectBundle", CID_WheelEffectBundleTemplate},
     {"OverheadCamera", CID_OverheadCameraTemplate}, {"Zipline", CID_ZiplineTemplate},
-    {"GrapplingHookRope", CID_GrapplingHookRopeTemplate}};
+    {"GrapplingHookRope", CID_GrapplingHookRopeTemplate}, {"FreeCamera", CID_FreeCameraTemplate}, {"Parachute", CID_ParachuteTemplate}};
 static unsigned class_id(const string& name)
 {
     for (const auto& c : classes) if (name == c.name) return c.id;
     abort();
+}
+
+// The classes a player can take over.
+static bool is_seat(unsigned id)
+{
+    return id == CID_PlayerControlObjectTemplate || id == CID_SoldierTemplate || id == CID_FreeCameraTemplate || id == CID_ParachuteTemplate;
 }
 
 template <class Base> struct Tested : Base
@@ -367,7 +373,7 @@ template <class Base> struct Tested : Base
         const unsigned id = this->getTemplate()->getClassID();
         if (iid == IID_ISoldier) return id == CID_SoldierTemplate ? stand_in(soldier_table()) : 0;
         if (iid == IID_IPlayerControlObject)
-            return id == CID_PlayerControlObjectTemplate ? stand_in(seats_table(), 0, const_cast<Tested*>(this)) : 0;
+            return is_seat(id) ? stand_in(seats_table(), 0, const_cast<Tested*>(this)) : 0;
         return Base::queryInterface(iid);
     }
 };
@@ -461,7 +467,7 @@ static bool pooled_below(IObject* o)
     return false;
 }
 
-static bool has_seat(IObject* o) { return o->getTemplate()->getClassID() == CID_PlayerControlObjectTemplate; }
+static bool has_seat(IObject* o) { return is_seat(o->getTemplate()->getClassID()); }
 static void carried(IObject* o, vector<IObject*>& out)
 {
     for (IObject* c = o->m_child; c; c = c->m_sibling)
