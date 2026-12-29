@@ -85,4 +85,9 @@ A system that is filled in later keeps its `game.check.note` lines, or this chec
 fields of its own compared, print them in `checks/cpp/objects.cpp` and in `checks/programs/check_objects`.
 
 Not here, although the C++ classes have it: line tests, cullers and portals, latency compensation, bounding boxes, decals,
-console output, and everything that only runs on the server.
+console output, and everything that only runs on the server. Two gaps that a later part has to close:
+
+- A child whose template names a part of its parent's collision mesh (`collision_part`) does not get that part as its mesh. The
+  C++ does this at the end of `Bundle::init`.
+- When the server gives an id that another object still has, `game.network.add_object` gives 0 and goes on. The C++ reports an
+  error that ends the game.
