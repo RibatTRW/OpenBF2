@@ -32,12 +32,6 @@ priv fn push_f4(mut out: str, v: Vec<f32>) {
     }
 }
 
-priv fn push_ints(out: str, items: Vec<i32>) {
-    for i in 0..items.len() {
-        out.push(" "); out.push(std.text.show(items[i]))
-    }
-}
-
 pub fn format_drawn(cmd: flash.screen.Drawn) -> str {
     let s = ""
     match cmd {
@@ -81,13 +75,6 @@ pub fn format_drawn(cmd: flash.screen.Drawn) -> str {
         }
     }
     s
-}
-
-priv fn vec4(c: flash.Rgba) -> Vec<f32> {
-    let v: Vec<f32> = Vec.with_capacity(4)
-    let _ = c
-    v.push(0.0); v.push(0.0); v.push(0.0); v.push(1.0)
-    v
 }
 
 priv fn push_cx8(mut out: str, cx: flash.Cxform) {
@@ -269,10 +256,6 @@ pub fn main() {
     }
 }
 
-priv fn vec_f32(items: Vec<f32>) -> Vec<f32> {
-    items
-}
-
 priv fn self_check(mut sc: flash.screen.Screen) {
     // --- render math and helpers ---
     let z = flash.screen.mat4_zero()
@@ -369,6 +352,9 @@ priv fn self_check(mut sc: flash.screen.Screen) {
     flash.screen.render_fill_style_disable(mut rs, 0)
     assert(rs.style[0].mode == 0 && rs.style[1].mode == 3)
     flash.screen.render_fill_style_disable(mut rs, 99)
+    rs.style[2].mode = 3
+    flash.screen.render_line_style_disable(mut rs)
+    assert(rs.style[2].mode == 0)
     flash.screen.render_set_texture_technique(mut rs, "Foo", 5)
     flash.screen.render_set_texture_technique(mut rs, "foo", 9)
     flash.screen.render_set_texture_technique(mut rs, "Bar", 2)
@@ -445,6 +431,7 @@ priv fn self_check(mut sc: flash.screen.Screen) {
     // --- font primitives ---
     let fr = flash.screen.fr_new()
     assert(fr.verts.len() == 0 && fr.count == 0 && fr.cursor == 0 && fr.locked == false)
+    assert(fr.verts.cap() == 10002)
     flash.screen.font_renderer_lock_at(mut fr, 7u32)
     assert(fr.locked && fr.cursor == 7u32 && fr.start == 7u32 && fr.count == 0)
     flash.screen.font_renderer_unlock(mut fr)
@@ -502,8 +489,9 @@ priv fn self_check(mut sc: flash.screen.Screen) {
     let mc: Vec<i16> = Vec.with_capacity(6)
     mc.push(0); mc.push(0); mc.push(100); mc.push(0); mc.push(0); mc.push(100)
     flash.screen.screen_mesh(mut hs, 4, flash.DrawFill.Color { color: flash.Rgba { r: 255, g: 0, b: 0, a: 255 } }, flash.Matrix { }, flash.Cxform { }, mc)
+    let before_end_stats3 = hs.r.stats[3]
     flash.screen.screen_end_display(mut hs)
-    assert(hs.drawn.len() >= 1)
+    assert(hs.drawn.len() >= 1 && hs.r.stats[3] == before_end_stats3 + 1u32)
     let ml: Vec<i16> = Vec.with_capacity(4)
     ml.push(0); ml.push(0); ml.push(50); ml.push(50)
     flash.screen.screen_line(mut hs, 2, flash.Rgba { r: 0, g: 255, b: 0, a: 255 }, 2.0, flash.Matrix { }, flash.Cxform { }, ml)
@@ -511,6 +499,13 @@ priv fn self_check(mut sc: flash.screen.Screen) {
     flash.screen.screen_mask_end(mut hs)
     flash.screen.screen_mask_disable(mut hs)
     assert(hs.r.stats[2] >= 3u32)
+    let before_apply = hs.r.stats[2]
+    flash.screen.screen_apply(mut hs, flash.DrawCmd.MaskBegin)
+    assert(hs.r.stats[2] == before_apply + 1u32)
+    flash.screen.screen_apply(mut hs, flash.DrawCmd.MaskEnd)
+    assert(hs.r.stats[2] == before_apply + 2u32)
+    flash.screen.screen_apply(mut hs, flash.DrawCmd.MaskDisable)
+    assert(hs.r.stats[2] == before_apply + 3u32)
 
     // viewport fit ratios
     let (vx0, vy0, vw0, vh0) = flash.screen.menu_viewport_fit(800u32, 600u32)
@@ -531,13 +526,20 @@ priv fn self_check(mut sc: flash.screen.Screen) {
     let obj0 = flash.screen.font_object_new(fi, textab)
     assert(obj0.alive && obj0.font == fi && obj0.text.len() == 2 && obj0.text[0] == 65u16)
     let obj1 = flash.screen.font_object_new_with(fi, textab)
-    assert(obj1.text.len() == 2 && obj1.text[1] == 66u16)
+    assert(obj1.alive && obj1.font == fi && obj1.text.len() == 2 && obj1.text[1] == 66u16)
+    assert(sc.fonts[fi.to_u64()].key == "standardtext_13")
+    assert(sc.fonts[fi.to_u64()].atlas_name == "fonts/english/800/standardtext_13.dds")
     flash.screen.font_object_configure(mut obj1, 100.0, 0)
     assert(obj1.box_width == 100.0 && obj1.align == 0)
     flash.screen.font_object_recompute_align(mut obj1, sc.fonts)
     assert(obj1.align_offset == 0.0)
     flash.screen.font_object_set_scroll_index(mut obj1, sc.fonts, 0)
     assert(obj1.first_visible == 0u32 && obj1.visible_count == 2u32 && obj1.scroll_offset == 0.0)
+    let narrow = flash.screen.font_object_new(fi, textab)
+    flash.screen.font_object_configure(mut narrow, 5.0, 0)
+    flash.screen.font_object_set_scroll_index(mut narrow, sc.fonts, 1)
+    assert(narrow.scroll_index == 1u32 && narrow.first_visible == 1u32 && narrow.visible_count == 0u32)
+    assert(narrow.scroll_offset == -7.0)
     flash.screen.font_object_set_color(mut obj1, 0xFF336699)
     assert(obj1.color == 0xFF996633 && obj1.previous_color == 0xFF996633)
     let cells = flash.screen.font_object_get_cells(mut obj1, sc.fonts)
