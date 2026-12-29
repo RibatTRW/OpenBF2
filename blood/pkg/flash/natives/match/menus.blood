@@ -236,7 +236,7 @@ pub fn as_multiplay_playDemo<H: Storable>(mut m: flash.script.Machine<H>, call: 
     let open = busy_open(mut m)
     let index = flash.script.arg_whole(m, call, 0)
     let _ = flash.script.data_whole(flash.script.ask(mut m, "ISwiffHost.getDemoLibrary", []))
-    let entry = flash.script.ask(mut m, "IDemoLibrary.getEntry", [.Whole(index.to_i64())])
+    let entry = flash.script.ask(mut m, "IDemoLibrary.getEntry", [.Whole(index.to_u32().to_i64())])
     if flash.script.data_len(entry) > 0 {
         let path = menu_text(entry, 2)
         let args: flash.script.Data = .List([.Text(path)])
@@ -532,20 +532,34 @@ fn menu_award_type(award: flash.script.Data) -> i32 {
     menu_int(flash.script.data_at(award, 0))
 }
 
-fn menu_parse_award_key(key: str) -> (i32, i32) {
-    if key == "" { return (0, 0) }
-    let cut = key.len()
-    let i = 0u64
-    while i < key.len() {
-        if key.byte(i) == '_' { cut = i; break }
+fn menu_scan_int(text: str, start: u64) -> (i64, u64, bool) {
+    let i = start
+    while i < text.len() && (text.byte(i) == ' ' || text.byte(i) == '\t') { i = i + 1 }
+    let negative = false
+    if i < text.len() && (text.byte(i) == '-' || text.byte(i) == '+') {
+        negative = text.byte(i) == '-'
         i = i + 1
     }
-    let first = key[0..cut]
-    let id = std.num.parse_i64(first) ?? 0
+    let value = 0i64
+    let any = false
+    while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' {
+        value = value * 10 + (text.byte(i) - '0').to_i64()
+        any = true
+        i = i + 1
+    }
+    if !any { return (0, i, false) }
+    if negative { value = -value }
+    (value, i, true)
+}
+
+/// `sscanf(key, "%d_%d")`: the id keeps the leading integer even when trailing text follows.
+fn menu_parse_award_key(key: str) -> (i32, i32) {
+    let (id, at, ok) = menu_scan_int(key, 0)
+    if !ok { return (0, 0) }
     let level = 0i64
-    if cut < key.len() {
-        let second = key[cut + 1..key.len()]
-        level = std.num.parse_i64(second) ?? 0
+    if at < key.len() && key.byte(at) == '_' {
+        let (second, _next, good) = menu_scan_int(key, at + 1)
+        if good { level = second }
     }
     (id.to_i32(), level.to_i32())
 }
