@@ -65,13 +65,14 @@ def one(job):
     ws = work / f"copy-{i}"
     shutil.rmtree(ws, ignore_errors=True)
     shutil.copytree(HERE.parent, ws / "pkg/net", ignore=shutil.ignore_patterns("check", ".blood"))
-    (ws / "workspace.blood").write_text('Workspace { members: ["pkg/*"] }\n')
+    shutil.copytree(HERE.parents[2] / "apps/net_check", ws / "apps/net_check")
+    (ws / "workspace.blood").write_text('Workspace { members: ["apps/*", "pkg/*"] }\n')
     path = ws / f"pkg/net/{file}.blood"
     text = path.read_text()
     if text.count(old) != 1:
         return what, f"STALE: its line occurs {text.count(old)} times"
     path.write_text(text.replace(old, new))
-    r = subprocess.run([blood, "build", "net.main", "-o", str(ws / "net")], cwd=ws, capture_output=True, text=True)
+    r = subprocess.run([blood, "build", "net_check.main", "-o", str(ws / "net")], cwd=ws, capture_output=True, text=True)
     if r.returncode:
         return what, "DOES NOT BUILD: " + (r.stderr or r.stdout)[:300]
     r = subprocess.run([sys.executable, str(HERE / "compare.py"), oracle, str(ws / "net"), "--parts", part, "--jobs", "1",
