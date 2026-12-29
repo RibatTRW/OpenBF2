@@ -54,4 +54,5 @@ the same place. Never raise it to make a check pass.
 | game | how much two C++ rounds differ, tick by tick; Blood has no game logic beyond walking yet |
 | pictures | the Blood viewer against the C++ client at its spawn screen camera |
 | network | the soldiers the Blood client receives, with their places, kits, weapons and aim, against the server's log; there is no Blood server yet |
+| flash_script | every call of the game and every value left by 10,000 random scripts and by every script of the menu movies, against the C++ player's script engine |
 | hud, sound, window | their own checks: they have no C++ counterpart |
