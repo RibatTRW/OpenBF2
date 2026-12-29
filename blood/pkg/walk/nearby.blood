@@ -7,12 +7,19 @@ const SOLDIERS_TOUCH: i64 = 47
 
 /// Adds an object that stays where it is. The order of the calls is the order of the level's file.
 pub fn place_solid(mut world: World, move solid: Solid) {
-    file_still(mut world.grid, .Solid(world.solids.len()), translation(solid.placed.to_world), solid.reach)
+    let i = world.solids.len()
+    let late = solid.ladder && world.grid.balanced
+    file_still(mut world.grid, .Solid(i), translation(solid.placed.to_world), solid.reach)
     world.solids.push(solid)
+    if late { note_ladder(mut world, i) }
 }
 
 /// Call once when every object of the level is placed.
-pub fn level_loaded(mut world: World) { balance(mut world.grid) }
+pub fn level_loaded(mut world: World) {
+    if world.grid.balanced { return }
+    balance(mut world.grid)
+    for i in 0..world.solids.len() { if world.solids[i].ladder { note_ladder(mut world, i) } }
+}
 
 /// The objects whose bounding spheres reach into the one at `at`, in the engine's order.
 priv fn things_at(world: World, all: [Soldier], at: V3, radius: f32) -> Vec<Thing> {
@@ -101,13 +108,18 @@ priv fn meet(world: World, mut all: Vec<Soldier>, who: u64, thing: Thing, size: 
     }
 }
 
-/// Finds this tick's contacts, and changes the pose when the wanted one fits.
-pub fn find_contacts(world: World, mut all: Vec<Soldier>, who: u64, dt: f32) {
+/// Finds this tick's contacts, and changes the pose when the wanted one fits. When the player's own soldier
+/// touches a ladder and takes it, returns its index in `World.rungs`; the other contacts then do not count.
+pub fn find_contacts(world: World, mut all: Vec<Soldier>, who: u64, dt: f32) -> Option<u64> {
     all[who].checked = true
     let near = things_in_reach(world, all, who, dt)
     if all[who].wanted_pose != all[who].pose && pose_fits(world, near, all[who]) { change_pose(mut all[who]) }
-    for thing in near { let _ = meet(world, mut all, who, thing, 1.0, true) }
+    for thing in near {
+        if who == 0 && ladder_taken(world, all, who, thing) is .Some(k) { return .Some(k) }
+        let _ = meet(world, mut all, who, thing, 1.0, true)
+    }
     let _ = meet_ground(world, mut all[who].body, 1.0)
+    .None
 }
 
 /// Moves the body out of what it touches, in up to eight rounds. The speed into the surface goes at the start

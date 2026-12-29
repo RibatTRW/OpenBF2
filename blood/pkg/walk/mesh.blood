@@ -291,6 +291,41 @@ priv fn read_geometry(mut r: Reader, data: [u8], version: u32) -> Geometry fails
     any_facing: bool
 }
 
+/// The faces on one side of a tree node.
+@derive(Copy) priv struct Leaf { node: u64, side: u64 }
+
+/// The nearest point where a line from `from` to `from + way` meets a face from its front.
+pub fn closest_face(layer: Layer, from: V3, way: V3) -> Option<V3> {
+    let sq = len2_zyx(way)
+    if layer.nodes.is_empty() || sq <= 0.000000000000014210855 { return .None }
+    let q = Sweep { origin: from, dir: way, radius: 0.0, epsilon: 0.000099999997 / std.f32.sqrt(sq), any_facing: false }
+    let .Some(span) = ray_box(from, way, layer.tree_min, layer.tree_max) else { return .None }
+    let first = if !(span.0 >= 0.0) { 0.0 } else if span.0 > 1.0 { 1.0 } else { span.0 }
+    let last = if span.1 < 0.0 { 0.0 } else if span.1 > 1.0 { 1.0 } else { span.1 }
+    let leaves: Vec<Leaf> = []
+    walk_sweep(layer, 0, first, last, q, mut leaves)
+    let nearest = std.f32.MAX
+    let found: Option<V3> = .None
+    for leaf in leaves {
+        let node = layer.nodes[leaf.node]
+        let split = node.split.to_f64()
+        let start = node.child[leaf.side].to_u64()
+        for i in start..start + leaf_count(node, leaf.side) {
+            let f = layer.faces[layer.order[i]]
+            if dot(way, f.normal) >= 0.0 { continue }
+            let hit = segment_face(layer.vertices[f.a], layer.vertices[f.b], layer.vertices[f.c], f.normal, from, add(from, way), false)
+            let .Some(c) = hit else { continue }
+            if !(nearest > c.back) { continue }
+            // A face is in every leaf it reaches into, and counts only where the leaf holds the point.
+            let h = axis_of(c.at, (node.flags & 3).to_u64()).to_f64()
+            if !(if leaf.side == 1 { h > split - 0.0001 } else { split + 0.0001 > h }) { continue }
+            nearest = c.back
+            found = .Some(c.at)
+        }
+    }
+    found
+}
+
 /// Indices of the faces whose tree cells the moving sphere touches, in the engine's visiting order.
 pub fn faces_near(layer: Layer, p0: V3, p1: V3, radius: f32) -> Vec<u64> {
     let out: Vec<u64> = []
@@ -310,7 +345,14 @@ pub fn faces_near(layer: Layer, p0: V3, p1: V3, radius: f32) -> Vec<u64> {
         }
         let grown_min = V3 { x: layer.tree_min.x - radius, y: layer.tree_min.y - radius, z: layer.tree_min.z - radius }
         let grown_max = V3 { x: layer.tree_max.x + radius, y: layer.tree_max.y + radius, z: layer.tree_max.z + radius }
-        if ray_box(p0, dir, grown_min, grown_max) is .Some(span) { walk_sweep(layer, 0, span.0, span.1, q, mut out) }
+        if ray_box(p0, dir, grown_min, grown_max) is .Some(span) {
+            let leaves: Vec<Leaf> = []
+            walk_sweep(layer, 0, span.0, span.1, q, mut leaves)
+            for leaf in leaves {
+                let node = layer.nodes[leaf.node]
+                take_leaf(layer, node.child[leaf.side].to_u64(), leaf_count(node, leaf.side), q, mut out)
+            }
+        }
     }
     out
 }
@@ -323,7 +365,8 @@ priv fn take_leaf(layer: Layer, start: u64, count: u64, q: Sweep, mut out: Vec<u
     }
 }
 
-priv fn walk_sweep(layer: Layer, index: u64, t_min: f32, t_max: f32, q: Sweep, mut out: Vec<u64>) {
+/// The leaves a line passes through, a sphere wide, nearest first.
+priv fn walk_sweep(layer: Layer, index: u64, t_min: f32, t_max: f32, q: Sweep, mut out: Vec<Leaf>) {
     let node = layer.nodes[index]
     let axis = (node.flags & 3).to_u64()
     let t0 = t_min - q.epsilon
@@ -337,7 +380,7 @@ priv fn walk_sweep(layer: Layer, index: u64, t_min: f32, t_max: f32, q: Sweep, m
     let seg = dir * (t1 - t0)
     let near: u64 = if p >= node.split { 1 } else { 0 }
     if is_leaf(node, near) {
-        take_leaf(layer, node.child[near].to_u64(), leaf_count(node, near), q, mut out)
+        out.push(Leaf { node: index, side: near })
     } else {
         walk_sweep(layer, node.child[near].to_u64(), t_min, t_max, q, mut out)
     }
@@ -359,7 +402,7 @@ priv fn walk_sweep(layer: Layer, index: u64, t_min: f32, t_max: f32, q: Sweep, m
     }
     let far = 1 - near
     if is_leaf(node, far) {
-        take_leaf(layer, node.child[far].to_u64(), leaf_count(node, far), q, mut out)
+        out.push(Leaf { node: index, side: far })
     } else {
         walk_sweep(layer, node.child[far].to_u64(), t_split, t_max, q, mut out)
     }

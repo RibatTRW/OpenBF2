@@ -27,6 +27,8 @@ pub struct Solid {
 pub struct World {
     layers: Vec<Layer>
     solids: Vec<Solid>
+    /// The ladders among `solids`.
+    rungs: Vec<Rungs>
     materials: Vec<Material>
     land: Land
     gravity: f32
@@ -43,7 +45,7 @@ pub struct World {
 pub fn new_world(move land: Land, gravity: f32, water: f32) -> World {
     let half = 0.5 * land.length
     World {
-        layers: [], solids: [], materials: [], land: land, gravity: gravity, water: water
+        layers: [], solids: [], rungs: [], materials: [], land: land, gravity: gravity, water: water
         grid: new_grid(half), camera: v3_zero(), view: 1000.0
     }
 }
@@ -315,21 +317,27 @@ priv fn meet_ground(world: World, mut b: Body, size: f32) -> f32 {
     deepest
 }
 
-/// The pose's spheres, swept from the last tick's place to this one, against one object.
-/// Returns the deepest touch, zero or less.
-priv fn meet_solid(world: World, layer: Layer, placed: Placed, pose: Pose, mut b: Body, size: f32, by_normal: bool) -> f32 {
-    let now = translation(b.at)
-    let travel = sub(now, b.before)
-    let base = sub(now, travel)
+/// The touches of the pose's spheres, swept from the last tick's place to this one, with one object.
+priv fn swept_hits(layer: Layer, placed: Placed, pose: Pose, b: Body, size: f32) -> Vec<Hit> {
+    let travel = sub(translation(b.at), b.before)
+    let base = sub(translation(b.at), travel)
     let (count, gap) = pose_spheres(pose)
     let lift = RADIUS - PIVOT
-    let heading = normalize(travel)
-    let ahead = scale(heading, RADIUS * 0.5 * size * 0.89999998)
+    let ahead = scale(normalize(travel), RADIUS * 0.5 * size * 0.89999998)
     let hits: Vec<Hit> = []
     for i in 0..count {
         let centre = v3(base.x, base.y + i.to_f32() * gap + lift, base.z)
         sphere_hits(layer, placed, sub(centre, ahead), add(travel, ahead), RADIUS * size, mut hits)
     }
+    hits
+}
+
+/// Pushes the body out of one object. Returns the deepest touch, zero or less.
+priv fn meet_solid(world: World, layer: Layer, placed: Placed, pose: Pose, mut b: Body, size: f32, by_normal: bool) -> f32 {
+    let hits = swept_hits(layer, placed, pose, b, size)
+    let travel = sub(translation(b.at), b.before)
+    let heading = normalize(travel)
+    let low = translation(b.at).y - travel.y + (RADIUS - PIVOT)
     let deepest: f32 = 0.0
     if hits.len() == 0 { return deepest }
     // Every touch of one object takes the first one's material, as in the engine.
@@ -350,7 +358,7 @@ priv fn meet_solid(world: World, layer: Layer, placed: Placed, pose: Pose, mut b
             return deepest
         }
         touch(world, mut b, speed, normal, depth, OWN_MATERIAL, other)
-        if base.y + lift + -0.039999999 > h.position.y && normal.y > b.feet.y {
+        if low + -0.039999999 > h.position.y && normal.y > b.feet.y {
             b.feet = normal
             b.grounded = true
         }

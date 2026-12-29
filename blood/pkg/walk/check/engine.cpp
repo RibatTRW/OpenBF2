@@ -3,9 +3,10 @@
 //
 // Real engine code: Soldier, SoldierPhysicsNode, SoldierResponsePhysics, ResponsePhysicsManager,
 // CollisionMeshTemplate, HeightmapCluster, Heightmap, MaterialManager, BasicPhysicsSystem, Camera,
-// ObjectManager with its BinTreeCuller and QuadTreeCuller, PhysicsNodeManager.
-// Stand-ins, all below: the rules of the game are a client's that never answers, the soldier has no player,
-// sound or animation, and a held item does nothing. The parts of the engine left out altogether are null
+// ObjectManager with its BinTreeCuller and QuadTreeCuller, PhysicsNodeManager, and where a scene has a ladder
+// Ladder, LadderContainer and Player.
+// Stand-ins, all below: the rules of the game are a client's that never answers, the soldier has no sound or
+// animation, and a held item does nothing. The parts of the engine left out altogether are null
 // pointers in absent.cpp.
 #include <cstdio>
 #include <cstdlib>
@@ -26,9 +27,14 @@
 #include "Core/SettingsRepostitory.h"
 #include "Core/System.h"
 #include "Game/GameLogic/GameLogic.h"
+#include "Game/GameLogic/Player.h"
 #include "Game/GameServer/ServerSettings.h"
+#include "Game/IGame.h"
 #include "Game/Objects/Base/Camera.h"
 #include "Game/Objects/Base/SimpleObjectTemplate.h"
+#include "Game/Objects/CameraTemplate.h"
+#include "Game/Objects/Game/Ladder.h"
+#include "Game/Objects/Game/LadderContainer.h"
 #include "Game/Objects/Game/Soldier.h"
 #include "Game/Objects/Game/SoldierHapticProfile.h"
 #include "Game/Objects/Game/SoldierTemplate.h"
@@ -53,6 +59,7 @@
 #include "Physics/Material.h"
 #include "Physics/MaterialManager.h"
 #include "Physics/PhysicsNodeManager.h"
+#include "Physics/PhysicsUtil.h"
 #include "Physics/ResponsePhysicsManager.h"
 #include "Physics/SoldierPhysicsNode.h"
 #include "Physics/SoldierResponse.h"
@@ -70,7 +77,9 @@
 
 namespace dice { namespace hfe {
 
-bool isDedicated() { return false; }
+// A player is made as on a server: on a client it reads the voice lines the person has heard from disk.
+static bool makingPlayer = false;
+bool isDedicated() { return makingPlayer; }
 bool ServerSettings::getNoVehicles() { return false; }
 namespace world { void applyHapticProfile(IHapticSettings*, HapticProfile) {} }
 
@@ -312,6 +321,7 @@ struct Walker
     std::vector<Run> runs;
     std::vector<Track> track;
 
+    Player* player;
     Soldier* soldier;
     SoldierPhysicsNode* node;
     SoldierResponsePhysics* response;
@@ -324,6 +334,7 @@ struct Scene
 {
     std::vector<Walker> walkers;    // the player's own soldier first
     std::vector<CollisionMeshTemplate*> meshes;
+    bool ladders;                   // then the player's own soldier has a player, whom a ladder seats
     SoldierKind* kind;
     Objects* objects;
 };
@@ -343,6 +354,23 @@ public:
     void setNetUpdate(io::BitStream&, float, bool, io::BaseLineData*, int) override { unexpected("a net update"); }
 };
 
+class Silence : public BfSoundNull
+{
+    ISoundEngine* engine() const override;
+};
+
+// The engine calls some interfaces without asking whether they are there. This object answers nought to all.
+void* nothing() { return 0; }
+void* idle()
+{
+    static void* calls[256];
+    static void** object = calls;
+    for (int i = 0; i < 256; ++i) calls[i] = reinterpret_cast<void*>(&nothing);
+    return &object;
+}
+
+ISoundEngine* Silence::engine() const { return static_cast<ISoundEngine*>(idle()); }
+
 // A soldier falls freely only with an item in the hands; the item is put away and taken out again.
 class Item : public Object
 {
@@ -350,16 +378,42 @@ public:
     explicit Item(ObjectTemplate* kind) : Object(kind) {}
     void* queryInterface(unsigned int iid) const override
     {
-        // The engine calls the interfaces of an item without asking whether it has them.
-        static void* calls[256];
-        static void** object = calls;
-        for (int i = 0; i < 256; ++i) calls[i] = reinterpret_cast<void*>(&nothing);
         const bool weapon = iid == IID_IItemObject || iid == IID_IWeaponObject;
-        return weapon ? static_cast<void*>(&object) : Object::queryInterface(iid);
+        return weapon ? idle() : Object::queryInterface(iid);
     }
-private:
-    // The same answer to everything: no recoil, no zoom, nothing done.
-    static int nothing() { return 0; }
+};
+
+// The seat a climber gets, with Project Reality's numbers: the soldier sits a metre above the seat's own
+// place, and the seat's camera turns with the mouse.
+class LadderSeat : public LadderContainerTemplate
+{
+public:
+    LadderSeat()
+    {
+        setName("LadderContainer");
+        setId(1);
+        CameraTemplate* camera = new CameraTemplate();
+        camera->setName("LadderCamera");
+        camera->setId(2);
+        const Vec3 low = {-130.0f, -60.0f, 0.0f}, high = {130.0f, 60.0f, 0.0f}, speed = {90.0f, 90.0f, 0.0f};
+        const Vec3 gain = {5000.0f, 5000.0f, 0.0f};
+        camera->m_minRotation = low; camera->m_maxRotation = high;
+        camera->m_maxSpeed = speed; camera->m_acceleration = gain;
+        camera->m_inputToYaw = io::PIMouseLookX; camera->m_inputToPitch = io::PIMouseLookY;
+        ObjectTemplateManager* known = static_cast<ObjectTemplateManager*>(objectTemplateManager);
+        known->m_objTemplateNameHashes.insert("LadderContainer", this);
+        known->m_objTemplateNameHashes.insert("LadderCamera", camera);
+        known->m_objTemplateTree[1] = this;
+        known->m_objTemplateTree[2] = camera;
+        TemplateInfo* eye = new TemplateInfo("LadderCamera");
+        eye->m_transformation = Mat4::getIdentity();
+        eye->m_transformation.m[13] = 1.5f; eye->m_transformation.m[14] = -0.4f;
+        m_templateInfos.push_back(eye);
+        m_maintainCameraOnExit = true;
+        m_seatParent.seatInformation = "LadderContainer";
+        m_seatParent.seatTransformation = Mat4::getIdentity();
+        m_seatParent.seatTransformation.m[13] = 1.0f;
+    }
 };
 
 CollisionMeshTemplate* meshFrom(const std::string& path, const std::vector<int>& surfaces)
@@ -394,10 +448,12 @@ CollisionMeshTemplate* meshFrom(const std::string& path, const std::vector<int>&
     return mesh;
 }
 
-void place(Scene& scene, int mesh, const float* numbers)
+void place(Scene& scene, int mesh, bool ladder, const float* numbers)
 {
     static SimpleObjectTemplate* const kind = new SimpleObjectTemplate();
-    Object* object = new Object(kind);
+    static LadderTemplate* const ladderKind = new LadderTemplate();
+    Object* object = ladder ? new Ladder(ladderKind) : new Object(kind);
+    scene.ladders = scene.ladders || ladder;
     L::flags(object) |= ROOT | HAS_RESPONSE | IN_GRID | INVERSE_STALE | RADIUS_STALE | VISUAL_RADIUS_STALE;
     std::memcpy(object->m_absoluteTransformation.m, numbers, 64);
     L::collisionMesh(object) = new CollisionMesh(scene.meshes[mesh]);
@@ -462,8 +518,7 @@ void readScene(const std::string& path, Scene& scene)
             int mesh, ladder; float m[16];
             words >> mesh >> ladder;
             for (int i = 0; i < 16; ++i) words >> m[i];
-            // The engine asks a ladder's own class for its climbing data, which a scene does not hold.
-            if (!ladder) place(scene, mesh, m);
+            place(scene, mesh, ladder != 0, m);
         }
         else if (what == "start" || what == "other")
         {
@@ -542,6 +597,20 @@ void makeSoldier(const Scene& scene, Walker& walker, bool own)
     if (!own) physicsNodeManager->addPhysicsNode(node);
     responsePhysicsManager->addObject(soldier);
     scene.objects->addObjectToGrid(soldier);
+    if (own && scene.ladders)
+    {
+        makingPlayer = true;
+        Player* player = new Player(0, 0);
+        makingPlayer = false;
+        player->m_freeCameraEnabled = false;
+        static_cast<PlayerManager*>(playerManager)->m_localHumanPlayer = player;
+        player->setDefaultVehicle(soldier);
+        player->_setVehicle(soldier, 0);
+        soldier->enter(player);
+        // The mouse turns a soldier in proportion to the player's field of view.
+        player->m_fov = player->getCamera()->getActiveFOV();
+        walker.player = player;
+    }
     walker.soldier = soldier; walker.node = node; walker.response = response;
 }
 
@@ -569,12 +638,14 @@ void steer(Walker& walker)
     press(input, io::PIAction, r.keys & 1 ? 1.0f : 0.0f);
     press(input, io::PICrouch, r.keys & 4 ? 1.0f : 0.0f);
     press(input, io::PILie, r.keys & 8 ? 1.0f : 0.0f);
+    press(input, io::PISprint, r.keys & 2 ? 1.0f : 0.0f);
     // A player's sprint key: message 42 when it goes down, 41 while it stays down.
     const bool sprint = (r.keys & 2) && r.forward > 0.0f;
     if (sprint)
         walker.soldier->handleMessage(static_cast<TemplateMessage>(walker.sprintHeld ? 41 : 42), 0, false);
     walker.sprintHeld = sprint;
-    walker.soldier->handlePlayerInput(0, input, TICK, 0);
+    if (walker.player) walker.player->handleInput(input, TICK, 0);
+    else walker.soldier->handlePlayerInput(0, input, TICK, 0);
 }
 
 void print(const Walker& walker)
@@ -598,8 +669,11 @@ void replay(Scene& scene)
         for (size_t i = 1; i < all.size(); ++i)
             if (all[i].track.empty()) steer(all[i]);
         steer(all[0]);
-        for (size_t i = 0; i < all.size(); ++i) all[i].soldier->handleUpdate(TICK, 0);
-        physicsNodeManager->update(TICK, 0, all[0].node);
+        Player* player = all[0].player;
+        if (player) performHandleUpdate(TICK, player->getVehicle(), 0, false);
+        for (size_t i = player ? 1 : 0; i < all.size(); ++i) all[i].soldier->handleUpdate(TICK, 0);
+        if (player) performMobilePhysicsUpdate(TICK, player->getVehicle(), false);
+        else physicsNodeManager->update(TICK, 0, all[0].node);
         if (all.size() > 1) physicsNodeManager->update(TICK, 0, 0);
         for (size_t i = 1; i < all.size(); ++i)
             if (!all[i].track.empty())
@@ -613,7 +687,8 @@ void replay(Scene& scene)
         responsePhysicsManager->update(TICK, 0);
         objectManager->updateObjectsInGrid();
         responsePhysicsManager->reset();
-        responsePhysicsManager->update(TICK, all[0].soldier);
+        if (player) performMobileCollisionUpdate(TICK, player->getVehicle(), false);
+        else responsePhysicsManager->update(TICK, all[0].soldier);
         responsePhysicsManager->postFrameUpdate();
         for (size_t i = 0; i < all.size(); ++i) all[i].soldier->handleFrameUpdate(TICK);
         std::printf("%d", tick);
@@ -646,7 +721,8 @@ int main(int argc, char** argv)
     cluster->setHeightmapSize(1024);
     heightmapCluster = cluster;
     gameLogic = new Rules();
-    g_bfSound = new BfSoundNull();
+    game = static_cast<IGame*>(idle());
+    g_bfSound = new Silence();
     // The meshes that draw a collision mesh need the renderer.
     *Vars::getInt("coll-forceOff-debugmeshes", 0) = 1;
     *Vars::getInt("anim_playSoldierAnimations", 1) = 0;
@@ -654,6 +730,8 @@ int main(int argc, char** argv)
 
     Scene scene;
     scene.kind = new SoldierKind();
+    scene.ladders = false;
+    new LadderSeat();
     scene.objects = objects;
     const Vec2 low = {-512.0f, -512.0f}, high = {512.0f, 512.0f};
     objects->initGrid(low, high, 0, Vec3());

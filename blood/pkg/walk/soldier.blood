@@ -122,6 +122,17 @@ pub fn new_soldier(move kind: Kind, at: V3, yaw: f32) -> Soldier {
     }
 }
 
+/// A player starts to steer the soldier, on spawning or after leaving a ladder. The engine reads the facing back
+/// from the body, which changes its last digits.
+pub fn take_over(mut s: Soldier) {
+    let ahead = flat(s.body.at.m[8], s.body.at.m[10])
+    let cosine = if ahead.z < -1.0 { -1.0 } else if ahead.z > 1.0 { 1.0 } else { ahead.z }
+    let turn = std.f64.acos(cosine.to_f64()).to_f32() * 57.295776
+    s.facing = if ahead.x <= 0.0 { -turn } else { turn }
+    s.sprinting = false
+    s.wants_sprint = false
+}
+
 /// An axis squared with its sign kept, so small movements of a stick stay small.
 priv fn shape(v: f32) -> f32 {
     let x = if v < -1.0 { -1.0 } else if v > 1.0 { 1.0 } else { v }
@@ -177,7 +188,7 @@ priv fn update_eye(mut s: Soldier) {
 }
 
 /// The camera's world transform.
-pub fn eye_of(s: Soldier) -> M4 { mult(s.eye, s.body.at) }
+pub fn eye_of(s: Soldier) -> M4 { if s.climb is .Some(c) { seat_eye(c) } else { mult(s.eye, s.body.at) } }
 
 priv fn steer(mut s: Soldier, in_air: bool, forward: f32, ahead: V3, strafe: f32, side: V3, dt: f32) {
     let sideways = if s.sprinting || s.swimming { 0.0 } else { strafe }
@@ -298,7 +309,8 @@ priv fn look(mut s: Soldier, input: Input, forward: f32) {
     update_eye(mut s)
 }
 
-priv fn use_input(world: World, mut s: Soldier, input: Input, dt: f32) {
+/// What the keys do whether the soldier stands or climbs.
+priv fn hold_keys(mut s: Soldier, input: Input, dt: f32) {
     // Once a sprint has ended, the key has to be let go before it starts another.
     let sprint = input.sprint && input.forward > 0.0
     s.wants_sprint = sprint && (!s.sprint_held || s.sprinting)
@@ -311,6 +323,9 @@ priv fn use_input(world: World, mut s: Soldier, input: Input, dt: f32) {
         s.air_steer -= dt
         if s.air_steer <= 0.0 { s.air_steer = -1.0 }
     }
+}
+
+priv fn use_input(world: World, mut s: Soldier, input: Input, dt: f32) {
     let forward = shape(input.forward)
     let strafe = shape(input.strafe)
     if s.body.met_wire {
@@ -351,7 +366,7 @@ priv fn use_input(world: World, mut s: Soldier, input: Input, dt: f32) {
 
 priv fn update_stamina(mut s: Soldier, dt: f32) {
     let k = s.kind
-    let blocked = FLT_EPSILON >= k.sprint_time || s.pose == .Prone || s.pose == .Crouch
+    let blocked = FLT_EPSILON >= k.sprint_time || s.pose == .Prone || s.pose == .Crouch || s.climb is .Some(_)
     if s.sprinting {
         let left = s.stamina - 1.0 * dt / k.sprint_time
         s.stamina = if 0.0 > left { 0.0 } else { left }
@@ -393,7 +408,10 @@ priv fn count_down(t: f32, dt: f32) -> f32 { if t > 0.0 { t - dt } else { t } }
 priv fn refile(mut world: World, all: [Soldier]) {
     let moved: Vec<u64> = world.grid.moved.clone()
     world.grid.moved = []
-    for who in moved { file_moving(mut world.grid, .Soldier(who), translation(all[who].body.at), CAPSULE_REACH) }
+    for who in moved {
+        if all[who].climb is .Some(_) { continue }
+        file_moving(mut world.grid, .Soldier(who), translation(all[who].body.at), CAPSULE_REACH)
+    }
 }
 
 /// Whether somebody else's soldier is so far from the camera that a client lets it pass through everything.
@@ -413,12 +431,15 @@ pub fn step(mut world: World, mut all: Vec<Soldier>, words: [Word], dt: f32) {
         let who = i % n
         if words[who] is .Keys(input) {
             all[who].follows = false
+            hold_keys(mut all[who], input, dt)
             if all[who].climb is .None { use_input(world, mut all[who], input, dt) }
             note_moved(mut world.grid, who)
         }
     }
     for who in 0..n {
-        if all[who].climb is .None { update_self(world, mut all[who], dt) }
+        if all[who].climb is .Some(c) && words[who] is .Keys(input) {
+            climb_ladder(world, mut all, who, c, input, dt)
+        } else { update_self(world, mut all[who], dt) }
         note_moved(mut world.grid, who)
     }
     for who in 0..n { if all[who].climb is .None { move_body(mut all[who].body, world.gravity, dt) } }
@@ -431,7 +452,7 @@ pub fn step(mut world: World, mut all: Vec<Soldier>, words: [Word], dt: f32) {
     }
     refile(mut world, all)
     for who in 0..n { all[who].checked = false }
-    for who in 1..n { if !too_far(world, all[who]) { find_contacts(world, mut all, who, dt) } }
+    for who in 1..n { if !too_far(world, all[who]) { let _ = find_contacts(world, mut all, who, dt) } }
     for who in 1..n {
         if all[who].checked {
             settle(world, mut all, who)
@@ -441,12 +462,14 @@ pub fn step(mut world: World, mut all: Vec<Soldier>, words: [Word], dt: f32) {
     }
     refile(mut world, all)
     for who in 0..n { all[who].checked = false }
-    if all[0].climb is .Some(c) && words[0] is .Keys(input) {
-        climb_ladder(world, mut all, c, input, dt)
-    } else if !mount_ladder(world, mut all, dt) {
-        find_contacts(world, mut all, 0, dt)
-        settle(world, mut all, 0)
-        rub(mut all[0].body, world.gravity)
+    if all[0].climb is .None {
+        if find_contacts(world, mut all, 0, dt) is .Some(k) {
+            get_on(world, mut all[0], k)
+            unfile_moving(mut world.grid, .Soldier(0))
+        } else {
+            settle(world, mut all, 0)
+            rub(mut all[0].body, world.gravity)
+        }
     }
     note_moved(mut world.grid, 0)
     for who in 0..n {
@@ -457,11 +480,4 @@ pub fn step(mut world: World, mut all: Vec<Soldier>, words: [Word], dt: f32) {
         all[who].getting_up = count_down(all[who].getting_up, dt)
         all[who].no_recover = count_down(all[who].no_recover, dt)
     }
-}
-
-/// Looking around on a ladder turns only the eyes.
-pub fn look_on_ladder(mut s: Soldier, input: Input) {
-    s.tilt += snap(input.look_y * 5.0, 0.001)
-    s.look_side += snap(input.look_x * 5.0, 0.001)
-    update_eye(mut s)
 }

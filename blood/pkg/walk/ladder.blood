@@ -1,13 +1,30 @@
-/// Ladders, after Ladder.cpp and LadderContainer.cpp: getting on by walking into one, climbing by looking up
-/// or down, and getting off at an end, at the side, or by jumping.
+/// Ladders, after Ladder.cpp, LadderContainer.cpp and RotationalBundle.cpp: getting on by walking into one,
+/// climbing by looking up or down, and getting off at an end, at the side, or by jumping.
 ///
-/// The engine moves a hidden vehicle along the ladder and seats the soldier in it; here the soldier's own
-/// place is that vehicle's place.
+/// The engine hangs the soldier in a hidden seat that goes up and down the ladder, and turns the seat's own
+/// camera with the mouse. Only objects that move, such as vehicles, can stop a climber there, and this world has
+/// none yet.
 namespace walk
 
+/// The heights between which ladder number `solid` of `World.solids` can be climbed.
+@derive(Copy) pub struct Rungs { solid: u64, top: f32, bottom: f32 }
+
+/// A soldier on a ladder.
 @derive(Copy) pub struct Climb {
-    solid: u64
+    /// Index into `World.rungs`.
+    rungs: u64
+    seat: M4
+    /// The soldier's place in the seat.
+    hang: V3
+    /// The eyes' turn in degrees to the side and downwards, and its speed.
+    yaw: f32
+    pitch: f32
+    yaw_speed: f32
+    pitch_speed: f32
+    /// The same turn as the camera last took it over.
+    view: M4
     skidding: bool
+    /// Whether the last tick's keys pointed down the ladder.
     down: bool
 }
 
@@ -18,198 +35,272 @@ namespace walk
     Side,
 }
 
-@derive(Copy) priv struct Span { top: f32, bottom: f32 }
-
 const EXIT_AHEAD: f32 = 0.75
 const NEAR_TOP: f32 = 1.8
+/// Looking down at least this many degrees turns forward into down.
+const LOOK_DOWN: f32 = 35.0
+/// Project Reality's ladder camera: its place in the seat, its limits in degrees, and its speeds.
+const SEAT_EYES: V3 = V3 { x: 0.0, y: 1.5, z: -0.4 }
+const SEAT_SIDE: f32 = 130.0
+const SEAT_TILT: f32 = 60.0
+const SEAT_TURN: f32 = 90.0
+const SEAT_GAIN: f32 = 5000.0
 
-/// The nearest object face a line meets from its front, leaving ladders out.
-priv fn first_hit(world: World, from: V3, way: V3) -> Option<Hit> {
-    let size = std.f32.sqrt(len2_xyz(way))
-    if size == 0.0 { return .None }
-    let best = size
-    let found: Option<Hit> = .None
+/// The camera of the seat in the world.
+pub fn seat_eye(c: Climb) -> M4 { mult(with_translation(c.view, SEAT_EYES), c.seat) }
+
+priv fn higher(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+/// Where a line first meets the front of an object's face. The engine asks its tree of spheres which objects
+/// are near the line; asking every object gives the same answer.
+priv fn line_hit(world: World, from: V3, way: V3) -> Option<V3> {
+    let length = std.f32.sqrt(len2_xyz(way))
+    if length == 0.0 { return .None }
+    let dir = scale(way, 1.0 / length)
+    let nearest = std.f32.MAX
+    let found: Option<V3> = .None
     for s in world.solids {
         let .Some(l) = s.layer else { continue }
-        let layer = world.layers[l]
-        if s.ladder || !layer.has_tree { continue }
-        let away = sub(translation(s.placed.to_world), from)
-        let reach = layer.radius + size
-        if len2_xyz(away) > reach * reach { continue }
-        let a = rotate(s.placed.to_object, sub(from, translation(s.placed.to_world)))
-        let b = add(a, rotate(s.placed.to_object, way))
-        for id in faces_near(layer, a, b, 0.0) {
-            let f = layer.faces[id]
-            let .Some(c) = segment_face(layer.vertices[f.a], layer.vertices[f.b], layer.vertices[f.c], f.normal, a, b, false) else { continue }
-            let d = std.f32.sqrt(len2_xyz(sub(c.at, a)))
-            if d < best {
-                best = d
-                found = .Some(Hit {
-                    position: transform(s.placed.to_world, c.at), normal: rotate(s.placed.to_world, f.normal)
-                    depth: c.depth, back: c.back, material: f.material
-                })
-            }
+        let at = translation(s.placed.to_world)
+        let start = sub(from, at)
+        let along = dot(start, dir)
+        if along - s.reach > length { continue }
+        let twice = along + along
+        let room = twice * twice - 4.0 * (len2_xyz(start) - s.reach * s.reach)
+        if room <= 0.0 { continue }
+        let root = std.f32.sqrt(room)
+        let far = (root - twice) * 0.5
+        let near = (-twice - root) * 0.5
+        if far <= 0.0 || near >= length { continue }
+        if near < 0.0 { near = 0.0 }
+        if far > length { far = length }
+        if near == far { continue }
+        let a = if near <= 0.0 { from } else { add(from, scale(dir, near)) }
+        let b = add(from, scale(dir, far))
+        let hit = closest_face(world.layers[l], rotate(s.placed.to_object, sub(a, at)), rotate(s.placed.to_object, sub(b, a)))
+        let .Some(p) = hit else { continue }
+        let there = transform(s.placed.to_world, p)
+        let away = std.f32.sqrt(len2_xyz(sub(there, from)))
+        if away < nearest {
+            nearest = away
+            found = .Some(there)
         }
     }
     found
 }
 
-priv fn higher(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
-
-/// The usable part of a ladder. Ground, water or an object in front can raise its foot.
-priv fn span_of(world: World, solid: Solid) -> Span {
-    let layer = world.layers[solid.layer ?? 0]
-    let at = translation(solid.placed.to_world)
-    let top = at.y + layer.box_max.y
-    let bottom = higher(higher(world.water - 1.2, ground_at(world.land, at.x, at.z).height), at.y + layer.box_min.y)
-    let front = scale(row(solid.placed.to_world, 2), 0.6)
-    if first_hit(world, v3(at.x - front.x, top, at.z - front.z), v3(0.0, bottom - top, 0.0)) is .Some(h) {
-        bottom = h.position.y + 0.01
-    }
-    Span { top: top, bottom: bottom }
+/// The ground, or the water when it is more than wading deep above it.
+priv fn floor_at(world: World, x: f32, z: f32) -> f32 {
+    let ground = ground_at(world.land, x, z).height
+    let wading = water_at(world.land, world.water, x, z) - 1.2
+    if wading > ground { wading } else { ground }
 }
 
-priv fn off_at(solid: Solid, span: Span, here: V3, off: Off) -> V3 {
+/// Works out the usable part of a ladder. The ground, water or an object in front can raise its foot.
+/// The engine does this once, when a soldier first comes near.
+priv fn note_ladder(mut world: World, i: u64) {
+    let solid = world.solids[i]
+    let .Some(l) = solid.layer else { return }
     let at = translation(solid.placed.to_world)
-    let ahead = scale(normalize(row(solid.placed.to_world, 2)), EXIT_AHEAD)
+    let top = at.y + world.layers[l].box_max.y
+    let bottom = at.y + world.layers[l].box_min.y
+    let floor = floor_at(world, at.x, at.z)
+    if !(floor < bottom) { bottom = floor }
+    let front = scale(row(solid.placed.to_world, 2), 0.6)
+    let from = v3(at.x - front.x, top, at.z - front.z)
+    if line_hit(world, from, v3(0.0, bottom - top, 0.0)) is .Some(p) { bottom = p.y + 0.01 }
+    world.rungs.push(Rungs { solid: i, top: top, bottom: bottom })
+}
+
+/// The eyes' turn as a matrix, and back again. Both ways lose a little, as in the engine.
+priv fn turn_of(yaw: f32, pitch: f32) -> M4 { rot_mult(pitch_matrix(pitch), yaw_matrix(yaw)) }
+
+priv fn angles_of(t: M4) -> (f32, f32) {
+    let up = t.m[9]
+    if !(up < 1.0) { return (0.0, -90.0) }
+    if up <= -1.0 { return (0.0, 90.0) }
+    let across = std.f32.sqrt((1.0 + up) * (1.0 - up))
+    let yaw: f32 = 0.0
+    if !(abs(t.m[8]) < FLT_EPSILON) || !(abs(t.m[10]) < FLT_EPSILON) { yaw = -arc_deg(-t.m[8], t.m[10]) }
+    (yaw, -arc_deg(up, across))
+}
+
+/// The angle of a direction in degrees, rounded once after the binary64 function.
+priv fn arc_deg(y: f32, x: f32) -> f32 {
+    let deg: f32 = 57.2957764
+    (std.f64.atan2(y.to_f64(), x.to_f64()) * deg.to_f64()).to_f32()
+}
+
+/// How high the seat hangs for a soldier at height `y`.
+priv fn seat_height(r: Rungs, y: f32) -> f32 {
+    let dropped = y - 1.0
+    higher(if dropped > r.top { r.top } else { dropped }, r.bottom + 0.05)
+}
+
+/// Where a soldier stands after getting off a seat at `here`.
+priv fn off_at(world: World, r: Rungs, here: V3, off: Off) -> V3 {
+    let ladder = world.solids[r.solid].placed.to_world
+    let at = translation(ladder)
+    let ahead = scale(unit_or_zero(row(ladder, 2)) ?? v3_zero(), EXIT_AHEAD)
     let p = match off {
-        .Top => v3(at.x + ahead.x, span.top + ahead.y, at.z + ahead.z)
-        .Bottom => v3(at.x - ahead.x, span.bottom - ahead.y, at.z - ahead.z)
+        .Top => v3(at.x + ahead.x, r.top + ahead.y, at.z + ahead.z)
+        .Bottom => v3(at.x - ahead.x, r.bottom - ahead.y, at.z - ahead.z)
         .Side => sub(here, ahead)
     }
     p.y += 1.01
     p
 }
 
-priv fn limit_at(world: World, span: Span, p: V3, up: bool, down: bool) -> Option<Off> {
+/// Where a seat at `p` has to let its soldier off, if anywhere.
+priv fn limit_at(world: World, r: Rungs, p: V3, up: bool, down: bool) -> Option<Off> {
     let off: Option<Off> = .None
-    if p.y > span.top - 0.36 && up { off = .Some(.Top) }
-    if span.bottom - 0.05 > p.y && down { off = .Some(.Bottom) }
-    if higher(world.water - 1.2, ground_at(world.land, p.x, p.z).height) > p.y { off = .Some(.Side) }
+    if p.y > r.top - 0.36 && up { off = .Some(.Top) }
+    if r.bottom - 0.05 > p.y && down { off = .Some(.Bottom) }
+    if floor_at(world, p.x, p.z) > p.y { off = .Some(.Side) }
     off
 }
 
-/// What a climber at `p` runs into: nothing, something below or behind (get off), or something above (stay).
-@derive(Copy, Eq) enum Bump {
-    Free,
-    Leave,
-    Stay,
-}
-
-priv fn bump_at(world: World, all: [Soldier], solid: Solid, span: Span, p: V3, climb: Option<Climb>, up: bool, down: bool) -> Bump {
-    let back = scale(normalize(row(solid.placed.to_world, 2)), -EXIT_AHEAD)
-    let skids = if climb is .Some(c) { c.skidding } else { false }
-    let behind = add(p, back)
-    let bump: Bump = .Free
-    if climb is .None || down || skids {
-        let reach: f32 = if skids { 0.3 } else { 0.2 }
-        let below = first_hit(world, behind, v3(0.0, -reach, 0.0)) is .Some(_)
-        if below || first_hit(world, p, back) is .Some(_) { bump = .Leave }
-    }
-    if climb is .None || up {
-        let from = behind
-        if climb is .Some(_) { from.y += 1.7 }
-        let blocked = first_hit(world, from, v3(0.0, behind.y + 1.7 + 0.2 - from.y, 0.0)) is .Some(_)
-            || first_hit(world, v3(p.x, p.y + 1.7, p.z), back) is .Some(_)
-        let left = span.top - p.y
-        if blocked { return .Stay }
-        if NEAR_TOP > left {
-            if climb is .Some(_) && room_at(world, all, .Stand, off_at(solid, span, p, .Top)) { return bump }
-            let share = higher(1.0 - left / NEAR_TOP, 0.3)
-            let at = translation(solid.placed.to_world)
-            let over = sub(scale(row(solid.placed.to_world, 2), share * EXIT_AHEAD), back)
-            if first_hit(world, v3(at.x, span.top + share, at.z), over) is .Some(_) { return .Stay }
-        }
-    }
-    bump
-}
-
-/// Puts the soldier on a ladder touched this tick, when facing it and looking the right way.
-pub fn mount_ladder(world: World, mut all: Vec<Soldier>, dt: f32) -> bool {
-    for thing in things_in_reach(world, all, 0, dt) {
-        let .Solid(i) = thing else { continue }
-        let solid = world.solids[i]
-        let s = all[0]
-        if !solid.ladder || s.falling || !touches(world, solid, s) { continue }
-        let span = span_of(world, solid)
+/// The ladder the soldier gets on by touching `thing` this tick, as an index into `World.rungs`. That takes
+/// facing it, looking up, or down when near its top, and room to stand beside it.
+priv fn ladder_taken(world: World, all: [Soldier], who: u64, thing: Thing) -> Option<u64> {
+    let .Solid(i) = thing else { return .None }
+    if !world.solids[i].ladder { return .None }
+    let s = all[who]
+    for k in 0..world.rungs.len() {
+        let r = world.rungs[k]
+        if r.solid != i { continue }
         let here = translation(s.body.at)
-        if span.bottom > here.y { continue }
-        let at = translation(solid.placed.to_world)
-        let y = higher(if here.y - 1.0 > span.top { span.top } else { here.y - 1.0 }, span.bottom + 0.05)
-        let place = v3(at.x, y, at.z)
-        let ahead = row(solid.placed.to_world, 2)
-        let in_front = dot(normalize(sub(at, here)), ahead) > 0.0
+        if r.bottom > here.y || s.falling { return .None }
+        let ladder = world.solids[i].placed.to_world
+        let at = translation(ladder)
+        let place = v3(at.x, seat_height(r, here.y), at.z)
+        let ahead = row(ladder, 2)
+        let in_front = dot(unit_or_zero(sub(at, here)) ?? v3_zero(), ahead) > 0.0
         let facing = dot(ahead, row(s.body.at, 2))
-        if in_front && facing < 0.5 || !in_front && facing > -0.5 { continue }
-        let near_top = y > span.top - 1.2
-        if !near_top && !(s.tilt < 0.0) { continue }
-        if near_top && 35.0 > s.tilt { continue }
-        if !near_top && limit_at(world, span, place, false, false) is .Some(_) { continue }
-        if bump_at(world, all, solid, span, place, .None, false, false) != .Free { continue }
-        if !room_at(world, all, .Stand, off_at(solid, span, place, .Side)) { continue }
-        stop(mut all[0].body, world.gravity)
-        forget_contacts(mut all[0].body)
-        all[0].body.under_water = 0.0
-        all[0].body.surface_speed = v3_zero()
-        all[0].body.at = with_translation(all[0].body.at, place)
-        all[0].climb = .Some(Climb { solid: i, skidding: false, down: false })
-        return true
+        if in_front && facing < 0.5 || !in_front && facing > -0.5 { return .None }
+        let (_, pitch) = angles_of(eye_of(s))
+        if place.y > r.top - 1.2 {
+            if LOOK_DOWN > pitch { return .None }
+        } else if !(pitch < 0.0) || limit_at(world, r, place, false, false) is .Some(_) { return .None }
+        if !touches(world, world.solids[i], s) || !room_at(world, all, .Stand, off_at(world, r, place, .Side)) { return .None }
+        return .Some(k)
     }
-    false
+    .None
 }
 
 priv fn touches(world: World, solid: Solid, s: Soldier) -> bool {
-    if is_zero(s.body.speed) { return false }
-    let now = translation(s.body.at)
-    let travel = sub(now, s.body.before)
-    let (count, gap) = pose_spheres(s.pose)
-    let hits: Vec<Hit> = []
-    for i in 0..count {
-        let from = add(s.body.before, v3(0.0, i.to_f32() * gap - 0.75, 0.0))
-        if sphere_hits(world.layers[solid.layer ?? 0], solid.placed, from, travel, 0.25, mut hits) { return true }
-    }
-    false
+    let .Some(l) = solid.layer else { return false }
+    len2_zyx(s.body.speed) > 0.0 && swept_hits(world.layers[l], solid.placed, s.pose, s.body, 1.0).any(|h| h.depth < 0.0)
 }
 
-priv fn get_off(world: World, mut all: Vec<Soldier>, solid: Solid, span: Span, off: Off) -> bool {
-    let p = off_at(solid, span, translation(all[0].body.at), off)
+priv fn hang_in(c: Climb) -> M4 { mult(with_translation(m4_identity(), c.hang), c.seat) }
+
+priv fn let_go(mut b: Body) {
+    stop(mut b, 0.0)
+    forget_contacts(mut b)
+    b.under_water = 0.0
+    b.surface_speed = v3_zero()
+}
+
+/// Puts the soldier on a ladder.
+priv fn get_on(world: World, mut s: Soldier, k: u64) {
+    let r = world.rungs[k]
+    let ladder = world.solids[r.solid].placed.to_world
+    let at = translation(ladder)
+    let (_, pitch) = angles_of(s.eye)
+    let y = seat_height(r, translation(s.body.at).y)
+    let c = Climb {
+        rungs: k, seat: with_translation(ladder, v3(at.x, at.y + (y - at.y), at.z)), hang: v3(0.0, 1.0, 0.0)
+        yaw: 0.0, pitch: pitch, yaw_speed: 0.0, pitch_speed: 0.0, view: turn_of(0.0, pitch), skidding: false, down: false
+    }
+    // The engine still settles this tick's contacts. There are none, but the soldier's place in the seat goes
+    // through the world and back.
+    c.hang = into_frame(inverse(c.seat), translation(hang_in(c)))
+    let_go(mut s.body)
+    s.body.stuck = false
+    s.body.at = hang_in(c)
+    s.pose = .Stand
+    s.wanted_pose = .Stand
+    s.look_side = 0.0
+    s.tilt = 0.0
+    s.facing = 0.0
+    s.forward = 0.0
+    s.strafe = 0.0
+    update_eye(mut s)
+    s.climb = .Some(c)
+}
+
+/// Takes the soldier off at `off`, when there is room to stand.
+priv fn get_off(world: World, mut all: Vec<Soldier>, who: u64, c: Climb, off: Off) -> bool {
+    let p = off_at(world, world.rungs[c.rungs], translation(c.seat), off)
     if !room_at(world, all, .Stand, p) { return false }
-    stop(mut all[0].body, world.gravity)
-    forget_contacts(mut all[0].body)
-    all[0].body.at = with_translation(all[0].body.at, p)
-    all[0].body.before = p
-    all[0].climb = .None
+    let s = all[who]
+    // The body keeps the turn it still owed its eyes when it got on, and the eyes keep how far they look down.
+    let (_, pitch) = angles_of(c.view)
+    let (yaw, tilt) = angles_of(turn_of(s.turn_left, pitch))
+    let at = with_translation(mult(yaw_matrix(yaw), c.seat), p)
+    let_go(mut all[who].body)
+    all[who].body.at = at
+    all[who].body.before = p
+    all[who].eye = with_translation(turn_of(0.0, tilt), translation(s.eye))
+    all[who].tilt = tilt
+    all[who].look_side = 0.0
+    all[who].climb = .None
+    take_over(mut all[who])
     true
 }
 
+/// One axis of the seat's camera: its speed follows the mouse, and its angle the speed.
+priv fn swing(mut angle: f32, mut speed: f32, input: f32, limit: f32, dt: f32) {
+    let target = input * SEAT_TURN
+    if target > speed {
+        speed += SEAT_GAIN * dt
+        if speed > target { speed = target }
+    } else if speed > target {
+        speed -= SEAT_GAIN * dt
+        if speed < target { speed = target }
+    }
+    angle += speed * dt
+    angle = clamp(angle, limit)
+}
+
+priv fn look_on_ladder(mut c: Climb, input: Input, dt: f32) {
+    let yaw = c.yaw
+    let pitch = c.pitch
+    swing(mut c.yaw, mut c.yaw_speed, input.look_x, SEAT_SIDE, dt)
+    swing(mut c.pitch, mut c.pitch_speed, input.look_y, SEAT_TILT, dt)
+    if abs(c.yaw - yaw) > FLT_EPSILON || abs(c.pitch - pitch) > FLT_EPSILON { c.view = turn_of(c.yaw, c.pitch) }
+}
+
 /// One tick on a ladder.
-pub fn climb_ladder(world: World, mut all: Vec<Soldier>, climb: Climb, input: Input, dt: f32) {
+priv fn climb_ladder(world: World, mut all: Vec<Soldier>, who: u64, climb: Climb, input: Input, dt: f32) {
     let c = climb
-    let solid = world.solids[c.solid]
-    let span = span_of(world, solid)
-    let here = translation(all[0].body.at)
-    let near_top = here.y > span.top - NEAR_TOP
-    look_on_ladder(mut all[0], input)
+    let r = world.rungs[c.rungs]
+    let here = translation(c.seat)
+    let near_top = here.y > r.top - NEAR_TOP
     if input.sprint && !near_top && c.down { c.skidding = true }
-    let throttle: f32 = if c.skidding { 4.0 } else if input.forward < -1.0 { -1.0 } else if input.forward > 1.0 { 1.0 } else { input.forward }
-    if input.jump && get_off(world, mut all, solid, span, .Side) { return }
-    let way: f32 = if all[0].tilt >= 35.0 { -1.0 } else { 1.0 }
+    let throttle: f32 = if c.skidding { 4.0 } else { clamp(input.forward, 1.0) }
+    look_on_ladder(mut c, input, dt)
+    if input.jump && get_off(world, mut all, who, c, .Side) { return }
+    let (_, pitch) = angles_of(c.view)
+    let way: f32 = if pitch >= LOOK_DOWN { -1.0 } else { 1.0 }
     let up = way * throttle > 0.0
     c.down = way * throttle < 0.0
     let next = here
     if throttle != 0.0 {
         let share: f32 = if near_top { 1.15 } else { 1.0 }
         let turn: f32 = if c.skidding { -1.0 } else { way }
-        next = add(here, scale(row(solid.placed.to_world, 1), throttle * turn * 0.045 * dt * 30.0 * share))
+        next = add(here, scale(row(c.seat, 1), throttle * turn * 0.045 * dt * 30.0 * share))
     }
-    all[0].climb = .Some(c)
-    if limit_at(world, span, next, up, c.down || c.skidding) is .Some(off) {
-        get_off(world, mut all, solid, span, off)
-        return
+    if limit_at(world, r, next, up, c.down || c.skidding) is .Some(off) {
+        // Without room to get off, the seat stays where it is.
+        if get_off(world, mut all, who, c, off) { return }
+    } else {
+        c.seat = with_translation(c.seat, next)
+        all[who].body.at = hang_in(c)
     }
-    match bump_at(world, all, solid, span, next, .Some(c), up, c.down) {
-        .Free => { all[0].body.at = with_translation(all[0].body.at, next) }
-        .Leave => { let _ = get_off(world, mut all, solid, span, .Side) }
-        .Stay => {}
-    }
+    // Hanging on lets the soldier's breath come back at once.
+    all[who].no_recover = if all[who].no_recover > 0.0 { 0.0 } else { all[who].no_recover }
+    all[who].climb = .Some(c)
+    update_stamina(mut all[who], dt)
 }
