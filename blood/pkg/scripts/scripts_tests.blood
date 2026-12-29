@@ -164,3 +164,50 @@ test "cyclic run and include stop with an error instead of recursing forever" {
     assert world2.errors > 0u64
     assert world2.scripts_run < 100u64
 }
+
+/// A made-up level whose co-operative layer has other sides, asked for by variables that stay empty.
+priv fn harbour(path: str) -> Option<Vec<u8>> {
+    if path == "levels/harbour/init.con" {
+        return .Some(bytes_of("run ../../sides/pick.con 1 \"north\"\r\nrun ../../sides/pick.con 2 \"west\"\r\nrun ../../sides/pick.con 2 \"south\"\r\ninclude ../../sides/layer.tweak v_arg7\r\nif v_layer == \"small\"\r\n\trun ../../sides/pick.con 1 \"west\"\r\nendIf\r\n"))
+    }
+    if path == "sides/layer.tweak" { return .Some(bytes_of("var v_layer\r\n")) }
+    if path == "sides/pick.con" {
+        return .Some(bytes_of("gameLogic.setTeamName v_arg1 v_arg2\r\nif v_arg2 == \"north\"\r\n\tgameLogic.setKit v_arg1 1 \"N_Lead\" \"N_Coat\"\r\n\tgameLogic.setKit v_arg1 2 \"N_Rifle\" \"N_Vest\"\r\n\tgameLogic.setKit v_arg1 3 \"N_Medic\" \"N_Coat\"\r\nelse\r\n\tgameLogic.setKit v_arg1 2 \"S_Rifle\" \"S_Vest\"\r\nendIf\r\n"))
+    }
+    .None
+}
+
+// The owner's ask of 29 December 2026: maps other than Gaza show their own teams.
+test "a level's sides are the last ones its script names, each with its rifleman" {
+    assert sides(harbour, "harbour") == [
+        Side { name: "north", kit: "n_rifle", soldier: "n_vest" },
+        Side { name: "south", kit: "s_rifle", soldier: "s_vest" },
+    ]
+}
+
+priv fn seaside(path: str) -> Option<Vec<u8>> {
+    if path == "levels/seaside/init.con" {
+        return .Some(bytes_of("gameLogic.setBeforeSpawnCamera 12.5/40/-7 -90/-15/0\r\nGameLogic.MaximumLevelViewDistance 640.9\r\ngameLogic.maximumLevelViewDistance\r\n"))
+    }
+    if path == "levels/seaside/gamemodes/gpm_coop/16/gameplayobjects.con" { return .Some(bytes_of("")) }
+    .None
+}
+
+// The same ask. The engine keeps whole metres from 20 to 3000, and 850 where no script says. A line without a value
+// only reads the property.
+test "a level says how far one sees and what is shown before the first life" {
+    let world = World.new(false)
+    let .Some(found) = level(mut world, seaside, { _ => [] }, "seaside", "gpm_coop", 16) else {
+        assert false
+        return
+    }
+    assert found.view_distance == 640.0
+    assert [found.waiting_at.x, found.waiting_at.y, found.waiting_at.z] == [12.5, 40.0, -7.0]
+    assert [found.waiting_turn.x, found.waiting_turn.y] == [-90.0, -15.0]
+    let plain = World.new(false)
+    let .Some(silent) = level(mut plain, stale_active_files, stale_active_list, "stale", "gpm_coop", 16) else {
+        assert false
+        return
+    }
+    assert silent.view_distance == 850.0
+}

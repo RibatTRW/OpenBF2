@@ -1,0 +1,270 @@
+/// Music streaming state machine and client MusicPlayer following
+/// Code/BF2/Sound/SoundEngine/Music.cpp and Code/BF2/Sound/BfSound/MusicPlayer.cpp.
+namespace sound
+
+pub const MUSIC_STATE_STOPPED: i32 = 0
+pub const MUSIC_STATE_MENU: i32 = 1
+pub const MUSIC_STATE_MAP: i32 = 2
+
+pub const MUSIC_EVENT_START_MENU: i32 = 0
+pub const MUSIC_EVENT_STOP_1: i32 = 1
+pub const MUSIC_EVENT_START_MAP: i32 = 2
+pub const MUSIC_EVENT_STOP_3: i32 = 3
+
+/// Low-level music engine state matching SoundEngine/Music.cpp.
+pub struct MusicEngineState {
+    pub loaded_file: str,
+    pub has_file: bool,
+    pub playing: bool,
+    pub thread_running: bool,
+    pub fading: bool,
+    pub fade: f32,
+    pub fade_seconds: f32,
+    pub fade_millis: i32,
+    pub volume_milli: i32,
+    pub current_gain: f32,
+}
+
+pub fn music_engine_new() -> MusicEngineState {
+    MusicEngineState {
+        loaded_file: "",
+        has_file: false,
+        playing: false,
+        thread_running: false,
+        fading: false,
+        fade: 1.0,
+        fade_seconds: 0.0,
+        fade_millis: 0,
+        volume_milli: 0,
+        current_gain: 0.0,
+    }
+}
+
+/// Music.cpp musicStop(float fadeSeconds).
+pub fn music_engine_stop(mut m: MusicEngineState, fade_seconds: f32) -> bool {
+    let was_playing = m.playing
+    if m.thread_running {
+        if fade_seconds > 0.0 {
+            m.fade_millis = (fade_seconds * 1000.0).to_i32()
+        } else {
+            m.thread_running = false
+            m.fading = false
+            m.fade = 1.0
+            m.fade_seconds = 0.0
+            m.fade_millis = 0
+            m.current_gain = 0.0
+        }
+    }
+    m.playing = false
+    was_playing
+}
+
+/// Music.cpp musicLoad(const char* name). Empty string means unload (null in C++).
+pub fn music_engine_load(mut m: MusicEngineState, name: str) -> bool {
+    let _ = music_engine_stop(mut m, 0.0)
+    if name.len() == 0 {
+        m.playing = false
+        return true
+    }
+    if m.has_file && m.loaded_file == name {
+        return true
+    }
+    m.loaded_file = name.clone()
+    m.has_file = true
+    true
+}
+
+/// Music.cpp musicUpdateVolume: group 1 volume * 1000.
+pub fn music_engine_update_volume(mut m: MusicEngineState, group1_volume: f32) {
+    if m.playing {
+        m.volume_milli = (group1_volume * 1000.0).to_i32()
+    }
+}
+
+/// Music.cpp musicPlay().
+pub fn music_engine_play(mut m: MusicEngineState, initialized: bool, group1_volume: f32) -> bool {
+    if !m.has_file {
+        return false
+    }
+    let _ = music_engine_stop(mut m, 0.0)
+    if initialized {
+        m.playing = true
+        music_engine_update_volume(mut m, group1_volume)
+        m.thread_running = true
+        m.fading = false
+        m.fade = 1.0
+        m.fade_seconds = 0.0
+        m.fade_millis = 0
+        m.current_gain = m.volume_milli.to_f32() * 0.001
+    }
+    m.playing
+}
+
+/// Advance the music worker by one 10 ms step (Music.cpp musicThreadMain loop).
+pub fn music_engine_step_10ms(mut m: MusicEngineState) {
+    if !m.thread_running {
+        return
+    }
+    if m.fading {
+        m.fade = m.fade - (0.0099999998 / m.fade_seconds)
+        if m.fade <= 0.0 {
+            m.thread_running = false
+            m.fading = false
+            m.current_gain = 0.0
+            return
+        }
+    } else if m.fade_millis > 0 {
+        m.fading = true
+        m.fade_seconds = m.fade_millis.to_f32() * 0.001
+    }
+    m.current_gain = m.volume_milli.to_f32() * 0.001 * m.fade
+}
+
+/// MusicPlayer::startMapMusic path extraction: strips 7 leading chars ("levels/")
+/// and the final character ("/"), matching MusicPlayer.cpp exactly.
+pub fn music_player_extract_map_name(level_path: str) -> str {
+    let n = level_path.len()
+    if n <= 7 {
+        return ""
+    }
+    let trimmed = level_path[7..n].clone()
+    if trimmed.len() == 0 {
+        return ""
+    }
+    trimmed[0..trimmed.len() - 1].clone()
+}
+
+/// Client MusicPlayer state machine (Code/BF2/Sound/BfSound/MusicPlayer.cpp).
+pub struct MusicPlayerState {
+    pub state: i32,
+    pub engine: MusicEngineState,
+    pub invalid_event_count: u32,
+    pub last_invalid_mode: i32,
+}
+
+pub fn music_player_new() -> MusicPlayerState {
+    MusicPlayerState {
+        state: MUSIC_STATE_STOPPED,
+        engine: music_engine_new(),
+        invalid_event_count: 0,
+        last_invalid_mode: -1,
+    }
+}
+
+priv fn mp_start_menu(mut mp: MusicPlayerState, has_host: bool, mod_music: Option<str>, initialized: bool, group1_vol: f32) {
+    if !has_host { return }
+    match mod_music {
+        .Some(track) => {
+            if music_engine_load(mut mp.engine, track) {
+                let _ = music_engine_play(mut mp.engine, initialized, group1_vol)
+                mp.state = MUSIC_STATE_MENU
+            }
+        }
+        .None => {}
+    }
+}
+
+priv fn mp_start_map(mut mp: MusicPlayerState, has_host: bool, map_music: Option<str>, initialized: bool, group1_vol: f32) {
+    if !has_host { return }
+    match map_music {
+        .Some(track) => {
+            if music_engine_load(mut mp.engine, track) {
+                let _ = music_engine_play(mut mp.engine, initialized, group1_vol)
+                mp.state = MUSIC_STATE_MAP
+            }
+        }
+        .None => {}
+    }
+}
+
+priv fn mp_invalid(mut mp: MusicPlayerState, mode: i32) {
+    mp.invalid_event_count += 1
+    mp.last_invalid_mode = mode
+}
+
+/// MusicPlayer::setState(int mode, const char* levelPath).
+pub fn music_player_set_state(
+    mut mp: MusicPlayerState,
+    mode: i32,
+    has_host: bool,
+    mod_music: Option<str>,
+    map_music: Option<str>,
+    initialized: bool,
+    group1_vol: f32,
+) {
+    if !has_host {
+        return
+    }
+    if mp.state == MUSIC_STATE_STOPPED {
+        if mode == MUSIC_EVENT_START_MENU {
+            mp_start_menu(mut mp, has_host, mod_music, initialized, group1_vol)
+        } else if mode == MUSIC_EVENT_STOP_1 || mode == MUSIC_EVENT_STOP_3 {
+            return
+        } else if mode == MUSIC_EVENT_START_MAP {
+            mp_start_map(mut mp, has_host, map_music, initialized, group1_vol)
+        } else {
+            mp_invalid(mut mp, mode)
+        }
+    } else if mp.state == MUSIC_STATE_MENU {
+        if mode == MUSIC_EVENT_STOP_1 || mode == MUSIC_EVENT_STOP_3 {
+            let _ = music_engine_stop(mut mp.engine, 5.0)
+            mp.state = MUSIC_STATE_STOPPED
+        } else if mode == MUSIC_EVENT_START_MAP {
+            let _ = music_engine_stop(mut mp.engine, 0.0)
+            mp_start_map(mut mp, has_host, map_music, initialized, group1_vol)
+        } else {
+            mp_invalid(mut mp, mode)
+        }
+    } else if mp.state == MUSIC_STATE_MAP {
+        if mode == MUSIC_EVENT_START_MENU {
+            let _ = music_engine_stop(mut mp.engine, 0.0)
+            mp.state = MUSIC_STATE_MENU
+            mp_start_menu(mut mp, has_host, mod_music, initialized, group1_vol)
+        } else if mode == MUSIC_EVENT_STOP_1 || mode == MUSIC_EVENT_STOP_3 {
+            let _ = music_engine_stop(mut mp.engine, 5.0)
+            mp.state = MUSIC_STATE_STOPPED
+        } else if mode == MUSIC_EVENT_START_MAP {
+            let _ = music_engine_stop(mut mp.engine, 0.0)
+            mp_start_map(mut mp, has_host, map_music, initialized, group1_vol)
+        } else {
+            mp_invalid(mut mp, mode)
+        }
+    } else {
+        mp_invalid(mut mp, mode)
+    }
+}
+
+/// MusicPlayer::handleEvent(EventCategory 10, id, levelPath): id 3 = map load, id 5 = stop with 5s fade.
+pub fn music_player_handle_event(
+    mut mp: MusicPlayerState,
+    category: i32,
+    id: u32,
+    has_host: bool,
+    map_music: Option<str>,
+    initialized: bool,
+    group1_vol: f32,
+) {
+    if category != 10 {
+        return
+    }
+    if id == 3 {
+        if !has_host { return }
+        if mp.state == MUSIC_STATE_MENU || mp.state == MUSIC_STATE_MAP {
+            let _ = music_engine_stop(mut mp.engine, 0.0)
+        } else if mp.state != MUSIC_STATE_STOPPED {
+            mp_invalid(mut mp, 2)
+            return
+        }
+        mp_start_map(mut mp, has_host, map_music, initialized, group1_vol)
+    } else if id == 5 {
+        if !has_host { return }
+        if mp.state == MUSIC_STATE_STOPPED {
+            return
+        } else if mp.state == MUSIC_STATE_MENU || mp.state == MUSIC_STATE_MAP {
+            let _ = music_engine_stop(mut mp.engine, 5.0)
+            mp.state = MUSIC_STATE_STOPPED
+        } else {
+            mp_invalid(mut mp, 3)
+        }
+    }
+}

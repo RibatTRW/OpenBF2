@@ -6,6 +6,7 @@
 #include "BBChangeLandingCraft.h"
 
 #include "../AIUtils/CustomCurve.h"
+#include "../AIUtils/SeatSelectKey.h"
 #include "VehicleUrgencyCalculator.h"
 #include "../AIBot/BotMain.h"
 #include "../AIBot/BotMemory.h"
@@ -140,7 +141,7 @@ float BBChangeLandingCraft::calculateUrgency(Bot* bot, bool evaluate, float)
             }
             if (isCurrent)
                 currentUrgency = urgency;
-            if (urgency > best)
+            if (urgency > best && (isCurrent || hasSelectKey(candidate)))
             { best = urgency; bestHandle = handle; }
             handle = primary->getSecondaryObject(iterator, side);
             candidate = informationManager->getInformation(handle);

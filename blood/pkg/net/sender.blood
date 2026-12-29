@@ -1,0 +1,126 @@
+/// When the client sends and how much (Code/BF2/Game/GameClient/GameClient.cpp, `transmit`, and
+/// Code/BF2/Game/Common/ClientConnection.cpp): packets a second, bytes a packet, and what became of each.
+namespace net
+
+/// What a player's kind of connection allows: packets a second, and bytes in each.
+@derive(Copy)
+struct Speed { rate: i32, size: u32 }
+
+const SPEEDS: [Speed; 6] = [
+    Speed { rate: 10, size: 160 }, Speed { rate: 10, size: 160 }, Speed { rate: 30, size: 160 }
+    Speed { rate: 30, size: 320 }, Speed { rate: 30, size: 320 }, Speed { rate: 30, size: 320 }
+]
+/// The actions, the events and the objects, in the order they lie in a packet.
+const PARTS: u32 = 3
+
+pub struct Sender {
+    stream: BitStream
+    /// Which of the six speeds; 0, the slowest, until `set_speed`.
+    speed: u32
+    /// C++ starts at 20 packets of 1400 bytes, whatever the speed says, until `set_speed`.
+    rate: i32
+    size: u32
+    /// Seconds until the next packet.
+    timer: f32
+    /// The last packet did not fit in the queue, so it is offered again as it is.
+    stuck: bool
+    packets: u32
+    /// For each packet whose fate is not known: one bit for each part that put something in it.
+    pending: Vec<u32>
+    actions: Actions
+    /// Round trips in seconds, one for each packet that arrived.
+    trips: [f32; 32]
+    trip: u64
+    /// The mean of those that were shorter than the one before.
+    mean_trip: f64
+}
+
+pub fn sender() -> Sender {
+    Sender {
+        stream: stream(1024), speed: 0, rate: 20, size: 1400, timer: 0.0, stuck: false, packets: 0, pending: []
+        actions: Actions {}, trips: [0.0; 32], trip: 0, mean_trip: 0.0
+    }
+}
+
+/// Chooses one of the speeds 0 to 5; any other number is ignored, as 6 is in C++. The server must be told too.
+pub fn Sender.set_speed(mut s: Sender, speed: u32) {
+    if speed > 5 { return }
+    s.speed = speed
+    s.rate = SPEEDS[speed.to_u64()].rate
+    s.size = SPEEDS[speed.to_u64()].size
+}
+
+priv fn Sender.start_packet(mut s: Sender) {
+    s.stream.clear()
+    s.stream.limit = s.size * 8
+}
+
+/// Puts the next packet together in `stream`, which stays empty when there is nothing to say.
+/// False when a part did not fit.
+pub fn Sender.fill(mut s: Sender) -> bool {
+    if s.stuck { return true }
+    s.start_packet()
+    // Each part may use one bit more than the one before, so the last can always say that it has nothing.
+    let shared = s.stream.limit - PARTS
+    s.stream.limit = shared
+    let any = false
+    let _ = s.actions.write(mut s.stream, mut any, 0)
+    if s.actions.error != 0 { return false }
+    // The events and the objects have nothing to say yet.
+    s.stream.limit = shared + 1
+    let _ = s.stream.put(0, 1)
+    s.stream.limit = shared + 2
+    let _ = s.stream.put(0, 1)
+    if !went_well(mut s.stream) { return false }
+    if any {
+        s.pending.push(1)
+        s.packets += 1
+    } else {
+        s.start_packet()
+    }
+    true
+}
+
+/// Takes in whether the oldest pending packet arrived. False when none is pending, which ends the connection.
+pub fn Sender.settle(mut s: Sender, arrived: bool, ping_ms: i32) -> bool {
+    if s.pending.is_empty() { return false }
+    if arrived {
+        s.trips[s.trip] = ping_ms.to_f32() / 1000.0
+        s.trip += 1
+        if s.trip > 31 {
+            let before: f32 = 1.5
+            let sum: f32 = 0.0
+            let n: i32 = 0
+            for t in s.trips {
+                if before > t {
+                    sum += t
+                    n += 1
+                }
+                before = t
+            }
+            if n > 0 { s.mean_trip = ((sum / n.to_f32()).to_f64() + s.mean_trip) * 0.5 }
+            s.trip = 0
+        }
+    }
+    s.pending.drop_front(1)
+    true
+}
+
+/// One frame's sending: `steps` world steps and `seconds` went by since the last.
+pub fn Sender.step(mut s: Sender, mut c: Client, steps: i32, seconds: f64) needs { Os } {
+    while c.link.delivery() is .Some(arrived) {
+        if !s.settle(arrived, c.link.ping.to_i32()) { let _ = c.close(DISCONNECTED.to_u32()) }
+    }
+    s.timer -= seconds.to_f32()
+    if s.timer <= 0.0 || (steps > 0 && s.speed != 0) {
+        s.timer = 1.0 / s.rate.to_f32()
+        // C++ drops this answer too: a packet that did not fit goes out as far as it got.
+        let _ = s.fill()
+        let n = s.stream.byte_count().to_u64()
+        if n != 0 {
+            let answer = c.queue(s.stream.bytes.view_of()[0..n])
+            if answer == FULL { s.stuck = true } else if answer == OK { s.stuck = false }
+        }
+    }
+    let _ = c.send()
+}

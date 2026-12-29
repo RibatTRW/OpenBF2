@@ -93,6 +93,11 @@ pub struct Level {
     sky: Sky
     sun: Sun
     fog: Fog
+    /// Metres; nothing farther away is drawn.
+    view_distance: f32
+    /// What a player sees before the first life: where from, then yaw and pitch in degrees.
+    waiting_at: Vec3
+    waiting_turn: Vec3
 }
 
 /// The level's size for a request, by the engine's rule: the first size at or above it, else the largest.
@@ -192,6 +197,8 @@ priv fn build_level(world: World, name: str, mode: str, size: u64) -> Level {
             terrain_gi_color: parse_vec3("")
         }
         fog: Fog { color: parse_vec3(""), start: 0.0, end: 0.0, base: 0.0, extra: 0.0 }
+        // The engine's own distance while no script sets one.
+        view_distance: 850.0, waiting_at: parse_vec3(""), waiting_turn: parse_vec3("")
     }
     for p in world.gameplay_objects {
         let .Some(i) = world.template_index.get_cloned(lower(p.template)) else { continue }
@@ -238,6 +245,8 @@ priv fn four_floats(value: str) -> [f32; 4] {
 }
 
 priv fn apply_setting(mut l: Level, s: Setting) {
+    // Without a value the engine's console reads a property and changes nothing. Project Reality's scripts do so.
+    if s.args.is_empty() { return }
     let first = arg(s.args, 0)
     let m = s.method.clone()
     if s.object == "heightmapcluster" {
@@ -318,6 +327,13 @@ priv fn apply_setting(mut l: Level, s: Setting) {
         } else if m == "staticskycolor" {
             l.sun.static_sky_color = parse_vec3(first)
         }
+    } else if s.object == "gamelogic" {
+        if m == "maximumlevelviewdistance" {
+            l.view_distance = std.f32.floor(std.num.max(std.num.min(atof(first).to_f32(), 3000.0), 20.0))
+        } else if m == "setbeforespawncamera" {
+            l.waiting_at = parse_vec3(first)
+            l.waiting_turn = parse_vec3(s.args.get_cloned(1) ?? "")
+        }
     } else if s.object == "renderer" {
         if m == "fogcolor" {
             l.fog.color = parse_vec3(first)
@@ -329,4 +345,37 @@ priv fn apply_setting(mut l: Level, s: Setting) {
             l.fog.extra = v[3]
         }
     }
+}
+
+/// One of a match's two sides, as `gameLogic.setTeamName`, `setTeamFlag` and `setKit` name it.
+@derive(Eq, Show)
+pub struct Side {
+    name: str
+    /// The rifleman's kit and the soldier who wears it.
+    kit: str
+    soldier: str
+}
+
+/// `gameLogic.setKit` numbers a side's seven spawn kits; the third is the rifleman's.
+const RIFLEMAN: str = "2"
+
+/// A level's two sides, as the server beside the client has them. A level's `init.con` can name
+/// other sides for a co-operative layer, by a mode and size that Project Reality's own server scripts
+/// answer; that server runs without them, so the level's plain sides stay in force there.
+pub fn sides(read: str -> Option<Vec<u8>>, name: str) -> [Side; 2] {
+    let world = World.new(false)
+    world.phase = .LevelInit
+    let console = Console.new()
+    let _ = console.run(mut world, read, "levels/$name/init.con", [])
+    let out: [Side; 2] = [Side { name: "", kit: "", soldier: "" }, Side { name: "", kit: "", soldier: "" }]
+    for set in world.settings {
+        if set.object != "gamelogic" || set.args.len() < 2 { continue }
+        let team: u64 = if set.args[0] == "1" { 0 } else if set.args[0] == "2" { 1 } else { continue }
+        if set.method == "setteamname" { out[team].name = set.args[1].clone() }
+        if set.method == "setkit" && set.args.len() >= 4 && set.args[1] == RIFLEMAN {
+            out[team].kit = lower(set.args[2])
+            out[team].soldier = lower(set.args[3])
+        }
+    }
+    out
 }

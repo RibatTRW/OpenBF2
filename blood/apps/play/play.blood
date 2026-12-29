@@ -2,11 +2,13 @@
 namespace play
 
 const USAGE: str = """
-blood-play: Project Reality's Gaza against 16 bots. The client is in Blood; the server and its bots are in C++.
+blood-play: a Project Reality map against 16 bots. The client is in Blood; the server and its bots are in C++.
 bf2-blood starts this program and its server together.
 
 Options:
   --game DIR              the game folder that holds mods/pr (default: BF2_BLOOD_DATA)
+  --level NAME            the map's folder name, the one the server plays (default gaza_2)
+  --players N             the size of the map's co-operative layer that the server plays (default 16)
   --width N --height N    window size in screen units (default 1280 720)
   --fullscreen            start full screen
   --no-vsync              draw as fast as possible
@@ -22,6 +24,8 @@ The server's socket comes from BF2_BLOOD_BRIDGE.
 
 struct Options {
     game: str = ""
+    level: str = "gaza_2"
+    players: u64 = 16
     width: i32 = 1280
     height: i32 = 720
     fullscreen: bool = false
@@ -34,7 +38,8 @@ struct Options {
 
 struct Refused { why: str }
 
-const LEVEL: str = "gaza_2"
+/// The mode the start command has the server play.
+const MODE: str = "gpm_coop"
 /// How long the server may take to load the level.
 const PATIENCE: f64 = 180.0
 /// Degrees the view turns for one step of the mouse.
@@ -58,14 +63,16 @@ fn options(args: Vec<str>) -> Options fails { Refused } {
         if name == "--no-vsync" { o.vsync = false; continue }
         if name == "--script" { o.script = true; continue }
         if name == "--log" { o.log = true; continue }
-        if name != "--game" && name != "--width" && name != "--height" && name != "--seconds" && name != "--pictures" {
+        if name != "--game" && name != "--level" && name != "--players" && name != "--width" && name != "--height" && name != "--seconds" && name != "--pictures" {
             fail Refused { why: "unknown option $name" }
         }
         let .Some(value) = args.get_cloned(i) else { fail Refused { why: "$name needs a value" } }
         i += 1
         if name == "--game" { o.game = value; continue }
+        if name == "--level" { o.level = archives.lower_ascii(value); continue }
         if name == "--pictures" { o.pictures = value; continue }
         let number = std.num.parse_f64(value) catch { _ => fail Refused { why: "'$value' is not a number" } }
+        if name == "--players" { o.players = number.to_u64(); continue }
         if name == "--seconds" { o.seconds = number } else {
             if number < 160.0 || number > 16384.0 { fail Refused { why: "$name must be 160 to 16384" } }
             if name == "--width" { o.width = number.to_i32() } else { o.height = number.to_i32() }
@@ -104,8 +111,23 @@ const KEYS: [[str; 4]; 7] = [
     ["F11", "full screen", "Esc", "free the mouse; Enter quits"],
 ]
 
+/// A map's name as a person reads it: "Muttrah City" for the folder `muttrah_city_2`.
+fn map_name(folder: str) -> str {
+    let out = ""
+    // A second version of a map ends in _2.
+    let name = if folder.ends_with("_2") { folder[0..folder.len() - 2].clone() } else { folder.clone() }
+    for word in name.split("_") {
+        if word.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        let first = word.byte(0)
+        if first >= 'a' && first <= 'z' { out.push(hud.shown_name(word[0..1].clone())) } else { out.push(word[0..1].clone()) }
+        out.push(word[1..word.len()].clone())
+    }
+    out
+}
+
 /// The whole-window screen before the round can be drawn.
-fn title_screen(screen: window.Window, mut d: window.Draw2d, line: str) needs { window.Gfx } fails { window.Error } {
+fn title_screen(screen: window.Window, mut d: window.Draw2d, map: str, line: str) needs { window.Gfx } fails { window.Error } {
     let size = screen.begin_frame(0.055, 0.065, 0.075)?
     let k = std.f32.floor(std.num.max(size.height.to_f32() / 360.0, 1.0))
     let mid = size.width.to_f32() * 0.5
@@ -113,7 +135,7 @@ fn title_screen(screen: window.Window, mut d: window.Draw2d, line: str) needs { 
     let rows: [(str, f32, u32); 5] = [
         ("PROJECT REALITY IN BLOOD", 2.0, 0xFFFFFFFF),
         (WHAT_IS_WHAT, 1.0, 0xE8C060FF),
-        ("Gaza, you and 16 bots", 1.0, 0xC8D0D8FF),
+        ("$map, you and 16 bots", 1.0, 0xC8D0D8FF),
         ("", 1.0, 0),
         (line.clone(), 1.0, 0xFFFFFFFF),
     ]
@@ -282,14 +304,21 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
     let letters = window.Draw2d.new()?
     let input = window.Input.new()
     window.poll(mut input)
-    title_screen(screen, mut letters, "Loading the map")?
-    let s = scene.load("$game/mods/pr", LEVEL, "gpm_coop", 16, { text => std.sys.Stdio.eprintln(text) })?
+    let map = map_name(o.level)
+    title_screen(screen, mut letters, map, "Loading the map")?
+    let s = scene.load("$game/mods/pr", o.level, MODE, o.players, { text => std.sys.Stdio.eprintln(text) })?
     let painter = scene.Renderer.new(s)?
     window.poll(mut input)
-    title_screen(screen, mut letters, "Loading the soldiers")?
-    let level = hud.Level { team_names: ["Hamas", "IDF"], team_codes: ["hamas", "idf"], half_size: 512.0, folder: "levels/$LEVEL" }
-    let actors = Actors.new(game, LEVEL, s)?
-    actors.recruit(level.team_codes)?
+    title_screen(screen, mut letters, map, "Loading the soldiers")?
+    let actors = Actors.new(game, o.level, s)?
+    let sides = scripts.sides({ path => try { .Some(actors.files.read(path)?) } catch { _ => .None } }, o.level)
+    let level = hud.Level {
+        team_names: [sides[0].name.clone(), sides[1].name.clone()],
+        // The menu's folder of a faction's flags is the name faction_init.con gives the side.
+        team_codes: [archives.lower_ascii(sides[0].name), archives.lower_ascii(sides[1].name)],
+        half_size: s.level.terrain.heightmap_size.to_f32() * 0.5, folder: "levels/${o.level}",
+    }
+    actors.recruit(sides)?
     let pictures = load_pictures(game, actors.files, level)?
     let blasts = Blasts.new(actors)
     while blasts.prepare(mut s, mut actors)? {}
@@ -325,7 +354,7 @@ fn run(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, windo
         if !g.connected {
             // The server answers the first message, so asking comes before hearing anything.
             if !g.send(now) { g.lose(now) }
-            title_screen(screen, mut letters, g.waiting_for(now))?
+            title_screen(screen, mut letters, map, g.waiting_for(now))?
             if input.went_down(window.KEY_ESCAPE) { running = false }
             if g.gone && (o.script || now - g.gone_at > PATIENCE) { ok = false; running = false }
             continue

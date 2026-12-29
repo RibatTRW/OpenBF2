@@ -1,6 +1,6 @@
 """pkg/archives against the engine's FileManager.cpp and ZipArchive.cpp.
 
-Both sides mount mods/pr and Gaza, then answer for every path either of them offers: which zip entry
+Both sides mount mods/pr and one level (BF2_BLOOD_LEVEL, or Gaza), then answer for every path either of them offers: which zip entry
 (or disk file) they take, its size and CRC, and for a fixed sample the bytes themselves.
 """
 import common
