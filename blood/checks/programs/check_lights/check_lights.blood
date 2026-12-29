@@ -1,0 +1,216 @@
+/// The Blood side of parts/lights.py: plays its script through scene.Lights.
+/// usage: check_lights SCRIPT OUT REPEAT, with the same script and output as cpp/lights.cpp.
+namespace check_lights
+
+struct Script {
+    raw: Vec<u8>
+    at: u64 = 0
+}
+
+fn Script.word(mut s: Script) -> u32 {
+    let i = s.at
+    s.at = i + 4
+    s.raw[i].to_u32() | (s.raw[i + 1].to_u32() << 8) | (s.raw[i + 2].to_u32() << 16) | (s.raw[i + 3].to_u32() << 24)
+}
+
+fn Script.count(mut s: Script) -> u64 { s.word().to_u64() }
+fn Script.number(mut s: Script) -> f32 { std.f32.from_bits(s.word()) }
+
+fn Script.point(mut s: Script) -> scene.V3 {
+    let x = s.number()
+    let y = s.number()
+    let z = s.number()
+    scene.V3 { x, y, z }
+}
+
+fn Script.place(mut s: Script) -> [f32; 16] {
+    let out: [f32; 16] = [0.0; 16]
+    for i in 0..16 { out[i] = s.number() }
+    out
+}
+
+fn Script.light(mut s: Script) -> scene.LightSource {
+    let has = s.word()
+    let template_cone = s.number()
+    let range = s.number()
+    let kind: scene.LightKind = match has & 3 {
+        0 => .Directional
+        1 => .Point
+        2 => .Spot
+        _ => .SpotProjector
+    }
+    scene.LightSource {
+        kind, place: s.place(), range, template_cone,
+        template_on: has & 0x4 != 0, template_casts: has & 0x8 != 0, dynamic: has & 0x10 != 0,
+        casts_fixed: has & 0x20 != 0, casts_dynamic: has & 0x40 != 0, self_shadows: has & 0x80 != 0,
+        self_lights: has & 0x100 != 0, glows: has & 0x200 != 0, emits: has & 0x400 != 0,
+        on_lightmapped: has & 0x800 != 0,
+    }
+}
+
+struct Thing {
+    at: scene.V3
+    radius: f32
+}
+
+fn tell_point(mut out: std.bytes.Bytes, p: scene.V3) {
+    out.push_u32_le(std.f32.to_bits(p.x))
+    out.push_u32_le(std.f32.to_bits(p.y))
+    out.push_u32_le(std.f32.to_bits(p.z))
+}
+
+fn tell_volume(mut out: std.bytes.Bytes, v: scene.Volume) {
+    for i in 0..6 {
+        tell_point(mut out, v.planes[i].n)
+        out.push_u32_le(std.f32.to_bits(v.planes[i].d))
+    }
+    for i in 0..8 { tell_point(mut out, v.corners[i]) }
+    out.push_u32_le(std.f32.to_bits(v.radius))
+}
+
+fn tell_list(mut out: std.bytes.Bytes, list: Vec<u64>) {
+    out.push_u32_le(list.len().to_u32())
+    for i in 0..list.len() { out.push_u32_le(list[i].to_u32()) }
+}
+
+fn tell_casting(mut out: std.bytes.Bytes, lights: scene.Lights, chosen: Vec<u64>) {
+    out.push_u32_le(chosen.len().to_u32())
+    for i in 0..chosen.len() {
+        let one = lights.lit[chosen[i]]
+        out.push_u32_le(one.light.to_u32())
+        out.push_u32_le(if one.active { 1 } else { 0 })
+        out.push_u32_le(std.f32.to_bits(one.distance))
+    }
+}
+
+/// Whether a thing touches the ball, added up as the C++ object grid does.
+fn within(t: Thing, centre: scene.V3, radius: f32) -> bool {
+    let x = t.at.x - centre.x
+    let y = t.at.y - centre.y
+    let z = t.at.z - centre.z
+    let reach = radius + t.radius
+    (x * x + y * y) + z * z < reach * reach
+}
+
+/// Whether anything stands within the light's own shadows.
+fn anything(things: Vec<Thing>, l: scene.LightSource, reach: f32, beam: scene.Volume) -> bool {
+    for i in 0..things.len() {
+        let t = things[i]
+        if (if l.kind == .Point { within(t, l.at(), reach) } else { beam.touches(t.at, t.radius) }) { return true }
+    }
+    false
+}
+
+/// Whether the thing on the line from a light keeps it from the ball; `share` is how far along the line it is.
+fn hides(lights: scene.Lights, light: u64, share: f32, centre: scene.V3, radius: f32) -> bool {
+    if share < 0.0 { return false }
+    let from = lights.all[light].at()
+    let hit = scene.V3 {
+        x: from.x + (centre.x - from.x) * share,
+        y: from.y + (centre.y - from.y) * share,
+        z: from.z + (centre.z - from.z) * share,
+    }
+    scene.stands_between(hit, centre, radius)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 3 { return 2 }
+    try {
+        run(args[0], args[1], std.num.parse_u64(args[2])?)?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("check_lights: the script is missing or damaged")
+            return 2
+        }
+    }
+    0
+}
+
+fn run(script_path: str, out_path: str, repeat: u64) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let s = Script { raw: std.sys.Fs.read(script_path)? }
+    let out = std.bytes.Bytes.with_capacity(1 << 20)
+    let spent: u64 = 0
+    let asked: u64 = 0
+    let levels = s.count()
+    for _ in 0..levels {
+        let lights = scene.Lights.new(s.word() != 0)
+        let share: Vec<f32> = Vec.new()
+        let count = s.count()
+        for _ in 0..count {
+            let light = s.light()
+            let _ = lights.add(light)
+            share.push(s.number())
+        }
+        let things: Vec<Thing> = Vec.new()
+        let thing_count = s.count()
+        for _ in 0..thing_count {
+            let at = s.point()
+            things.push(Thing { at, radius: s.number() })
+        }
+        let frames = s.count()
+        for _ in 0..frames {
+            let changes = s.count()
+            for _ in 0..changes {
+                let what = s.word()
+                let which = s.count()
+                match what {
+                    0 => lights.switch(which, false)
+                    1 => lights.switch(which, true)
+                    2 => lights.remove(which)
+                    _ => {
+                        let to = s.point()
+                        lights.all[which].place[12] = to.x
+                        lights.all[which].place[13] = to.y
+                        lights.all[which].place[14] = to.z
+                    }
+                }
+            }
+            lights.cull_distance = s.number()
+            let fov = s.number()
+            let aspect = s.number()
+            let near = s.number()
+            let far = s.number()
+            let camera = scene.Volume.lens(fov, aspect, near, far, s.place())
+            let timer = std.time.Timer.start()
+            for _ in 0..repeat { lights.look(camera) }
+            spent += timer.elapsed_ns()
+            asked += 1
+            tell_volume(mut out, camera)
+            tell_list(mut out, lights.seen)
+            lights.choose_casting(camera) { light, reach, beam => anything(things, light, reach, beam) }
+            tell_casting(mut out, lights, lights.fixed_now)
+            tell_casting(mut out, lights, lights.dynamic_now)
+            out.push_u32_le(lights.lit.len().to_u32())
+            for i in 0..lights.lit.len() {
+                out.push_u32_le(lights.lit[i].light.to_u32())
+                out.push_u32_le(if lights.lit[i].active { 1 } else { 0 })
+            }
+            let questions = s.count()
+            for _ in 0..questions {
+                let kind = s.word()
+                let required = s.word()
+                let forbidden = s.word()
+                let answer: Vec<u64> = Vec.new()
+                match kind {
+                    0 => { answer = lights.with(required, forbidden) }
+                    1 => { answer = lights.seen_with(required, forbidden) }
+                    _ => {
+                        let centre = s.point()
+                        let radius = s.number()
+                        let most = s.count()
+                        lights.gather(
+                            centre, radius, most, required, forbidden,
+                            { light => kind == 3 && hides(lights, light, share[light], centre, radius) }, mut answer,
+                        )
+                    }
+                }
+                tell_list(mut out, answer)
+            }
+        }
+    }
+    let words = out.len() / 4
+    std.sys.Fs.write(out_path, out.into_vec())?
+    let each = if asked > 0 && repeat > 0 { spent.to_f64() / asked.to_f64() / repeat.to_f64() } else { 0.0 }
+    std.sys.Stdio.write_out(std.bytes.of_str("${words} ${each}\n"))?
+}

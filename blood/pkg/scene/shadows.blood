@@ -1,0 +1,988 @@
+/// The moving shadows: the volume a light looks through, who casts into it, and the matrices of its shadow map.
+///
+/// Follows Code/BF2/Geom/XpLightManager.cpp and the Frustum functions of Code/BF2/RendDX9/RendDX9Math.h. Every
+/// step is rounded to f32 and added in the C++ order, because the shadow maps swim when a last bit differs.
+/// Angles are in radians unless a name says otherwise.
+namespace scene
+
+@derive(Copy)
+pub struct Plane {
+    n: V3
+    d: f32
+}
+
+const NOWHERE: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }
+const EPSILON: f32 = 1.1920929e-07
+
+/// How far a point is in front of a plane, along its normal.
+fn Plane.above(p: Plane, at: V3) -> f32 { ((p.n.z * at.z + p.n.y * at.y) + p.n.x * at.x) + p.d }
+
+/// What the camera, a spot light or a shadow map sees, as the C++ Frustum. The planes face outwards.
+@derive(Copy)
+pub struct Volume {
+    lens: bool
+    fov: f32
+    aspect: f32
+    width: f32
+    height: f32
+    near: f32
+    far: f32
+    place: [f32; 16]
+    /// Left, right, top, bottom, near, far.
+    planes: [Plane; 6]
+    corners: [V3; 8]
+    centre: V3
+    radius: f32
+    /// The world box around the corners.
+    low: V3
+    high: V3
+}
+
+fn wide_sin(a: f32) -> f32 { std.f64.sin(a.to_f64()).to_f32() }
+fn wide_cos(a: f32) -> f32 { std.f64.cos(a.to_f64()).to_f32() }
+
+/// Unit length, unless it is there already or has no length: the C++ keeps the first and zeroes the second.
+fn straight(v: V3) -> V3 {
+    let square = (v.x * v.x + v.y * v.y) + v.z * v.z
+    if std.f32.abs(square - 1.0) < EPSILON { return v }
+    if std.f32.abs(square) < EPSILON { return NOWHERE }
+    scaled(v, 1.0 / std.f32.sqrt(square))
+}
+
+/// A viewing volume `fov` high and `aspect` as wide, looking along row 2 of `place`.
+pub fn Volume.lens(fov: f32, aspect: f32, near: f32, far: f32, place: [f32; 16]) -> Volume {
+    let half = fov * 0.5
+    let sin_a = wide_sin(half / aspect)
+    let cos_a = wide_cos(half / aspect)
+    let sin_b = wide_sin(half)
+    let cos_b = wide_cos(half)
+    let sides: [V3; 4] = [
+        v3(cos_a * -1.0, 0.0, sin_a * -1.0), v3(cos_a, 0.0, sin_a * -1.0),
+        v3(0.0, cos_b, sin_b * -1.0), v3(0.0, cos_b * -1.0, sin_b * -1.0),
+    ]
+    let planes: [Plane; 6] = [Plane { n: NOWHERE, d: 0.0 }; 6]
+    for i in 0..4 {
+        let n = straight(sides[i])
+        planes[i] = Plane { n, d: ((n.z * 0.0 + n.y * 0.0) + n.x * 0.0) * -1.0 }
+    }
+    let v = Volume {
+        lens: true, fov, aspect, width: 0.0, height: 0.0, near, far, place, planes, corners: [NOWHERE; 8],
+        centre: NOWHERE, radius: 0.0, low: NOWHERE, high: NOWHERE,
+    }
+    v.settle()
+}
+
+/// A box-shaped volume, `width` by `height`, looking along row 2 of `place`.
+pub fn Volume.box(width: f32, height: f32, near: f32, far: f32, place: [f32; 16]) -> Volume {
+    let planes: [Plane; 6] = [Plane { n: NOWHERE, d: 0.0 }; 6]
+    planes[0] = Plane { n: v3(-1.0, 0.0, 0.0), d: ((width * -0.5) * -1.0) * -1.0 }
+    planes[1] = Plane { n: v3(1.0, 0.0, 0.0), d: (width * 0.5) * -1.0 }
+    planes[2] = Plane { n: v3(0.0, 1.0, 0.0), d: (height * 0.5) * -1.0 }
+    planes[3] = Plane { n: v3(0.0, -1.0, 0.0), d: ((height * -0.5) * -1.0) * -1.0 }
+    let v = Volume {
+        lens: false, fov: 0.0, aspect: 0.0, width, height, near, far, place, planes, corners: [NOWHERE; 8],
+        centre: NOWHERE, radius: 0.0, low: NOWHERE, high: NOWHERE,
+    }
+    v.settle()
+}
+
+/// Sets the near and far planes, moves all six into the world and works out the rest from them.
+priv fn Volume.settle(v: Volume) -> Volume {
+    let out = v
+    let m = v.place
+    out.planes[4] = Plane { n: v3(0.0, 0.0, -1.0), d: (v.near * -1.0) * -1.0 }
+    out.planes[5] = Plane { n: v3(0.0, 0.0, 1.0), d: v.far * -1.0 }
+    for i in 0..6 { out.planes[i] = moved(out.planes[i], m) }
+    let z = (v.near + v.far) * 0.5
+    // The two C++ builders add these products in different orders, but x and y are 0, so the sums are the same.
+    out.centre = v3(z * m[8] + m[12], z * m[9] + m[13], z * m[10] + m[14])
+    out.find_corners()
+    let square: f32 = 0.0
+    for i in 0..8 {
+        let d = sub(out.centre, out.corners[i])
+        let far = (d.z * d.z + d.y * d.y) + d.x * d.x
+        if far > square { square = far }
+    }
+    out.radius = std.f32.sqrt(square)
+    out
+}
+
+/// The volume again from its own numbers, which drops any plane that was fitted.
+fn Volume.rebuilt(v: Volume) -> Volume {
+    if v.lens { return Volume.lens(v.fov, v.aspect, v.near, v.far, v.place) }
+    Volume.box(v.width, v.height, v.near, v.far, v.place)
+}
+
+pub fn Volume.with_far(v: Volume, far: f32) -> Volume {
+    let out = v
+    out.far = far
+    out.rebuilt()
+}
+
+priv fn moved(p: Plane, m: [f32; 16]) -> Plane {
+    let at = v3((p.n.x * -1.0) * p.d, (p.n.y * -1.0) * p.d, (p.n.z * -1.0) * p.d)
+    let n = v3(
+        (p.n.x * m[0] + m[8] * p.n.z) + p.n.y * m[4],
+        (p.n.z * m[9] + p.n.y * m[5]) + m[1] * p.n.x,
+        (p.n.z * m[10] + m[6] * p.n.y) + m[2] * p.n.x,
+    )
+    let x = ((at.y * m[4] + at.x * m[0]) + at.z * m[8]) + m[12]
+    let y = ((at.z * m[9] + at.x * m[1]) + at.y * m[5]) + m[13]
+    let z = ((at.z * m[10] + at.y * m[6]) + at.x * m[2]) + m[14]
+    Plane { n, d: ((z * n.z + y * n.y) + x * n.x) * -1.0 }
+}
+
+/// Where three planes cross.
+priv fn crossing(p: Plane, q: Plane, r: Plane) -> V3 {
+    let a = p.n
+    let b = q.n
+    let c = r.n
+    let bc = v3(c.z * b.y - c.y * b.z, c.x * b.z - c.z * b.x, c.y * b.x - c.x * b.y)
+    let ab = v3(a.y * b.z - a.z * b.y, b.x * a.z - a.x * b.z, a.x * b.y - a.y * b.x)
+    let ca = v3(c.y * a.z - a.y * c.z, a.x * c.z - c.x * a.z, a.y * c.x - a.x * c.y)
+    let sum = add(add(scaled(bc, p.d * -1.0), scaled(ca, q.d * -1.0)), scaled(ab, r.d * -1.0))
+    scaled(sum, 1.0 / ((bc.x * a.x + bc.z * a.z) + bc.y * a.y))
+}
+
+priv fn Volume.find_corners(mut v: Volume) {
+    let p = v.planes
+    for i in 0..8 {
+        let side: u64 = if (i & 2) == 0 { 0 } else { 1 }
+        let edge: u64 = if (i & 1) == 0 { 2 } else { 3 }
+        let end: u64 = if i < 4 { 4 } else { 5 }
+        v.corners[i] = crossing(p[side], p[edge], p[end])
+    }
+    let low = v.corners[0]
+    let high = v.corners[1]
+    for i in 2..8 {
+        let c = v.corners[i]
+        if c.x > high.x { high.x = c.x }
+        if c.x < low.x { low.x = c.x }
+        if c.y > high.y { high.y = c.y }
+        if c.y < low.y { low.y = c.y }
+        if c.z > high.z { high.z = c.z }
+        if c.z < low.z { low.z = c.z }
+    }
+    v.low = low
+    v.high = high
+}
+
+/// Whether the ball touches the volume.
+pub fn Volume.touches(v: Volume, centre: V3, radius: f32) -> bool {
+    for i in 0..6 {
+        if v.planes[i].above(centre) > radius { return false }
+    }
+    true
+}
+
+/// The eight corners of a box, x from `high` for bit 2, y for bit 1 and z for bit 0.
+pub fn box_corners(low: V3, high: V3) -> [V3; 8] {
+    let out: [V3; 8] = [NOWHERE; 8]
+    for i in 0..8 {
+        out[i] = v3(
+            if (i & 4) != 0 { high.x } else { low.x },
+            if (i & 2) != 0 { high.y } else { low.y },
+            if (i & 1) != 0 { high.z } else { low.z },
+        )
+    }
+    out
+}
+
+/// The corners of a box that stands at `place`. The C++ adds up corner 0 in its own order.
+pub fn placed_corners(low: V3, high: V3, place: [f32; 16]) -> [V3; 8] {
+    let out = box_corners(low, high)
+    for i in 0..8 {
+        let c = out[i]
+        let m = place
+        let z = ((c.z * m[10] + c.x * m[2]) + c.y * m[6]) + m[14]
+        out[i] = if i == 0 {
+            v3(((c.z * m[8] + c.x * m[0]) + c.y * m[4]) + m[12], ((c.x * m[1] + c.y * m[5]) + c.z * m[9]) + m[13], z)
+        } else {
+            v3(((c.y * m[4] + c.z * m[8]) + c.x * m[0]) + m[12], ((c.x * m[1] + c.z * m[9]) + c.y * m[5]) + m[13], z)
+        }
+    }
+    out
+}
+
+/// Whether no plane of the volume has all eight corners outside it.
+pub fn Volume.meets(v: Volume, corners: [V3; 8]) -> bool {
+    for i in 0..6 {
+        let p = v.planes[i]
+        let first = corners[0]
+        let outside = ((first.z * p.n.z + first.x * p.n.x) + first.y * p.n.y) + p.d > 0.0
+        let k: u64 = 1
+        while outside && k < 8 {
+            let c = corners[k]
+            outside = ((c.y * p.n.y + c.z * p.n.z) + c.x * p.n.x) + p.d > 0.0
+            k += 1
+        }
+        if outside { return false }
+    }
+    true
+}
+
+/// The corners the C++ holds a spot light's volume by: its world box, moved by its matrix a second time.
+fn Volume.own_box(v: Volume) -> [V3; 8] { placed_corners(v.low, v.high, v.place) }
+
+/// Unit rows 1 and 2, and row 0 and then row 2 again square to them, as orthonormalizeKeepingY.
+priv fn squared_up(row1: V3, row2: V3) -> [f32; 16] {
+    let y = straight(row1)
+    let z = straight(row2)
+    let x = v3(z.z * y.y - z.y * y.z, y.z * z.x - z.z * y.x, z.y * y.x - y.y * z.x)
+    let back = v3(y.z * x.y - y.y * x.z, y.x * x.z - y.z * x.x, y.y * x.x - y.x * x.y)
+    [
+        x.x, x.y, x.z, 0.0,
+        y.x, y.y, y.z, 0.0,
+        back.x, back.y, back.z, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+/// A place at `at` that looks along the light. The products with 0 are the C++ cross product with the X axis.
+fn light_place(light: V3, at: V3) -> [f32; 16] {
+    let flat = light.x * 0.0
+    let out = squared_up(v3(light.y * 0.0 - light.z * 0.0, light.z - flat, flat - light.y), light)
+    out[12] = 0.0 + at.x
+    out[13] = 0.0 + at.y
+    out[14] = 0.0 + at.z
+    out
+}
+
+/// Moves a plane out to the furthest of the corners, unless they are all behind it.
+priv fn reaching(p: Plane, corners: [V3; 8], first_other_order: bool) -> Plane {
+    let far: f32 = -3.4028235e38
+    let past: f32 = -3.4028235e38
+    let best: u64 = 0
+    for i in 0..8 {
+        let c = corners[i]
+        let d = if i == 0 && first_other_order {
+            (p.n.x * c.x + c.z * p.n.z) + p.n.y * c.y
+        } else {
+            (c.z * p.n.z + c.y * p.n.y) + p.n.x * c.x
+        }
+        if d > far {
+            best = i
+            past = d + p.d
+            far = d
+        }
+    }
+    if !(past >= 0.0) { return p }
+    let c = corners[best]
+    Plane { n: p.n, d: ((p.n.y * c.y + p.n.z * c.z) + p.n.x * c.x) * -1.0 }
+}
+
+priv fn apart(a: V3, b: V3) -> f32 {
+    let d = sub(a, b)
+    std.f32.sqrt((d.z * d.z + d.y * d.y) + d.x * d.x)
+}
+
+/// The box the six planes now enclose, seated at the middle of its near face. With `near_only` it keeps its
+/// width and height. The C++ takes the near distance off the depth here, so a fitted box is that much short.
+priv fn Volume.reseated(v: Volume, near_only: bool) -> Volume {
+    let out = v
+    out.find_corners()
+    let c = out.corners
+    if !near_only {
+        out.width = apart(c[2], c[0])
+        out.height = apart(c[1], c[0])
+    }
+    out.far = apart(c[4], c[0]) - out.near
+    out.place[12] = (c[0].x + c[3].x) * 0.5
+    out.place[13] = (c[3].y + c[0].y) * 0.5
+    out.place[14] = (c[3].z + c[0].z) * 0.5
+    out.rebuilt()
+}
+
+/// The box grown to hold the corners as well.
+pub fn Volume.around(v: Volume, corners: [V3; 8], first_other_order: bool) -> Volume {
+    let out = v
+    for i in 0..6 { out.planes[i] = reaching(out.planes[i], corners, first_other_order) }
+    out.reseated(false)
+}
+
+/// The box with only its near side pulled back over the corners.
+pub fn Volume.back_over(v: Volume, corners: [V3; 8]) -> Volume {
+    let out = v
+    out.planes[4] = reaching(out.planes[4], corners, false)
+    out.reseated(true)
+}
+
+/// The box moved `by` towards the light, and as much deeper.
+pub fn Volume.pulled_back(v: Volume, by: f32) -> Volume {
+    let out = v
+    let n = v.planes[4].n
+    out.place[12] = v.place[12] + n.x * by
+    out.place[13] = n.y * by + v.place[13]
+    out.place[14] = n.z * by + v.place[14]
+    out.far = v.far + by
+    out.rebuilt()
+}
+
+/// World to the volume's own space, then to clip space with depth 0 to 1, as the C++ hands them to Direct3D.
+pub fn Volume.view(v: Volume) -> [f32; 16] {
+    let m = v.place
+    let eye = v3(m[12], m[13], m[14])
+    let z = over_length(sub(v3(m[8] + m[12], m[9] + m[13], m[10] + m[14]), eye))
+    let x = over_length(cross(v3(m[4], m[5], m[6]), z))
+    let y = cross(z, x)
+    [
+        x.x, y.x, z.x, 0.0,
+        x.y, y.y, z.y, 0.0,
+        x.z, y.z, z.z, 0.0,
+        dot(x, eye) * -1.0, dot(y, eye) * -1.0, dot(z, eye) * -1.0, 1.0,
+    ]
+}
+
+priv fn over_length(v: V3) -> V3 {
+    let n = length(v)
+    if n == 0.0 { NOWHERE } else { v3(v.x / n, v.y / n, v.z / n) }
+}
+
+pub fn Volume.projection(v: Volume) -> [f32; 16] {
+    let out: [f32; 16] = [0.0; 16]
+    if v.lens {
+        let half = v.fov * 0.5
+        let tall = wide_cos(half) / wide_sin(half)
+        let depth = v.far / (v.far - v.near)
+        out[0] = tall / (1.0 / v.aspect)
+        out[5] = tall
+        out[10] = depth
+        out[11] = 1.0
+        out[14] = (depth * v.near) * -1.0
+        return out
+    }
+    out[0] = 2.0 / v.width
+    out[5] = 2.0 / v.height
+    out[10] = 1.0 / (v.far - v.near)
+    out[14] = v.near / (v.near - v.far)
+    out[15] = 1.0
+    out
+}
+
+/// `a` first, then `b`, without the leading 0 of `multiply`, so that a sum of -0 stays -0.
+fn product(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
+    let out: [f32; 16] = [0.0; 16]
+    for r in 0..4 {
+        let at = r * 4
+        for c in 0..4 {
+            out[at + c] = ((a[at] * b[c] + a[at + 1] * b[4 + c]) + a[at + 2] * b[8 + c]) + a[at + 3] * b[12 + c]
+        }
+    }
+    out
+}
+
+const PRODUCT_ORDER: [u64; 64] = [
+    0, 2, 1, 3, 3, 1, 0, 2, 3, 1, 0, 2, 0, 3, 2, 1,
+    1, 2, 3, 0, 1, 0, 3, 2, 1, 0, 3, 2, 2, 1, 0, 3,
+    3, 0, 2, 1, 1, 0, 3, 2, 1, 0, 3, 2, 0, 1, 3, 2,
+    2, 1, 3, 0, 0, 3, 2, 1, 0, 3, 2, 1, 2, 3, 1, 0,
+]
+
+/// The same product added up in the order of the C++ engine's own Mat4::fullMult.
+fn engine_product(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
+    let out: [f32; 16] = [0.0; 16]
+    for r in 0..4 {
+        for c in 0..4 {
+            let at = (r * 4 + c) * 4
+            let k = PRODUCT_ORDER[at]
+            let sum = a[r * 4 + k] * b[k * 4 + c]
+            for i in 1..4 {
+                let j = PRODUCT_ORDER[at + i]
+                sum = sum + a[r * 4 + j] * b[j * 4 + c]
+            }
+            out[r * 4 + c] = sum
+        }
+    }
+    out
+}
+
+pub fn Volume.view_projection(v: Volume) -> [f32; 16] { engine_product(v.view(), v.projection()) }
+
+/// Something that may cast a moving shadow, or stand where one falls.
+@derive(Copy)
+pub struct Caster {
+    place: [f32; 16]
+    /// The radius the C++ draws it by.
+    radius: f32
+    /// Whether it has a collision box for its nearest detail, and that box in its own space.
+    solid: bool
+    low: V3
+    high: V3
+    /// Whether the box around all casters, and the shadow matrix, take its ball instead of its collision box.
+    round_in_cover: bool = false
+    round_in_matrix: bool = false
+    /// Whether it has no mesh of its own, and so counts for the shadow matrix alone.
+    bare: bool = false
+}
+
+fn Caster.at(c: Caster) -> V3 { v3(c.place[12], c.place[13], c.place[14]) }
+
+/// The camera's planes, and which way the light crosses them, for leaving out who cannot cast into the picture.
+@derive(Copy)
+pub struct Sweep {
+    planes: [Plane; 6]
+    /// Whether the light runs out through the plane (dot >= 0) or in through it.
+    out: [bool; 6]
+    light: V3
+}
+
+pub fn sweep(camera: Volume, light: V3) -> Sweep {
+    let s = Sweep { planes: camera.planes, out: [false; 6], light }
+    for i in 0..6 {
+        let n = camera.planes[i].n
+        s.out[i] = !((n.z * light.z + n.y * light.y) + n.x * light.x < 0.0)
+    }
+    s
+}
+
+/// Whether a ball's shadow may fall into the picture. The C++ says yes as soon as one plane the light leaves
+/// through cuts the ball, without looking at the others.
+pub fn Sweep.keeps(s: Sweep, centre: V3, radius: f32) -> bool {
+    for i in 0..6 {
+        if !s.out[i] { continue }
+        let d = s.planes[i].above(centre)
+        if d > radius { return false }
+        if d > radius * -1.0 { return true }
+    }
+    for i in 0..6 {
+        if s.out[i] || s.planes[i].above(centre) < radius { continue }
+        let there = add(s.light, centre)
+        let hit = crosses(s.planes[i], centre, there)
+        for k in 0..6 {
+            if s.out[k] && s.planes[k].above(hit) > radius { return false }
+        }
+    }
+    true
+}
+
+/// Where the line through `a` and `b` meets the plane; the origin when it runs along the plane.
+priv fn crosses(p: Plane, a: V3, b: V3) -> V3 {
+    let on = scaled(p.n, p.d * -1.0)
+    let along = sub(b, a)
+    let rate = (along.x * p.n.x + along.z * p.n.z) + along.y * p.n.y
+    if rate == 0.0 { return NOWHERE }
+    let t = (((on.x - a.x) * p.n.x + (on.z - a.z) * p.n.z) + (on.y - a.y) * p.n.y) / rate
+    add(scaled(along, t), a)
+}
+
+const ROOT_TWO: f32 = 1.4142135
+
+/// The world box around the casters' ball, sqrt(2) times as wide, as the C++ takes a ball for a box.
+priv fn ball_corners(centre: V3, radius: f32) -> [V3; 8] {
+    let r = v3(radius, radius, radius)
+    box_corners(sub(centre, r), add(r, centre))
+}
+
+/// The box along the light that holds every caster, which must be at least one.
+pub fn casters_cover(all: [Caster], chosen: [u64], light: V3) -> Volume {
+    let out = Volume.box(1.0, 1.0, 0.01, 1.0, light_place(light, all[chosen[0]].at()))
+    for i in 0..chosen.len() {
+        let c = all[chosen[i]]
+        if c.bare { continue }
+        if c.round_in_cover {
+            out = out.around(ball_corners(c.at(), c.radius * ROOT_TWO), false)
+        } else if c.solid {
+            out = out.around(placed_corners(c.low, c.high, c.place), true)
+        }
+    }
+    out
+}
+
+/// A box along the world's axes.
+@derive(Copy)
+pub struct Bounds {
+    low: V3
+    high: V3
+}
+
+fn Bounds.take(mut b: Bounds, p: V3) {
+    if p.x < b.low.x { b.low.x = p.x }
+    if p.y < b.low.y { b.low.y = p.y }
+    if p.z < b.low.z { b.low.z = p.z }
+    if p.x > b.high.x { b.high.x = p.x }
+    if p.y > b.high.y { b.high.y = p.y }
+    if p.z > b.high.z { b.high.z = p.z }
+}
+
+fn bounds_of(points: [V3; 8]) -> Bounds {
+    let out = Bounds { low: points[0], high: points[0] }
+    for i in 1..8 { out.take(points[i]) }
+    out
+}
+
+@derive(Copy)
+pub struct ShadowBox {
+    volume: Volume
+    /// The world box that holds the caster and its parts.
+    holds: Bounds
+}
+
+/// The shadow box of one caster: fitted along the light to its own box, then pulled back over `parts`, which
+/// are the caster itself and everything mounted on it.
+pub fn shadow_box(c: Caster, parts: [Caster], light: V3) -> ShadowBox {
+    let holds = bounds_of(
+        if c.solid { placed_corners(c.low, c.high, c.place) } else { ball_corners(c.at(), c.radius) },
+    )
+    let centre = v3(
+        (holds.high.x + holds.low.x) * 0.5, (holds.high.y + holds.low.y) * 0.5, (holds.high.z + holds.low.z) * 0.5,
+    )
+    let turned = light_place(light, NOWHERE)
+    turned[12] = centre.x
+    turned[13] = centre.y
+    turned[14] = centre.z
+    let out = Volume.box(0.1, 0.1, 0.01, 0.1, turned).around(box_corners(holds.low, holds.high), false)
+    for i in 0..parts.len() {
+        if !parts[i].solid { continue }
+        let world = world_corners(parts[i])
+        for k in 0..8 { holds.take(world[k]) }
+    }
+    ShadowBox { volume: out.back_over(box_corners(holds.low, holds.high)), holds }
+}
+
+/// A caster's box in the world, added up in the object manager's order.
+priv fn world_corners(c: Caster) -> [V3; 8] {
+    let out = box_corners(c.low, c.high)
+    let m = c.place
+    for i in 0..8 {
+        let p = out[i]
+        out[i] = v3(
+            ((m[0] * p.x + m[4] * p.y) + m[8] * p.z) + m[12],
+            ((m[1] * p.x + m[5] * p.y) + m[9] * p.z) + m[13],
+            ((m[2] * p.x + m[6] * p.y) + m[10] * p.z) + m[14],
+        )
+    }
+    out
+}
+
+const NOTHING: f32 = 1.0e33
+
+priv fn no_bounds(far: f32) -> Bounds {
+    Bounds { low: v3(far, far, far), high: v3(far * -1.0, far * -1.0, far * -1.0) }
+}
+
+/// A point through a matrix and divided by its w.
+fn projected(p: V3, m: [f32; 16]) -> V3 {
+    let w = 1.0 / (((p.x * m[3] + p.y * m[7]) + p.z * m[11]) + m[15])
+    v3(
+        (((p.x * m[0] + p.y * m[4]) + p.z * m[8]) + m[12]) * w,
+        (((p.x * m[1] + p.y * m[5]) + p.z * m[9]) + m[13]) * w,
+        (((p.x * m[2] + p.y * m[6]) + p.z * m[10]) + m[14]) * w,
+    )
+}
+
+priv fn all_projected(points: [V3; 8], m: [f32; 16]) -> [V3; 8] {
+    let out = points
+    for i in 0..8 { out[i] = projected(out[i], m) }
+    out
+}
+
+/// The world point of a box corner: x from `high` for bit 0, y for bit 1 and z for bit 2.
+priv fn Bounds.corner(b: Bounds, i: u64) -> V3 {
+    v3(
+        if (i & 1) != 0 { b.high.x } else { b.low.x },
+        if (i & 2) != 0 { b.high.y } else { b.low.y },
+        if (i & 4) != 0 { b.high.z } else { b.low.z },
+    )
+}
+
+/// Every chosen caster's box in the camera's space. The C++ goes through them by address, but the matrix they
+/// feed takes only their outermost corners.
+priv fn boxes_in_view(all: [Caster], chosen: [u64], view: [f32; 16]) -> Vec<Bounds> {
+    let out: Vec<Bounds> = Vec.new()
+    for i in 0..chosen.len() {
+        let c = all[chosen[i]]
+        let b = no_bounds(3.3e33)
+        if c.round_in_matrix {
+            // Only two corners of the ball's box are turned into the view, as in the C++.
+            let r = c.radius * ROOT_TWO
+            let at = c.at()
+            b.take(projected(v3(at.x - r, at.y - r, at.z - r), view))
+            b.take(projected(v3(r + at.x, r + at.y, r + at.z), view))
+        } else if c.solid {
+            let local = Bounds { low: c.low, high: c.high }
+            let m = product(c.place, view)
+            for k in 0..8 { b.take(projected(local.corner(7 - k), m)) }
+        } else {
+            continue
+        }
+        out.push(b)
+    }
+    out
+}
+
+/// The eight corners of what a projection matrix shows, near and far taken in turn.
+priv fn seen_corners(m: [f32; 16]) -> [V3; 8] {
+    let planes: [Plane; 6] = [Plane { n: NOWHERE, d: 0.0 }; 6]
+    for c in 0..3 {
+        planes[c * 2] = Plane { n: v3(m[3] - m[c], m[7] - m[c + 4], m[11] - m[c + 8]), d: m[15] - m[c + 12] }
+        planes[c * 2 + 1] = Plane { n: v3(m[c] + m[3], m[c + 4] + m[7], m[c + 8] + m[11]), d: m[c + 12] + m[15] }
+    }
+    for i in 0..6 {
+        let p = planes[i]
+        let k = 1.0 / std.f32.sqrt((p.n.x * p.n.x + p.n.y * p.n.y) + p.n.z * p.n.z)
+        planes[i] = Plane { n: scaled(p.n, k), d: k * p.d }
+    }
+    let corners: [V3; 8] = [NOWHERE; 8]
+    for i in 0..8 {
+        let side: u64 = if (i & 4) != 0 { 0 } else { 1 }
+        let edge: u64 = if (i & 2) != 0 { 3 } else { 2 }
+        let end: u64 = if (i & 1) != 0 { 4 } else { 5 }
+        corners[i] = meeting(planes[side], planes[edge], planes[end])
+    }
+    let out = corners
+    for i in 0..8 { out[i] = corners[(i % 4) * 2 + i / 4] }
+    out
+}
+
+/// Whether a number is neither 0 nor too small to be stored in full.
+priv fn counts(x: f32) -> bool { (std.f32.to_bits(x) & 0x7F800000) != 0 }
+
+/// Where three planes cross, for `seen_corners`, whose C++ takes the steps in another order than `crossing`.
+priv fn meeting(p: Plane, q: Plane, r: Plane) -> V3 {
+    let a = p.n
+    let b = q.n
+    let c = r.n
+    let ab = v3(a.z * b.y - a.y * b.z, a.x * b.z - a.z * b.x, a.y * b.x - b.y * a.x)
+    let ac = v3(a.y * c.z - a.z * c.y, a.z * c.x - c.z * a.x, c.y * a.x - a.y * c.x)
+    let cb = v3(b.z * c.y - b.y * c.z, b.x * c.z - b.z * c.x, b.y * c.x - c.y * b.x)
+    let size = (ab.z * c.z + ab.y * c.y) + ab.x * c.x
+    let bits = std.f32.to_bits(size) & 0x7F800000
+    if bits == 0 || bits == 0x7F800000 { return NOWHERE }
+    let k = 1.0 / size
+    let sum = add(add(scaled(ac, q.d), scaled(ab, r.d)), scaled(cb, p.d))
+    v3((sum.x * -1.0) * k, (sum.y * -1.0) * k, (sum.z * -1.0) * k)
+}
+
+priv fn unchanged() -> [f32; 16] {
+    [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+/// How much of the shadow map the nearest part of the picture gets (lightmanager.shadowTSMFocus).
+pub const SHADOW_FOCUS: f32 = 0.52
+
+/// World to the shadow map's clip space, depth 0 to 1: the trapezoidal map of the C++, which gives the ground
+/// near the camera more of the picture than the ground far away. `sun` is the light's direction, `camera` the
+/// view volume cut at the shadow distance and `view` world to camera.
+pub fn shadow_matrix(all: [Caster], chosen: [u64], sun: V3, camera: Volume, view: [f32; 16], focus: f32) -> [f32; 16] {
+    let boxes = boxes_in_view(all, chosen, view)
+    let seen = seen_corners(camera.projection())
+    let light = v3(
+        (sun.x * view[0] + sun.y * view[4]) + sun.z * view[8],
+        (sun.x * view[1] + sun.y * view[5]) + sun.z * view[9],
+        (sun.x * view[2] + sun.y * view[6]) + sun.z * view[10],
+    )
+    let axis = over_length(v3(light.y * -1.0 - light.z * 0.0, light.z * 0.0 - light.x * -1.0, light.x * 0.0 - light.y * 0.0))
+    let turn: [f32; 16] = [
+        axis.x, axis.z * light.y - light.z * axis.y, light.x * -1.0, 0.0,
+        axis.y, light.z * axis.x - axis.z * light.x, light.y * -1.0, 0.0,
+        axis.z, axis.y * light.x - light.y * axis.x, light.z * -1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    seen = all_projected(seen, turn)
+    let ground = no_bounds(NOTHING)
+    for i in 0..8 { ground.take(seen[i]) }
+    let cast = no_bounds(NOTHING)
+    for i in 0..boxes.len() {
+        for k in 0..8 { cast.take(projected(boxes[i].corner(7 - k), turn)) }
+    }
+    let near = if cast.low.z < ground.low.z { cast.low.z } else { ground.low.z }
+    let far = if cast.high.z < ground.high.z { ground.high.z } else { cast.high.z }
+    if near <= 0.0 {
+        let slide = unchanged()
+        slide[14] = 1.0 - near
+        turn = product(turn, slide)
+        far = (far - near) + 1.0
+        near = 1.0
+        seen = all_projected(seen, slide)
+        ground = no_bounds(NOTHING)
+        for i in 0..8 { ground.take(seen[i]) }
+    }
+
+    let flat: [f32; 16] = [0.0; 16]
+    flat[0] = 2.0 / (ground.high.x - ground.low.x)
+    flat[5] = 2.0 / (ground.high.y - ground.low.y)
+    flat[10] = 1.0 / (far - near)
+    flat[12] = (ground.low.x + ground.high.x) / (ground.low.x - ground.high.x)
+    flat[13] = (ground.high.y + ground.low.y) / (ground.low.y - ground.high.y)
+    flat[14] = near / (near - far)
+    flat[15] = 1.0
+    seen = all_projected(seen, flat)
+
+    // The line from the middle of the near side to the middle of the far side becomes the X axis.
+    let near_x = (((seen[3].x + seen[2].x) + seen[1].x) + seen[0].x) * 0.25
+    let near_y = (((seen[3].y + seen[2].y) + seen[1].y) + seen[0].y) * 0.25
+    let far_x = (((seen[7].x + seen[6].x) + seen[5].x) + seen[4].x) * 0.25
+    let far_y = (((seen[7].y + seen[6].y) + seen[5].y) + seen[4].y) * 0.25
+    let middle_x = (near_x + far_x) * 0.5
+    let middle_y = (near_y + far_y) * 0.5
+    let dx = near_x - middle_x
+    let dy = near_y - middle_y
+    let k = 1.0 / std.f32.sqrt(dx * dx + dy * dy)
+    let centre = unchanged()
+    centre[12] = middle_x * -1.0
+    centre[13] = middle_y * -1.0
+    let rotate = unchanged()
+    rotate[0] = dx * k
+    rotate[1] = (k * dy) * -1.0
+    rotate[4] = k * dy
+    rotate[5] = rotate[0]
+    let fitted = product(centre, rotate)
+    seen = all_projected(seen, fitted)
+    let span = no_bounds(NOTHING)
+    for i in 0..8 { span.take(seen[i]) }
+
+    let scale_x = 1.0 / larger(std.f32.abs(span.low.x), std.f32.abs(span.high.x))
+    let scale_y = 1.0 / larger(std.f32.abs(span.low.y), std.f32.abs(span.high.y))
+    let scale = unchanged()
+    scale[0] = scale_x
+    scale[5] = scale_y
+    fitted = product(fitted, scale)
+    let low_x = span.low.x * scale_x
+    let high_x = span.high.x * scale_x
+    let low_y = span.low.y * scale_y
+    let high_y = span.high.y * scale_y
+
+    let width = high_x - low_x
+    let wanted = focus * width
+    let q = ((width * wanted) * 0.39999998) / (width * 1.6 - (wanted + wanted))
+    let from_x = q + high_x
+    let steepest: f32 = -1.0e32
+    let shallowest: f32 = 1.0e32
+    for i in 0..8 {
+        let up = scale_y * seen[i].y
+        let along = scale_x * seen[i].x - from_x
+        if !counts(up) || !counts(along) { continue }
+        let slope = up / along
+        if steepest < slope { steepest = slope }
+        if !(shallowest < slope) { shallowest = slope }
+    }
+    let flip = unchanged()
+    flip[0] = -1.0
+    flip[12] = from_x
+    fitted = product(fitted, flip)
+    let lean = (std.f32.abs(shallowest) + steepest) * 0.5 - steepest
+    steepest = steepest + lean
+    let shear = unchanged()
+    shear[1] = lean
+    fitted = product(fitted, shear)
+
+    let p = q + width
+    let square: [f32; 16] = [0.0; 16]
+    square[0] = p / (p - q)
+    square[3] = 1.0
+    square[5] = 1.0 / steepest
+    square[10] = 1.0 / (((ground.high.z - ground.low.z) / (high_y - low_y)) * steepest)
+    square[12] = ((p * q) / (p - q)) * -1.0
+    fitted = product(fitted, square)
+    let spread = unchanged()
+    spread[0] = 2.0
+    spread[12] = -1.0
+    fitted = product(fitted, spread)
+    let out = product(turn, product(flat, fitted))
+
+    // Only the part of the map the casters fall in is drawn, over the whole map.
+    let crop = no_bounds(NOTHING)
+    for i in 0..boxes.len() {
+        for c in 0..8 { crop.take(projected(boxes[i].corner(7 - c), out)) }
+    }
+    if crop.high.x > 1.0 { crop.high.x = 1.0 }
+    if crop.low.x <= -1.0 { crop.low.x = -1.0 }
+    if crop.high.y > 1.0 { crop.high.y = 1.0 }
+    if crop.low.y <= -1.0 { crop.low.y = -1.0 }
+    let wide = crop.high.x - crop.low.x
+    let tall = crop.high.y - crop.low.y
+    if counts(wide) && counts(tall) {
+        let cut = unchanged()
+        let one_wide = 1.0 / wide
+        let one_tall = 1.0 / tall
+        cut[0] = one_wide + one_wide
+        cut[5] = one_tall + one_tall
+        cut[12] = (((crop.low.x + crop.high.x) * 0.5) * one_wide) * -2.0
+        cut[13] = (((crop.low.y + crop.high.y) * 0.5) * one_tall) * -2.0
+        out = product(out, cut)
+    }
+    product(view, out)
+}
+
+priv fn larger(a: f32, b: f32) -> f32 { if b < a { a } else { b } }
+
+/// How far from the camera things cast moving shadows, how far towards the light the C++ looks for what they
+/// fall on, and the side of the shadow map in pixels (lightmanager.shadowDistance, shadowPullbackDistance and
+/// shadowMapSize).
+pub const SHADOW_DISTANCE: f32 = 40.0
+const SHADOW_PULLBACK: f32 = 200.0
+pub const SHADOW_MAP_SIDE: i32 = 1024
+
+/// A soldier, vehicle or other thing that moves.
+pub struct Mover {
+    body: Caster
+    /// Whether it is in the world and in sight, its template lets it cast, and it is not water.
+    casts: bool = true
+    /// The body itself, then everything mounted on it that is switched on.
+    parts: Vec<Caster>
+}
+
+/// This frame's moving shadows.
+pub struct ShadowPass {
+    /// The camera's volume cut at the shadow distance, and the box along the light around it.
+    camera: Volume
+    reach: Volume
+    sweep: Sweep
+    /// Who casts, as places in the list of movers. Nothing is drawn when it is empty.
+    chosen: Vec<u64>
+    /// Each caster's own shadow box, and the box around all casters.
+    boxes: Vec<ShadowBox>
+    cover: Volume
+    /// World to the shadow map: clip space for drawing the casters, and texture coordinates with y down for
+    /// looking a place up.
+    to_clip: [f32; 16]
+    to_map: [f32; 16]
+    pulled: Volume
+}
+
+/// Chooses who casts and works out the shadow map. `sky` and `sun` are the directions of the level's two
+/// lights: the C++ fits its boxes along the first and draws the map along the second. `view` is world to camera.
+pub fn shadow_pass(movers: Vec<Mover>, sky: V3, sun: V3, camera: Volume, view: [f32; 16]) -> ShadowPass {
+    let near = camera.with_far(SHADOW_DISTANCE)
+    let eye = v3(camera.place[12], camera.place[13], camera.place[14])
+    let reach = Volume.box(1.0, 1.0, 0.01, 1.0, light_place(sky, eye)).around(near.corners, false)
+    let out = ShadowPass {
+        camera: near, reach, sweep: sweep(near, sky), chosen: Vec.new(), boxes: Vec.new(), cover: reach,
+        to_clip: unchanged(), to_map: unchanged(), pulled: reach.pulled_back(SHADOW_PULLBACK),
+    }
+    let bodies: Vec<Caster> = Vec.with_capacity(movers.len())
+    for i in 0..movers.len() {
+        let c = movers[i].body
+        bodies.push(c)
+        if !movers[i].casts { continue }
+        let d = sub(eye, c.at())
+        let far = SHADOW_DISTANCE + c.radius
+        if (d.x * d.x + d.y * d.y) + d.z * d.z < far * far && out.sweep.keeps(c.at(), c.radius) { out.chosen.push(i) }
+    }
+    if out.chosen.len() == 0 { return out }
+    out.to_clip = shadow_matrix(bodies, out.chosen, sun, near, view, SHADOW_FOCUS)
+    let bias = unchanged()
+    bias[0] = 0.5
+    bias[5] = -0.5
+    bias[12] = 0.5
+    bias[13] = 0.5
+    out.to_map = product(out.to_clip, bias)
+    out.cover = casters_cover(bodies, out.chosen, sky)
+    for i in 0..out.chosen.len() {
+        let one = movers[out.chosen[i]]
+        if !one.body.bare { out.boxes.push(shadow_box(one.body, one.parts, sky)) }
+    }
+    out
+}
+
+/// Whether a moving shadow may fall on something with this ball around it.
+pub fn ShadowPass.falls_on(s: ShadowPass, centre: V3, radius: f32) -> bool {
+    s.boxes.len() > 0 && s.pulled.touches(centre, radius) && s.sweep.keeps(centre, radius)
+}
+
+/// World to OpenGL's clip space of the shadow map. Any program that takes a view-projection matrix can draw its
+/// things into the map with it, such as soldiers with their own bones.
+pub fn ShadowPass.view_projection(s: ShadowPass) -> [f32; 16] {
+    let out = s.to_clip
+    // Direct3D's depth runs from 0 to 1, OpenGL's from -1 to 1.
+    for i in 0..4 { out[i * 4 + 2] = out[i * 4 + 2] * 2.0 - out[i * 4 + 3] }
+    out
+}
+
+const CAST_VERTEX: str = """
+    #version 330 core
+    layout(location = 0) in vec3 position;
+    uniform mat4 view_projection;
+    uniform mat4 world;
+    void main() { gl_Position = view_projection * (world * vec4(position, 1.0)); }
+    """
+
+const CAST_FRAGMENT: str = """
+    #version 330 core
+    void main() {}
+    """
+
+/// For the fragment shaders of things shadows fall on: put it behind their #version line and call
+/// `moving_shadow(world place)`, which is 0 in full shadow and 1 in the sun. The game's shaders multiply the sun's
+/// part of a mesh's or the water's lightmap by it, and take the smaller of the two on the ground.
+///
+/// Four lookups one screen pixel apart, each counted as light or shadow, as the game's shaders do.
+pub const RECEIVE_SHADOWS: str = """
+    uniform sampler2DShadow shadow_map;
+    uniform mat4 to_shadow_map;
+    uniform float shadows_fall;
+    float moving_shadow(vec3 world) {
+        vec3 at = (to_shadow_map * vec4(world, 1.0)).xyz;
+        vec2 pixel = fwidth(at.xy);
+        float steep = max(abs(dFdx(at.z)), abs(dFdy(at.z)));
+        float depth = clamp(at.z - (0.003 + steep * 0.00001), 0.0, 1.0);
+        at.y = 1.0 - at.y;
+        vec4 light = vec4(
+            texture(shadow_map, at + vec3(pixel.x, pixel.y, 0.0)),
+            texture(shadow_map, at + vec3(-pixel.x, -pixel.y, 0.0)),
+            texture(shadow_map, at + vec3(-pixel.x, pixel.y, 0.0)),
+            texture(shadow_map, at + vec3(pixel.x, -pixel.y, 0.0)));
+        return mix(1.0, dot(step(vec4(depth), light), vec4(0.25)), shadows_fall);
+    }
+    """
+
+/// Draws the casters into the shadow map and hands the map to the shaders that receive shadows.
+pub struct ShadowMap {
+    priv map: window.DepthMap
+    priv program: window.Program
+    priv view: i32
+    priv world: i32
+}
+
+pub fn ShadowMap.new() -> ShadowMap needs { window.Gl, window.Frames } fails { window.Error } {
+    let map = window.depth_map(SHADOW_MAP_SIDE)?
+    errdefer { let _ = try window.free_depth_map(map) }
+    let program = window.program(CAST_VERTEX, CAST_FRAGMENT)?
+    errdefer { let _ = try window.free_program(program) }
+    ShadowMap { map, program, view: program.location("view_projection")?, world: program.location("world")? }
+}
+
+pub fn ShadowMap.free(m: ShadowMap) needs { window.Gl, window.Frames } fails { window.Error } {
+    window.free_program(m.program)?
+    window.free_depth_map(m.map)?
+}
+
+/// Starts the shadow map of this frame: before the frame's own drawing, and only when `s.chosen` holds someone.
+/// Then come `cast` for each part of the chosen casters and `end`.
+pub fn ShadowMap.begin(m: ShadowMap, s: ShadowPass) needs { window.Gl, window.Frames } {
+    // Three pixels of light around the map, and the C++ client's shadowSlopeScaleDepthBias and shadowDepthBias.
+    m.map.begin(3, 1.0, 0.005)
+    m.program.use_now()
+    window.Gl.uniform_matrices(m.view, 1, 0, s.view_projection())
+}
+
+/// Draws `count` indices from `first` of a mesh whose attribute 0 is the place, moved by `world`.
+pub fn ShadowMap.cast(m: ShadowMap, mesh: window.Mesh, first: u32, count: u32, world: [f32; 16]) needs { window.Gl } {
+    window.Gl.uniform_matrices(m.world, 1, 0, world)
+    window.draw_now(mesh, first, count)
+}
+
+/// Goes back to drawing in the window.
+pub fn ShadowMap.end(m: ShadowMap, width: i32, height: i32) needs { window.Gl, window.Frames } { m.map.end(width, height) }
+
+/// Where a program with RECEIVE_SHADOWS keeps its shadow uniforms.
+@derive(Copy)
+pub struct ShadowUniforms {
+    priv program: window.Program
+    priv to_map: i32
+    priv fall: i32
+}
+
+/// Looks the uniforms up once, while loading, and gives the shadow map's sampler its texture unit.
+pub fn shadow_uniforms(program: window.Program, unit: i32) -> ShadowUniforms needs { window.Gl } fails { window.Error } {
+    program.set_i32(program.location("shadow_map")?, unit)?
+    ShadowUniforms { program, to_map: program.location("to_shadow_map")?, fall: program.location("shadows_fall")? }
+}
+
+/// Hands this frame's shadows to a receiving program and binds it. Without casters everything is in the sun.
+pub fn ShadowMap.receive(m: ShadowMap, s: ShadowPass, u: ShadowUniforms, unit: u32) needs { window.Gl } {
+    u.program.use_now()
+    m.map.bind(unit)
+    window.Gl.uniform_matrices(u.to_map, 1, 0, s.to_map)
+    window.Gl.uniform_1f(u.fall, if s.chosen.len() > 0 { 1.0 } else { 0.0 })
+}

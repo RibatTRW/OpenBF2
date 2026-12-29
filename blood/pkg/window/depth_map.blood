@@ -1,0 +1,106 @@
+/// A square depth texture that shadows are drawn into and looked up from.
+namespace window
+
+/// The calls only a depth map needs, so a program that draws none does not ask for them.
+pub extern service Frames {
+    fn gen_frame(n: i32, mut id: u32) = "glGenFramebuffers"
+    fn bind_frame(target: u32, id: u32) = "glBindFramebuffer"
+    fn delete_frame(n: i32, mut id: u32) = "glDeleteFramebuffers"
+    fn frame_texture(target: u32, part: u32, kind: u32, texture: u32, level: i32) = "glFramebufferTexture2D"
+    fn frame_status(target: u32) -> u32 = "glCheckFramebufferStatus"
+    fn draw_buffers(n: i32, @ptr which: [u32]) = "glDrawBuffers"
+    fn read_buffer(which: u32) = "glReadBuffer"
+    fn polygon_offset(factor: f32, units: f32) = "glPolygonOffset"
+    fn scissor(x: i32, y: i32, w: i32, h: i32) = "glScissor"
+    // `data` is 0 for a texture nothing is copied into.
+    fn empty_image(target: u32, level: i32, internal: i32, w: i32, h: i32, border: i32, format: u32, kind: u32, data: u64) = "glTexImage2D"
+}
+
+@derive(Copy)
+pub struct DepthMap {
+    priv texture: u32
+    priv frame: u32
+    side: i32
+}
+
+/// Makes a depth map of `side` by `side` pixels. A `sampler2DShadow` reads it: 1 where nothing is nearer.
+/// The window is the drawing target again afterwards.
+pub fn depth_map(side: i32) -> DepthMap needs { Gl, Frames } fails { Error } {
+    let texture: u32 = 0
+    let frame: u32 = 0
+    errdefer { drop_depth_map(texture, frame) }
+    Gl.active_texture(0x84C0)
+    Gl.gen_texture(1, mut texture)
+    Gl.bind_texture(0x0DE1, texture)
+    Frames.empty_image(0x0DE1, 0, 0x81A6, side, side, 0, 0x1902, 0x1405, 0)
+    gl_check("glTexImage2D(GL_DEPTH_COMPONENT24)")?
+    Gl.tex_parameter(0x0DE1, 0x2801, 0x2601)
+    Gl.tex_parameter(0x0DE1, 0x2800, 0x2601)
+    Gl.tex_parameter(0x0DE1, 0x2802, 0x812F)
+    Gl.tex_parameter(0x0DE1, 0x2803, 0x812F)
+    Gl.tex_parameter(0x0DE1, 0x884C, 0x884E)
+    Gl.tex_parameter(0x0DE1, 0x884D, 0x0203)
+    gl_check("glTexParameteri(depth map)")?
+    Frames.gen_frame(1, mut frame)
+    Frames.bind_frame(0x8D40, frame)
+    defer Frames.bind_frame(0x8D40, 0)
+    Frames.frame_texture(0x8D40, 0x8D00, 0x0DE1, texture, 0)
+    let none: [u32; 1] = [0]
+    Frames.draw_buffers(1, none)
+    Frames.read_buffer(0)
+    gl_check("glFramebufferTexture2D(depth map)")?
+    let status = Frames.frame_status(0x8D40)
+    if status != 0x8CD5 { fail Error { call: "glCheckFramebufferStatus", detail: "a depth map of $side pixels answers $status" } }
+    DepthMap { texture, frame, side }
+}
+
+/// Empties the map and makes it the drawing target. Nothing is drawn within `edge` pixels of its sides, so a
+/// lookup past them finds light. Depths are moved back by `slope` times their steepness plus `lift` (0 to 1).
+pub fn DepthMap.begin(d: DepthMap, edge: i32, slope: f32, lift: f32) needs { Gl, Frames } {
+    Frames.bind_frame(0x8D40, d.frame)
+    Gl.viewport(0, 0, d.side, d.side)
+    Gl.enable(0x0B71)
+    Gl.depth_mask(1)
+    Gl.disable(0x0BE2)
+    Gl.clear(0x0100)
+    Gl.enable(0x0C11)
+    Frames.scissor(edge, edge, d.side - edge * 2, d.side - edge * 2)
+    Gl.enable(0x8037)
+    // OpenGL counts the lift in steps of the 24-bit depth.
+    Frames.polygon_offset(slope, lift * 16777216.0)
+}
+
+/// Makes the window the drawing target again, `width` by `height` pixels.
+pub fn DepthMap.end(d: DepthMap, width: i32, height: i32) needs { Gl, Frames } {
+    Gl.disable(0x8037)
+    Gl.disable(0x0C11)
+    Frames.bind_frame(0x8D40, 0)
+    Gl.viewport(0, 0, width, height)
+}
+
+/// Makes the map the one the `sampler2DShadow` with this unit reads.
+pub fn DepthMap.bind(d: DepthMap, unit: u32) needs { Gl } {
+    Gl.active_texture(0x84C0 + unit)
+    Gl.bind_texture(0x0DE1, d.texture)
+}
+
+priv fn drop_depth_map(texture: u32, frame: u32) needs { Gl, Frames } {
+    let picture = texture
+    let target = frame
+    Frames.delete_frame(1, mut target)
+    Gl.delete_texture(1, mut picture)
+}
+
+pub fn free_depth_map(d: DepthMap) needs { Gl, Frames } fails { Error } {
+    drop_depth_map(d.texture, d.frame)
+    gl_check("glDeleteFramebuffers")?
+}
+
+/// `Program.bind` and `draw` without asking OpenGL for errors, for passes that draw many things each frame.
+pub fn Program.use_now(p: Program) needs { Gl } { Gl.use_program(p.id) }
+
+pub fn draw_now(m: Mesh, first: u32, count: u32) needs { Gl } {
+    if first.to_u64() + count.to_u64() > m.index_count.to_u64() { return }
+    Gl.bind_vertex_array(m.vao)
+    Gl.draw_elements(4, count.to_i32(), 0x1405, first.to_u64() * 4)
+}

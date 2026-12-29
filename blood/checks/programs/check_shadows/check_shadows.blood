@@ -1,0 +1,174 @@
+/// The Blood side of parts/shadows.py: plays its script through scene.shadow_pass.
+/// usage: check_shadows SCRIPT OUT REPEAT, with the same script and output as cpp/shadows.cpp.
+namespace check_shadows
+
+const CASTS: u32 = 1
+const SEEN: u32 = 2
+const OFF: u32 = 4
+const MESH: u32 = 8
+const SOLID: u32 = 16
+const WATER: u32 = 32
+const ROUND_IN_COVER: u32 = 64
+const ROUND_IN_MATRIX: u32 = 128
+const ROUND: u32 = 256
+
+struct Script {
+    raw: Vec<u8>
+    at: u64 = 0
+}
+
+fn Script.word(mut s: Script) -> u32 {
+    let i = s.at
+    s.at = i + 4
+    s.raw[i].to_u32() | (s.raw[i + 1].to_u32() << 8) | (s.raw[i + 2].to_u32() << 16) | (s.raw[i + 3].to_u32() << 24)
+}
+
+fn Script.count(mut s: Script) -> u64 { s.word().to_u64() }
+fn Script.number(mut s: Script) -> f32 { std.f32.from_bits(s.word()) }
+
+fn Script.point(mut s: Script) -> scene.V3 {
+    let x = s.number()
+    let y = s.number()
+    let z = s.number()
+    scene.V3 { x, y, z }
+}
+
+fn Script.matrix(mut s: Script) -> [f32; 16] {
+    let out: [f32; 16] = [0.0; 16]
+    for i in 0..16 { out[i] = s.number() }
+    out
+}
+
+struct Body {
+    has: u32
+    caster: scene.Caster
+}
+
+fn Script.body(mut s: Script) -> Body {
+    let has = s.word()
+    let radius = s.number()
+    let place = s.matrix()
+    let low = s.point()
+    let high = s.point()
+    let round = has & ROUND != 0
+    Body {
+        has,
+        caster: scene.Caster {
+            place, radius, low, high, solid: has & SOLID != 0, round_in_cover: round || has & ROUND_IN_COVER != 0,
+            round_in_matrix: round || has & ROUND_IN_MATRIX != 0, bare: has & MESH == 0,
+        },
+    }
+}
+
+/// A mover with the parts on it that show: a hidden part hides what is mounted on it as well.
+fn Script.mover(mut s: Script) -> scene.Mover {
+    let root = s.body()
+    let shows: Vec<bool> = Vec.new()
+    let parts: Vec<scene.Caster> = Vec.new()
+    shows.push(root.has & (SEEN | OFF) == SEEN)
+    if shows[0] { parts.push(root.caster) }
+    let count = s.count()
+    for _ in 0..count {
+        let over = s.count()
+        let part = s.body()
+        let seen = shows[over] && part.has & (SEEN | OFF) == SEEN
+        shows.push(seen)
+        if seen { parts.push(part.caster) }
+    }
+    let water = root.has & (MESH | WATER) == (MESH | WATER)
+    scene.Mover { body: root.caster, casts: root.has & (CASTS | SEEN) == (CASTS | SEEN) && !water, parts }
+}
+
+fn tell(mut out: std.bytes.Bytes, v: f32) { out.push_u32_le(std.f32.to_bits(v)) }
+
+fn tell_point(mut out: std.bytes.Bytes, p: scene.V3) {
+    tell(mut out, p.x)
+    tell(mut out, p.y)
+    tell(mut out, p.z)
+}
+
+fn tell_volume(mut out: std.bytes.Bytes, v: scene.Volume) {
+    for i in 0..6 {
+        tell_point(mut out, v.planes[i].n)
+        tell(mut out, v.planes[i].d)
+    }
+    for i in 0..8 { tell_point(mut out, v.corners[i]) }
+}
+
+fn tell_matrix(mut out: std.bytes.Bytes, m: [f32; 16]) {
+    for i in 0..16 { tell(mut out, m[i]) }
+}
+
+fn tell_list(mut out: std.bytes.Bytes, list: Vec<u64>) {
+    out.push_u32_le(list.len().to_u32())
+    for i in 0..list.len() { out.push_u32_le(list[i].to_u32()) }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 3 { return 2 }
+    try {
+        run(args[0], args[1], std.num.parse_u64(args[2])?)?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("check_shadows: the script is missing or damaged")
+            return 2
+        }
+    }
+    0
+}
+
+fn run(script_path: str, out_path: str, repeat: u64) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let s = Script { raw: std.sys.Fs.read(script_path)? }
+    let out = std.bytes.Bytes.with_capacity(1 << 20)
+    let spent: u64 = 0
+    let cases = s.count()
+    for _ in 0..cases {
+        let sky = s.point()
+        let sun = s.point()
+        let fov = s.number()
+        let aspect = s.number()
+        let near = s.number()
+        let far = s.number()
+        let camera = scene.Volume.lens(fov, aspect, near, far, s.matrix())
+        let view = s.matrix()
+        let movers: Vec<scene.Mover> = Vec.new()
+        let mover_count = s.count()
+        for _ in 0..mover_count { movers.push(s.mover()) }
+        let standing: Vec<scene.Caster> = Vec.new()
+        let standing_count = s.count()
+        for _ in 0..standing_count { standing.push(s.body().caster) }
+
+        let pass = scene.shadow_pass(movers, sky, sun, camera, view)
+        let timer = std.time.Timer.start()
+        for _ in 1..repeat { pass = scene.shadow_pass(movers, sky, sun, camera, view) }
+        spent += timer.elapsed_ns()
+
+        tell_volume(mut out, pass.camera)
+        tell_volume(mut out, pass.reach)
+        tell_list(mut out, pass.chosen)
+        if pass.chosen.len() == 0 { continue }
+        tell_matrix(mut out, pass.to_clip)
+        tell_volume(mut out, pass.cover)
+        tell_matrix(mut out, pass.cover.view_projection())
+        out.push_u32_le(pass.boxes.len().to_u32())
+        let box: u64 = 0
+        for i in 0..pass.chosen.len() {
+            if movers[pass.chosen[i]].body.bare { continue }
+            out.push_u32_le(pass.chosen[i].to_u32())
+            tell_volume(mut out, pass.boxes[box].volume)
+            tell_matrix(mut out, pass.to_map)
+            box += 1
+        }
+        let under: Vec<u64> = Vec.new()
+        for i in 0..standing.len() {
+            let c = standing[i]
+            if pass.falls_on(scene.V3 { x: c.place[12], y: c.place[13], z: c.place[14] }, c.radius) { under.push(i) }
+        }
+        tell_list(mut out, under)
+    }
+    let words = out.len() / 4
+    std.sys.Fs.write(out_path, out.into_vec())?
+    let each = if cases > 0 && repeat > 1 { spent.to_f64() / cases.to_f64() / (repeat - 1).to_f64() } else { 0.0 }
+    std.sys.Stdio.write_out(std.bytes.of_str("${words} ${each}\n"))?
+}

@@ -1,0 +1,289 @@
+/// The nearby lights: which exist, which the camera sees, which reach a place, and which of them cast.
+///
+/// Follows LightManager and XpLight in Code/BF2/Geom/XpLightManager.cpp. Numbers are rounded to f32 after every
+/// step and added in the C++ order, so the lists come out the same. The C++ keeps its light sets by memory
+/// address; here a light's number, given when it is added, takes that place.
+namespace scene
+
+@derive(Copy, Eq)
+pub enum LightKind {
+    Directional
+    Point
+    Spot
+    SpotProjector
+}
+
+/// The properties a list of lights can require or forbid, as bits.
+pub const LIGHT_ON: u32 = 0x1
+pub const LIGHT_OFF: u32 = 0x2
+pub const LIGHT_FIXED: u32 = 0x4
+pub const LIGHT_DYNAMIC: u32 = 0x8
+pub const LIGHT_CASTS_FIXED: u32 = 0x10
+pub const LIGHT_CASTS_DYNAMIC: u32 = 0x20
+pub const LIGHT_SELF_SHADOWS: u32 = 0x40
+pub const LIGHT_SELF_LIGHTS: u32 = 0x80
+pub const LIGHT_KINDS: u32 = 0x3C00
+pub const LIGHT_GLOWS: u32 = 0x4000
+pub const LIGHT_EMITS: u32 = 0x8000
+pub const LIGHT_ON_LIGHTMAPPED: u32 = 0x10000
+/// Asks `Lights.seen_with` for every lit lamp with an emitter instead of a list of properties.
+pub const LIGHT_LAMPS: u32 = 0x7FFFFFFF
+
+/// What the C++ passes for the lights of a bundled, static or skinned mesh, the terrain and the undergrowth.
+pub const TERRAIN_LIGHTS: u32 = 0x909
+pub const UNDERGROWTH_LIGHTS: u32 = 0xB09
+
+/// How far the camera may be from a light that casts its own shadows, and how many of each sort cast at once.
+const CASTING_REACH: f32 = 100.0
+const CASTING_MOST: u64 = 3
+
+@derive(Copy)
+pub struct LightSource {
+    kind: LightKind
+    /// The world matrix; row 3 is the place.
+    place: [f32; 16]
+    color: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// The distance where the light ends (attenuationRange2).
+    range: f32
+    /// The outer cone's half angle in radians, and the template's whole cone angle as its script gives it.
+    cone: f32 = 0.0
+    template_cone: f32 = 0.0
+    /// Whether it shines now; `Lights.add` sets it from `template_on`.
+    on: bool = false
+    /// The template's switch, and its flag 0x800.
+    template_on: bool = true
+    template_casts: bool = false
+    dynamic: bool = false
+    casts_fixed: bool = false
+    casts_dynamic: bool = false
+    self_shadows: bool = false
+    self_lights: bool = false
+    glows: bool = false
+    emits: bool = false
+    on_lightmapped: bool = false
+}
+
+pub fn LightSource.at(l: LightSource) -> V3 { v3(l.place[12], l.place[13], l.place[14]) }
+
+/// The radius the choice of lights goes by: a light that is off has none.
+pub fn LightSource.reach(l: LightSource) -> f32 { if l.on { l.range } else { 0.0 } }
+
+@derive(Copy)
+pub struct Lit {
+    light: u64
+    /// Whether the light is among those that may cast shadows this frame, and its distance to the camera.
+    active: bool = false
+    distance: f32 = 1000000.0
+    fixed: bool
+    /// The view volume of a spot light, taken when the light was switched on.
+    beam: Volume
+}
+
+/// Every light of the level and the lists of the current frame.
+pub struct Lights {
+    all: Vec<LightSource>
+    /// Whether the light is in the manager's two sets: all lights, and those switched on.
+    owned: Vec<bool>
+    enabled: Vec<bool>
+    /// This frame's lights in view, in number order.
+    seen: Vec<u64>
+    /// The point and spot lights that may cast shadows, in the order they were switched on.
+    lit: Vec<Lit>
+    /// This frame's choice of them, as places in `lit`, nearest first.
+    fixed_now: Vec<u64>
+    dynamic_now: Vec<u64>
+    /// The night maps of the expansion pack also let fixed lights cast.
+    night: bool
+    /// lightmanager.lightCullDistance; 0 sees none.
+    cull_distance: f32 = 300.0
+    range_scale: f32 = 1.0
+}
+
+pub fn Lights.new(night: bool) -> Lights {
+    Lights {
+        all: Vec.new(), owned: Vec.new(), enabled: Vec.new(), seen: Vec.new(), lit: Vec.new(), fixed_now: Vec.new(),
+        dynamic_now: Vec.new(), night,
+    }
+}
+
+/// Adds a light, switched on if its template is, and returns its number.
+pub fn Lights.add(mut s: Lights, light: LightSource) -> u64 {
+    let at = s.all.len()
+    s.all.push(light)
+    s.all[at].on = false
+    s.owned.push(true)
+    s.enabled.push(false)
+    if light.template_on { s.switch(at, true) }
+    at
+}
+
+/// Takes a light out of the level.
+pub fn Lights.remove(mut s: Lights, light: u64) {
+    s.switch(light, false)
+    s.owned[light] = false
+}
+
+/// Switches a light on or off.
+pub fn Lights.switch(mut s: Lights, light: u64, on: bool) {
+    if s.all[light].on == on { return }
+    let kind = s.all[light].kind
+    if on && (kind == .Point || kind == .Spot) { s.let_cast(light) }
+    if !on && s.enabled[light] {
+        for i in 0..s.lit.len() {
+            if s.lit[i].light == light {
+                let _ = s.lit.remove(i) ?? s.lit[i]
+                break
+            }
+        }
+    }
+    s.enabled[light] = on
+    s.all[light].on = on
+}
+
+/// Lets a point or spot light cast shadows of its own, if its template allows it.
+fn Lights.let_cast(mut s: Lights, light: u64) {
+    let l = s.all[light]
+    if !l.dynamic && (!l.template_on || !l.template_casts || !s.night) { return }
+    for i in 0..s.lit.len() {
+        if s.lit[i].light == light { return }
+    }
+    s.lit.push(Lit { light, fixed: !l.dynamic, beam: Volume.lens(l.template_cone, 1.0, 0.0, 100.0, l.place) })
+}
+
+/// Whether a light has every required property and none of the forbidden ones.
+pub fn LightSource.fits(l: LightSource, required: u32, forbidden: u32) -> bool {
+    let kind: u32 = match l.kind {
+        .Directional => 0x400
+        .Point => 0x800
+        .Spot => 0x1000
+        .SpotProjector => 0x2000
+    }
+    let has: u32 = kind
+    if l.on { has = has | LIGHT_ON } else { has = has | LIGHT_OFF }
+    if l.dynamic { has = has | LIGHT_DYNAMIC } else { has = has | LIGHT_FIXED }
+    if l.casts_fixed { has = has | LIGHT_CASTS_FIXED }
+    if l.casts_dynamic { has = has | LIGHT_CASTS_DYNAMIC }
+    if l.self_shadows { has = has | LIGHT_SELF_SHADOWS }
+    if l.self_lights { has = has | LIGHT_SELF_LIGHTS }
+    if l.glows { has = has | LIGHT_GLOWS }
+    if l.emits { has = has | LIGHT_EMITS }
+    if l.on_lightmapped { has = has | LIGHT_ON_LIGHTMAPPED }
+    let single = LIGHT_ON | LIGHT_OFF | LIGHT_FIXED | LIGHT_DYNAMIC | LIGHT_CASTS_FIXED | LIGHT_CASTS_DYNAMIC
+        | LIGHT_SELF_SHADOWS | LIGHT_SELF_LIGHTS | LIGHT_GLOWS | LIGHT_EMITS | LIGHT_ON_LIGHTMAPPED
+    if (required & single & has) != (required & single) { return false }
+    if (forbidden & single & has) != 0 { return false }
+    // The kinds are one property: any of the kinds asked for will do. A forbidden list with kinds also turns
+    // away every light of a kind it does not name, as in the C++.
+    if (required & LIGHT_KINDS) != 0 && (required & kind) == 0 { return false }
+    (forbidden & LIGHT_KINDS) == 0 || (forbidden & kind) != 0
+}
+
+/// Every light of the level that fits, in number order.
+pub fn Lights.with(s: Lights, required: u32, forbidden: u32) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for i in 0..s.all.len() {
+        if s.owned[i] && s.all[i].fits(required, forbidden) { out.push(i) }
+    }
+    out
+}
+
+/// Lists the switched-on lights whose ball touches the camera's volume, cut at the light cull distance.
+pub fn Lights.look(mut s: Lights, camera: Volume) {
+    s.seen.clear()
+    if s.cull_distance == 0.0 { return }
+    let near = camera.with_far(s.cull_distance)
+    for i in 0..s.all.len() {
+        if s.enabled[i] && near.touches(s.all[i].at(), s.all[i].reach()) { s.seen.push(i) }
+    }
+}
+
+/// The lights in view that fit.
+pub fn Lights.seen_with(s: Lights, required: u32, forbidden: u32) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for i in 0..s.seen.len() {
+        let l = s.all[s.seen[i]]
+        let fits = if required == LIGHT_LAMPS { l.kind != .Directional && l.on && l.emits } else { l.fits(required, forbidden) }
+        if fits { out.push(s.seen[i]) }
+    }
+    out
+}
+
+/// Adds the nearest lights in view that reach the ball at `centre`, nearest first, until `out` holds `most`.
+///
+/// `hidden` gets a light's number and says whether something stands between it and the ball; `stands_between` answers it
+/// from the first thing a line from the light to the ball's centre hits.
+pub fn Lights.gather(
+    s: Lights, centre: V3, radius: f32, most: u64, required: u32, forbidden: u32, hidden: u64 -> bool, mut out: Vec<u64>,
+) {
+    let found: Vec<u64> = Vec.new()
+    let far: Vec<f32> = Vec.new()
+    for i in 0..s.seen.len() {
+        let l = s.all[s.seen[i]]
+        let reach = l.reach() + radius
+        let d = square_between(centre, l.at())
+        if d < reach * reach && l.fits(required, forbidden) {
+            // `seen` is in number order, so a light goes behind those at the same distance.
+            let at = found.len()
+            while at > 0 && d < far[at - 1] { at -= 1 }
+            found.insert(at, s.seen[i]) ?? ()
+            far.insert(at, d) ?? ()
+        }
+    }
+    for i in 0..found.len() {
+        if out.len() >= most { return }
+        if !hidden(found[i]) { out.push(found[i]) }
+    }
+}
+
+/// Whether a thing hit at `hit`, on the way from a light, keeps the light from the ball at `centre`.
+pub fn stands_between(hit: V3, centre: V3, radius: f32) -> bool { square_between(hit, centre) > radius * radius }
+
+fn square_between(a: V3, b: V3) -> f32 {
+    let d = sub(a, b)
+    d.z * d.z + d.y * d.y + d.x * d.x
+}
+
+/// Chooses the point and spot lights that cast shadows this frame, at most three fixed and three dynamic.
+///
+/// `around` answers whether any object stands in a point light's ball, whose radius it gets, or in another
+/// light's beam; a light without one is let go.
+pub fn Lights.choose_casting(mut s: Lights, camera: Volume, around: (LightSource, f32, Volume) -> bool) {
+    for i in 0..s.lit.len() {
+        let one = s.lit[i]
+        let l = s.all[one.light]
+        let d = sub(l.at(), v3(camera.place[12], camera.place[13], camera.place[14]))
+        let distance = std.f32.sqrt((d.z * d.z + d.x * d.x) + d.y * d.y)
+        s.lit[i].distance = distance
+        s.lit[i].active = !(distance > CASTING_REACH)
+            && (if l.kind == .Point { camera.touches(l.at(), l.reach()) } else { camera.meets(one.beam.own_box()) })
+    }
+    let fixed = s.nearest_active(true)
+    fixed.truncate(CASTING_MOST)
+    let dynamic = s.nearest_active(false)
+    for i in CASTING_MOST..dynamic.len() { s.lit[dynamic[i]].active = false }
+    dynamic.truncate(CASTING_MOST)
+    for i in 0..fixed.len() + dynamic.len() {
+        let at = if i < fixed.len() { fixed[i] } else { dynamic[i - fixed.len()] }
+        let one = s.lit[at]
+        if !around(s.all[one.light], s.casting_reach(one.light), one.beam) { s.lit[at].active = false }
+    }
+    s.fixed_now = fixed
+    s.dynamic_now = dynamic
+}
+
+priv fn Lights.nearest_active(s: Lights, fixed: bool) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for i in 0..s.lit.len() {
+        if !s.lit[i].active || s.lit[i].fixed != fixed { continue }
+        let at = out.len()
+        while at > 0 && s.lit[i].distance < s.lit[out[at - 1]].distance { at -= 1 }
+        out.insert(at, i) ?? ()
+    }
+    out
+}
+
+/// How far a casting light's shadows go: its range, times the dynamic light range scale for a dynamic one.
+pub fn Lights.casting_reach(s: Lights, light: u64) -> f32 {
+    let l = s.all[light]
+    if l.dynamic { l.reach() * s.range_scale } else { l.reach() }
+}
