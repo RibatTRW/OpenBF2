@@ -1689,7 +1689,7 @@ void vehicle(const char* path) {
         else if (op == "medic") { int c; in >> c; v->setCloseToMedic(c != 0); }
         else if (op == "repair") { int c; in >> c; v->setCloseToRepair(c != 0); }
         else if (op == "ammo") { int c; in >> c; v->setCloseToAmmo(c != 0); }
-        else if (op == "gui") { (void)v->getGuiIndex(); }
+        else if (op == "gui") { g_vehicle_trace += std::to_string(v->getGuiIndex()); }
         else if (op == "set") {
             std::string key, val; in >> key >> val;
             auto b = [&]() { return val != "0"; };

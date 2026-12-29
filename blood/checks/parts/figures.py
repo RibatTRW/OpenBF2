@@ -716,6 +716,23 @@ def vehicle_script(seed, scenarios, steps):
         lines.append("clear")
         lines.append("reset 0")
         lines.append("clear")
+    lines.extend([
+        "new", "set template_present 1", "set vinfo_present 1", "set root_pco_present 1",
+        "set has_player 1", "set player_alive 1", "set hud_player_alive 0",
+        "set has_vehicle 1", "set is_default_vehicle 0", "set kit_present 1", "set kit_hud_present 1",
+        "refresh",
+        "new", "set template_present 1",
+        "vangles 1 {} {} {} {} {}".format(bits(0.5), bits(1.0), bits(0.25), bits(0.0), bits(3.0)),
+        "gui",
+        "new", "set template_present 1", "set has_player 1", "set player_alive 1", "set hud_player_alive 0",
+        "set has_vehicle 1", "set is_default_vehicle 1", "set player_health_show 1",
+        "set player_commander 0", "set player_leader 0", "set player_squad 2", "set hud_commander_shown 0",
+        "update {}".format(bits(0.1)),
+        "new", "set template_present 1", "set has_player 1", "set player_alive 1", "set hud_player_alive 0",
+        "set has_vehicle 1", "set is_default_vehicle 1", "set player_health_show 1",
+        "set player_commander 1", "set player_leader 0", "set player_squad 1", "set hud_commander_shown 0",
+        "update {}".format(bits(0.1)),
+    ])
     return "\n".join(lines) + "\n"
 
 
