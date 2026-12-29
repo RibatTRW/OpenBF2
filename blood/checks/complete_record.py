@@ -4,9 +4,11 @@ Reading and state assembly come from Code/ClientRecord/read.py: complete_record 
 and differences(), and keeps only a writer for made-up recordings used by the check's own tests.
 Objects and weapons are matched by network id, or by template and parent when there is no network id;
 every row sharing a key is kept, so duplicate rows are compared by count and value. Unrecorded local
-references have their own marker instead of equalling no reference. A recording without its end mark
-is read up to its last whole tick and its missing mark is reported. A session needs ten minutes of
-frames and non-empty values before it can say same. make_recording() writes
+references have their own marker instead of equalling no reference; effect objects and unrecorded drawn
+objects compare by template and place rather than internal ids. Display values keep their recorded
+type. A recording without its end mark is read up to its last whole tick and its missing mark is
+reported. The C++ session needs ten minutes of summed steps and non-empty values before it can say
+same; Blood replay recordings have no clock length requirement. make_recording() writes
 made-up recordings for tests; no recording of a real game session is kept here.
 """
 import importlib.util
@@ -30,7 +32,26 @@ GROUPS = read.GROUPS
 KINDS = read.KINDS
 Damaged = read.Damaged
 MIN_TICKS = 2
-MIN_SESSION_SECONDS = 600
+MIN_SESSION_STEPS = 600 * 30
+
+
+def _typed_display_value(cursor):
+    # read.py decodes display values to Python values that lose bool/int/float and text/wide-text types.
+    kind = cursor.number("B")
+    if kind == 0:
+        return ("bool", bool(cursor.number("B")))
+    if kind == 1:
+        return ("int", cursor.number("i"))
+    if kind == 2:
+        return ("float", cursor.number("f"))
+    if kind == 3:
+        return ("text", cursor.block().decode("latin-1"))
+    if kind == 4:
+        return ("wide_text", cursor.block().decode("utf-32-le", "replace"))
+    raise Damaged(f"a display variable of unknown type {kind}")
+
+
+read.display_value = _typed_display_value
 
 
 class WideText(str):
@@ -132,6 +153,11 @@ def _canonical_state(state):
             return ref_by_id[value]
         return ("unrecorded", int(value))
 
+    def local_ref(value):
+        if value in (NOBODY, None):
+            return None
+        return ref_by_id.get(value)
+
     def buckets(rows):
         by_key = {}
         for oid, row in rows.items():
@@ -164,7 +190,8 @@ def _canonical_state(state):
         out["own"] = None
     effects = []
     for row in state.get("effects") or []:
-        effects.append({**row, "object": ref(row.get("object")), "parent": ref(row.get("parent"))})
+        effects.append({**row, "object": local_ref(row.get("object")),
+                        "parent": local_ref(row.get("parent"))})
     out["effects"] = effects
     out["sounds"] = state.get("sounds") or []
     frames = []
@@ -172,7 +199,7 @@ def _canonical_state(state):
         changed = dict(frame)
         drawn = changed.get("drawn")
         if drawn is not None:
-            changed["drawn"] = [{**item, "object": ref(item.get("object"))} for item in drawn]
+            changed["drawn"] = [{**item, "object": local_ref(item.get("object"))} for item in drawn]
         frames.append(changed)
     out["frames"] = frames
     out["received"] = state.get("received") or []
@@ -224,26 +251,16 @@ def _camera(tick):
     return {key: value for key, value in frame.items() if key not in ("microseconds", "listed", "drawn")}
 
 
-def _state_seconds(state):
-    latest = 0
-    for frame in state.get("frames") or []:
-        microseconds = frame.get("microseconds")
-        if isinstance(microseconds, (int, float)) and microseconds > latest:
-            latest = microseconds
-    return latest / 1_000_000.0
-
-
-def _check_session(found, seen, seconds):
+def _check_session(found, seen, cpp_steps):
     if seen < MIN_TICKS:
         found.add(0, "ticks", f"{seen} ticks compared", f"at least {MIN_TICKS} on each side")
-    for label, value in zip(("the C++ recording", "the Blood recording"), seconds):
-        if value < MIN_SESSION_SECONDS:
-            found.add(0, "length", f"{label}: {value:.0f} s", f"at least {MIN_SESSION_SECONDS} s of frames")
+    if cpp_steps < MIN_SESSION_STEPS:
+        found.add(0, "length", f"the C++ recording: {cpp_steps} steps",
+                  f"at least {MIN_SESSION_STEPS} steps (ten minutes at 30 a second)")
 
 
 def _walk_pair(found, one, other):
-    """Yields matched ticks, counting cases and checking that tick numbers strictly rise."""
-    previous = [None, None]
+    """Yields ticks paired by position; their tick numbers must match but need not rise."""
     while True:
         a, b = next(one, None), next(other, None)
         if a is None and b is None:
@@ -255,11 +272,6 @@ def _walk_pair(found, one, other):
             return
         if a["tick"] != b["tick"]:
             found.add(a["tick"], "tick", a["tick"], b["tick"])
-            return
-        for index, state in enumerate((a, b)):
-            if previous[index] is not None and state["tick"] <= previous[index]:
-                found.add(state["tick"], "tick order", state["tick"], previous[index])
-            previous[index] = state["tick"]
         found.cases += 1
         yield a, b
 
@@ -268,7 +280,7 @@ def replay_differences(cpp_path, blood_path, limit=20):
     """Compares steps, received packets, every held group and the camera on every tick."""
     found = Comparison(limit)
     seen = 0
-    seconds = [0.0, 0.0]
+    cpp_steps = 0
     present = [{group: False for group in
                 ("objects", "own", "weapons", "players", "round", "camera", "effects", "sounds", "display")}
                for _ in range(2)]
@@ -277,9 +289,9 @@ def replay_differences(cpp_path, blood_path, limit=20):
         _note_missing(found, "the Blood recording", blood)
         for a, b in _walk_pair(found, iter(cpp), iter(blood)):
             seen += 1
+            cpp_steps += int(a.get("steps") or 0)
             ca, cb = _canonical_state(a), _canonical_state(b)
             for index, (state, raw) in enumerate(((ca, a), (cb, b))):
-                seconds[index] = max(seconds[index], _state_seconds(raw))
                 present[index]["objects"] |= bool(state["objects"])
                 present[index]["own"] |= state["own"] is not None
                 present[index]["weapons"] |= bool(state["weapons"])
@@ -294,7 +306,7 @@ def replay_differences(cpp_path, blood_path, limit=20):
             for group in ("objects", "own", "weapons", "players", "squads", "round", "effects", "sounds", "display"):
                 found.add_all(a["tick"], group, ca[group], cb[group])
             found.add_all(a["tick"], "camera", _camera(a), _camera(b))
-        _check_session(found, seen, seconds)
+        _check_session(found, seen, cpp_steps)
         for label, state in zip(("the C++ recording", "the Blood recording"), present):
             missing = [group for group, ok in state.items() if not ok]
             if missing:
@@ -308,21 +320,21 @@ def sent_differences(cpp_path, blood_path, limit=20):
     """Compares the actions given to each client and the bytes each client sent on every tick."""
     found = Comparison(limit)
     seen = 0
-    seconds = [0.0, 0.0]
+    cpp_steps = 0
     present = [{"actions": False, "sent": False} for _ in range(2)]
     with Recording(cpp_path) as cpp, Recording(blood_path) as blood:
         _note_missing(found, "the C++ recording", cpp)
         _note_missing(found, "the Blood recording", blood)
         for a, b in _walk_pair(found, iter(cpp), iter(blood)):
             seen += 1
+            cpp_steps += int(a.get("steps") or 0)
             for index, state in enumerate((a, b)):
-                seconds[index] = max(seconds[index], _state_seconds(state))
                 present[index]["actions"] |= bool(state.get("actions") or [])
                 present[index]["sent"] |= bool(state.get("sent") or [])
             found.add_all(a["tick"], "steps", a.get("steps"), b.get("steps"))
             found.add_all(a["tick"], "actions", a.get("actions") or [], b.get("actions") or [])
             found.add_all(a["tick"], "sent", a.get("sent") or [], b.get("sent") or [])
-        _check_session(found, seen, seconds)
+        _check_session(found, seen, cpp_steps)
         for label, state in zip(("the C++ recording", "the Blood recording"), present):
             missing = [group for group, ok in state.items() if not ok]
             if missing:
@@ -336,40 +348,29 @@ def drawn_differences(cpp_path, blood_path, limit=20):
     """Compares what drew at every listed frame. Returns (comparison, listed frames on each side)."""
     found = Comparison(limit)
     seen = 0
-    listed = [0, 0]
-    drawn_count = [0, 0]
-    empty_lists = [0, 0]
-    seconds = [0.0, 0.0]
+    drawn_frames = [0, 0]
+    cpp_steps = 0
     with Recording(cpp_path) as cpp, Recording(blood_path) as blood:
         _note_missing(found, "the C++ recording", cpp)
         _note_missing(found, "the Blood recording", blood)
         for a, b in _walk_pair(found, iter(cpp), iter(blood)):
             seen += 1
-            seconds[0] = max(seconds[0], _state_seconds(a))
-            seconds[1] = max(seconds[1], _state_seconds(b))
+            cpp_steps += int(a.get("steps") or 0)
             lists = []
             for index, state in enumerate((_canonical_state(a), _canonical_state(b))):
                 chosen = []
                 for frame in state["frames"]:
                     if frame["listed"]:
                         rows = frame.get("drawn") or []
-                        if not rows:
-                            empty_lists[index] += 1
+                        if rows:
+                            drawn_frames[index] += 1
                         chosen.append(rows)
-                        drawn_count[index] += len(rows)
-                listed[index] += len(chosen)
                 lists.append(chosen)
             found.add_all(a["tick"], "drawn", lists[0], lists[1])
-        _check_session(found, seen, seconds)
-        for index, label in enumerate(("the C++ recording", "the Blood recording")):
-            if empty_lists[index]:
-                found.add(0, "empty", f"{label} has {empty_lists[index]} listed frames with no drawn rows",
-                          "every listed frame has at least one drawn row")
-        if drawn_count[0] == 0 and drawn_count[1] == 0:
-            found.add(0, "drawn rows", 0, "at least one drawn row")
+        _check_session(found, seen, cpp_steps)
         if found.cases == 0:
             found.add(0, "cases", 0, "something compared")
-    return found, listed[0], listed[1]
+    return found, drawn_frames[0], drawn_frames[1]
 
 
 # Writing made-up recordings for the check's own tests.

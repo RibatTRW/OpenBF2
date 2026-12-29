@@ -5,7 +5,8 @@ as much as the two C++ pictures of that same view differ at the 99.9th percentil
 A view is keyed by kind (place or moment) and name in views.tsv beside the pictures:
     kind<TAB>name
 and its files are cpp-<name>-1.png, cpp-<name>-2.png and blood-<name>.png. A C++ picture of one
-colour and a picture repeated across views are refused, so two blank sides cannot agree.
+colour, a picture repeated across views and a Blood picture older than the Blood sources are refused,
+so two blank sides cannot agree and an old capture cannot pass.
 """
 import hashlib
 import pathlib
@@ -59,7 +60,7 @@ def view_differences(one, two, blood):
     return sum(min(a, b) > allowed for a, b in zip(to_one, to_two)), allowed
 
 
-def evaluate(pictures_dir):
+def evaluate(pictures_dir, source_mtime=0):
     folder = pathlib.Path(pictures_dir)
     if not (folder / MANIFEST).is_file():
         return {"result": "not checked", "cases": 0, "differences": None,
@@ -95,11 +96,16 @@ def evaluate(pictures_dir):
                 "note": f"C++ pictures are present; {len(blood_missing)} views have no Blood picture "
                         f"(the Blood capture at these views is not built)"}
     differences = problems
+    stale = 0
     seen_pictures = [set(), set(), set()]
     for _, name in views:
         w1, h1, one = png.read(folder / f"cpp-{name}-1.png")
         w2, h2, two = png.read(folder / f"cpp-{name}-2.png")
-        wb, hb, blood = png.read(folder / f"blood-{name}.png")
+        blood_path = folder / f"blood-{name}.png"
+        wb, hb, blood = png.read(blood_path)
+        if source_mtime and blood_path.stat().st_mtime < source_mtime:
+            stale += 1
+            differences += 1
         if w1 <= 0 or h1 <= 0 or (w1, h1) != (w2, h2) or (w1, h1) != (wb, hb):
             differences += 1
             continue
@@ -124,5 +130,7 @@ def evaluate(pictures_dir):
         differences += differing
     note = (f"{places} places and {moments} moments; allowance measured from each view's two C++ pictures; "
             f"{differences} differing pixels")
+    if stale:
+        note += f"; {stale} Blood pictures are older than the Blood sources"
     return {"result": "same" if differences == 0 else "different", "cases": len(views),
             "differences": differences, "note": note}

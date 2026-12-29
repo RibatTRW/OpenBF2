@@ -42,8 +42,8 @@ def base_ticks():
                "flags": 0x20001, "place": [0, 0, 1, 0, 1, 0, -1, 0, 0, -412.5, 27.25, 300.75],
                "speed": [0, 0, 5.5], "turning": [0, 0.125, 0], "hit_points": 87.5, "state": 2}
     frame_place = [0, 0, 1, 0, 1, 0, -1, 0, 0, -412.5, 28.75, 300.75]
-    return [
-        {"tick": 3200, "steps": 1,
+    ticks = [
+        {"tick": 3200, "steps": 255,
          "received": [b"\x01\x00\xff", b""], "sent": [b"\x01\x02"],
          "actions": [{"index": -2, "axis": [-32768, 0, 32767, -1, 1, 2],
                       "buttons_low": 0x80000001, "buttons_high": 0x40000000, "flag": 1}],
@@ -73,11 +73,13 @@ def base_ticks():
                          "place": [1, 0, 0, 0, 1, 0, 0, 0, 1, -400, 26, 310]}]},
              {"microseconds": 600_000_000, "place": frame_place, "opening_angle": 1.25, "aspect": 1.5,
               "near": 0.0625, "far": 800, "drawn": None}]},
-        {"tick": 3202, "steps": 2,
+        {"tick": 3202, "steps": 255,
          "objects": ({70: {**soldier, "hit_points": 0.0}}, []),
          "weapons": ({}, [72]), "players": ({}, [5]), "squads": ({}, [201]),
          "display": ({}, ["MadeUpFlag", "MadeUpCount", "MadeUpAmount", "MadeUpText", "MadeUpWide"])},
     ]
+    ticks += [{"tick": number, "steps": 255} for number in range(3203, 3272)]
+    return ticks
 
 
 def renumber(ticks, offset=1000, reverse=False):
@@ -175,7 +177,8 @@ class RecordingTests(unittest.TestCase):
     def test_read_states_carries_unchanged_things_and_drops_gone_ones(self):
         with rec.Recording(self.whole) as recording:
             held = list(recording)
-        self.assertEqual([t["tick"] for t in held], [3200, 3202])
+        self.assertEqual([t["tick"] for t in held[:2]], [3200, 3202])
+        self.assertEqual([t["tick"] for t in held[2:]], list(range(3203, 3272)))
         self.assertEqual(held[0]["objects"][71]["network"], 512)
         self.assertEqual(held[1]["objects"][70]["hit_points"], 0.0)
         self.assertEqual(held[1]["objects"][71]["network"], 512)
@@ -185,13 +188,17 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual(held[1]["display"], {})
 
     def test_objects_and_weapons_match_by_network_id_or_template_and_parent(self):
+        cpp_ticks = base_ticks()
         other_ticks = renumber(base_ticks(), 1000, reverse=True)
-        # A local-only drawn thing has no network id and a different local id on each side.
-        for ticks, local_id in ((base_ticks(), 900), (copy.deepcopy(other_ticks), 1900)):
-            ticks[0]["frames"][0]["drawn"].append({
-                "object": local_id, "network": rec.NO_NAME, "template": "made_up_tree",
-                "place": [1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 6, 7]})
-        cpp = self.write("ids-cpp.record", base_ticks())
+        # Local-only drawn and effect things have no network id and different C++ internal ids.
+        cpp_ticks[0]["frames"][0]["drawn"].append({
+            "object": 900, "network": rec.NO_NAME, "template": "made_up_tree",
+            "place": [1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 6, 7]})
+        other_ticks[0]["frames"][0]["drawn"].append({
+            "object": 1900, "network": rec.NO_NAME, "template": "made_up_tree",
+            "place": [1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 6, 7]})
+        other_ticks[0]["effects"][0]["object"] += 1000
+        cpp = self.write("ids-cpp.record", cpp_ticks)
         blood = self.write("ids-blood.record", other_ticks)
         self.assertEqual(rec.replay_differences(cpp, blood).count, 0)
         drawn, listed_one, listed_two = rec.drawn_differences(cpp, blood)
@@ -219,7 +226,7 @@ class RecordingTests(unittest.TestCase):
             ("sounds", "sounds", 3200, lambda t: t[0]["sounds"][0].__setitem__("sample", 3)),
             ("display", "display", 3200, lambda t: t[0]["display"][0].__setitem__("MadeUpCount", -30)),
             ("camera", "camera", 3200, lambda t: t[0]["frames"][-1].__setitem__("opening_angle", 1.5)),
-            ("steps", "steps", 3202, lambda t: t[1].__setitem__("steps", 3)),
+            ("steps", "steps", 3202, lambda t: t[1].__setitem__("steps", 254)),
             ("received", "received", 3200, lambda t: t[0]["received"].__setitem__(0, b"\x01\x00\xfe")),
         ]
         for label, prefix, tick, change in cases:
@@ -253,7 +260,7 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual(found.count, 1)
         self.assertTrue(found.samples[0][1].startswith("actions 0 axis[1]"))
         other = copy.deepcopy(base_ticks())
-        other[1]["steps"] = 3
+        other[1]["steps"] = 254
         found = rec.sent_differences(self.whole, self.write("steps.record", other))
         self.assertEqual(found.count, 1)
         self.assertEqual(found.samples[0][1], "steps")
@@ -261,20 +268,41 @@ class RecordingTests(unittest.TestCase):
     def test_empty_short_or_unordered_recordings_never_pass(self):
         empty = self.write("empty.record", [])
         one = self.write("one.record", base_ticks()[:1])
-        decreasing = copy.deepcopy(base_ticks())
-        decreasing[0]["tick"] = 3203
-        decreasing[1]["tick"] = 3202
-        repeated = copy.deepcopy(base_ticks())
-        repeated[1]["tick"] = 3200
-        for left, right, name in ((empty, empty, "header only"), (one, one, "one tick"),
-                                  (self.write("dec.record", decreasing), self.write("dec2.record", decreasing),
-                                   "decreasing"), (self.write("rep.record", repeated), self.write("rep2.record", repeated),
-                                                  "repeated tick")):
+        for left, right, name in ((empty, empty, "header only"), (one, one, "one tick")):
             with self.subTest(case=name):
                 self.assertGreater(rec.replay_differences(left, right).count, 0)
                 self.assertGreater(rec.sent_differences(left, right).count, 0)
                 drawn = rec.drawn_differences(left, right)
                 self.assertGreater(drawn[0].count, 0)
+
+    def test_non_rising_tick_numbers_pass_and_mismatched_numbers_differ(self):
+        decreasing = copy.deepcopy(base_ticks())
+        decreasing[0]["tick"] = 3203
+        decreasing[1]["tick"] = 3202
+        repeated = copy.deepcopy(base_ticks())
+        repeated[1]["tick"] = 3200
+        for name, ticks in (("decreasing", decreasing), ("repeated", repeated)):
+            with self.subTest(case=name):
+                left = self.write("same-order.record", ticks)
+                right = self.write("same-order-2.record", ticks)
+                self.assertEqual(rec.replay_differences(left, right).count, 0)
+                self.assertEqual(rec.sent_differences(left, right).count, 0)
+                self.assertEqual(rec.drawn_differences(left, right)[0].count, 0)
+        shifted = copy.deepcopy(base_ticks())
+        shifted[0]["tick"] = 3201
+        found = rec.replay_differences(self.whole, self.write("shifted.record", shifted))
+        self.assertEqual(found.count, 1)
+        self.assertEqual(found.samples[0][1], "tick")
+
+    def test_fast_blood_replay_has_no_clock_length_requirement(self):
+        fast = copy.deepcopy(base_ticks())
+        for state in fast:
+            for frame in state.get("frames") or []:
+                frame["microseconds"] = 0
+        blood = self.write("fast-blood.record", fast)
+        self.assertEqual(rec.replay_differences(self.whole, blood).count, 0)
+        self.assertEqual(rec.sent_differences(self.whole, blood).count, 0)
+        self.assertEqual(rec.drawn_differences(self.whole, blood)[0].count, 0)
 
     def test_drawn_comparison_and_empty_drawn_lists(self):
         same = self.write("same-drawn.record")
@@ -298,9 +326,7 @@ class RecordingTests(unittest.TestCase):
         empty_lists[1]["frames"] = copy.deepcopy(frames)
         path = self.write("empty-drawn.record", empty_lists)
         found, listed_one, listed_two = rec.drawn_differences(path, path)
-        self.assertEqual((listed_one, listed_two), (40, 40))
-        self.assertGreater(found.count, 0)
-        self.assertIn("drawn rows", [sample[1] for sample in found.samples])
+        self.assertEqual((found.count, listed_one, listed_two), (0, 0, 0))
 
     def test_missing_end_mark_uses_whole_ticks_and_cut_file_does_not_crash(self):
         whole = self.whole.read_bytes()
@@ -309,7 +335,7 @@ class RecordingTests(unittest.TestCase):
         with rec.Recording(no_mark) as recording:
             self.assertTrue(recording.missing_mark)
             self.assertFalse(recording.partial)
-            self.assertEqual(len(list(recording)), 2)
+            self.assertEqual(len(list(recording)), len(base_ticks()))
         found = rec.replay_differences(self.whole, no_mark)
         self.assertGreater(found.count, 0)
         self.assertIn("end mark", [sample[1] for sample in found.samples])
@@ -319,7 +345,7 @@ class RecordingTests(unittest.TestCase):
         with rec.Recording(cut) as recording:
             self.assertTrue(recording.missing_mark)
             self.assertTrue(recording.partial)
-            self.assertEqual(len(list(recording)), 1)
+            self.assertEqual(len(list(recording)), len(base_ticks()) - 1)
         self.assertGreater(rec.replay_differences(self.whole, cut).count, 0)
         self.assertGreater(rec.sent_differences(self.whole, cut).count, 0)
         drawn = rec.drawn_differences(self.whole, cut)
@@ -334,17 +360,17 @@ class RecordingTests(unittest.TestCase):
     def test_counting_continues_after_the_sample_limit(self):
         template = copy.deepcopy(base_ticks()[0])
         one, two = [], []
-        for index in range(40):
+        for index in range(71):
             first = copy.deepcopy(template)
             second = copy.deepcopy(template)
             first["tick"] = second["tick"] = 3200 + index
-            first["objects"][0][70]["hit_points"] = float(index)
-            second["objects"][0][70]["hit_points"] = float(index) + 1.0
+            first["objects"][0][70]["hit_points"] = float(index if index < 40 else 0.0)
+            second["objects"][0][70]["hit_points"] = float(index + 1 if index < 40 else 0.0)
             one.append(first)
             two.append(second)
         found = rec.replay_differences(self.write("many-one.record", one),
                                        self.write("many-two.record", two), limit=20)
-        self.assertEqual(found.cases, 40)
+        self.assertEqual(found.cases, 71)
         self.assertEqual(found.count, 40)
         self.assertEqual(len(found.samples), 20)
         self.assertTrue(found.truncated)
@@ -359,9 +385,12 @@ class RecordingTests(unittest.TestCase):
         changed_extra = {**extra, "hit_points": 11.0}
         first[0]["objects"] = ({**first[0]["objects"][0], 80: extra}, first[0]["objects"][1])
         second[0]["objects"] = ({**second[0]["objects"][0], 80: changed_extra}, second[0]["objects"][1])
+        for side in (first, second):
+            changed, gone = side[1]["objects"]
+            side[1]["objects"] = (changed, gone + [80])
         found = rec.replay_differences(self.write("dup-one.record", first),
                                        self.write("dup-two.record", second))
-        self.assertEqual(found.count, 2)
+        self.assertEqual(found.count, 1)
         self.assertIn("hit_points", found.samples[0][1])
         # Two same-key objects against one must show the count difference.
         two_trees = copy.deepcopy(base_ticks())
@@ -390,9 +419,7 @@ class RecordingTests(unittest.TestCase):
         self.assertGreater(found.count, 0)
 
     def test_short_empty_or_partly_empty_sessions_never_pass(self):
-        short = base_ticks()
-        for frame in short[0]["frames"]:
-            frame["microseconds"] = 33334
+        short = base_ticks()[:2]
         empty_ticks = [{"tick": 3200, "steps": 1}, {"tick": 3201, "steps": 1}]
         cases = [("short", short), ("two empty ticks", empty_ticks)]
         for name, ticks in cases:
@@ -401,19 +428,31 @@ class RecordingTests(unittest.TestCase):
                 self.assertGreater(rec.replay_differences(path, path).count, 0)
                 self.assertGreater(rec.sent_differences(path, path).count, 0)
                 self.assertGreater(rec.drawn_differences(path, path)[0].count, 0)
-        # One drawn row beside 39 empty lists is not a full drawing comparison.
+        # Equal empty drawn lists pass, but only frames with drawn rows count towards the 40.
         frames = [{"microseconds": 16667, "place": [0] * 12, "opening_angle": 1.25, "aspect": 1.5,
                    "near": 0.0625, "far": 800, "drawn": []} for _ in range(20)]
         frames[0]["drawn"] = [{"object": 71, "network": 512, "template": "made_up_jeep",
                                "place": [1, 0, 0, 0, 1, 0, 0, 0, 1, -400, 26, 310]}]
-        frames[-1]["microseconds"] = 600_000_000
         sparse = copy.deepcopy(base_ticks())
         sparse[0]["frames"] = copy.deepcopy(frames)
         sparse[1]["frames"] = []
         path = self.write("sparse-drawn.record", sparse)
-        found, listed_one, listed_two = rec.drawn_differences(path, path)
-        self.assertEqual((listed_one, listed_two), (20, 20))
-        self.assertGreater(found.count, 0)
+        found, drawn_one, drawn_two = rec.drawn_differences(path, path)
+        self.assertEqual((found.count, drawn_one, drawn_two), (0, 1, 1))
+
+    def test_display_types_are_compared_with_their_values(self):
+        cases = [
+            ("bool against int", lambda d: d.__setitem__("MadeUpFlag", 1)),
+            ("float against int", lambda d: d.__setitem__("MadeUpCount", -29.0)),
+            ("wide text against text", lambda d: d.__setitem__("MadeUpText", rec.WideText("29 / 4"))),
+        ]
+        for name, change in cases:
+            with self.subTest(case=name):
+                other = copy.deepcopy(base_ticks())
+                change(other[0]["display"][0])
+                found = rec.replay_differences(self.whole, self.write("display-type.record", other))
+                self.assertEqual(found.count, 1)
+                self.assertTrue(found.samples[0][1].startswith("display"))
 
 
 class FilesRowTests(unittest.TestCase):
@@ -653,6 +692,25 @@ class PictureTests(unittest.TestCase):
         self.assertEqual(repeated["result"], "different")
         self.assertGreater(repeated["differences"], 0)
 
+    def test_stale_blood_picture_is_refused(self):
+        self.assertEqual(complete_pictures.evaluate(self.folder)["result"], "same")
+        os.utime(self.folder / "blood-p0.png", (1, 1))
+        result = complete_pictures.evaluate(self.folder, source_mtime=2)
+        self.assertEqual(result["result"], "different")
+        self.assertGreater(result["differences"], 0)
+        self.assertIn("older than the Blood sources", result["note"])
+        blood_root = pathlib.Path(self.temp.name) / "blood"
+        (blood_root / "pkg").mkdir(parents=True)
+        source = blood_root / "pkg" / "made_up.blood"
+        source.write_text("", encoding="utf-8")
+        os.utime(source, (2, 2))
+        ctx = complete.Ctx(work=pathlib.Path(self.temp.name) / "work",
+                           recordings=self.folder, pictures=self.folder, blood_root=blood_root,
+                           checks_dir=CHECKS)
+        row = complete.pictures_row(ctx)
+        self.assertEqual(row.result, "different")
+        self.assertIn("1 Blood pictures are older", row.note)
+
 
 class RowsTests(unittest.TestCase):
     def setUp(self):
@@ -730,6 +788,23 @@ class RowsTests(unittest.TestCase):
         self.assertEqual(complete.sent_row(self.ctx).result, "different")
         self.write_pair(edit_blood=lambda t: t[0]["frames"][0]["drawn"][0]["place"].__setitem__(11, 999))
         self.assertEqual(complete.drawn_row(self.ctx).result, "different")
+
+    def test_values_drawn_counts_only_frames_with_drawn_rows(self):
+        ticks = self.session_ticks()
+        for frame in ticks[0]["frames"][1:]:
+            frame["drawn"] = []
+        for name in ("gaza_2.record", "Gulf_of_Oman.record"):
+            rec.make_recording(self.recordings / name, ticks)
+            blood = copy.deepcopy(ticks)
+            for state in blood:
+                for frame in state.get("frames", []):
+                    frame["microseconds"] += 1
+            blood_path = self.recordings / f"blood-{name}"
+            rec.make_recording(blood_path, blood)
+            os.utime(blood_path, (4_000_000_000, 4_000_000_000))
+        row = complete.drawn_row(self.ctx)
+        self.assertEqual(row.result, "different")
+        self.assertIn("only 2 frames with drawn rows", row.note)
 
     def test_empty_recordings_do_not_pass(self):
         def empty_ticks(microseconds):

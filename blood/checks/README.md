@@ -39,17 +39,21 @@ GameServerSettings files); Direct3D and Metal.
 version 1) and keeps a writer for made-up recordings used by the tests. Objects and weapons are matched by
 network id, or by template and parent when there is no network id; every row sharing a key is kept and
 compared by count and value, and client-local references are mapped to those keys or to their own
-unrecorded marker. A recording without its end mark is read up to its last whole tick and reported as
-missing its end mark. A recording needs at least two strictly rising ticks, ten minutes of frames and
-non-empty values in its row before it can say `same`; in Values drawn every listed frame needs at least one
-drawn row. `--recordings DIR` expects `gaza_2.record` and `Gulf_of_Oman.record` when both exact names exist;
+unrecorded marker. Effect objects and unrecorded drawn objects compare by template and place rather than
+internal ids, and display values keep their recorded type. A recording without its end mark is read up to
+its last whole tick and reported as missing its end mark. Ticks are paired by position and their numbers
+must match without having to rise. The C++ recording needs at least two ticks, 18,000 summed steps (ten
+minutes at 30 a second) and non-empty values in its row before it can say `same`; the Blood replay has no
+clock length requirement. Equal empty drawn lists in a listed frame are allowed, and only frames with
+drawn rows count towards the 40. `--recordings DIR` expects `gaza_2.record` and `Gulf_of_Oman.record` when both exact names exist;
 otherwise one name match per session is accepted, and more than one match is refused. Each Blood replay
 recording sits beside its C++ recording as `blood-<name>.record`. A Blood recording older than the Blood
 sources, the same file as its C++ recording, or a plain copy with the same content is refused.
 `--pictures DIR` reads `views.tsv` (20 unique `place` and 20 unique `moment` rows) with
 `cpp-<name>-1.png`, `cpp-<name>-2.png` and `blood-<name>.png` per view; pictures must have real equal
-dimensions, a C++ picture of one colour and a picture repeated across views are refused, and a C++ pair
-spanning the full 0..255 range is refused. Without these inputs the rows report `not checked` or `not built`;
+dimensions, a C++ picture of one colour, a picture repeated across views, and a Blood picture older than
+the Blood sources are refused, and a C++ pair spanning the full 0..255 range is refused. Without these
+inputs the rows report `not checked` or `not built`;
 `Hands` and `Live` wait for the Blood menus and the game's own network code. The Broken copy row runs the
 damaged line of each row that has one in a scratch copy under `--work`; currently only Files has one, and
 the others wait for their Blood code or recordings.

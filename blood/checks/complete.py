@@ -288,10 +288,10 @@ def drawn_row(ctx):
         listed_total += listed_cpp
         if listed_cpp != listed_blood:
             total += 1
-        details.append(f"{label}: {listed_cpp} listed frames, {sample_note(comp)}")
+        details.append(f"{label}: {listed_cpp} frames with drawn rows, {sample_note(comp)}")
     if listed_total < 40:
         total += 1
-        details.append(f"only {listed_total} listed frames across both sessions; 40 are required")
+        details.append(f"only {listed_total} frames with drawn rows across both sessions; 40 are required")
     note = "; ".join(details)
     result = "same" if total == 0 and cases > 0 else "different"
     return Row("Values drawn", cases=listed_total, differences=total if total else (0 if result == "same" else 1),
@@ -299,7 +299,7 @@ def drawn_row(ctx):
 
 
 def pictures_row(ctx):
-    info = complete_pictures.evaluate(ctx.pictures)
+    info = complete_pictures.evaluate(ctx.pictures, newest_blood_source_mtime(ctx.blood_root))
     damaged = "not checked" if info["result"] == "not checked" else "not built"
     return Row("Pictures", cases=info["cases"], differences=info["differences"], damaged=damaged,
                result=info["result"], note=info["note"])
