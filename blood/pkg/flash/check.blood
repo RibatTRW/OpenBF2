@@ -207,58 +207,56 @@ priv fn out_line(s: str) needs { std.sys.Stdio } {
     std.sys.Stdio.write_out(line) catch { _ => {} }
 }
 
-pub fn main() {
-    provide { std.sys.Host } {
-        let args = std.os.args()
-        if args.len() < 1 {
-            std.sys.Stdio.eprintln("usage: flash <movie.swf> [frames=20]")
+pub fn check_main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 1 {
+        std.sys.Stdio.eprintln("usage: flash <movie.swf> [frames=20]")
+        return
+    }
+    let path = args[0].clone()
+    let num_frames: i32 = if args.len() >= 2 {
+        (std.num.parse_u64(args[1].trim()) ?? 20).to_i32()
+    } else {
+        20
+    }
+    let raw = std.sys.Fs.read(path) catch {
+        _ => {
+            std.sys.Stdio.eprintln("failed to read movie")
             return
         }
-        let path = args[0].clone()
-        let num_frames: i32 = if args.len() >= 2 {
-            (std.num.parse_u64(args[1].trim()) ?? 20).to_i32()
-        } else {
-            20
+    }
+    let def = load_movie_def(raw) catch {
+        e => {
+            std.sys.Stdio.eprintln(std.text.show(e))
+            return
         }
-        let raw = std.sys.Fs.read(path) catch {
-            _ => {
-                std.sys.Stdio.eprintln("failed to read movie")
-                return
-            }
-        }
-        let def = load_movie_def(raw) catch {
-            e => {
-                std.sys.Stdio.eprintln(std.text.show(e))
-                return
-            }
-        }
-        let w = (rect_width(def.frame_size) / 20.0).to_i32()
-        let h = (rect_height(def.frame_size) / 20.0).to_i32()
-        let fps = if def.frame_rate > 0.0 { def.frame_rate } else { 30.0 }
-        let hdr = "HEADER ver="
-        hdr.push(std.text.show(def.version))
-        hdr.push(" w=")
-        hdr.push(std.text.show(w))
-        hdr.push(" h=")
-        hdr.push(std.text.show(h))
-        hdr.push(" fps=")
-        hdr.push(fmt_f32(fps, 2))
-        hdr.push(" frames=")
-        hdr.push(std.text.show(def.frame_count))
-        out_line(hdr)
+    }
+    let w = (rect_width(def.frame_size) / 20.0).to_i32()
+    let h = (rect_height(def.frame_size) / 20.0).to_i32()
+    let fps = if def.frame_rate > 0.0 { def.frame_rate } else { 30.0 }
+    let hdr = "HEADER ver="
+    hdr.push(std.text.show(def.version))
+    hdr.push(" w=")
+    hdr.push(std.text.show(w))
+    hdr.push(" h=")
+    hdr.push(std.text.show(h))
+    hdr.push(" fps=")
+    hdr.push(fmt_f32(fps, 2))
+    hdr.push(" frames=")
+    hdr.push(std.text.show(def.frame_count))
+    out_line(hdr)
 
-        let player = player_new(move def)
-        set_viewport(mut player, 0, 0, w, h)
-        let dt = 1.0 / fps
-        for f in 0..num_frames {
-            let fline = "FRAME "
-            fline.push(std.text.show(f))
-            out_line(fline)
-            player_advance(mut player, dt)
-            let cmds = player_display(mut player)
-            for c in cmds {
-                out_line(format_draw_cmd(c))
-            }
+    let player = player_new(move def)
+    set_viewport(mut player, 0, 0, w, h)
+    let dt = 1.0 / fps
+    for f in 0..num_frames {
+        let fline = "FRAME "
+        fline.push(std.text.show(f))
+        out_line(fline)
+        player_advance(mut player, dt)
+        let cmds = player_display(mut player)
+        for c in cmds {
+            out_line(format_draw_cmd(c))
         }
     }
 }
