@@ -103,6 +103,12 @@ priv fn print_all(mut w: game.World, mut shown: Vec<Shown>, mut out: Vec<str>) {
         let p = game.rules.players.get(w, id)
         print(mut shown, mut out, "p${p.number}", player_line(p))
     }
+    for i in 0..2 {
+        let t = w.players.teams.scores[i]
+        let counts = ["$n" for n in t.counts]
+        print(mut shown, mut out, "t$i", "t ${i + 1} ${t.tickets} ${t.rounds_won} ${t.ticket_state} ${yes(t.bleeds)} ${std.text.join(counts, ",")}")
+    }
+    print(mut shown, mut out, "result", "result ${w.players.teams.winner} ${w.players.teams.victory}")
     let q = w.players.squads
     print(mut shown, mut out, "posts", "posts ${q.commanders[0]} ${q.commanders[1]}${show_if("mark", q.marks[0])}${show_if("mark", q.marks[1])}")
     for i in 0..20 {
@@ -126,6 +132,13 @@ priv fn order_at(v: Vec<str>, i: u64) -> game.rules.players.squads.Order {
 }
 priv fn giver(s: str) -> game.rules.players.squads.From { game.rules.players.squads.from_number(number(s)) ?? .Leader }
 priv fn hex(b: u8) -> u8 { if b >= 97 { b - 87 } else { b - 48 } }
+priv fn message_of(s: str) -> game.rules.players.Bits {
+    let digits = std.bytes.of_str(s)
+    let bytes: Vec<u8> = []
+    for k in 0..digits.len() / 2 { bytes.push(hex(digits[2 * k]) * 16 + hex(digits[2 * k + 1])) }
+    let end = bytes.len() * 8
+    game.rules.players.Bits { bytes, at: 0, end }
+}
 
 priv fn start() -> game.World {
     let w = game.World.new()
@@ -246,6 +259,12 @@ priv fn run(mut w: game.World, mut shown: Vec<Shown>, v: Vec<str>) {
         "demo" => { w.players.playing_demo = v[1] == "1"; return }
         "radio" => { w.players.radio = game.rules.players.RadioLimit { most: number(v[1]), interval: number(v[2]), blocked: number(v[3]) }; return }
         "tick" => return game.rules.players.update_all(mut w, std.f32.from_bits(word(v[1])), v[2] == "1")
+        "scores" => {
+            let b = message_of(v[2])
+            game.rules.players.teams.follow(mut w, mut b)
+            return say(mut w, "= read ${b.at}")
+        }
+        "result" => return game.rules.players.teams.set_result(mut w, number(v[1]), number(v[2]))
         "squads-reset" => return game.rules.players.squads.reset_all(mut w)
         _ => ()
     }
@@ -254,11 +273,7 @@ priv fn run(mut w: game.World, mut shown: Vec<Shown>, v: Vec<str>) {
     let i = id.at
     match v[0] {
         "update" => {
-            let digits = std.bytes.of_str(v[3])
-            let bytes: Vec<u8> = []
-            for k in 0..digits.len() / 2 { bytes.push(hex(digits[2 * k]) * 16 + hex(digits[2 * k + 1])) }
-            let end = bytes.len() * 8
-            let b = game.rules.players.Bits { bytes, at: 0, end }
+            let b = message_of(v[3])
             let u = game.rules.players.read_update(mut b)
             game.rules.players.follow(mut w, id, u, v[2] == "1")
             say(mut w, "= read ${b.at}")
