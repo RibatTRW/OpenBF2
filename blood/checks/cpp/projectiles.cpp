@@ -46,6 +46,7 @@
 #include "Geom/GeometryTemplateManager.h"
 #include "Geom/IGeometryTemplate.h"
 #include "Geom/IScaleable.h"
+#include "Geom/NativeGeometrySlots.h"
 #include "IO/Network/NetworkManager.h"
 #include "IO/Network/NetworkStats.h"
 #include "IO/Network/NetworkableInfo.h"
@@ -235,23 +236,27 @@ static const char* const part_names[7] = {"collision", "detonation", "seek", "fo
 static int part_named(const string& name) { for (int i = 0; i < 7; ++i) if (name == part_names[i]) return i; abort(); }
 
 // A geometry knows its template and can be scaled. Its two tables are found by the number of the slot, as the game does.
-struct Geometry { void** table; void* of; IObject* object; };
+struct Geometry { void** table; void* of; };
+static unsigned holder_of(const void* geometry)
+{
+    for (const auto& o : objectManager->m_allRegisteredObjects) if (o.second->m_geometry == geometry) return o.first;
+    return 0;
+}
 static Table& geometry_table()
 {
     static Table scale, t;
-    scale.on(&geom::IScaleable::setScale, +[](Geometry* s, const Vec3& v) { note("scale " + show(v), static_cast<IObject*>(s->of)); });
+    scale.on(&geom::IScaleable::setScale, +[](Geometry* s, const Vec3& v) { out.push_back("scale " + show(v) + text(" %u", holder_of(s->of))); });
     t.on(&IBase::queryInterface, +[](Geometry* s, unsigned iid) -> void* {
         if (iid == geom::IID_IGeometry) return s;
-        return iid == geom::IID_IScaleable ? new Geometry{scale.slots, s->object} : 0;
+        return iid == geom::IID_IScaleable ? new Geometry{scale.slots, s} : 0;
     });
-    t.slots[0x3C / 4] = reinterpret_cast<void*>(+[](Geometry* s) { return s->of; });
+    t.slots[geom::native_geometry::slot(0x38, 0x3C)] = reinterpret_cast<void*>(+[](Geometry* s) { return s->of; });
     return t;
 }
-static IObject* being_drawn;
 static Table& tracer_geometry_table()
 {
     static Table t;
-    t.on(&geom::IGeometryTemplate::createInstance, +[](void* s) -> void* { return new Geometry{geometry_table().slots, s, being_drawn}; });
+    t.on(&geom::IGeometryTemplate::createInstance, +[](void* s) -> void* { return new Geometry{geometry_table().slots, s}; });
     return t;
 }
 
@@ -394,7 +399,7 @@ struct Shot : GenericProjectile
     explicit Shot(const ShotTemplate* t) : GenericProjectile(t)
     {
         memset(parts, 0, sizeof parts);
-        if (t->has_geometry) setComponent(geom::IID_IGeometry, reinterpret_cast<IBase*>(new Geometry{geometry_table().slots, const_cast<ShotTemplate*>(t), this}));
+        if (t->has_geometry) setComponent(geom::IID_IGeometry, reinterpret_cast<IBase*>(new Geometry{geometry_table().slots, const_cast<ShotTemplate*>(t)}));
     }
     static void* operator new(size_t size) { return Kept::operator new(size); }
     static void operator delete(void*) {}

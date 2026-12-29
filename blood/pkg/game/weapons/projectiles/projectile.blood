@@ -86,10 +86,16 @@ pub fn reset(mut w: game.World, id: game.objects.ObjectId, kept: bool) {
     stop_effects(mut w, id)
 }
 
+/// Its visible round, until that is deleted for good: a round that waits in the pool is still led, as shipped.
+priv fn tracer_of(w: game.World, id: game.objects.ObjectId) -> Option<game.objects.ObjectId> {
+    let tracer = get(w, id).tracer ?? return .None
+    if game.objects.is_there(w, tracer) { .Some(tracer) } else { .None }
+}
+
 priv fn drop_tracer(mut w: game.World, id: game.objects.ObjectId) {
-    let .Some(tracer) = still(w, get(w, id).tracer) else { return }
+    let .Some(tracer) = tracer_of(w, id) else { return }
     reset(mut w, tracer, false)
-    if still(w, get(w, id).tracer) is .Some(o) { game.objects.destroy_object(mut w, o) }
+    if tracer_of(w, id) is .Some(o) { game.objects.destroy_object(mut w, o) }
     w.weapons.projectiles.list[at(w, id)].tracer = .None
 }
 
@@ -222,7 +228,7 @@ priv fn update(mut w: game.World, id: game.objects.ObjectId, dt: f32) {
         }
     }
     if w.weapons.projectiles.list[p].guess { game.weapons.projectiles.parts.update_collision(mut w, id, dt) }
-    if still(w, w.weapons.projectiles.list[p].tracer) is .Some(tracer) { lead_tracer(mut w, id, tracer) }
+    if tracer_of(w, id) is .Some(tracer) { lead_tracer(mut w, id, tracer) }
     push(mut w, id)
 }
 
@@ -374,6 +380,7 @@ pub fn detonate(mut w: game.World, id: game.objects.ObjectId, forced: bool) {
     }
     end_trail(mut w, id)
     if signed(later(w.weapons.projectiles.list[p].launch_tick, template_of(w, id).arming_ticks)) <= signed(w.tick) {
+        let here = game.objects.position(mut w, id)
         let hit_tick = w.weapons.projectiles.list[p].hit_tick
         let material = w.weapons.projectiles.list[p].hit_material
         let normal = w.weapons.projectiles.list[p].hit_normal
@@ -381,12 +388,14 @@ pub fn detonate(mut w: game.World, id: game.objects.ObjectId, forced: bool) {
             let m = game.objects.placement(mut w, id).m
             let kind = game.weapons.projectiles.parts.collision_type(w, id, 0)
             let own = template_of(w, id).material
-            show_impact(mut w, id, own, material, kind, game.objects.position(mut w, id), normal, game.Vec3 { x: m[8], y: m[9], z: m[10] })
+            show_impact(mut w, id, own, material, kind, here, normal, game.Vec3 { x: m[8], y: m[9], z: m[10] })
         } else if hit_tick != NEVER_HIT {
             game.objects.set_position(mut w, id, w.weapons.projectiles.list[p].hit_place)
+            // On another object the C++ still reads the place from before the move, which is not worked out again here.
+            if game.objects.get(w, id).parent.is_none() { here = game.objects.position(mut w, id) }
         }
         let target = still(w, w.weapons.projectiles.list[p].hit_object)
-        game.weapons.projectiles.parts.detonate(mut w, id, target, material, game.objects.position(mut w, id), hit_tick, normal)
+        game.weapons.projectiles.parts.detonate(mut w, id, target, material, here, hit_tick, normal)
     } else if w.weapons.projectiles.list[p].parts.follow.is_none() {
         return
     }
@@ -568,8 +577,7 @@ pub fn turn_into_tracer(mut w: game.World, id: game.objects.ObjectId, tracer: bo
 }
 
 pub fn set_tracer(mut w: game.World, id: game.objects.ObjectId, tracer: game.objects.ObjectId) {
-    let known = game.objects.weak(w, tracer)
-    w.weapons.projectiles.list[at(w, id)].tracer = .Some(known)
+    w.weapons.projectiles.list[at(w, id)].tracer = .Some(tracer)
     game.objects.update_flags(mut w, id, game.objects.UPDATES, 0)
     game.objects.update_flags_below(mut w, id, game.objects.UPDATES, 0)
 }
