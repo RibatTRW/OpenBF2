@@ -74,14 +74,13 @@ class Script:
             rows = [r.uniform(-2, 2) for _ in range(9)]
         return " ".join(bits(f) for f in rows) + " " + self.vec()
 
-    def templates(self):
+    def templates(self, drop):
         r = self.r
         self.names, sizes = [], []
-        drop = r.random() < 0.25  # a supply drop: the first template hangs under the second one
         seats = r.random() < 0.3  # vehicles with vehicles on them
         for i in range(r.randint(3, 9)):
             kind = "B" if drop and i == 1 else r.choice("PSSBBBB")
-            name = "supply_parachute" if drop and i == 0 else f"{r.choice(WORDS)}_{i}"
+            name = "supply_parachute" if drop and i == 0 else f"{r.choice(['', '', '', 'S_'])}{r.choice(WORDS)}_{i}"
             explode = kind == "B" and r.random() < 0.25
             mesh = r.choice(["-", bits(r.uniform(0, 9)), bits(0.0)])
             node = int(explode or r.random() < 0.5)
@@ -100,10 +99,12 @@ class Script:
                         continue
                     size += sizes[at]
                     self.lines.append(f"entry {self.names[at]} {r.randint(-1, 9)} {self.place()}")
+                    if self.names[at].startswith("S_") and r.random() < 0.5:  # a sound named again changes the entry it has
+                        self.lines.append(f"entry S_{self.names[at][2:].upper()} {r.randint(-1, 9)} {self.place()}")
             self.names.append(name)
             sizes.append(size)
         if drop:
-            self.lines += [f"drops {self.names[1]} -", "create 1 0 -", "create 1 0 -"]
+            self.lines += [f"drops {self.names[1]} -", "create 1 0 -", "create 1 0 -", "drop 0", "flush", "create 1 0 -"]
 
     def want(self):
         r = self.r
@@ -192,18 +193,33 @@ class Script:
         r = self.r
         k, near = self.k(), r.randint(1, 60)
         return r.choice([f"net {k} 1", f"net {k} 1", f"netadd {k} {r.choice([0, near])}", f"netadd {k} {near}", f"netfind {near}", f"netfind {near}",
-                         f"netfind {641 + near}", f"netdrop {near}", f"netdrop {641 + near}", f"create {r.randrange(9)} 0 -", f"add {k} {self.k()}",
-                         f"detach {k}", f"kill {k}", "flush"])
+                         f"netfind {641 + near}", f"netdrop {near}", f"netdrop {641 + near}", f"add {k} {self.k()}",
+                         f"create {r.randrange(9)} 0 -", f"create {r.randrange(9)} {r.choice([near, 641 + near, 65535 + near])} -",
+                         f"drop {k}", f"drop {k}", f"detach {k}", f"kill {k}", "flush", "flush"])
 
-    def objects(self, steps):
+    def told(self):
+        """Events that wait behind each other, and are forgotten before their time."""
+        r = self.r
+        self.posted += 1
+        return r.choice([f"event {self.heard[0]} 0 {bits(r.choice([0.5, 1.0, 1.0, 2.0]))} {r.choice(['-', self.k()])}"] * 4
+                        + [f"forget {r.randint(max(1, self.posted - 8), self.posted)}"] * 2 + [f"events {bits(0.25)}"])
+
+    def objects(self, steps, drop=False):
+        """`drop`: the first template is the parachute of a supply drop and hangs under the second one."""
         r = self.r
         self.heard = r.sample(range(12), 2)  # few kinds of events, so that several listeners share one
+        self.posted = 0
         self.lines.append("new")
-        self.templates()
+        self.templates(drop)
+        theme = None if drop else r.choice([None, None, None, self.walk, self.walk, self.served, self.served, self.told])
+        if theme == self.served:  # two of a kind wait in the pool, and the server means the first of them
+            self.lines += ["create 0 0 -", "create 0 0 -", "net 0 1", "netadd 0 5", "drop 0", "flush", "net 0 1", "netadd 0 60", "drop 0", "flush",
+                           "create 0 5 -"]
         for _ in range(r.randint(1, 5)):
             self.lines.append(f"create {r.randrange(9)} 0 {r.choice(['-', self.place()])}")
-        theme = r.choice([None, None, self.walk, self.served])
-        if theme:
+        if theme == self.told:
+            self.lines.append(f"listen {self.heard[0]} 0 0")
+        elif theme:
             self.lines += [f"flags {i} 10240 0" if theme == self.walk else f"net {i} 1" for i in range(12)]
         for _ in range(steps):
             kind = r.random()
@@ -217,7 +233,7 @@ class Script:
                 self.lines.append(self.question())
             else:
                 self.lines.append(self.step())
-        if r.random() < 0.5:
+        if not drop and r.random() < 0.5:
             self.lines.append("clear")
 
     def players(self, steps):
@@ -245,6 +261,8 @@ def script(seed, scenarios, steps):
             s.players(steps)
         else:
             s.objects(steps)
+    # A parachute that sleeps in the pool stops the C++ when its level ends, so this one is the last.
+    s.objects(steps, drop=True)
     return "\n".join(s.lines) + "\n"
 
 
