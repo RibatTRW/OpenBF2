@@ -462,13 +462,16 @@ pub fn Emitter.fade(e: Emitter, ahead: f32, age: f32, c: Camera) -> f32 {
     if left < e.alpha_cull { 0.0 } else { left }
 }
 
-/// Half the side of a sprite, or how many times its mesh is enlarged.
+/// Half the side of a sprite, half the width of a trail, or how many times a mesh is enlarged.
 pub fn Emitter.size_of(e: Emitter, g: Grain) -> f32 { std.num.min(curve(e.size_curve, g.share), 1.0) * e.size + g.luck }
 
 /// A particle's colour, before the light.
 pub fn Emitter.color_of(e: Emitter, g: Grain) -> V3 {
     add(e.color_1, scaled(sub(e.color_2, e.color_1), std.num.min(curve(e.color_curve, g.share), 1.0)))
 }
+
+/// A particle's opacity by its age alone.
+pub fn Emitter.alpha_of(e: Emitter, g: Grain) -> f32 { share(curve(e.alpha_curve, g.share)) }
 
 /// Finds the particles in view and puts them in the order they are drawn in.
 fn Smoke.gather(mut m: Smoke, plumes: Vec<Plume>, pieces: Vec<Piece>, c: Camera, seen: Frustum) {
@@ -492,7 +495,7 @@ fn Smoke.gather(mut m: Smoke, plumes: Vec<Plume>, pieces: Vec<Piece>, c: Camera,
             let from_eye = sub(g.world, c.eye)
             let ahead = dot(from_eye, ahead_of)
             if ahead < c.near { continue }
-            let alpha = share(curve(e.alpha_curve, g.share)) * e.fade(ahead, g.share, c)
+            let alpha = e.alpha_of(g) * e.fade(ahead, g.share, c)
             if !(alpha > 0.0) { continue }
             m.flakes.push(Flake { distance: length(from_eye), picture: s.picture, additive: e.additive, plume: i.to_u32(), grain: n.to_u32(), alpha })
         }
@@ -512,10 +515,12 @@ fn put_corner(mut out: Vec<f32>, p: V3, uv: [f32; 4], later: f32, color: V3, alp
     for x in [p.x, p.y, p.z, uv[0], uv[1], uv[2], uv[3], later, color.x, color.y, color.z, alpha] { out.push(x) }
 }
 
-/// The places of a frame and the one after it in the picture, from the top left.
+/// The places of a frame and the one after it in the picture, from the top left. A frame before the first, which a
+/// negative speed leads to, counts as the engine's number without a sign does.
 fn Emitter.frames_at(e: Emitter, frame: f32) -> [f32; 4] {
     if e.frames == 0 { return [0.0; 4] }
-    let now = std.f32.floor(frame).to_u32() % e.frames
+    let whole = std.f32.floor(std.num.min(std.num.max(frame, -2.0e9), 2.0e9)).to_i64()
+    let now = ((whole & 0xFFFFFFFF) % e.frames.to_i64()).to_u32()
     let next = (now + 1) % e.frames
     [
         (now % e.columns).to_f32() * e.frame_width, (now / e.columns).to_f32() * e.frame_height,

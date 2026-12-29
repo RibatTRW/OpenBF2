@@ -152,7 +152,10 @@ priv fn System.lengthen(mut s: System, elapsed: f32, mut air: Air) {
                 return
             }
         }
-        s.due = interval + s.due
+        let next = interval + s.due
+        // After hours a clock in 32 bits is too coarse for a short interval, and the loop would not end.
+        if next == s.due { s.due = s.clock; return }
+        s.due = next
         let share: f32 = 0.0
         if s.clock > s.clock_before { share = (s.due - s.clock_before) / (s.clock - s.clock_before) }
         s.point = v3(
@@ -210,8 +213,8 @@ fn System.ribbons(s: System, c: Camera, mut out: Vec<f32>) {
                 let thin = facing * facing + (if e.planes == 1 { 1.0 } else { 0.0 })
                 if e.fade_in > 0.0 { thin *= share(t / e.fade_in) }
                 if e.fade_out > 0.0 { thin *= share((1.0 - t) / e.fade_out) }
-                let alpha = std.num.min(curve(e.alpha_curve, t), 1.0) * g.alpha * e.far_fade(dot(sub(g.world, c.eye), ahead_of), c) * thin
-                let size = std.num.min(curve(e.size_curve, t), 1.0) * e.size
+                let alpha = e.alpha_of(g) * g.alpha * e.far_fade(dot(sub(g.world, c.eye), ahead_of), c) * thin
+                let size = e.size_of(g)
                 let u = (g.along - t * e.slip) * e.frame_width * e.tile / std.num.max(e.size, 0.0001) + e.frame_width
                 let v = (e.frame_height - side * e.frame_height) * 0.5
                 put_corner(

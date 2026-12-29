@@ -61,8 +61,9 @@ pitch looks down. A matrix is 16 f32 in row-vector order.
   - Smoke is lit as if it stood in the open sun; the engine can also darken it by the light around it.
   - An emitter far away gives off as many particles as a near one.
   - The wind is still, as nothing sets it, and particles meet the ground but no walls.
+  - A looping emitter that ends before its own head start is left out. The game has none.
   - Fire is drawn after all smoke, not in order of distance with it.
-- A tracer flies straight, without drag or gravity. It ends where the round lands, at the ground, or after 1.5 s.
+- A tracer leaves the muzzle towards a point 20 m ahead of the eye and flies straight, without drag or gravity. It ends where the round lands, at the ground, or after 1.5 s.
 - An empty case falls, stays lying on the ground and does not bounce.
 - Marks on walls and other things share one list of 255 and stay where they were made. The engine has 31 for each
   thing and moves them with it. The ground's list is the engine's: 63, the oldest goes first.
