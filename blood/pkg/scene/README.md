@@ -52,7 +52,7 @@ pitch looks down. A matrix is 16 f32 in row-vector order.
   camouflage nets, because their meshes lie in the game's `vegitation` folder too.
 - Edges are not smoothed, so leaves, wires and thin rails look jagged.
 - Coarser detail takes over about a tenth nearer, because the C++ client scales the distance by its zoom.
-- Not drawn: grass and small stones on the ground, sun glare, vehicle aerials (skinned meshes), soldiers, and of the
+- Not drawn: sun glare, vehicle aerials (skinned meshes), soldiers, and of the
   effects the light they cast around them.
 - `frame` draws the placed smoke and fire. What a program starts itself, such as a shot's flash, it draws with
   `Renderer.bursts` after its own objects.
