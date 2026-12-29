@@ -350,7 +350,9 @@ static unsigned class_id(const string& name)
 // The classes a player can take over.
 static bool is_seat(unsigned id)
 {
-    return id == CID_PlayerControlObjectTemplate || id == CID_SoldierTemplate || id == CID_FreeCameraTemplate || id == CID_ParachuteTemplate;
+    return id == CID_PlayerControlObjectTemplate || id == CID_SoldierTemplate || id == CID_ParachuteTemplate
+        || id == CID_FreeCameraTemplate || id == CID_LadderContainerTemplate || id == CID_ZiplineContainerTemplate
+        || id == CID_GrapplingHookRopeContainerTemplate;
 }
 
 template <class Base> struct Tested : Base
