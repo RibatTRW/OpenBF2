@@ -58,6 +58,7 @@ priv fn read_object(mut w: game.World, mut s: net.BitStream) -> bool {
         if game.objects.has(w, w.network.ghosts.descriptors[i].id, game.objects.POOLED) { found = .None }
     }
     let .Some(i) = found else {
+        if other(w, net) is .Some(who) { return read_other(mut w, mut s, net, who, anew, bits) }
         if s.skip(bits) { return true }
         w.network.ghosts.error = 2
         return false
@@ -77,10 +78,56 @@ priv fn read_object(mut w: game.World, mut s: net.BitStream) -> bool {
     false
 }
 
+/// What the server also keeps up to date and what is no object.
+enum Other { Teams, Player(game.rules.players.PlayerId) }
+
+/// Game::registerStaticNetworkables gives the score this id.
+pub const TEAMS: u32 = 0x0201
+
+priv fn other(w: game.World, net: u32) -> Option<Other> {
+    if net == TEAMS { return .Some(.Teams) }
+    if net != 0 && game.rules.players.from_net(w, net) is .Some(player) { return .Some(.Player(player)) }
+    .None
+}
+
+priv fn read_other(mut w: game.World, mut s: net.BitStream, net: u32, who: Other, anew: bool, bits: u32) -> bool {
+    let whole = anew
+    for i in 0..w.network.ghosts.quiet.len() {
+        if w.network.ghosts.quiet[i] != net { continue }
+        let _ = w.network.ghosts.quiet.remove(i) catch { _ => net }
+        set_active(mut w, net, true)
+        whole = true
+        break
+    }
+    // Everything up to the end of the message: an update that is longer than the server said has to be noticed.
+    let first = s.at() / 8
+    let start = (s.at() % 8).to_u64()
+    let end = first * 8 + start.to_u32() + s.room()
+    let b = game.rules.players.Bits {
+        bytes: s.bytes[first.to_u64()..((end + 7) / 8).to_u64()].to_vec(), at: start, end: (end - first * 8).to_u64()
+    }
+    match who {
+        .Teams => game.rules.players.teams.follow(mut w, mut b)
+        .Player(player) => {
+            let update = game.rules.players.read_update(mut b)
+            game.rules.players.follow(mut w, player, update, whole)
+        }
+    }
+    if b.at - start == bits.to_u64() && s.skip(bits) { return true }
+    w.network.ghosts.error = 2
+    false
+}
+
 /// The server sends no more word of an object, mostly because it is far away. It is switched off, but for what a player
 /// here has or what hangs on something.
 priv fn stop_ghost(mut w: game.World, net: u32) {
-    let .Some(i) = find(w, net) else { return }
+    let .Some(i) = find(w, net) else {
+        if other(w, net).is_some() {
+            if !w.network.ghosts.quiet.contains(net) { w.network.ghosts.quiet.push(net) }
+            set_active(mut w, net, false)
+        }
+        return
+    }
     let id = w.network.ghosts.descriptors[i].id
     let ghost = w.network.ghosts.list[id.at]
     if !(ghost.priority < 0.0) {
@@ -104,6 +151,25 @@ priv fn stop_ghost(mut w: game.World, net: u32) {
     }
     w.network.ghosts.list[id.at].active = false
     set_active(mut w, net, false)
+}
+
+/// Whether the server never stops sending an object because it is far away, as with what a map destroys. Such an object
+/// is not switched off while it waits for its first message. False for what is not of the network.
+pub fn is_always_sent(w: game.World, id: game.objects.ObjectId) -> bool { is_ghost(w, id) && w.network.ghosts.list[id.at].priority < 0.0 }
+
+/// Nothing counts any more that was heard of an object and of everything below it: the next message about it starts anew.
+/// After disableGhosting and removeActiveDescriptor, as GameClient.cpp calls them when it makes or puts away an object.
+pub fn silence(mut w: game.World, id: game.objects.ObjectId) {
+    silence_below(mut w, id)
+    set_active(mut w, game.objects.get(w, id).net ?? 0, false)
+}
+priv fn silence_below(mut w: game.World, id: game.objects.ObjectId) {
+    if is_ghost(w, id) { w.network.ghosts.list[id.at].active = false }
+    let child = game.objects.get(w, id).child
+    while child is .Some(c) {
+        silence_below(mut w, c)
+        child = game.objects.get(w, c).sibling
+    }
 }
 
 /// After ServerConnection.cpp's enableObject.
