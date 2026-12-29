@@ -386,6 +386,7 @@ a e1 12
 a e1 1
 b append 0 extra 1 1 1 1 9
 b append 0 extra 1 1 1 1 9
+b row 0
 a e2 1
 a e3 1
 a enqueue 7
