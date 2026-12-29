@@ -12,6 +12,7 @@ struct Function {
     flags: i32,
     /// Holds the static members and the prototype new instances get.
     statics: ObjectId,
+    held: u32,
     made: u32,
 }
 
@@ -21,9 +22,16 @@ fn new_function<H: Storable>(mut m: Machine<H>, program: u32, registers: bool) -
     let statics = make(mut m, .Bag)
     let prototype = new_object(mut m)
     m.objects[statics.at.to_u64()].instance_prototype = prototype
-    m.functions.push(Function {
-        program, start: 0, length: 0, registers, args: [], flags: 0, statics, made: 1,
-    })
+    let new = Function {
+        program, start: 0, length: 0, registers, args: [], flags: 0, statics, held: 0, made: 1,
+    }
+    if m.free_functions.len() > 0 {
+        let at = m.free_functions.pop() ?? 0
+        new.made = m.functions[at.to_u64()].made
+        m.functions[at.to_u64()] = new
+        return FunctionId { at, made: m.functions[at.to_u64()].made }
+    }
+    m.functions.push(new)
     FunctionId { at: (m.functions.len() - 1).to_u32(), made: 1 }
 }
 

@@ -1,0 +1,157 @@
+/// Objects and functions nobody refers to any more. The C++ counts references and drops a thing with
+/// its last one; here the player asks for it between scripts. Things that only refer to each other
+/// stay, as they do there.
+namespace flash.script
+
+/// Keeps what a package stores outside the machine, such as a clip's event handler, until `release`.
+/// Each `hold` needs its own `release`. A new clip is held from the start.
+pub fn hold<H: Storable>(mut m: Machine<H>, value: Value) {
+    if value is .Object(id) { if !is_no_object(id) { m.objects[id.at.to_u64()].held += 1 } }
+    if value is .Function(f) { if !is_no_function(f) { m.functions[f.at.to_u64()].held += 1 } }
+}
+
+pub fn release<H: Storable>(mut m: Machine<H>, value: Value) {
+    if value is .Object(id) { if !is_no_object(id) { m.objects[id.at.to_u64()].held -= 1 } }
+    if value is .Function(f) { if !is_no_function(f) { m.functions[f.at.to_u64()].held -= 1 } }
+}
+
+/// For every frame: drops what is unused once as much is new as was left the last time.
+pub fn tidy<H: Storable>(mut m: Machine<H>) {
+    let size = m.objects.len() + m.functions.len() - m.free_objects.len() - m.free_functions.len()
+    if size > 2000 && size > m.left * 2 { drop_unused(mut m) }
+}
+
+/// Drops what is unused, so a key listener nobody else refers to is told nothing more; the player
+/// calls it before a key press. Does nothing while a script runs.
+pub fn drop_unused<H: Storable>(mut m: Machine<H>) {
+    if m.env != 0 || m.running != 0 { return }
+    let c = Uses { objects: [], functions: [], unused: [] }
+    for i in 0..m.objects.len() { c.objects.push(m.objects[i].held.to_i32()) }
+    for i in 0..m.functions.len() { c.functions.push(m.functions[i].held.to_i32()) }
+    if !is_no_object(m.root) { c.objects[m.root.at.to_u64()] += 1 }
+    for table in [m.modules.clone(), m.constructors.clone(), m.fresh.clone(), m.fresh_list.clone(),
+        m.fresh_words.clone(), m.fresh_count.clone(), m.fresh_truth.clone(), m.fresh_paint.clone()] {
+        count_members(mut c, table, 1)
+    }
+    count_environment(mut c, m.envs[0], 1)
+    for e in m.intervals.table {
+        // The C++ borrows the receiver and the environment, and goes wrong once they are gone.
+        if e.value is .Some(timer) {
+            tally(mut c, .Object(timer.receiver), 1)
+            tally(mut c, .Object(m.envs[timer.e.to_u64()].owner), 1)
+            for v in timer.args { tally(mut c, v, 1) }
+        }
+    }
+    let free: Vec<bool> = []
+    for _ in 0..m.objects.len() { free.push(false) }
+    for at in m.free_objects { free[at.to_u64()] = true }
+    for i in 0..m.objects.len() { if !free[i] { count_object(mut c, m, i, 1) } }
+    let free_functions: Vec<bool> = []
+    for _ in 0..m.functions.len() { free_functions.push(false) }
+    for at in m.free_functions { free_functions[at.to_u64()] = true }
+    for i in 0..m.functions.len() { if !free_functions[i] { tally(mut c, .Object(m.functions[i].statics), 1) } }
+    c.unused = []
+    for i in 0..m.objects.len() {
+        if !free[i] && c.objects[i] == 0 { c.unused.push(.Object(ObjectId { at: i.to_u32(), made: m.objects[i].made })) }
+    }
+    for i in 0..m.functions.len() {
+        if !free_functions[i] && c.functions[i] == 0 {
+            c.unused.push(.Function(FunctionId { at: i.to_u32(), made: m.functions[i].made }))
+        }
+    }
+    while c.unused.len() > 0 {
+        let next = c.unused.pop() ?? .Undefined
+        if next is .Object(id) { drop_object(mut m, mut c, id.at) }
+        if next is .Function(f) { drop_function(mut m, mut c, f.at) }
+    }
+    forget_dropped(mut m)
+    m.left = m.objects.len() + m.functions.len() - m.free_objects.len() - m.free_functions.len()
+}
+
+/// How often each place is referred to, and what has just lost its last reference.
+struct Uses { objects: Vec<i32>, functions: Vec<i32>, unused: Vec<Value> }
+
+fn tally(mut c: Uses, value: Value, by: i32) {
+    if value is .Object(id) {
+        if is_no_object(id) { return }
+        let at = id.at.to_u64()
+        c.objects[at] += by
+        if by < 0 && c.objects[at] == 0 { c.unused.push(value.clone()) }
+    } else if value is .Function(f) {
+        if is_no_function(f) { return }
+        let at = f.at.to_u64()
+        c.functions[at] += by
+        if by < 0 && c.functions[at] == 0 { c.unused.push(value.clone()) }
+    }
+}
+
+fn count_members(mut c: Uses, table: Members<Value>, by: i32) {
+    for e in table.table { if e.value is .Some(v) { tally(mut c, v, by) } }
+}
+
+fn count_environment(mut c: Uses, e: Environment, by: i32) {
+    for v in e.stack { tally(mut c, v, by) }
+    for v in e.registers { tally(mut c, v, by) }
+    for v in e.locals { tally(mut c, v.1, by) }
+    count_members(mut c, e.variables, by)
+}
+
+fn count_object<H: Storable>(mut c: Uses, m: Machine<H>, at: u64, by: i32) {
+    for v in m.objects[at].items { tally(mut c, v, by) }
+    count_members(mut c, m.objects[at].members, by)
+    tally(mut c, .Object(m.objects[at].instance_prototype), by)
+    tally(mut c, .Object(m.objects[at].prototype), by)
+    tally(mut c, .Function(m.objects[at].constructor), by)
+    for e in m.objects[at].accessors.table {
+        // Borrowed in the C++, which goes wrong once they are gone.
+        if e.value is .Some(x) {
+            tally(mut c, .Function(x.getter), by)
+            tally(mut c, .Function(x.setter), by)
+        }
+    }
+    if m.objects[at].kind is .Paint { rgb: _, clip } { tally(mut c, .Object(clip), by) }
+    let e = m.objects[at].env.to_u64()
+    if e != 0 { count_environment(mut c, m.envs[e], by) }
+}
+
+/// The next thing made here gets another `made`, so an id that outlived this one is told apart.
+fn drop_object<H: Storable>(mut m: Machine<H>, mut c: Uses, place: u32) {
+    let at = place.to_u64()
+    count_object(mut c, m, at, -1)
+    let e = m.objects[at].env
+    if e != 0 {
+        m.envs[e.to_u64()] = new_environment(no_object())
+        m.free_envs.push(e)
+    }
+    m.objects[at] = blank_object(.Plain, m.objects[at].made + 1)
+    m.free_objects.push(place)
+}
+
+fn drop_function<H: Storable>(mut m: Machine<H>, mut c: Uses, place: u32) {
+    let at = place.to_u64()
+    tally(mut c, .Object(m.functions[at].statics), -1)
+    m.functions[at].statics = no_object()
+    m.functions[at].args = []
+    m.functions[at].made += 1
+    m.free_functions.push(place)
+}
+
+/// Clears the references the C++ leaves pointing at a dropped thing.
+fn forget_dropped<H: Storable>(mut m: Machine<H>) {
+    let kept: Vec<ObjectId> = []
+    for x in m.keys.listeners { if is_here(m, x) { kept.push(x) } }
+    m.keys.listeners = kept
+    if !is_function_here(m, m.call_super) { m.call_super = no_function() }
+    for e in 0..m.envs.len() {
+        if !is_here(m, m.envs[e].this) { m.envs[e].this = no_object() }
+        if !is_here(m, m.envs[e].target) { m.envs[e].target = m.envs[e].owner }
+        if !is_function_here(m, m.envs[e].super_constructor) { m.envs[e].super_constructor = no_function() }
+    }
+}
+
+fn is_here<H: Storable>(m: Machine<H>, id: ObjectId) -> bool {
+    is_no_object(id) || m.objects[id.at.to_u64()].made == id.made
+}
+fn is_function_here<H: Storable>(m: Machine<H>, f: FunctionId) -> bool {
+    is_no_function(f) || m.functions[f.at.to_u64()].made == f.made
+}

@@ -1,8 +1,9 @@
 # The menus' script machine
 
 `flash.script` runs the script language of the Flash menus as the C++ player does
-(`gameswf_action`, `gameswf_string`, `gameswf_timers` and `gameswf_xml`). This page is what the
-packages that offer functions to script write against.
+(`gameswf_action`, `gameswf_string` and `gameswf_timers`). This page is what the packages that offer
+functions to script write against. `new XML` and `new XMLNode` are not ported: they stop the
+program, and the stop names `frontier_xml_new` or `frontier_xml_node_new`.
 
 ## One function the game offers
 
@@ -21,7 +22,9 @@ fn get_frame_label<H: Storable>(
   `offer_all`.
 - **Arguments.** `call.args` holds `fn.arg(0)` onward, `call.args.len()` is `fn.nargs` and
   `call.this` is `fn.this_ptr`. `arg_text`, `arg_number`, `arg_whole` and `arg_flag` convert as
-  `to_string`, `to_number`, `toIntTruncate(to_number())` and `to_bool`.
+  `to_string`, `to_number`, `toIntTruncate(to_number())` and `to_bool`. Past the count they read what
+  lies below the arguments, as `fn.arg(n)` does; `arg` gives `Undefined` there. Ask `call.args.len()`
+  first where the C++ asks `fn.nargs`.
 - **Answer.** `result` starts as `Undefined`. Where the C++ writes no result, write none.
 - Every function carries `<H: Storable>`; without the bound the checker answers `view_escapes`.
 
@@ -56,3 +59,15 @@ matches on `what` and may call back into script with `call_function`. A test pas
 `set_member` and `get_member` act on objects. `begin_rows`, `begin_row`, `push_wide`, `set_total`
 and the rest of `call.blood` are the C++ `ListResult`. `disable_control` is
 `disableAuthoredControl`. `target(m)` is `fn.env->get_target()`.
+
+## Dropping what is unused
+
+The C++ counts references and drops an object with its last one. Here `drop_unused` finds what nobody
+refers to; things that only refer to each other stay, as they do there.
+
+- The player calls `tidy` once a frame, which drops only when enough is new, and `drop_unused` before
+  `key_event`, so that a listener nobody keeps is not told about the key. Both do nothing while a
+  script runs.
+- `hold` every `Value` kept outside the machine between scripts, such as a clip's event handler, and
+  `release` it when it is replaced. What a native keeps only until it returns needs neither.
+- A new clip is held from the start: `release(mut m, .Object(clip))` when it leaves the movie.

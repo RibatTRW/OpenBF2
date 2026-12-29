@@ -45,6 +45,8 @@ pub struct Object {
     env: u32,
     /// How far a String object's stated length differs from its narrow text (see words.blood).
     more: i32,
+    /// How many holders outside the machine it has (see unused.blood).
+    held: u32,
     made: u32,
 }
 
@@ -81,6 +83,12 @@ pub struct Machine<H> {
     keys: Keys,
     intervals: Members<Interval>,
     next_interval: u32,
+    /// Places of dropped things, used again by the next ones.
+    free_objects: Vec<u32>,
+    free_functions: Vec<u32>,
+    free_envs: Vec<u32>,
+    /// How many objects and functions the last `drop_unused` left.
+    left: u64,
     pub natives: Vec<Native<H>>,
     modules: Members<Value>,
     constructors: Members<Value>,
@@ -112,7 +120,8 @@ fn start_machine<H: Storable>(
         root: no_object(), lost: false, random: new_random(), fresh: no_members(),
         fresh_list: no_members(), fresh_words: no_members(), fresh_count: no_members(),
         fresh_truth: no_members(), fresh_paint: no_members(), keys: Keys { last: 0, listeners: [] },
-        intervals: no_members(), next_interval: 0, natives: [],
+        intervals: no_members(), next_interval: 0, free_objects: [], free_functions: [],
+        free_envs: [], left: 0, natives: [],
         modules: no_members(), constructors: no_members(), log: [],
         player: flash.natives.player.new_state(),
         game: flash.natives.game.new_state(),
@@ -180,14 +189,23 @@ pub fn log_line<H: Storable>(mut m: Machine<H>, line: str) {
 }
 pub fn take_log<H: Storable>(mut m: Machine<H>) -> Vec<str> { std.mem.replace(mut m.log, []) }
 
-fn make<H: Storable>(mut m: Machine<H>, kind: Kind) -> ObjectId {
-    let made: u32 = 1
-    m.objects.push(Object {
+fn blank_object(kind: Kind, made: u32) -> Object {
+    Object {
         kind: kind.clone(), items: [], members: no_members(), instance_prototype: no_object(),
         prototype: no_object(), constructor: no_function(), accessors: no_members(), env: 0, more: 0,
-        made,
-    })
-    ObjectId { at: (m.objects.len() - 1).to_u32(), made }
+        held: 0, made,
+    }
+}
+
+fn make<H: Storable>(mut m: Machine<H>, kind: Kind) -> ObjectId {
+    if m.free_objects.len() > 0 {
+        let at = m.free_objects.pop() ?? 0
+        let made = m.objects[at.to_u64()].made
+        m.objects[at.to_u64()].kind = kind.clone()
+        return ObjectId { at, made }
+    }
+    m.objects.push(blank_object(kind, 1))
+    ObjectId { at: (m.objects.len() - 1).to_u32(), made: 1 }
 }
 
 /// `new as_object`.

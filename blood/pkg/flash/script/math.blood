@@ -2,36 +2,56 @@
 namespace flash.script
 
 fn math_abs<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) { result = .Number(arg_number(m, call, 0).abs()) }
-fn math_acos<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) { result = .Number(std.f64.acos(arg_number(m, call, 0))) }
-fn math_asin<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) { result = .Number(std.f64.asin(arg_number(m, call, 0))) }
-fn math_atan<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) { result = .Number(std.f64.atan(arg_number(m, call, 0))) }
+fn math_acos<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let x = arg_number(m, call, 0)
+    result = .Number(library(x, exact_acos(x)))
+}
+fn math_asin<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let x = arg_number(m, call, 0)
+    result = .Number(library(x, exact_asin(x)))
+}
+fn math_atan<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let x = arg_number(m, call, 0)
+    result = .Number(library(x, exact_atan(x)))
+}
 fn math_ceil<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) { result = .Number(arg_number(m, call, 0).ceil()) }
 fn math_floor<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) { result = .Number(arg_number(m, call, 0).floor()) }
-fn math_log<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) { result = .Number(std.f64.ln(arg_number(m, call, 0))) }
+fn math_log<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let x = arg_number(m, call, 0)
+    result = .Number(library(x, exact_ln(x)))
+}
 fn math_sqrt<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) { result = .Number(arg_number(m, call, 0).sqrt()) }
-fn math_tan<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) { result = .Number(std.f64.tan(arg_number(m, call, 0))) }
+fn math_tan<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let x = arg_number(m, call, 0)
+    result = .Number(library(x, exact_tan(x)))
+}
+
+/// The C library's not-a-number has its sign set, which shows once a script writes it as text.
+fn library(given: f64, answer: f64) -> f64 {
+    if answer.is_nan() && !given.is_nan() { std.f64.from_bits(0xFFF8_0000_0000_0000) } else { answer }
+}
 
 /// The processor's sine and cosine leave a number of 2^63 or more as it is.
 fn too_far(x: f64) -> bool { x.is_finite() && x.abs() >= 9223372036854775808.0 }
 
 fn math_cos<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
     let x = arg_number(m, call, 0)
-    result = .Number(if too_far(x) { x } else { std.f64.cos(x) })
+    result = .Number(if too_far(x) { x } else { exact_cos(x) })
 }
 
 fn math_sin<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
     let x = arg_number(m, call, 0)
-    result = .Number(if too_far(x) { x } else { std.f64.sin(x) })
+    result = .Number(if too_far(x) { x } else { exact_sin(x) })
 }
 
 /// Either infinity gives not-a-number.
 fn math_exp<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
     let x = arg_number(m, call, 0)
-    result = .Number(if x.is_finite() { std.f64.exp(x) } else { x - x })
+    result = .Number(if x.is_finite() { exact_exp(x) } else { x - x })
 }
 
 fn math_atan2<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
-    result = .Number(std.f64.atan2(arg_number(m, call, 0), arg_number(m, call, 1)))
+    result = .Number(exact_atan2(arg_number(m, call, 0), arg_number(m, call, 1)))
 }
 
 fn math_max<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
@@ -47,7 +67,9 @@ fn math_min<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
 }
 
 fn math_pow<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
-    result = .Number(std.f64.pow(arg_number(m, call, 0), arg_number(m, call, 1)))
+    let x = arg_number(m, call, 0)
+    let y = arg_number(m, call, 1)
+    result = .Number(library(if x.is_nan() { x } else { y }, exact_pow(x, y)))
 }
 
 fn math_random<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {

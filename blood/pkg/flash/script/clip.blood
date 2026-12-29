@@ -47,11 +47,19 @@ pub fn set_clip_side<H: Storable>(
     mut m: Machine<H>, side: fn(mut Machine<H>, ObjectId, ClipCall, mut Option<Value>) -> (),
 ) { m.clip_side = side }
 
-/// A new clip with its own environment. The first one becomes the root.
+/// A new clip with its own environment. The first one becomes the root. The player gives it up with
+/// `release(mut m, .Object(clip))`; it goes once script no longer refers to it either.
 pub fn new_clip<H: Storable>(mut m: Machine<H>) -> ObjectId {
     let id = make(mut m, .Clip { text: .None })
-    m.objects[id.at.to_u64()].env = m.envs.len().to_u32()
-    m.envs.push(new_environment(id))
+    m.objects[id.at.to_u64()].held = 1
+    if m.free_envs.len() > 0 {
+        let e = m.free_envs.pop() ?? 0
+        m.objects[id.at.to_u64()].env = e
+        m.envs[e.to_u64()] = new_environment(id)
+    } else {
+        m.objects[id.at.to_u64()].env = m.envs.len().to_u32()
+        m.envs.push(new_environment(id))
+    }
     if is_no_object(m.root) { m.root = id }
     id
 }
