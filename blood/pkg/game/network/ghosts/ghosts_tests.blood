@@ -1,0 +1,85 @@
+// What the comparison with the C++ (checks/parts/receive.py) does not ask: the players and the score, which come in the
+// same messages under ids of their own (Game::registerStaticNetworkables, CreatePlayerEvent). What an update holds is
+// compared in checks/parts/players.py; here it only has to reach the right one.
+namespace game.network.ghosts
+
+/// A message at a tick with `count` parts, as GhostManager::transmit begins it.
+priv fn message(count: u32) -> net.BitStream {
+    let s = net.stream(200)
+    let _ = s.put(1, 1)
+    let _ = s.put(300, 32)
+    let _ = s.put(count, 8)
+    let _ = s.put(0, 1)
+    s
+}
+/// News of `net` that the server says is `bits` long, without starting over.
+priv fn news(mut s: net.BitStream, net: u32, bits: u32) {
+    let _ = s.put(1, 2)
+    let _ = s.put(net, 16)
+    let _ = s.put(0, 1)
+    let _ = s.put(bits, 11)
+}
+/// A player who lives, leads no squad and is connected: 31 bits.
+priv fn lives(mut s: net.BitStream) {
+    let _ = s.put(1, 28)
+    let _ = s.put(0b101, 3)
+}
+priv fn read(mut w: game.World, s: net.BitStream) -> bool {
+    let from = net.stream(0)
+    from.open(s.bytes[0..s.byte_count().to_u64()])
+    receive(mut w, mut from)
+}
+priv fn session() -> game.World {
+    let w = game.World.new()
+    let _ = game.rules.players.arrive(mut w, 2, "Bo", 2, false, true, 41)
+    w
+}
+priv fn bo(w: game.World) -> view game.rules.players.Player { game.rules.players.get(w, w.players.playing[0]) }
+
+test "the score and a player's update arrive with the messages about objects" {
+    let w = session()
+    let s = message(3)
+    // 212 tickets that bleed, for team 1.
+    news(mut s, 0x0201, 69)
+    let _ = s.put(0x400, 32)
+    let _ = s.put(0, 1)
+    let _ = s.put(212, 17)
+    let _ = s.put(1, 1)
+    let _ = s.put(0, 18)
+    news(mut s, 41, 31)
+    lives(mut s)
+    // Nobody has this id: it is passed over.
+    news(mut s, 77, 31)
+    lives(mut s)
+    assert read(mut w, s)
+    assert game.rules.players.teams.score(w, 1).tickets == 212
+    assert game.rules.players.teams.score(w, 1).bleeds
+    assert bo(w).living && bo(w).connected
+}
+
+test "a player's update that is longer than the server said ends the connection" {
+    let w = session()
+    let s = message(1)
+    news(mut s, 41, 30)
+    lives(mut s)
+    assert !read(mut w, s)
+    assert w.network.ghosts.error == 2
+}
+
+test "after the server stopped sending a player its next update starts anew" {
+    let w = session()
+    for place in 0..2u64 {
+        let s = message(1)
+        news(mut s, 41, 31)
+        lives(mut s)
+        assert read(mut w, s)
+        assert bo(w).newest == place
+    }
+    let s = message(2)
+    let _ = s.put(3, 2)
+    let _ = s.put(41, 16)
+    news(mut s, 41, 31)
+    lives(mut s)
+    assert read(mut w, s)
+    assert bo(w).newest == 0
+}
