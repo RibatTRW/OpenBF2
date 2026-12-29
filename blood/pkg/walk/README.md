@@ -80,6 +80,9 @@ Limits of the comparison:
 - The stand-ins in `engine.cpp` and `absent.cpp` replace the game rules, sound and animation.
 - The scenes hold no moving object but soldiers. In the game a vehicle can also stop a climber, or take the
   room a soldier needs to get on or off.
+- The soldiers carry nothing. The engine files a soldier by a radius that takes in what it carries, so a big
+  weapon or kit could change the order in which others meet it.
+- No scene with a ladder has a second soldier.
 - The stairs' layer for soldiers is a ramp. No mesh with real steps was found among those placed on gaza_2.
 - No material in the game is barbed wire, so that branch never ran.
 - The line that finds a ladder's foot does not look for a water surface's material.

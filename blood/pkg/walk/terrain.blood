@@ -79,17 +79,23 @@ priv fn on_land(land: Land, x: f32, z: f32) -> bool {
     -bound < x && x < bound && -bound < z && z < bound
 }
 
-/// The height of the water at (x, z) when the sea is `sea` high. Off the land it is zero.
-pub fn water_at(land: Land, sea: f32, x: f32, z: f32) -> f32 { if on_land(land, x, z) { sea } else { 0.0 } }
+/// The slot of the height map below (x, z) and the place on that map, or none where the land has no map.
+priv fn map_at(land: Land, x: f32, z: f32) -> Option<(u64, f32, f32)> {
+    if !on_land(land, x, z) { return .None }
+    let east = square_of(land, x)
+    let north = square_of(land, z)
+    let slot = slot_of(land, east, north)
+    if land.fields[slot] is .None { return .None }
+    .Some((slot, x - east.to_f32() * land.length, z - north.to_f32() * land.length))
+}
+
+/// The height of the water at (x, z) when the sea is `sea` high. Without a height map there it is zero.
+pub fn water_at(land: Land, sea: f32, x: f32, z: f32) -> f32 { if map_at(land, x, z) is .Some(_) { sea } else { 0.0 } }
 
 /// The ground at (x, z).
 pub fn ground_at(land: Land, x: f32, z: f32) -> Ground {
-    if on_land(land, x, z) {
-        let east = square_of(land, x)
-        let north = square_of(land, z)
-        if land.fields[slot_of(land, east, north)] is .Some(f) {
-            return ground_of(f, x - east.to_f32() * land.length, z - north.to_f32() * land.length)
-        }
+    if map_at(land, x, z) is .Some((slot, here_x, here_z)) && land.fields[slot] is .Some(f) {
+        return ground_of(f, here_x, here_z)
     }
     Ground { height: 0.0, normal: v3(0.0, 1.0, 0.0), material: 0 }
 }
