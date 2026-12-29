@@ -68,6 +68,9 @@ TEXTS = ["", "0", "1", "-1", "12", "3.5", "0x1F", "1e3", " 7", "7 ", "abc", "ABC
 NUMBERS = [0.0, -0.0, 1.0, -1.0, 2.0, 3.0, 0.5, -0.5, 1.5, 2.5, 0.1, 100.0, 255.0, 256.0, 65535.0, 65536.0, 1e6, 1e15, 1e16, 1e21, 1e300,
            1e-7, 1.0 / 3, 123456.789, 2147483647.0, 2147483648.0, -2147483648.0, -2147483649.0, 4294967295.0, 4294967296.0, 9.3e18,
            float("inf"), float("-inf"), float("nan"), 5e-324, 16777217.0, -123.456]
+EDGES = NUMBERS + TEXTS + [True, False, (2, b""), (3, b"")]
+# The C library's pow is one step off the nearest number here; exact.blood gives the nearest.
+LIBRARY_ROUNDS = ("pow", 1e21, "10")
 LIST_METHODS = ["push", "pop", "shift", "unshift", "join", "concat", "reverse", "slice", "splice", "sort", "toString"]
 TEXT_METHODS = ["split", "charAt", "charCodeAt", "concat", "indexOf", "lastIndexOf", "slice", "toLowerCase", "toUpperCase", "substr",
                 "substring", "toString", "fromCharCode"]
@@ -460,14 +463,14 @@ def library_case(r):
 
 
 def edge_cases():
-    """Every math function and every action on two values, on every pair of NUMBERS."""
+    """Every math function and every action on two values, on every pair of edge values."""
     told = lambda actions: actions + push(1) + push("say") + act(0x3D) + act(0x17)
     math = [(name, push(2) + push("Math") + act(0x1C) + push(name) + act(0x52)) for name in MATH if name != "random"]
     two = [(f"{code:02x}", act(code)) for code in sorted(set(TWO))]
     out = []
     for name, ending in math + two:
-        for n, x in enumerate(NUMBERS):
-            steps = b"".join(told(push(y) + push(x) + ending) for y in NUMBERS)
+        for n, x in enumerate(EDGES):
+            steps = b"".join(told(push(y) + push(x) + ending) for y in EDGES if (name, x, y) != LIBRARY_ROUNDS)
             out.append((f"{name}.{n}", "bare", [f"run 0 {(steps + act(0)).hex()}"]))
     return out
 
@@ -534,12 +537,17 @@ def movie_cases(data):
             for name, found in movie_scripts(data)]
 
 
+BUILT = set()
+
+
 def build_oracle(ctx):
+    """Built once in each run: a program kept from an earlier run may be older than its source."""
     out = ctx.work / "flash-script-oracle"
-    if out.exists():
-        return out
-    return ctx.cxx_compile([common.CHECKS / "cpp" / "flash_script.cpp", *[EXT / s for s in ENGINE]], FLAGS, out,
-                           includes=[EXT, EXT / "gameswf", CODE], link=LINK)
+    if out not in BUILT:
+        ctx.cxx_compile([common.CHECKS / "cpp" / "flash_script.cpp", *[EXT / s for s in ENGINE]], FLAGS, out,
+                        includes=[EXT, EXT / "gameswf", CODE], link=LINK)
+        BUILT.add(out)
+    return out
 
 
 def build_blood(ctx, name, mutations=()):
@@ -656,8 +664,9 @@ def random_row(ctx, oracle, program, tag, count=CASES):
 def edge_row(ctx, oracle, program, tag):
     cases = edge_cases()
     compared, out, _, different = compare_many(oracle, program, [(ctx.work / f"flash-script{tag}" / "edges", cases)], 60)
-    note = f"every math function and action on two values, each on {len(NUMBERS) ** 2:,} pairs; {out} left out"
-    return compared * len(NUMBERS), different, note
+    note = (f"every math function and action on two values, each on {len(EDGES) ** 2:,} pairs; "
+            f"left out: {out} the C++ crashes on, and pow(1e21, 10), which the C library rounds the other way")
+    return compared * len(EDGES) - 1, different, note
 
 
 def movie_row(ctx, oracle, program, tag):
@@ -685,7 +694,7 @@ def check(ctx, damaged):
     rows = [common.Row(NAME, "random scripts", cases=compared, differences=len(different),
                        note=note + report(ctx, tag, "random", different))]
     compared, different, note = edge_row(ctx, oracle, program, tag)
-    rows.append(common.Row(NAME, "numbers at the edges", cases=compared, differences=len(different),
+    rows.append(common.Row(NAME, "values at the edges", cases=compared, differences=len(different),
                            note=note + report(ctx, tag, "edges", different)))
     if not all((ctx.data / m).is_file() for m in MOVIES):
         return rows + [common.Row(NAME, "menu movies", note=f"no menu movies under {ctx.data}")]
