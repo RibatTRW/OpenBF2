@@ -1,9 +1,9 @@
 // Plays a script of calls on the HUD's blink controllers, colour tables, widescreen layout,
-// occupied-vehicle data and node, kit selection and ammunition display state, and prints every
-// field after each call. checks/programs/check_figures plays the same script in Blood and must
+// occupied-vehicle data and node, kit selection, ammunition and vehicle display state, and prints
+// every field after each call. checks/programs/check_figures plays the same script in Blood and must
 // print the same.
 //
-// Usage: figures <blink|colors|widescreen|occupied|kit|ammo> <script>
+// Usage: figures <blink|colors|widescreen|occupied|kit|ammo|vehicle> <script>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -41,6 +41,9 @@
 #include "External/BFMeme/NamedObjectRegistry.h"
 #include "Menu/HudKitSelection.h"
 #include "Menu/HudAmmo.h"
+#include "Menu/HudVehicleInformation.h"
+#include "Game/Objects/Game/Kit.h"
+#include "Game/Objects/IAbilityHudComp.h"
 #include "External/BFMeme/Pointer.h"
 #include "Menu/BF2HudManager.h"
 #include "Menu/HudInformationAdapter.h"
@@ -53,6 +56,11 @@
 #include "Scene/Object/PlayerManager.h"
 #endif
 #undef private
+#undef protected
+#define protected public
+static void setKitAbility(dice::hfe::world::Kit* kit, dice::hfe::world::IAbilityHudComp* ability) {
+    kit->m_abilityHudComponent = ability;
+}
 #undef protected
 using namespace dice::hfe::hud;
 #if !DEDICATED
@@ -68,6 +76,7 @@ namespace dice { namespace meme { TransformBoundsFilter transformBoundsFilter = 
 static std::string g_kit_trace;
 static bool g_ammo_positioned = false;
 static std::string g_ammo_trace;
+static std::string g_vehicle_trace;
 namespace dice { namespace meme { bool positionPointer(System*, Pointer*, float, float) { g_ammo_positioned = true; g_ammo_trace += 'P'; return true; } } }
 [[noreturn]] static void fixtureUnsupported(const char* name)
 {
@@ -687,6 +696,125 @@ void ammo(const char* path) {
     }
     delete a;
 }
+
+struct VehicleAbility : world::IAbilityHudComp {
+    bool heal_active = false, repair_active = false, ammo_active = false;
+    bool heal_sound = false, repair_sound = false, ammo_sound = false;
+    void addRef() override {}
+    int getRef() override { return 1; }
+    int release() override { return 0; }
+    void* queryInterface(unsigned) const override { return nullptr; }
+    void setObject(world::IObject*) override {}
+    world::IObject* getObject() const override { return nullptr; }
+    world::AbilityHudInfo* getHudInfo() override { return nullptr; }
+    void setHealingActive(bool) override {}
+    void setRepairingActive(bool) override {}
+    void setAmmoActive(bool) override {}
+    void setGetHealActive(bool v) override { g_vehicle_trace += 'h'; heal_active = v; }
+    void setGetRepairActive(bool v) override { g_vehicle_trace += 'r'; repair_active = v; }
+    void setGetAmmoActive(bool v) override { g_vehicle_trace += 'a'; ammo_active = v; }
+    bool isPlayingHealSound() const override { g_vehicle_trace += 'H'; return heal_sound; }
+    bool isPlayingRepairSound() const override { g_vehicle_trace += 'R'; return repair_sound; }
+    bool isPlayingAmmoSound() const override { g_vehicle_trace += 'M'; return ammo_sound; }
+    void forceStopAllSound() override {}
+};
+struct VehicleAdapter : HudInformationAdapter {
+    bool mine_value = false, mine_set = false;
+    std::string mine_key;
+    bool setBool(std::string key, bool value) override {
+        g_vehicle_trace += 'B'; mine_key = key; mine_value = value; mine_set = true; return true;
+    }
+};
+struct VehicleHud : BF2HudManager {
+    VehicleAdapter* adapter = nullptr;
+    world::Kit* kit = nullptr;
+    world::Kit* getPlayerKit(world::IPlayer*) override { g_vehicle_trace += 'K'; return kit; }
+    HudInformationAdapter* getInformationAdapter() override { return adapter; }
+};
+struct VehiclePlayers : world::PlayerManager {
+    world::IPlayer* result = nullptr;
+    world::IPlayer* getLocalHumanPlayer() override { g_vehicle_trace += 'P'; return result; }
+};
+struct VehicleLogic : LogicBoundary {
+    int status = 4;
+    void suicide() override {}
+    bool selectKitAndUnlockLevel(world::IPlayer*, int, int) override { return false; }
+    bool selectTeam(world::IPlayer*, int) override { return false; }
+    int getGameStatus() override { return status; }
+};
+
+void vehicle(const char* path) {
+    std::ifstream script(path);
+    std::string line;
+    VehiclePlayers players;
+    KitPlayer player;
+    VehicleLogic logic;
+    VehicleAdapter adapter;
+    VehicleAbility ability;
+    VehicleHud hud;
+    AmmoEvents events;
+    world::playerManager = &players;
+    gameLogic = &logic;
+    hudManager = &hud;
+    eventManager = &events;
+    hud.adapter = &adapter;
+    std::vector<unsigned char> kitStorage(sizeof(world::Kit), 0);
+    world::Kit* kit = reinterpret_cast<world::Kit*>(kitStorage.data());
+    setKitAbility(kit, nullptr);
+    hud.kit = kit;
+    HudVehicleInformation* v = new HudVehicleInformation;
+    auto resetWorld = [&]() {
+        players.result = nullptr; logic.status = 4; hud.kit = nullptr;
+        setKitAbility(kit, nullptr);
+        ability.heal_active = ability.repair_active = ability.ammo_active = false;
+        ability.heal_sound = ability.repair_sound = ability.ammo_sound = false;
+        adapter.mine_value = false; adapter.mine_set = false; adapter.mine_key.clear();
+        g_vehicle_trace.clear();
+    };
+    auto print = [&]() {
+        std::string warns;
+        for (int w : v->m_warningSources) warns += (warns.empty() ? "" : ",") + std::to_string(w);
+        if (warns.empty()) warns = "-";
+        std::printf("vehicle gui=%d a4=%d f170=%d f294=%d killed=%d health=%s armor=%s pass=%d turret=%d para=%d f020=%d f01c=%s f018=%s | close=%d%d%d | active=%d%d%d | warnings=%zu:%s | adapter=%d:%d:%s | trace=%s\n",
+            v->getGuiIndex(), v->m_field0a4, v->m_field170, v->m_field294 ? 1 : 0, v->m_killedState ? 1 : 0,
+            sb(v->m_playerHealth).c_str(), sb(v->m_vehicleArmor).c_str(), v->m_vehiclePassengersShow ? 1 : 0,
+            v->m_turretIconShow ? 1 : 0, v->m_usingParachute ? 1 : 0, v->m_field020 ? 1 : 0,
+            sb(v->m_field01c).c_str(), sb(v->m_field018).c_str(),
+            v->m_closeToMedic ? 1 : 0, v->m_closeToRepair ? 1 : 0, v->m_closeToAmmo ? 1 : 0,
+            ability.heal_active ? 1 : 0, ability.repair_active ? 1 : 0, ability.ammo_active ? 1 : 0,
+            v->m_warningSources.size(), warns.c_str(),
+            adapter.mine_set ? 1 : 0, adapter.mine_value ? 1 : 0,
+            adapter.mine_key.empty() ? "-" : adapter.mine_key.c_str(),
+            g_vehicle_trace.empty() ? "-" : g_vehicle_trace.c_str());
+    };
+    while (std::getline(script, line)) {
+        std::istringstream in(line);
+        std::string op; in >> op;
+        g_vehicle_trace.clear();
+        if (op == "new") {
+            delete v;
+            v = new HudVehicleInformation;
+            resetWorld();
+        } else if (op == "world") {
+            int has, status, kitp, abp, hs, rs, as;
+            in >> has >> status >> kitp >> abp >> hs >> rs >> as;
+            players.result = has ? reinterpret_cast<world::IPlayer*>(&player) : nullptr;
+            logic.status = status;
+            hud.kit = kitp ? kit : nullptr;
+            setKitAbility(kit, abp ? static_cast<world::IAbilityHudComp*>(&ability) : nullptr);
+            ability.heal_sound = hs != 0; ability.repair_sound = rs != 0; ability.ammo_sound = as != 0;
+        } else if (op == "warn") {
+            int id; in >> id; v->m_warningSources.insert(id);
+        } else if (op == "clear") v->clear();
+        else if (op == "reset") { int k; in >> k; v->reset(k != 0); }
+        else if (op == "medic") { int c; in >> c; v->setCloseToMedic(c != 0); }
+        else if (op == "repair") { int c; in >> c; v->setCloseToRepair(c != 0); }
+        else if (op == "ammo") { int c; in >> c; v->setCloseToAmmo(c != 0); }
+        else if (op == "gui") { (void)v->getGuiIndex(); }
+        print();
+    }
+    delete v;
+}
 } // namespace
 #endif
 
@@ -702,6 +830,7 @@ int main(int argc, char** argv) {
     else if (mode == "occupied") occupied(argv[2]);
     else if (mode == "kit") kit(argv[2]);
     else if (mode == "ammo") ammo(argv[2]);
+    else if (mode == "vehicle") vehicle(argv[2]);
     else return 2;
     return 0;
 #else
