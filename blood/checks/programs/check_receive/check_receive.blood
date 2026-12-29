@@ -1,0 +1,316 @@
+/// Plays a script of server messages against game.World and prints what was read, guessed and called after every step.
+/// checks/cpp/receive.cpp plays the same script with the C++ classes and must print the same.
+///
+/// Usage: check_receive play <script>
+namespace check_receive
+
+priv fn number(s: str) -> i32 { (std.num.parse_i64(s) ?? 0).to_i32() }
+priv fn word(s: str) -> u32 { (std.num.parse_i64(s) ?? 0).to_u32() }
+priv fn real(s: str) -> f32 { std.f32.from_bits(word(s)) }
+priv fn bits(f: f32) -> u32 { std.f32.to_bits(f) }
+priv fn yes(b: bool) -> u32 { if b { 1 } else { 0 } }
+priv fn vec_at(v: Vec<str>, i: u64) -> game.Vec3 { game.Vec3 { x: real(v[i]), y: real(v[i + 1]), z: real(v[i + 2]) } }
+priv fn mat_at(v: Vec<str>, i: u64) -> game.Mat4 {
+    let t = game.IDENTITY
+    for k in 0..12 { t.m[k / 3 * 4 + k % 3] = real(v[i + k]) }
+    t
+}
+priv fn show_place(t: game.Mat4) -> str {
+    let plain = true
+    for i in 0..16 { if bits(t.m[i]) != bits(game.IDENTITY.m[i]) { plain = false } }
+    if plain { return "I" }
+    let cells: Vec<str> = []
+    for row in 0..4 { for col in 0..3 { cells.push("${bits(t.m[row * 4 + col])}") } }
+    std.text.join(cells, ",")
+}
+priv fn vector(v: game.Vec3) -> str { " ${bits(v.x)} ${bits(v.y)} ${bits(v.z)}" }
+
+priv fn say(mut w: game.World, text: str) { w.check.notes.push(text.clone()) }
+
+/// What the script says of a template.
+struct Kind { response: bool, armour: Option<(f32, f32)>, net: str, info: game.network.ghosts.Info }
+
+priv fn class_named(name: str) -> game.objects.Class {
+    match name {
+        "Simple" => .Simple
+        "GenericFireArm" => .GenericFireArm
+        "Soldier" => .Soldier
+        "Parachute" => .Parachute
+        "SupplyObject" => .SupplyObject
+        "Kit" => .Kit
+        "PlayerControlObject" => .PlayerControlObject
+        "FreeCamera" => .FreeCamera
+        _ => .Bundle
+    }
+}
+priv fn declare(mut w: game.World, mut kinds: Vec<Kind>, v: Vec<str>) {
+    let last = w.objects.templates.len()
+    if v[0] == "entry" {
+        let i = game.objects.add_entry(mut w.objects.templates[last - 1], v[1])
+        w.objects.templates[last - 1].entries[i].input_id = number(v[2])
+        w.objects.templates[last - 1].entries[i].place = mat_at(v, 3)
+        return
+    }
+    let _ = game.objects.add_template(mut w, game.objects.Template {
+        name: v[1].clone(), number: last.to_u32() + 1, class: class_named(v[15]), kind: if v[3] == "S" { .Simple } else { .Bundle }
+        has_node: v[5] == "1", has_response: v[7] == "1"
+    })
+    if v[10] == "S" { w.network.soldiers.items = number(v[4]) }
+    let mode: game.network.ghosts.Mode = match v[12] { "linear" => .Linear, "off" => .Off, _ => .Still }
+    kinds.push(Kind {
+        response: v[7] == "1", armour: if v[8] == "-" { .None } else { .Some((real(v[8]), real(v[9]))) }, net: v[10].clone()
+        info: game.network.ghosts.Info { priority: real(v[11]), mode, unique: v[13] == "1", own_id: v[14] == "1" }
+    })
+}
+
+priv fn find(w: game.World, s: str) -> Option<game.objects.ObjectId> {
+    if s == "-" { return .None }
+    for o in w.objects.registered { if o.number == word(s) { return .Some(o.id) } }
+    .None
+}
+priv fn walk(w: game.World, id: game.objects.ObjectId, mut all: Vec<game.objects.ObjectId>) {
+    all.push(id)
+    let child = game.objects.get(w, id).child
+    while child is .Some(c) {
+        walk(w, c, mut all)
+        child = game.objects.get(w, c).sibling
+    }
+}
+
+/// False when `v` is no step for the world as a whole.
+priv fn world_step(mut w: game.World, kinds: Vec<Kind>, v: Vec<str>) -> bool {
+    match v[0] {
+        "new" => ()
+        "ways" => {
+            for n in 1..number(v[1]) + 1 { w.network.soldiers.ladders.push(n.to_u32()) }
+            for n in 1..number(v[2]) + 1 { w.network.soldiers.ziplines.push(n.to_u32()) }
+        }
+        "person" => {
+            if game.rules.players.from_number(w, number(v[1])).is_none() { let _ = game.rules.players.create(mut w, number(v[1]), "p${v[1]}") }
+            if game.rules.players.from_number(w, number(v[1])) is .Some(p) { w.players.list[p.at].remote = v[2] == "1" }
+        }
+        "local" => {
+            w.players.local = if v[1] == "-" { .None } else { game.rules.players.from_number(w, number(v[1])) }
+            w.network.ghosts.vehicle = find(w, v[2])
+            w.network.ghosts.body = find(w, v[3])
+        }
+        "times" => {
+            w.network.ghosts.behind = word(v[1])
+            w.network.ghosts.ahead = word(v[2])
+            w.network.ghosts.mode = if v[3] == "2" { .Off } else { .Linear }
+        }
+        "spawn" => {
+            let root = game.objects.create(mut w, word(v[1]).to_u64(), 0, .Some(mat_at(v, 3)))
+            let all: Vec<game.objects.ObjectId> = []
+            walk(w, root, mut all)
+            for id in all {
+                let t = game.objects.get(w, id).template
+                if kinds[t].armour is .Some((most, wreck)) {
+                    let armour = 3000 + game.objects.number_of(w, id).to_u64()
+                    game.network.ghosts.set_armour_limits(mut w, armour, most, wreck)
+                    game.objects.set_armour(mut w, id, .Some(armour))
+                }
+                match kinds[t].net {
+                    "S" => game.network.ghosts.attach(mut w, id, .Soldier, kinds[t].info)
+                    "O" => game.network.ghosts.attach(mut w, id, .Simple, kinds[t].info)
+                    "K" => game.network.ghosts.attach(mut w, id, .Kit, kinds[t].info)
+                    _ => ()
+                }
+            }
+            let net = game.network.add_object(mut w, root, word(v[2]))
+            say(mut w, "= known as $net")
+        }
+        "guess" => game.network.ghosts.guess(mut w, number(v[1]).to_f64() / 1000.0)
+        "message" => {
+            let bytes = std.text.from_hex(v[1]) catch { _ => [] }
+            let s = net.stream(0)
+            s.open(bytes)
+            let was = game.network.ghosts.receive(mut w, mut s)
+            say(mut w, "= read ${yes(was)}")
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn object_step(mut w: game.World, v: Vec<str>) {
+    let .Some(id) = find(w, v[1]) else { return say(mut w, "skip") }
+    match v[0] {
+        "gone" => {
+            if game.objects.get(w, id).net is .Some(net) { game.network.remove(mut w, net) }
+            game.objects.destroy_object(mut w, id)
+            return game.objects.delete_leaving(mut w)
+        }
+        "crew" => {
+            game.network.ghosts.set_player(mut w, id, game.rules.players.from_number(w, number(v[2])))
+            let i = game.network.ghosts.crew_at(mut w, id)
+            w.network.ghosts.crews[i].soldier = find(w, v[3])
+            w.network.ghosts.crews[i].kit = find(w, v[4])
+            return
+        }
+        "guns" => {
+            let weapons: Vec<game.network.ghosts.Weapon> = []
+            let i: u64 = 3
+            while i + 1 < v.len() {
+                if find(w, v[i]) is .Some(gun) { weapons.push(game.network.ghosts.Weapon { id: gun, item: number(v[i + 1]) }) }
+                i += 2
+            }
+            return game.network.ghosts.set_weapons(mut w, id, word(v[2]).to_u64(), weapons)
+        }
+        "untold" => {
+            if game.objects.get(w, id).net is .Some(net) { game.network.remove(mut w, net) }
+            return
+        }
+        "told" => {
+            let net = game.network.add_object(mut w, id, word(v[2]))
+            return say(mut w, "= known as $net")
+        }
+        "pooled" => {
+            let (on, off) = if v[2] == "1" { (game.objects.POOLED, 0u32) } else { (0u32, game.objects.POOLED) }
+            return game.objects.update_flags(mut w, id, on, off)
+        }
+        "stick" => {
+            if find(w, v[2]) is .Some(child) { game.objects.add_child(mut w, id, child) }
+            return
+        }
+        "free" => {
+            if game.objects.get(w, id).parent is .Some(parent) { game.objects.remove_child(mut w, parent, id) }
+            return
+        }
+        "fall" => {
+            w.network.soldiers.list[id.at].shown.ragdoll = v[2] == "1"
+            return
+        }
+        "node" => {
+            let node = 1000 + game.objects.number_of(w, id).to_u64()
+            let which: game.network.ghosts.Vector = match v[2] {
+                "0" => .Speed, "1" => .Push, "2" => .Drag, "3" => .Spin, "4" => .SpinPush, "5" => .SpinDrag, "6" => .LocalSpeed, _ => .LocalSpin
+            }
+            w.check.on = false
+            game.network.ghosts.set_vector(mut w, node, which, vec_at(v, 3))
+            game.network.ghosts.set_sleepiness(mut w, node, number(v[6]))
+            w.check.on = true
+            return
+        }
+        "points" => {
+            let armour = 3000 + game.objects.number_of(w, id).to_u64()
+            w.check.on = false
+            game.network.ghosts.set_points(mut w, armour, real(v[2]))
+            w.check.on = true
+            return
+        }
+        _ => ()
+    }
+    if !game.network.ghosts.is_ghost(w, id) { return say(mut w, "skip") }
+    match v[0] {
+        "again" => game.network.ghosts.start_again(mut w, id)
+        "owner" => game.network.ghosts.set_owner(mut w, id, number(v[2]))
+        "ours" => w.network.ghosts.list[id.at].ours = v[2] == "1"
+        "single" => {
+            w.network.ghosts.list[id.at].held = v[3] == "1"
+            game.network.ghosts.guess_one(mut w, id, real(v[2]))
+        }
+        _ => say(mut w, "unknown step")
+    }
+}
+
+priv fn print_state(mut w: game.World, mut out: Vec<str>) {
+    let g = w.network.ghosts
+    let s = "M ${g.tick} ${std.f64.to_bits(g.time)} ${g.bits} ${g.error} ${g.seen_move} ${g.control} active="
+    for n in g.active { s = "$s$n," }
+    out.push(s)
+    s = "D"
+    for d in g.descriptors {
+        s = "$s ${d.net}="
+        for group in d.groups {
+            for id in group { s = "$s${game.objects.number_of(w, id)}," }
+            s = "$s|"
+        }
+    }
+    out.push(s)
+    let all: Vec<game.objects.ObjectId> = []
+    for o in w.objects.registered { if game.network.ghosts.is_ghost(w, o.id) { all.push(o.id) } }
+    for id in all { print_object(mut w, id, mut out) }
+}
+priv fn print_object(mut w: game.World, id: game.objects.ObjectId, mut out: Vec<str>) {
+    let o = w.network.ghosts.list[id.at]
+    let net = game.objects.get(w, id).net ?? 0
+    let s = "O ${game.objects.number_of(w, id)} ${game.objects.get(w, id).flags} net=$net"
+    s = "$s at=${show_place(game.objects.placement(mut w, id))} in=${show_place(game.objects.placement_within(w, id))}"
+    s = "$s active=${yes(o.active)} owner=${o.owner} held=${yes(o.held)} guessed=${o.guessed}"
+    out.push("$s ring=${yes(o.ring.anew)},${o.ring.count},${o.ring.head},${o.ring.tail},${o.ring.now},${o.ring.before}")
+    if o.kind == .Soldier {
+        for r in w.network.soldiers.list[id.at].records {
+            s = "r ${bits(r.time)}${vector(r.place)}${vector(r.speed)}${vector(r.push)}${vector(r.drag)}${vector(r.local_speed)}"
+            s = "$s ${bits(r.facing)} ${bits(r.look_side)} ${bits(r.turn_left)} ${bits(r.look_up)} ${r.pose} ${r.wanted_pose} ${r.points} ${r.damage}"
+            s = "$s ${bits(r.forward)} ${bits(r.strafe)} ${r.item} ${r.pose_latch} ${bits(r.ability)} ${bits(r.stamina)}"
+            s = "$s ${yes(r.sprints)} ${yes(r.dives)} ${yes(r.swims)} ${yes(r.stowed)} ${r.zoom} ${r.weapon_state}"
+            out.push("$s ${r.ladder} ${bits(r.ladder_at)} ${r.zipline} ${bits(r.zipline_at)} ${yes(r.responds)} ${r.ammo}")
+        }
+        let n = w.network.soldiers.list[id.at].shown
+        s = "s ${bits(n.facing)} ${bits(n.look_side)} ${bits(n.turn_left)} ${bits(n.look_up)} ${n.pose} ${n.wanted_pose}"
+        s = "$s ${bits(n.forward)} ${bits(n.strafe)} ${yes(n.responds)} ${bits(n.stamina)} ${yes(n.sprints)} ${bits(n.ability)}"
+        out.push("$s ${yes(n.dives)} ${yes(n.swims)} ${yes(n.stowed)} ${n.item} ${n.pose_latch} ${n.ammo} ${n.ladder} ${n.zipline} ${yes(n.ragdoll)}")
+    }
+    if o.kind == .Simple {
+        for r in w.network.simple.list[id.at].records {
+            s = "r ${bits(r.time)}${vector(r.place)} ${bits(r.turn.x)} ${bits(r.turn.y)} ${bits(r.turn.z)} ${bits(r.turn.w)}"
+            s = "$s${vector(r.speed)}${vector(r.push)}${vector(r.drag)}${vector(r.spin)}${vector(r.spin_push)}${vector(r.spin_drag)}"
+            s = "$s${vector(r.local_speed)}${vector(r.local_spin)} ${r.points} ${yes(r.asleep)} ${r.stage}"
+            out.push("$s ${r.weapons[0]} ${r.weapons[1]} ${r.weapons[2]} ${r.trigger} ${yes(r.landed)} ${r.ammo} ${yes(r.ducks)}")
+        }
+        out.push("s ${w.network.simple.list[id.at].stage} ${yes(w.network.simple.list[id.at].landed)}")
+    }
+}
+
+priv fn write(out: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.text.join(out, "\n")
+    std.sys.Stdio.write_out(std.bytes.of_str("$text\n"))?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let script = std.sys.Fs.read_text(args[1]) catch { _ => return 2 }
+    let w = game.World.new()
+    let kinds: Vec<Kind> = []
+    let on = true
+    let out: Vec<str> = []
+    for line in std.text.split(script, "\n") {
+        if line.is_empty() { continue }
+        let v = std.text.split(line, " ")
+        if v[0] == "new" {
+            w = game.World.new()
+            w.objects.use_pool = false
+            w.check.on = true
+            w.network.ghosts.length_bits = if v[1] == "recording" { 13 } else { 11 }
+            kinds = []
+            on = true
+        }
+        if !on { continue }
+        if v[0] == "kind" || v[0] == "entry" {
+            declare(mut w, mut kinds, v)
+            out.push("> $line")
+            continue
+        }
+        if !world_step(mut w, kinds, v) { object_step(mut w, v) }
+        if !w.network.ghosts.fault.is_empty() {
+            // The C++ stops the game at this point.
+            out.push("fault")
+            std.sys.Stdio.write_err_bytes(std.bytes.of_str("${v[0]}: ${w.network.ghosts.fault}\n")) catch { _ => return 2 }
+            on = false
+            continue
+        }
+        out.push(if v[0] == "message" { "> message" } else { "> $line" })
+        for n in w.check.notes { out.push(n.clone()) }
+        w.check.notes.clear()
+        print_state(mut w, mut out)
+        if out.len() > 4000 {
+            write(out) catch { _ => return 2 }
+            out.clear()
+        }
+    }
+    if !out.is_empty() {
+        write(out) catch { _ => return 2 }
+    }
+    0
+}
