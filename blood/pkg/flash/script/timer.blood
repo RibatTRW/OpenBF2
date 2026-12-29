@@ -1,0 +1,82 @@
+/// setInterval and clearInterval. Follows gameswf_timers.cpp. The clip side gives both to clips.
+namespace flash.script
+
+struct Interval {
+    e: u32,
+    receiver: ObjectId,
+    method: str,
+    args: Vec<Value>,
+    /// Both are 32-bit floats in the C++.
+    milliseconds: f32,
+    last: f32,
+}
+
+/// The C++ hashes the four bytes of the number, which sets the order timers run in.
+@overflow(wrap)
+fn interval_hash(id: u32) -> u32 {
+    let h: u32 = 5381
+    for shift in [24u32, 16, 8, 0] { h = (h << 16) + (h << 6) - h + (id >> shift & 0xFF) }
+    h
+}
+
+/// setInterval(object, method, milliseconds, ...) or (method, milliseconds, ...); the second form
+/// has no object to call, so it only counts.
+pub fn set_interval<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if call.args.len() < 2 {
+        log_line(mut m, "error: set_interval needs atleast two args")
+        return
+    }
+    let receiver = if call.args[0] is .Object(id) { id } else { no_object() }
+    let first: u64 = if is_no_object(receiver) { 0 } else { 1 }
+    if call.args.len() < first + 2 {
+        log_line(mut m, "error: set_interval needs atleast three args")
+        return
+    }
+    let args: Vec<Value> = []
+    for i in first + 2..call.args.len() { args.push(call.args[i].clone()) }
+    let timer = Interval {
+        e: m.env, receiver, method: arg_text(m, call, first), args,
+        milliseconds: arg_number(m, call, first + 1).to_f32(), last: 0.0,
+    }
+    let id = m.next_interval
+    put_hashed(mut m.intervals, interval_hash(id), "$id", timer)
+    m.next_interval = id + 1
+    result = .Number(id.to_f64())
+}
+
+pub fn clear_interval<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if call.args.len() == 0 {
+        log_line(mut m, "error: set_interval needs one arg")
+        return
+    }
+    let id = arg_whole(m, call, 0).to_i64() & 0xFFFF_FFFF
+    forget(mut m.intervals, interval_hash(id.to_u32()), "$id")
+}
+
+/// `update_intervals`: runs what is due at `time`, the root movie's seconds. The table is read as
+/// it is at each step, since a timer may set and clear others. A new timer runs at once.
+pub fn run_intervals<H: Storable>(mut m: Machine<H>, time: f32) {
+    let i: u64 = 0
+    while i < m.intervals.table.len() {
+        let at = i
+        i += 1
+        if m.intervals.table[at].next == EMPTY { continue }
+        let .Some(timer) = m.intervals.table[at].value.clone() else { continue }
+        if !(timer.milliseconds * 0.001 < time - timer.last || timer.last == 0.0) { continue }
+        let kept = timer.clone()
+        kept.last = time
+        m.intervals.table[at].value = .Some(kept)
+        if is_no_object(timer.receiver) { continue }
+        m.call_super = no_function()
+        let .Some(.Function(f)) = get_member(mut m, timer.receiver, timer.method) else { continue }
+        if is_no_function(f) { continue }
+        // Pushed first to last, so the function reads them last to first.
+        for v in timer.args { push_operand(mut m, timer.e, v) }
+        let own = m.objects[timer.receiver.at.to_u64()].env
+        let e = if own != 0 { own } else { timer.e }
+        m.envs[e.to_u64()].super_constructor = m.call_super
+        let unused: Value = .Undefined
+        call_script(mut m, f, e, timer.receiver, timer.args.len().to_i32(), depth_of(m, timer.e) - 1, mut unused)
+        for _ in 0..timer.args.len() { let _ = pop_operand(mut m, timer.e) }
+    }
+}

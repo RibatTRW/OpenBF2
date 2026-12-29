@@ -1,0 +1,84 @@
+/// The Boolean, Number, Color and Object objects. Follows gameswf_action.cpp.
+namespace flash.script
+
+fn own_kind<H: Storable>(m: Machine<H>, call: Call) -> Kind {
+    if is_no_object(call.this) { return .Plain }
+    m.objects[call.this.at.to_u64()].kind.clone()
+}
+
+fn made_with<H: Storable>(mut m: Machine<H>, kind: Kind, members: Members<Value>) -> Value {
+    let id = make(mut m, kind)
+    m.objects[id.at.to_u64()].members = members.clone()
+    .Object(id)
+}
+
+fn object_new<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) { result = .Object(new_object(mut m)) }
+
+/// Without an argument the C++ leaves whatever the memory held; here it is 0.
+fn number_new<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let members = m.fresh_count.clone()
+    result = made_with(mut m, .Count { value: arg_number(m, call, 0) }, members)
+}
+
+fn number_value<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if own_kind(m, call) is .Count { value } { result = .Number(value) }
+}
+
+fn number_to_string<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if own_kind(m, call) is .Count { value } { result = .Object(new_text(mut m, number_text(value))) }
+}
+
+fn boolean_new<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let members = m.fresh_truth.clone()
+    result = made_with(mut m, .Truth { value: arg_flag(m, call, 0) }, members)
+}
+
+fn boolean_value<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if own_kind(m, call) is .Truth { value } { result = .Flag(value) }
+}
+
+fn boolean_to_string<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if own_kind(m, call) is .Truth { value } { result = .Object(new_text(mut m, if value { "true" } else { "false" })) }
+}
+
+fn color_new<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let clip = if arg(call, 0) is .Object(id) { id } else { no_object() }
+    let members = m.fresh_paint.clone()
+    result = made_with(mut m, .Paint { rgb: 0, clip }, members)
+}
+
+fn color_get<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if own_kind(m, call) is .Paint { rgb, clip: _ } { result = .Number(rgb.to_f64()) }
+}
+
+fn color_set<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if call.args.len() != 1 {
+        log_line(mut m, "Color:setRGB needs one argument")
+        return
+    }
+    let .Paint { rgb: _, clip } = own_kind(m, call) else { return }
+    if is_no_object(clip) { return }
+    let rgb = arg_whole(m, call, 0)
+    m.objects[call.this.at.to_u64()].kind = .Paint { rgb, clip }
+    // The C++ crashes on a target that is no clip.
+    if m.objects[clip.at.to_u64()].kind is .Clip { text: _ } { let _ = ask_clip(mut m, clip, .Tint { rgb }) }
+}
+
+fn offer_plain<H: Storable>(mut m: Machine<H>) {
+    let count = m.fresh.clone()
+    put(mut count, "toString", native_value(mut m, "toString", number_to_string))
+    put(mut count, "valueOf", native_value(mut m, "valueOf", number_value))
+    m.fresh_count = count.clone()
+    let truth = m.fresh.clone()
+    put(mut truth, "valueOf", native_value(mut m, "valueOf", boolean_value))
+    put(mut truth, "toString", native_value(mut m, "toString", boolean_to_string))
+    m.fresh_truth = truth.clone()
+    let paint = m.fresh.clone()
+    put(mut paint, "getRGB", native_value(mut m, "getRGB", color_get))
+    put(mut paint, "setRGB", native_value(mut m, "setRGB", color_set))
+    m.fresh_paint = paint.clone()
+    put(mut m.constructors, "Boolean", native_value(mut m, "Boolean", boolean_new))
+    put(mut m.constructors, "Number", native_value(mut m, "Number", number_new))
+    put(mut m.constructors, "Color", native_value(mut m, "Color", color_new))
+    put(mut m.constructors, "Object", native_value(mut m, "Object", object_new))
+}

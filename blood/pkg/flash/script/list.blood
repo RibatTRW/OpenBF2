@@ -1,0 +1,181 @@
+/// The Array object. Follows as_array_object in gameswf_action.cpp.
+namespace flash.script
+
+/// The receiver's place, or `None` where it is no list, which the C++ reads through anyway.
+fn own_list<H: Storable>(m: Machine<H>, id: ObjectId) -> Option<u64> {
+    if is_no_object(id) { return .None }
+    if m.objects[id.at.to_u64()].kind is .List { return .Some(id.at.to_u64()) }
+    .None
+}
+
+/// `new Array(...)`: the arguments are not used.
+fn list_new<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) { result = .Object(new_list(mut m)) }
+
+fn list_push<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let .Some(at) = own_list(m, call.this) else { return }
+    for v in call.args { m.objects[at].items.push(v.clone()) }
+    result = .Number(m.objects[at].items.len().to_f64())
+}
+
+fn list_pop<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let .Some(at) = own_list(m, call.this) else { return }
+    let size = m.objects[at].items.len()
+    if size == 0 { return }
+    result = m.objects[at].items[size - 1].clone()
+    m.objects[at].items.truncate(size - 1)
+}
+
+fn take_item<H: Storable>(mut m: Machine<H>, at: u64, i: i64) -> Value {
+    if i < 0 { return .Undefined }
+    m.objects[at].items.remove(i.to_u64()) ?? .Undefined
+}
+
+fn list_shift<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let .Some(at) = own_list(m, call.this) else { return }
+    if m.objects[at].items.len() == 0 { return }
+    result = take_item(mut m, at, 0)
+}
+
+/// Puts a value in place `i`; a place outside the list, where the C++ writes past it, is left out.
+fn put_item<H: Storable>(mut m: Machine<H>, at: u64, i: i64, value: Value) {
+    let size = m.objects[at].items.len().to_i64()
+    if i < 0 || i > size { return }
+    m.objects[at].items.push(.Undefined)
+    let k = size.to_u64()
+    while k > i.to_u64() {
+        m.objects[at].items[k] = m.objects[at].items[k - 1].clone()
+        k -= 1
+    }
+    m.objects[at].items[k] = value.clone()
+}
+
+fn list_unshift<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let .Some(at) = own_list(m, call.this) else { return }
+    for i in 0..call.args.len() { put_item(mut m, at, i.to_i64(), call.args[i]) }
+    result = .Number(m.objects[at].items.len().to_f64())
+}
+
+/// `join` writes its separator after every item, the last one too.
+fn list_join<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let .Some(at) = own_list(m, call.this) else { return }
+    let mark = if call.args.len() > 0 { arg_text(m, call, 0) } else { "," }
+    let text = ""
+    for v in m.objects[at].items { text = join(join(text, text_of(m, v)), mark) }
+    result = .Object(new_text(mut m, text))
+}
+
+fn list_to_string<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let .Some(at) = own_list(m, call.this) else { return }
+    let text = ""
+    let first = true
+    for v in m.objects[at].items {
+        if !first { text = "$text," }
+        first = false
+        text = join(text, text_of(m, v))
+    }
+    result = .Object(new_text(mut m, text))
+}
+
+fn list_reverse<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let .Some(at) = own_list(m, call.this) else { return }
+    m.objects[at].items.reverse()
+}
+
+/// Without a second argument the end leaves out the last item.
+fn list_slice<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let .Some(at) = own_list(m, call.this) else { return }
+    let size = m.objects[at].items.len().to_i32()
+    let start = 0
+    let end = size - 1
+    if call.args.len() > 0 { start = arg_whole(m, call, 0) }
+    if call.args.len() > 1 {
+        end = arg_whole(m, call, 1)
+        if end < 0 { end += size }
+        if end >= size { end = size - 1 }
+    }
+    let list = new_list(mut m)
+    // The C++ reads before the list where the start is below 0.
+    if start < 0 { start = 0 }
+    for i in start..end { push(mut m, list, m.objects[at].items[i.to_u64()].clone()) }
+    result = .Object(list)
+}
+
+/// Answers nothing; the script sees only the changed list.
+@overflow(wrap)
+fn list_splice<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    if call.args.len() < 2 {
+        log_line(mut m, "Array::splice needs atleast two arguments")
+        return
+    }
+    let .Some(at) = own_list(m, call.this) else { return }
+    let size = m.objects[at].items.len().to_i32()
+    let start = arg_whole(m, call, 0)
+    if start >= size { start = size - 1 }
+    let count = arg_whole(m, call, 1)
+    if start + count > size { count = size - start }
+    for _ in 0..count { let _ = take_item(mut m, at, start.to_i64()) }
+    for i in 2..call.args.len() { put_item(mut m, at, start.to_i64() + (i - 2).to_i64(), call.args[i]) }
+}
+
+fn list_concat<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let .Some(at) = own_list(m, call.this) else { return }
+    let list = new_list(mut m)
+    let all = m.objects[at].items.clone()
+    for v in call.args {
+        // The C++ takes every argument for a list.
+        if v is .Object(id) {
+            if own_list(m, id) is .Some(from) { for x in m.objects[from].items { all.push(x.clone()) } }
+        }
+    }
+    m.objects[list.at.to_u64()].items = all.clone()
+    result = .Object(list)
+}
+
+/// By text without regard to case; equal texts keep their order, as the C library's `qsort` does.
+fn list_sort<H: Storable>(mut m: Machine<H>, call: Call, mut result: Value) {
+    let .Some(at) = own_list(m, call.this) else { return }
+    let from: Vec<(str, Value)> = []
+    for v in m.objects[at].items { from.push((text_of(m, v), v.clone())) }
+    let size = from.len()
+    let run: u64 = 1
+    while run < size {
+        let into: Vec<(str, Value)> = []
+        let low: u64 = 0
+        while low < size {
+            let middle = if low + run < size { low + run } else { size }
+            let high = if middle + run < size { middle + run } else { size }
+            let a = low
+            let b = middle
+            while a < middle || b < high {
+                if b >= high || (a < middle && order_no_case(from[a].0, from[b].0) <= 0) {
+                    into.push(from[a].clone())
+                    a += 1
+                } else {
+                    into.push(from[b].clone())
+                    b += 1
+                }
+            }
+            low = high
+        }
+        from = into.clone()
+        run *= 2
+    }
+    for i in 0..size { m.objects[at].items[i] = from[i].1.clone() }
+}
+
+fn offer_lists<H: Storable>(mut m: Machine<H>) {
+    let all = m.fresh.clone()
+    put(mut all, "join", native_value(mut m, "join", list_join))
+    put(mut all, "concat", native_value(mut m, "concat", list_concat))
+    put(mut all, "reverse", native_value(mut m, "reverse", list_reverse))
+    put(mut all, "toString", native_value(mut m, "toString", list_to_string))
+    put(mut all, "pop", native_value(mut m, "pop", list_pop))
+    put(mut all, "push", native_value(mut m, "push", list_push))
+    put(mut all, "shift", native_value(mut m, "shift", list_shift))
+    put(mut all, "slice", native_value(mut m, "slice", list_slice))
+    put(mut all, "sort", native_value(mut m, "sort", list_sort))
+    put(mut all, "splice", native_value(mut m, "splice", list_splice))
+    put(mut all, "unshift", native_value(mut m, "unshift", list_unshift))
+    m.fresh_list = all.clone()
+    put(mut m.constructors, "Array", native_value(mut m, "Array", list_new))
+}
