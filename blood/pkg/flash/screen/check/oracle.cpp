@@ -597,6 +597,7 @@ int main(int argc, char** argv) {
             if (fontObj) {
                 sr_fontSetSize(s, fontObj, sz, al);
                 sr_fontForward16(s, fontObj, wt.c_str());
+                sr_fontSetField104(s, fontObj, 0);
                 sr_drawGlyphBitmap(s, fontObj, m6, col, 0);
                 sr_releaseFontHandle(s, fontObj);
             }

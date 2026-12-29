@@ -158,7 +158,14 @@ pub fn dif_parse(mut f: DifFont, raw: Vec<u8>) -> bool {
         if word.len() == 0 { break }
         if word == "header" {
             let (version, p2) = word_u32(bytes, pos, 0); pos = p2
-            let (name, p3) = next_word(bytes, pos); pos = p3
+            // C++ header names are read with getline, so multi-word display names keep the line.
+            let ns = pos
+            while ns < n && (bytes[ns] == 32 || bytes[ns] == 9 || bytes[ns] == 13 || bytes[ns] == 10) { ns = ns + 1 }
+            let ne = ns
+            while ne < n && bytes[ne] != 10 && bytes[ne] != 13 { ne = ne + 1 }
+            let name = std.text.from_utf8_lossy(bytes[ns..ne].to_vec())
+            let p3 = if ne < n { ne + 1 } else { ne }
+            pos = p3
             let (aw, p4) = word_u32(bytes, pos, 0); pos = p4
             let ah = aw
             if version > 1 {
@@ -340,6 +347,20 @@ pub fn dif_set_scale(mut f: DifFont, x: f32, y: f32, mut fr: FontRenderer) {
     fr.tech_index = if x > 1.0 { 1 } else { 0 }
 }
 
+/// Projects menu-local font pixels into the fitted menu viewport (DifFont::load).
+pub fn dif_set_viewport(mut f: DifFont, vx: u32, vy: u32, vw: u32, vh: u32) {
+    let _ = vx
+    let _ = vy
+    let p = mat4_identity()
+    if vw != 0 && vh != 0 {
+        p[0] = 2.0f32 / vw.to_f32()
+        p[5] = -2.0f32 / vh.to_f32()
+        p[12] = -1.0f32
+        p[13] = 1.0f32
+    }
+    f.projection = p
+}
+
 // ---------------------------------------------------------------------------
 // FontRenderer
 
@@ -490,7 +511,7 @@ pub fn font_object_recompute_window(mut o: FontObject, fonts: Vec<DifFont>) {
         if !(a - b <= box) { break }
         o.visible_count = o.visible_count + 1
     }
-    o.scroll_offset = -(f.scale_x * cells[o.first_visible.to_u64()].cell_left)
+    o.scroll_offset = -(f.scale_x * cells[o.first_visible.to_u64()].left)
 }
 
 pub fn font_object_set_scroll_index(mut o: FontObject, fonts: Vec<DifFont>, value: i32) {
