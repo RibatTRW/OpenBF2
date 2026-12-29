@@ -363,42 +363,34 @@ priv fn set_rotate_about_line(degrees: f32, axis: game.Vec3) -> game.Mat4 {
 
 /// Math/Quat.cpp slerp, the client arm: unordered dot takes the short way.
 pub fn slerp(a: Quat, b: Quat, t: f32) -> Quat {
-    let dot = b.z * a.z + b.y * a.y + a.x * b.x + b.w * a.w
-    if dot >= 0.0 {
-        let scale0: f32 = 0.0
-        let scale1: f32 = 0.0
-        if !(1.0 - dot > 0.000001) {
-            scale0 = 1.0 - t
-            scale1 = t
-        } else {
-            let c = dot
-            if dot < -1.0 { c = -1.0 } else if dot > 1.0 { c = 1.0 }
-            let theta = std.f32.acos(c)
-            let sin_theta = std.f32.sin(theta)
-            scale0 = std.f32.sin((1.0 - t) * theta) / sin_theta
-            scale1 = std.f32.sin(t * theta) / sin_theta
+    let dot = b.z * a.z + b.y * a.y + a.x * b.x + a.w * b.w
+    let flip = dot < 0.0
+    let near: f32 = if flip { dot + 1.0 } else { 1.0 - dot }
+    let first: f32 = 1.0 - t
+    let second = t
+    if near.to_f64() > 0.000001f64 {
+        let c = if flip { -dot } else { dot }
+        c = if c > 1.0 { 1.0 } else if c < -1.0 { -1.0 } else { c }
+        let angle: f64 = 0.0
+        if c < 1.0 && c > -1.0 {
+            let root = std.f32.sqrt((1.0f32 + c) * (1.0f32 - c))
+            angle = std.f64.atan2(root.to_f64(), c.to_f64())
         }
-        return Quat {
-            x: a.x * scale0 + b.x * scale1, y: a.y * scale0 + b.y * scale1
-            z: a.z * scale0 + b.z * scale1, w: a.w * scale0 + b.w * scale1
-        }
+        let stored = angle.to_f32()
+        let inverse = (1.0f64 / std.f64.sin(angle)).to_f32()
+        first = (std.f64.sin(((1.0f32 - t) * stored).to_f64()) * inverse.to_f64()).to_f32()
+        second = (std.f64.sin((stored * t).to_f64()) * inverse.to_f64()).to_f32()
     }
-    let scale0: f32 = 0.0
-    let scale1: f32 = 0.0
-    if !(dot + 1.0 > 0.000001) {
-        scale0 = 1.0 - t
-        scale1 = t
+    if flip {
+        Quat {
+            x: a.x * first - b.x * second, y: a.y * first - b.y * second
+            z: a.z * first - b.z * second, w: a.w * first - b.w * second
+        }
     } else {
-        let c = 0.0 - dot
-        if c < -1.0 { c = -1.0 } else if c > 1.0 { c = 1.0 }
-        let theta = std.f32.acos(c)
-        let sin_theta = std.f32.sin(theta)
-        scale0 = std.f32.sin((1.0 - t) * theta) / sin_theta
-        scale1 = std.f32.sin(t * theta) / sin_theta
-    }
-    Quat {
-        x: a.x * scale0 - b.x * scale1, y: a.y * scale0 - b.y * scale1
-        z: a.z * scale0 - b.z * scale1, w: a.w * scale0 - b.w * scale1
+        Quat {
+            x: a.x * first + b.x * second, y: a.y * first + b.y * second
+            z: a.z * first + b.z * second, w: a.w * first + b.w * second
+        }
     }
 }
 
