@@ -20,15 +20,18 @@ step "C++ reads the client's message" bash -c '"${CXX:-g++}" -std=gnu++14 -o "$1
 cd "$repo/blood" || exit 1
 step "Blood: types and ownership" "$blood" check pkg/bridge
 step "Blood: messages and recordings" "$blood" test pkg/bridge
-step "Blood: the test player builds" "$blood" build bridge.main -o "$out/bridge"
+step "Blood: the test player builds" "$blood" build bridge_check.main -o "$out/bridge"
+step "Blood reads the soldiers that the server's own code writes" bash -c '"${CXX:-g++}" -std=gnu++14 -o "$1/soldiers_test" "$2/tests/soldiers_test.cpp" &&
+    "$1/soldiers_test" "$1/made-up.bin" "$1/made-up.server" && "$1/bridge" soldiers "$1/made-up.bin" "$1/made-up.client" &&
+    "$1/bridge" compare "$1/made-up.server" "$1/made-up.client"' _ "$out" "$here"
 [ "${1:-}" = --live ] || { [ $failed = 0 ] && echo passed; exit $failed; }
 
 server=$(cd "$2" && pwd) || exit 1
 seconds=${3:-90}
 export BF2_BLOOD_BRIDGE=$out/bridge.sock
-rm -f "$out"/{bridge.sock,server.positions,client.positions,session.bin}
+rm -f "$out"/{bridge.sock,server.soldiers,client.soldiers,session.bin}
 (
-    cd "$server" && export BF2_BLOOD_BRIDGE_LOG=$out/server.positions TERM=xterm BF2_ROUND_TRACE=1 &&
+    cd "$server" && export BF2_BLOOD_BRIDGE_LOG=$out/server.soldiers TERM=xterm BF2_ROUND_TRACE=1 &&
     exec unshare -rn sh -c 'ip link set lo up; exec setpriv --pdeathsig KILL timeout -k 5 "$0" script -qec "exec ./bf2 +modPath mods/pr +ai 1 +config ${CONFIG:-mods/pr/settings/ssbots.con} +mapList ${MAPLIST:-mods/pr/settings/ml.con} 2>\"$1\"" /dev/null' \
         $((seconds + 200)) "$out/server.err" </dev/null >"$out/server.out" 2>&1
 ) &
@@ -36,9 +39,9 @@ job=$!
 trap 'kill $job 2>/dev/null; wait $job 2>/dev/null' EXIT
 
 step "play: spawn, turn, walk, fire, die, respawn" \
-    "$out/bridge" play "$seconds" --record "$out/session.bin" --positions "$out/client.positions"
+    "$out/bridge" play "$seconds" --record "$out/session.bin" --soldiers "$out/client.soldiers"
 step "the server is still running" kill -0 $job
-step "positions received equal the server's" "$out/bridge" compare "$out/server.positions" "$out/client.positions"
+step "soldiers received equal the server's: place, kit, weapon, aim and zoom" "$out/bridge" compare "$out/server.soldiers" "$out/client.soldiers"
 step "the recording reads back" "$out/bridge" check "$out/session.bin"
 
 # One damaged byte in the middle: the version byte of a message.

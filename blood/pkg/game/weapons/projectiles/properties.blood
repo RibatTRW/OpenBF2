@@ -1,0 +1,102 @@
+/// The properties of `ObjectTemplate` that a projectile's template has: ModuleWorldObjTemplGame.cpp, and of
+/// ModuleWorldObjTemplBase.cpp those that its body and its hits need.
+namespace game.weapons.projectiles
+
+/// See `game.objects.templates.reader.set`.
+pub fn set(mut w: game.World, template: u64, property: str, words: Vec<str>) -> bool {
+    if w.objects.templates[template].class != .GenericProjectile { return false }
+    let place = row(mut w, template)
+    if of_every_object(mut w.weapons.projectiles.templates.rows[place], property, words) { return false }
+    let known = of_projectile(mut w.weapons.projectiles.templates.rows[place], property, words)
+    known
+}
+
+/// What every simple object has. The family of those hears it too, so the answer to the reader stays no.
+priv fn of_every_object(mut t: ProjectileTemplate, property: str, words: Vec<str>) -> bool {
+    match property {
+        "physicstype" => t.body = body_of(words.get_cloned(0) ?? "")
+        "mass" => t.mass = float_of(words)
+        "drag" => t.drag = float_of(words)
+        "gravitymodifier" => t.gravity = float_of(words)
+        "othercollisionlod" => t.other_collision_lod = whole_of(words)
+        "material" => t.material = whole_of(words)
+        _ => return false
+    }
+    true
+}
+
+priv fn of_projectile(mut t: ProjectileTemplate, property: str, words: Vec<str>) -> bool {
+    match property {
+        "hasontimeeffect" => t.ends_with_effect = yes(words)
+        "timetolive" => t.time_to_live = spread(words.get_cloned(0) ?? "")
+        "invisible" => t.invisible = yes(words)
+        "mindamage" => t.min_damage = float_of(words)
+        "damage" => t.damage = float_of(words)
+        "damagemandownsoldiers" => t.damages_downed = yes(words)
+        "disttostartlosedamage" => t.loses_damage_from = float_of(words)
+        "disttomindamage" => t.loses_damage_to = float_of(words)
+        "damageowner" => t.damages_owner = yes(words)
+        "timetoremovetk" => t.team_kill_ends = float_of(words)
+        "addtoprojectilelist" => t.is_listed = yes(words)
+        "localpredictonclient" => t.guessed = yes(words)
+        "detonateafterprojectilestopped" => t.ends_at_rest = yes(words)
+        "detonateafterprojectilestoppedminspeed" => t.rest_speed = float_of(words)
+        "tracertemplate" => t.tracer = words.get_cloned(0) ?? ""
+        "tracerinterval" => t.tracer_interval = whole_of(words)
+        "tracerscaler" => t.tracer_scale = float_of(words)
+        "maxtracerscaler" => t.max_tracer_scale = float_of(words)
+        "mintracerscaler" => t.min_tracer_scale = float_of(words)
+        "tracersizemodifier" => t.tracer_size = float_of(words)
+        "tracerconvergedistance" => t.tracer_converges_at = float_of(words)
+        "armingdelay" => t.arm_after(float_of(words))
+        "startdelay" => t.start_delay = float_of(words)
+        "visibleon3dmap" => t.on_map = yes(words)
+        "3dmapicon" => t.map_icon = whole_of(words)
+        "acceleration" => t.acceleration = float_of(words)
+        "maxspeed" => t.max_speed = float_of(words)
+        "useprojectilecamera" => t.has_camera = yes(words)
+        "canpickup" => t.can_pick_up = yes(words)
+        // The scripts can name only the trail that the C++ shows under water.
+        "traileffecttemplate" => t.water_trail = words.get_cloned(0) ?? ""
+        _ => return false
+    }
+    true
+}
+
+/// It cannot go off for so many seconds after its launch.
+pub fn ProjectileTemplate.arm_after(mut t: ProjectileTemplate, seconds: f32) {
+    t.arming_delay = seconds
+    t.arming_ticks = (seconds * 30.0).to_i32()
+}
+
+// A word that does not read is taken for 0.
+priv fn float_of(words: Vec<str>) -> f32 { game.objects.templates.reader.number(words, 0) ?? 0.0 }
+priv fn whole_of(words: Vec<str>) -> i32 { game.objects.templates.reader.whole(words, 0) ?? 0 }
+priv fn yes(words: Vec<str>) -> bool { game.objects.templates.reader.yes_or_no(words, 0) ?? false }
+
+/// A name, or the number of one: Physics/PhysicsType.cpp.
+priv fn body_of(word: str) -> Option<BodyKind> {
+    match word {
+        "Point" | "1" => .Some(.Point)
+        "RotationalPoint" | "2" => .Some(.TurningPoint)
+        "Mesh" | "3" => .Some(.Mesh)
+        _ => .None
+    }
+}
+
+/// `CRD_UNIFORM/1/2/0`: how it is drawn, two numbers, and whether half of the draws are negative.
+priv fn spread(word: str) -> Spread {
+    let f = word.split("/")
+    let draw: Draw = match if f.len() > 0 { f[0].clone() } else { "" } {
+        "CRD_UNIFORM" => .Uniform
+        "CRD_EXPONENTIAL" => .Exponential
+        "CRD_NORMAL" => .Normal
+        _ => .Fixed
+    }
+    let rest: Vec<str> = []
+    for part in f { rest.push(part.clone()) }
+    Spread {
+        draw, value: game.objects.templates.reader.number(rest, 1) ?? 0.0, variation: game.objects.templates.reader.number(rest, 2) ?? 0.0
+        relative: game.objects.templates.reader.yes_or_no(rest, 3) ?? false
+    }
+}

@@ -46,7 +46,7 @@ def check(ctx, damaged):
     data = unpack(ctx)
     engine = oracle(ctx)
     ws = ctx.workspace(name, mutations=[DAMAGE] if damaged else [])
-    port = ctx.blood_build(ws, "meshes.main", ctx.work / "meshes" / name)
+    port = ctx.blood_build(ws, "meshes_check.main", ctx.work / "meshes" / name)
     results = {}
     try:
         for kind in check_meshes.KINDS:

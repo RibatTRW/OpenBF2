@@ -1,0 +1,250 @@
+/// Text styles following Code/BF2/External/BFMeme:
+/// Style, CenterAlignedStyle, RightAlignedStyle, SingleLineStyle, SizedStyles.
+namespace menu
+
+@derive(Copy, Show)
+pub enum StyleKind {
+    Left,
+    Center,
+    Right,
+    SingleLine,
+    Sized { max_width: f32 },
+    SingleLineSized { max_width: f32 },
+    RowDistance { row_distance: f32 },
+}
+
+pub struct StyleObj {
+    id: Id
+    name: str
+    font_name: str
+    scale: f32
+    has_shadow: bool
+    kind: StyleKind
+}
+
+/// Default fixed glyph metrics when no font file is loaded (8x12 monospace).
+pub fn default_glyph_metrics(ch: i32) -> GlyphMetrics {
+    if ch == 32 {
+        return GlyphMetrics { left_bearing: 0.0, width: 4.0, right_bearing: 0.0, height: 12.0, vertical_offset: -10.0 }
+    }
+    GlyphMetrics { left_bearing: 0.0, width: 7.0, right_bearing: 1.0, height: 12.0, vertical_offset: -10.0 }
+}
+
+pub fn default_font_height() -> f32 { 12.0 }
+
+pub fn style_position_glyph(scale: f32, metrics: GlyphMetrics, x: f32, y: f32) -> [f32; 2] {
+    if scale == 1.0 {
+        return [x, (metrics.vertical_offset.to_f64() + y.to_f64()).to_f32()]
+    }
+    let sx = (x.to_f64() * scale.to_f64()).to_f32()
+    let sy = (y.to_f64() * scale.to_f64()).to_f32()
+    let rx = (sx.to_f64() + 0.5).to_i32().to_f64() / scale.to_f64()
+    let ry = (sy.to_f64() + 0.5).to_i32().to_f64() / scale.to_f64()
+    [rx.to_f32(), (metrics.vertical_offset.to_f64() + ry).to_f32()]
+}
+
+pub fn style_string_width(text: str) -> f32 {
+    let w = 0.0f32
+    let n = text.len()
+    let i = 0u64
+    while i < n {
+        let m = default_glyph_metrics(text.byte(i).to_i32())
+        w = (((m.right_bearing.to_f64() + m.width.to_f64()) + m.left_bearing.to_f64()) + w.to_f64()).to_f32()
+        i += 1
+    }
+    w
+}
+
+/// Draws text using the given Style (Style.cpp 838900, CenterAlignedStyle.cpp 82F2D0, RightAlignedStyle.cpp 82F0B0).
+pub fn draw_styled_text(
+    mut sys: System,
+    style_id: Id,
+    node_name: str,
+    text: str,
+    bounds: Rect,
+    has_clip: bool,
+    clip: Rect,
+    ctx_idx: i32,
+) {
+    let kind = StyleKind.Left
+    let scale = 1.0f32
+    let has_shadow = false
+    if style_id.is_some() {
+        let idx = style_id.idx.to_u64()
+        if idx > 0 && idx <= sys.styles.len() {
+            if sys.styles[idx - 1].id.gen == style_id.gen {
+                kind = sys.styles[idx - 1].kind
+                scale = sys.styles[idx - 1].scale
+                has_shadow = sys.styles[idx - 1].has_shadow
+            }
+        }
+    }
+    match kind {
+        StyleKind.Left => draw_text_left(mut sys, node_name, text, bounds, has_clip, clip, ctx_idx, scale, has_shadow, false, 0.0),
+        StyleKind.SingleLine => draw_text_left(mut sys, node_name, text, bounds, has_clip, clip, ctx_idx, scale, has_shadow, true, 0.0),
+        StyleKind.Sized { max_width } => {
+            let b = Rect { x: bounds.x, y: bounds.y, w: if max_width > 0.0 { max_width } else { bounds.w }, h: bounds.h, z: bounds.z }
+            draw_text_left(mut sys, node_name, text, b, has_clip, clip, ctx_idx, scale, has_shadow, false, 0.0)
+        },
+        StyleKind.SingleLineSized { max_width } => {
+            let b = Rect { x: bounds.x, y: bounds.y, w: if max_width > 0.0 { max_width } else { bounds.w }, h: bounds.h, z: bounds.z }
+            draw_text_left(mut sys, node_name, text, b, has_clip, clip, ctx_idx, scale, has_shadow, true, 0.0)
+        },
+        StyleKind.RowDistance { row_distance } => draw_text_left(mut sys, node_name, text, bounds, has_clip, clip, ctx_idx, scale, has_shadow, false, row_distance),
+        StyleKind.Center => draw_text_center(mut sys, node_name, text, bounds, has_clip, clip, ctx_idx, scale),
+        StyleKind.Right => draw_text_right(mut sys, node_name, text, bounds, has_clip, clip, ctx_idx, scale),
+    }
+}
+
+priv fn draw_text_left(
+    mut sys: System,
+    node_name: str,
+    text: str,
+    bounds: Rect,
+    has_clip: bool,
+    clip: Rect,
+    ctx_idx: i32,
+    scale: f32,
+    has_shadow: bool,
+    single_line: bool,
+    extra_row: f32,
+) {
+    let pen_x = bounds.x
+    let right = (pen_x.to_f64() + bounds.w.to_f64()).to_f32()
+    let line_height = default_font_height() + extra_row
+    let pen_y = (line_height.to_f64() + bounds.y.to_f64()).to_f32()
+    let bottom = (bounds.y.to_f64() + bounds.h.to_f64()).to_f32()
+    let n = text.len()
+    let i = 0u64
+    while i < n {
+        let ch = text.byte(i).to_i32()
+        if ch == 13 {
+            pen_x = bounds.x
+        } else {
+            let next_line = ch == 10
+            if !next_line {
+                let m = default_glyph_metrics(ch)
+                pen_x = (m.left_bearing.to_f64() + pen_x.to_f64()).to_f32()
+                let pos = style_position_glyph(scale, m, pen_x, pen_y)
+                let gb = Rect { x: pos[0], y: pos[1], w: m.width, h: m.height, z: bounds.z }
+                if has_shadow {
+                    let sq = quad_from_rect(gb, has_clip, clip, Color.black())
+                    if !draw_context_character(mut sys, ctx_idx, node_name, ch, gb, mut sq) { return }
+                }
+                let gq = quad_from_rect(gb, has_clip, clip, Color.white())
+                if !draw_context_character(mut sys, ctx_idx, node_name, ch, gb, mut gq) { return }
+                let next_x = (m.right_bearing.to_f64() + m.width.to_f64()) + pen_x.to_f64()
+                pen_x = next_x.to_f32()
+                if next_x >= right.to_f64() {
+                    if single_line { return }
+                    pen_x = bounds.x
+                    next_line = true
+                }
+            }
+            if next_line {
+                if single_line { return }
+                let next_y = line_height.to_f64() + pen_y.to_f64()
+                pen_y = next_y.to_f32()
+                if next_y >= bottom.to_f64() { return }
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn draw_text_center(
+    mut sys: System,
+    node_name: str,
+    text: str,
+    bounds: Rect,
+    has_clip: bool,
+    clip: Rect,
+    ctx_idx: i32,
+    scale: f32,
+) {
+    let line_height = default_font_height()
+    let y = (line_height.to_f64() + bounds.y.to_f64()).to_f32()
+    let n = text.len()
+    let width = 0.0f32
+    let start = 0u64
+    let index = 0u64
+    while true {
+        let ch = if index < n { text.byte(index).to_i32() } else { 0 }
+        if ch != 0 && ch != 10 {
+            if ch != 13 {
+                let m = default_glyph_metrics(ch)
+                width = (((m.right_bearing.to_f64() + m.width.to_f64()) + m.left_bearing.to_f64()) + width.to_f64()).to_f32()
+            }
+            index += 1
+            continue
+        }
+        let x = ((bounds.w.to_f64() - width.to_f64()) * 0.5 + bounds.x.to_f64()).to_f32()
+        while start < index {
+            let gch = text.byte(start).to_i32()
+            if gch != 13 && gch != 10 {
+                let m = default_glyph_metrics(gch)
+                x = (m.left_bearing.to_f64() + x.to_f64()).to_f32()
+                let pos = style_position_glyph(scale, m, x, y)
+                let gb = Rect { x: pos[0], y: pos[1], w: m.width, h: m.height, z: bounds.z }
+                let gq = quad_from_rect(gb, has_clip, clip, Color.white())
+                if !draw_context_character(mut sys, ctx_idx, node_name, gch, gb, mut gq) { return }
+                x = ((m.right_bearing.to_f64() + m.width.to_f64()) + x.to_f64()).to_f32()
+            }
+            start += 1
+        }
+        if ch == 0 { return }
+        y = (line_height.to_f64() + y.to_f64()).to_f32()
+        start = index
+        width = 0.0
+        index += 1
+    }
+}
+
+priv fn draw_text_right(
+    mut sys: System,
+    node_name: str,
+    text: str,
+    bounds: Rect,
+    has_clip: bool,
+    clip: Rect,
+    ctx_idx: i32,
+    scale: f32,
+) {
+    let x = (bounds.x.to_f64() + bounds.w.to_f64()).to_f32()
+    let left = bounds.x
+    let line_height = default_font_height()
+    let y = (line_height.to_f64() + bounds.y.to_f64()).to_f32()
+    let bottom = (bounds.y.to_f64() + bounds.h.to_f64()).to_f32()
+    let idx = text.len().to_i64() - 1
+    while idx >= 0 {
+        let ch = text.byte(idx.to_u64()).to_i32()
+        if ch == 13 {
+            x = (bounds.x.to_f64() + bounds.w.to_f64()).to_f32()
+            idx -= 1
+            continue
+        }
+        let advance_y = false
+        if ch != 10 {
+            let m = default_glyph_metrics(ch)
+            x = (x.to_f64() - (m.right_bearing.to_f64() + m.width.to_f64())).to_f32()
+            let pos = style_position_glyph(scale, m, x, y)
+            let gb = Rect { x: pos[0], y: pos[1], w: m.width, h: m.height, z: bounds.z }
+            let gq = quad_from_rect(gb, has_clip, clip, Color.white())
+            if !draw_context_character(mut sys, ctx_idx, node_name, ch, gb, mut gq) { return }
+            let next_x = x.to_f64() - m.left_bearing.to_f64()
+            x = next_x.to_f32()
+            if next_x < left.to_f64() {
+                x = (bounds.x.to_f64() + bounds.w.to_f64()).to_f32()
+                advance_y = true
+            }
+        } else {
+            advance_y = true
+        }
+        if advance_y {
+            let next_y = line_height.to_f64() + y.to_f64()
+            y = next_y.to_f32()
+            if next_y >= bottom.to_f64() { return }
+        }
+        idx -= 1
+    }
+}

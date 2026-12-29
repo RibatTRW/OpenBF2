@@ -5,7 +5,7 @@
 /// looks along +Z and grows toward +X, and a positive pitch looks down.
 namespace bridge
 
-pub const VERSION: u8 = 1
+pub const VERSION: u8 = 2
 
 pub const STATE: u8 = 1
 pub const NAMES: u8 = 2
@@ -71,6 +71,23 @@ pub const INPUT_SIZE: u64 = 30
 @derive(Copy, Eq, Show)
 pub struct Vec3 { x: f32, y: f32, z: f32 }
 
+/// What a soldier wears and holds, and how far his upper body bends to follow his view.
+@derive(Copy, Eq, Show)
+pub struct Outfit {
+    /// The kit's template, as an index into `Tables.names`; `NONE` for the dead.
+    kit: u16
+    /// The number of the kit's own part in its mesh file, which holds every kit of a side.
+    kit_number: u8
+    /// The template of the weapon in hand; `NONE` for the dead.
+    weapon: u16
+    /// Degrees; a positive one looks down.
+    aim: f32
+    /// 0 is not aiming; 1 and up are the weapon's steps of aiming.
+    zoom: u8
+}
+
+pub fn no_outfit() -> Outfit { Outfit { kit: NONE, kit_number: 0, weapon: NONE, aim: 0.0, zoom: 0 } }
+
 @derive(Copy, Eq, Show)
 pub struct Entity {
     id: u16
@@ -83,6 +100,8 @@ pub struct Entity {
     /// Yaw, pitch, roll. A soldier's is where they look.
     rotation: Vec3
     health: f32
+    /// Only a soldier has one.
+    outfit: Outfit
 }
 
 @derive(Copy, Eq, Show)
@@ -277,6 +296,30 @@ priv fn finish(b: [u8], r: Reader) fails { Damaged } {
     if r.at != b.len() { fail Damaged { at: r.at } }
 }
 
+priv fn take_entity(b: [u8], mut r: Reader) -> Entity fails { Damaged } {
+    let e = Entity {
+        id: take_u16(b, mut r)?
+        kind: take_u8(b, mut r)?
+        team: take_u8(b, mut r)?
+        flags: take_u16(b, mut r)?
+        name: take_u16(b, mut r)?
+        position: take_vec3(b, mut r)?
+        rotation: take_vec3(b, mut r)?
+        health: take_f32(b, mut r)?
+        outfit: no_outfit()
+    }
+    if e.kind == SOLDIER {
+        e.outfit = Outfit {
+            kit: take_u16(b, mut r)?
+            kit_number: take_u8(b, mut r)?
+            weapon: take_u16(b, mut r)?
+            aim: take_f32(b, mut r)?
+            zoom: take_u8(b, mut r)?
+        }
+    }
+    e
+}
+
 /// The message's type: `STATE`, `NAMES`, and so on.
 pub fn kind_of(b: [u8]) -> u8 fails { Damaged } {
     let r = Reader { at: 0 }
@@ -301,18 +344,7 @@ pub fn read_state(b: [u8]) -> State fails { Damaged } {
         seconds_to_spawn: take_f32(b, mut r)?
     }
     let entities: Vec<Entity> = []
-    for _ in 0..take_u16(b, mut r)?.to_u64() {
-        entities.push(Entity {
-            id: take_u16(b, mut r)?
-            kind: take_u8(b, mut r)?
-            team: take_u8(b, mut r)?
-            flags: take_u16(b, mut r)?
-            name: take_u16(b, mut r)?
-            position: take_vec3(b, mut r)?
-            rotation: take_vec3(b, mut r)?
-            health: take_f32(b, mut r)?
-        })
-    }
+    for _ in 0..take_u16(b, mut r)?.to_u64() { entities.push(take_entity(b, mut r)?) }
     finish(b, r)?
     State { tick, tickets, owners, own, entities }
 }

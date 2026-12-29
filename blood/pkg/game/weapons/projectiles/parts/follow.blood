@@ -1,0 +1,274 @@
+/// Follow components: DefaultFollow and PreDestinedFollow.
+namespace game.weapons.projectiles.parts
+
+fn f_length(v: game.Vec3) -> f32 { std.f32.sqrt(v.x * v.x + v.y * v.y + v.z * v.z) }
+fn f_dot(a: game.Vec3, b: game.Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn f_cross(a: game.Vec3, b: game.Vec3) -> game.Vec3 {
+    game.Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+fn f_normalize(v: game.Vec3) -> game.Vec3 {
+    let lengthSquared = v.x * v.x + v.y * v.y + v.z * v.z
+    if std.f32.abs(lengthSquared - 1.0) >= 1.1920929e-7 {
+        if std.f32.abs(lengthSquared) < 1.1920929e-7 {
+            return game.NOWHERE
+        }
+        let inverse = 1.0f32 / std.f32.sqrt(lengthSquared)
+        return game.Vec3 { x: v.x * inverse, y: v.y * inverse, z: v.z * inverse }
+    }
+    v
+}
+fn f_clamp_unit(value: f32) -> f32 { if value < -1.0 { -1.0 } else if value > 1.0 { 1.0 } else { value } }
+
+fn f_rotation_matrix(degrees: f32, axis: game.Vec3) -> game.Mat4 {
+    let up = game.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    let line = axis
+    if std.f32.abs(line.x) < 0.1 && std.f32.abs(line.y) < 0.1 {
+        up.y = 1.0
+        up.z = 0.0
+    }
+    let forward = f_normalize(line)
+    let upward = f_normalize(up)
+    let right = f_normalize(f_cross(forward, upward))
+    let up2 = f_normalize(f_cross(right, forward))
+    right = f_normalize(f_cross(forward, up2))
+    let basis = game.Mat4 { m: [
+        right.x, right.y, right.z, 0.0,
+        up2.x, up2.y, up2.z, 0.0,
+        forward.x, forward.y, forward.z, 0.0,
+        0.0, 0.0, 0.0, 1.0
+    ] }
+    let inverse = game.Mat4.back(basis)
+    let radians = degrees * 0.017453292f32
+    let sine = std.f32.sin(radians)
+    let cosine = std.f32.cos(radians)
+    let rotation = game.Mat4 { m: [
+        cosine, -sine, 0.0, 0.0,
+        sine, cosine, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0
+    ] }
+    let m = inverse
+    let scratch = m
+    for col in 0..3 {
+        for row in 0..3 {
+            m.m[row * 4 + col] = ((rotation.m[col + 4] * scratch.m[row * 4 + 1]) + (rotation.m[col] * scratch.m[row * 4])) + (rotation.m[col + 8] * scratch.m[row * 4 + 2])
+        }
+    }
+    scratch = m
+    let out = m
+    for row in 0..4 {
+        for col in 0..3 {
+            let sum = ((scratch.m[row * 4] * basis.m[col]) + (scratch.m[row * 4 + 1] * basis.m[col + 4])) + (scratch.m[row * 4 + 2] * basis.m[col + 8])
+            out.m[row * 4 + col] = if row == 3 { sum + basis.m[12 + col] } else { sum }
+        }
+    }
+    out
+}
+
+fn f_rotate(mut w: game.World, id: game.objects.ObjectId, degrees: f32, axis_offset: u64) {
+    let has_parent = game.objects.get(w, id).parent.is_some()
+    let transformation = if has_parent { game.objects.placement_within(w, id) } else { game.objects.placement(mut w, id) }
+    let out = transformation
+    if std.f32.abs(degrees) > 1.1920929e-7 {
+        let axis = game.Vec3 { x: transformation.m[axis_offset], y: transformation.m[axis_offset + 1], z: transformation.m[axis_offset + 2] }
+        let adjustment = f_rotation_matrix(degrees, axis)
+        let original = transformation
+        for col in 0..3 {
+            for row in 0..3 {
+                out.m[row * 4 + col] = ((adjustment.m[col + 4] * original.m[row * 4 + 1]) + (adjustment.m[col] * original.m[row * 4])) + (adjustment.m[col + 8] * original.m[row * 4 + 2])
+            }
+        }
+    }
+    if game.objects.get(w, id).parent.is_some() {
+        game.objects.set_placement_within(mut w, id, out)
+    } else {
+        game.objects.set_placement(mut w, id, out)
+    }
+}
+
+fn f_horizontal_basis(v: game.Mat4) -> game.Mat4 {
+    let out = v
+    let forward = game.Vec3 { x: out.m[8], y: out.m[9], z: out.m[10] }
+    let up = game.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    let right = f_normalize(f_cross(up, forward))
+    let corrected = f_normalize(f_cross(forward, right))
+    out.m[0] = right.x; out.m[1] = right.y; out.m[2] = right.z
+    out.m[4] = corrected.x; out.m[5] = corrected.y; out.m[6] = corrected.z
+    out
+}
+
+fn f_downward_basis(v: game.Mat4) -> game.Mat4 {
+    let out = v
+    let forward = game.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+    let right0 = game.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    let up = f_normalize(f_cross(forward, right0))
+    let right = f_normalize(f_cross(up, forward))
+    out.m[0] = right.x; out.m[1] = right.y; out.m[2] = right.z
+    out.m[4] = up.x; out.m[5] = up.y; out.m[6] = up.z
+    out.m[8] = forward.x; out.m[9] = forward.y; out.m[10] = forward.z
+    out
+}
+
+pub fn default_follow_update(mut w: game.World, id: game.objects.ObjectId, _seconds: f32) {
+    let c = match game.weapons.projectiles.get(w, id).parts.follow.clone() {
+        .Some(.Default(c)) => c
+        _ => return
+    }
+    if target_present(w, c.target) && c.delay_tick <= w.tick {
+        let target_id = game.objects.find_weak(w, c.target ?? game.objects.weak(w, id))
+        if target_id is .Some(t) { default_follow_target(mut w, id, c, t) }
+    }
+}
+
+pub fn default_follow_target(mut w: game.World, id: game.objects.ObjectId, c: DefaultFollow, target: game.objects.ObjectId) {
+    let out = DefaultFollow {
+        max_yaw: c.max_yaw, max_pitch: c.max_pitch, change_yaw: c.change_yaw, change_pitch: c.change_pitch
+        min_dist: c.min_dist, yaw_turn: c.yaw_turn, pitch_turn: c.pitch_turn, target: c.target
+        delay_tick: c.delay_tick, initial_speed_magnitude: c.initial_speed_magnitude, first_follow: c.first_follow
+        previous_speed: c.previous_speed, terminal: c.terminal, kill_distance_reached: c.kill_distance_reached
+    }
+    if out.terminal {
+        return
+    }
+    let projectile_position = game.objects.position(mut w, id)
+    let first_target_position = game.objects.position(mut w, target)
+    let direction = game.Vec3 {
+        x: first_target_position.x - projectile_position.x
+        y: first_target_position.y - projectile_position.y
+        z: first_target_position.z - projectile_position.z
+    }
+    let distance = f_length(direction)
+    let transformation = game.objects.placement(mut w, id)
+    let local = game.Vec3 {
+        x: transformation.m[0] * direction.x + transformation.m[1] * direction.y + transformation.m[2] * direction.z
+        y: transformation.m[4] * direction.x + transformation.m[5] * direction.y + transformation.m[6] * direction.z
+        z: transformation.m[8] * direction.x + transformation.m[9] * direction.y + transformation.m[10] * direction.z
+    }
+    if distance != 0.0 {
+        let inverse = 1.0f32 / distance
+        local.x *= inverse
+        local.y *= inverse
+        local.z *= inverse
+    }
+    let yawAngle = std.f32.asin(f_clamp_unit(local.x)) * 57.2957763671875
+    let pitchAngle = std.f32.abs(std.f32.asin(f_clamp_unit(local.y)) * 57.2957763671875)
+    if !(local.z > 0.0) {
+        out.yaw_turn = 0.0
+        out.pitch_turn = 0.0
+    } else {
+        let yaw = out.max_yaw
+        let absoluteYaw = std.f32.abs(yawAngle)
+        if yaw > absoluteYaw { yaw = absoluteYaw }
+        out.yaw_turn = if local.x < 0.0 { -yaw } else { yaw }
+        let pitch = out.max_pitch
+        if pitch > pitchAngle { pitch = pitchAngle }
+        out.pitch_turn = if local.y > 0.0 { -pitch } else { pitch }
+    }
+    if out.pitch_turn == 0.0 && out.yaw_turn == 0.0 {
+        put_follow(mut w, id, .Default(out))
+        return
+    }
+    f_rotate(mut w, id, out.pitch_turn, 0)
+    f_rotate(mut w, id, out.yaw_turn, 4)
+    let aligned = game.objects.placement(mut w, id)
+    let node = game.weapons.projectiles.speed_of(w, id)
+    if node is .Some(_) {
+        let currentSpeed = if game.weapons.projectiles.speed_of(w, id) is .Some(v) { v } else { game.NOWHERE }
+        let currentMagnitude = f_length(currentSpeed)
+        if out.first_follow {
+            out.initial_speed_magnitude = currentMagnitude
+            out.first_follow = false
+            out.previous_speed = currentSpeed
+        } else if f_dot(currentSpeed, out.previous_speed) < 0.0 {
+            out.terminal = true
+            game.weapons.projectiles.set_speed(mut w, id, game.Vec3 { x: 0.0, y: -1.0, z: 0.0 })
+            game.objects.update_flags(mut w, id, 0, 0x1000)
+            aligned = f_downward_basis(aligned)
+            game.objects.set_placement(mut w, id, aligned)
+            collision_say(mut w, "handleMessage 5")
+            put_follow(mut w, id, .Default(out))
+            return
+        } else {
+            out.previous_speed = currentSpeed
+        }
+    }
+    aligned = f_horizontal_basis(aligned)
+    game.objects.set_placement(mut w, id, aligned)
+    if node is .Some(_) {
+        let speed = f_length(if game.weapons.projectiles.speed_of(w, id) is .Some(v) { v } else { game.NOWHERE })
+        let final_place = game.objects.placement(mut w, id)
+        let redirected = game.Vec3 { x: final_place.m[8] * speed, y: final_place.m[9] * speed, z: final_place.m[10] * speed }
+        game.weapons.projectiles.set_speed(mut w, id, redirected)
+    }
+    put_follow(mut w, id, .Default(out))
+}
+
+pub fn default_follow_activate(mut w: game.World, id: game.objects.ObjectId) {
+    let c = match game.weapons.projectiles.get(w, id).parts.follow.clone() {
+        .Some(.Default(c)) => c
+        _ => return
+    }
+    let out = DefaultFollow {
+        max_yaw: c.max_yaw, max_pitch: c.max_pitch, change_yaw: c.change_yaw, change_pitch: c.change_pitch
+        min_dist: c.min_dist, yaw_turn: c.yaw_turn, pitch_turn: c.pitch_turn, target: .None
+        delay_tick: c.delay_tick, initial_speed_magnitude: 0.0, first_follow: true
+        previous_speed: game.NOWHERE, terminal: false, kill_distance_reached: c.kill_distance_reached
+    }
+    put_follow(mut w, id, .Default(out))
+}
+
+pub fn predestined_update(mut w: game.World, id: game.objects.ObjectId, seconds: f32) {
+    let c = match game.weapons.projectiles.get(w, id).parts.follow.clone() {
+        .Some(.PreDestined(c)) => c
+        _ => return
+    }
+    if target_present(w, c.target) && c.delay_tick <= w.tick {
+        predestined_target(mut w, id, c, seconds)
+    }
+}
+
+pub fn predestined_target(mut w: game.World, id: game.objects.ObjectId, c: PreDestinedFollow, _seconds: f32) {
+    let out = PreDestinedFollow {
+        target: c.target, delay_tick: c.delay_tick, first_follow: c.first_follow
+        launch_speed: c.launch_speed, launch_world_time: c.launch_world_time
+        debug_points: c.debug_points.clone(), debug_point_counter: c.debug_point_counter
+    }
+    let debug = false
+    if out.first_follow {
+        out.first_follow = false
+        out.launch_world_time = world_time(w).to_f32()
+        if game.weapons.projectiles.speed_of(w, id) is .Some(v) { out.launch_speed = v }
+        if !debug {
+            put_follow(mut w, id, .PreDestined(out))
+            return
+        }
+        out.debug_points.clear()
+    } else {
+        if !debug {
+            put_follow(mut w, id, .PreDestined(out))
+            return
+        }
+        out.debug_point_counter += 1
+        if out.debug_point_counter > 5 {
+            out.debug_point_counter = 0
+            out.debug_points.push(game.objects.position(mut w, id))
+        }
+    }
+    if debug {
+        let _ = world_time(w)
+        let _ = game.objects.position(mut w, id)
+    }
+    put_follow(mut w, id, .PreDestined(out))
+}
+
+pub fn predestined_activate(mut w: game.World, id: game.objects.ObjectId) {
+    let c = match game.weapons.projectiles.get(w, id).parts.follow.clone() {
+        .Some(.PreDestined(c)) => c
+        _ => return
+    }
+    let out = PreDestinedFollow {
+        target: .None, delay_tick: c.delay_tick, first_follow: true, launch_speed: c.launch_speed
+        launch_world_time: c.launch_world_time, debug_points: c.debug_points.clone(), debug_point_counter: c.debug_point_counter
+    }
+    put_follow(mut w, id, .PreDestined(out))
+}

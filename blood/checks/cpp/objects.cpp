@@ -340,7 +340,7 @@ static const struct { const char* name; unsigned id; } classes[] = {
     {"GenericFireArm", CID_GenericFireArmTemplate}, {"EffectBundle", CID_EffectBundleTemplate},
     {"AirDraftEffectBundle", CID_AirDraftEffectBundleTemplate}, {"WheelEffectBundle", CID_WheelEffectBundleTemplate},
     {"OverheadCamera", CID_OverheadCameraTemplate}, {"Zipline", CID_ZiplineTemplate},
-    {"GrapplingHookRope", CID_GrapplingHookRopeTemplate}, {"GenericProjectile", CID_GenericProjectileTemplate}};
+    {"GrapplingHookRope", CID_GrapplingHookRopeTemplate}};
 static unsigned class_id(const string& name)
 {
     for (const auto& c : classes) if (name == c.name) return c.id;
@@ -352,6 +352,11 @@ template <class Base> struct Tested : Base
     template <class T> explicit Tested(const T* t) : Base(t) {}
     // A deleted object keeps its memory, so that a pointer that is left over can be told from a new object.
     static void operator delete(void*) {}
+    void handleFrameUpdate(float dt)
+    {
+        Base::handleFrameUpdate(dt);
+        called("frame", text("frame %u ", bits(dt)), this->getObjectId());
+    }
     unsigned getClassID() const
     {
         const unsigned id = this->getTemplate()->getClassID();
@@ -454,6 +459,16 @@ static bool pooled_below(IObject* o)
     if (pooled(o)) return true;
     for (IObject* c = o->m_child; c; c = c->m_sibling) if (pooled_below(c)) return true;
     return false;
+}
+
+static bool has_seat(IObject* o) { return o->getTemplate()->getClassID() == CID_PlayerControlObjectTemplate; }
+static void carried(IObject* o, vector<IObject*>& out)
+{
+    for (IObject* c = o->m_child; c; c = c->m_sibling)
+    {
+        if (c->getNetworkable() && !has_seat(c)) out.push_back(c);
+        carried(c, out);
+    }
 }
 
 static ObjectPredicator* predicator(const string& s)
@@ -673,7 +688,7 @@ static void run(const string& step, const char* inside)
     if (op == "netadd")
     {
         const unsigned short wanted = flag_word(w[2]);
-        SKIP_IF(o->getParent() && o->getTemplate()->getClassID() != CID_PlayerControlObjectTemplate);
+        SKIP_IF(o->getParent() && !has_seat(o));
         SKIP_IF(o->getNetworkable() && o->getNetworkable()->m_networkableId);
         for (const auto& known : network->getObjectMap()) SKIP_IF(wanted && known.first >= wanted && known.first <= wanted + 40);
         vector<IPlayerControlObject*> seats;
@@ -683,6 +698,11 @@ static void run(const string& step, const char* inside)
             IObject* p = static_cast<IObject*>(s->queryInterface(IID_IObject));
             SKIP_IF(!p->getNetworkable() || p->getNetworkable()->m_networkableId);
         }
+        // What an object carries is written into its record, and the records belong to blood/pkg/game/network/ghosts.
+        vector<IObject*> parts;
+        carried(o, parts);
+        for (IObject* p : parts) SKIP_IF(p->getNetworkable()->m_networkableId);
+        for (IObject* p : parts) p->setComponent(io::IID_INetworkable, 0);
         // The C++ keeps the first tree it sees of each template as the plan for all, and reads past it for a larger one.
         network->m_networkedTemplates.clear();
         note("= known as ", network->addObject(o, wanted));

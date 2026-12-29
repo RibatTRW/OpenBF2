@@ -37,8 +37,8 @@ Write in your own folder. Put fields in its `State`, with their first value in `
 `package.blood` already know every folder. What an object of yours needs beyond `Object` goes into your `State` too, with the
 object's id beside it.
 
-A class of its own, such as `Kind.Projectile`, gets its functions from the object core: `init`, `destroy`, `sleep` and the
-others ask your folder, and your function calls `base_init` and so on where the C++ calls the class above.
+A class of its own, such as `Kind.Projectile` or `Kind.FireArm`, gets its functions from the object core: `init`, `destroy`,
+`sleep` and the others ask your folder, and your function calls `base_init` and so on where the C++ calls the class above.
 
 A case of `Kind`, `Class`, `What`, `Listener` or `About`, a field in `Template` and a `Dep` are for one person to add, so that
 two parts never change `objects/state.blood`, `events.blood` or `package.blood` at the same time.
@@ -90,10 +90,15 @@ BLOOD=<blood tool> checks/parity.py --only objects,ammunition
 The second one plays the same random scripts on the C++ classes and on this folder. After every step both print each call that
 was made and every field, and all lines have to be the same. The C++ side stands in for what is not here yet: physics nodes,
 collision meshes and components are tables of functions that print their name. So it shows that they are called, in what order and
-with what, not what they do.
+with what, not what they do. What firearms and projectiles do differently from a bundle is compared by the parts that fill them.
 
 A system that is filled in later keeps its `game.check.note` lines, or this check no longer sees the calls to it. When it needs
 fields of its own compared, print them in `checks/cpp/objects.cpp` and in `checks/programs/check_objects`.
 
 Not here, although the C++ classes have it: line tests, cullers and portals, latency compensation, bounding boxes, decals,
-console output, and everything that only runs on the server.
+console output, and everything that only runs on the server. Two gaps that a later part has to close:
+
+- A child whose template names a part of its parent's collision mesh (`collision_part`) does not get that part as its mesh. The
+  C++ does this at the end of `Bundle::init`.
+- When the server gives an id that another object still has, `game.network.add_object` gives 0 and goes on. The C++ reports an
+  error that ends the game.

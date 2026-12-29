@@ -1,0 +1,642 @@
+/// One projectile from its launch to its end, after GenericProjectile.cpp as the client runs it.
+///
+/// What the object core asks of it is in object.blood.
+namespace game.weapons.projectiles
+
+const START: i32 = 0
+const STOP: i32 = 1
+/// Its time to live is over.
+const TIME_OVER: i32 = 29
+const GO_OFF: i32 = 31
+const GO_AWAY: i32 = 32
+const EFFECT_START: i32 = 68
+const EFFECT_STOP: i32 = 69
+const UP: game.Vec3 = game.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+
+// Its start and its end as an object.
+
+/// The object and its children are ready for play. One of the server stays hidden until it is launched.
+priv fn ready(mut w: game.World, id: game.objects.ObjectId) {
+    let p = at(w, id)
+    game.objects.update_flags(mut w, id, 0, 0xC00)
+    game.objects.update_flags_below(mut w, id, 0, 0xC00)
+    if game.objects.get(w, id).net.is_some() { w.weapons.projectiles.list[p].hidden = true }
+    init_parts(mut w, id)
+    let name = w.objects.templates[w.weapons.projectiles.list[p].template].name.clone()
+    let blast: Blast = .Plain
+    if std.text.contains(name, "teargas") {
+        blast = .Gas
+    } else if std.text.contains(name, "flashbang") {
+        blast = .Flash
+    } else if std.text.contains(name, "molotovcocktail") {
+        blast = .Fire
+    }
+    w.weapons.projectiles.list[p].blast = blast
+    if !template_of(w, id).has_camera { return }
+    let child = game.objects.get(w, id).child
+    while child is .Some(c) {
+        if game.objects.class_of(w, c) == .Camera {
+            w.weapons.projectiles.list[p].camera = .Some(c)
+            return
+        }
+        child = game.objects.get(w, c).sibling
+    }
+}
+
+priv fn init_parts(mut w: game.World, id: game.objects.ObjectId) {
+    let parts = template_of(w, id).parts.clone()
+    w.weapons.projectiles.list[at(w, id)].parts = move parts
+    game.weapons.projectiles.parts.init_sound(mut w, id)
+}
+
+/// Looks up the templates of the trails. Nothing does it before the first projectile of a template goes to the pool, so
+/// until then its projectiles have none.
+priv fn find_trails(mut w: game.World, template: u64) {
+    let place = row(mut w, template)
+    let t = w.weapons.projectiles.templates.rows[place].clone()
+    if t.water_trail_template.is_none() && t.water_trail != "" {
+        w.weapons.projectiles.templates.rows[place].water_trail_template = game.objects.find_template(w, t.water_trail)
+    }
+    if t.trail_template.is_none() && t.trail != "" {
+        w.weapons.projectiles.templates.rows[place].trail_template = game.objects.find_template(w, t.trail)
+    }
+}
+
+/// The projectile is over, or goes to the pool. The guess and its lead go even if it never flew.
+pub fn reset(mut w: game.World, id: game.objects.ObjectId, kept: bool) {
+    let p = at(w, id)
+    if still(w, w.weapons.projectiles.list[p].stand_in) is .Some(o) { game.objects.destroy_object(mut w, o) }
+    if still(w, w.weapons.projectiles.list[p].lead) is .Some(o) { game.objects.destroy_object(mut w, o) }
+    if !w.weapons.projectiles.list[p].active { return }
+    w.weapons.projectiles.list[p].hidden = true
+    w.weapons.projectiles.list[p].hit_tick = NEVER_HIT
+    w.weapons.projectiles.list[p].active = false
+    w.weapons.projectiles.list[p].is_tracer = false
+    w.weapons.projectiles.list[p].hit_material = 0
+    w.weapons.projectiles.list[p].hit_object = .None
+    game.weapons.projectiles.parts.reset_collision(mut w, id, kept)
+    game.weapons.projectiles.parts.reset_sound(mut w, id)
+    if template_of(w, id).is_listed { list_remove(mut w, id) }
+    end_trail(mut w, id)
+    if still(w, w.weapons.projectiles.list[p].launcher_weapon) is .Some(weapon) { tell_weapon(mut w, weapon, id) }
+    leave_camera(mut w, id)
+    drop_tracer(mut w, id)
+    if template_of(w, id).on_map { unmark(mut w, id) }
+    w.weapons.projectiles.list[p].guess_is_free = true
+    stop_effects(mut w, id)
+}
+
+priv fn drop_tracer(mut w: game.World, id: game.objects.ObjectId) {
+    let .Some(tracer) = still(w, get(w, id).tracer) else { return }
+    reset(mut w, tracer, false)
+    if still(w, get(w, id).tracer) is .Some(o) { game.objects.destroy_object(mut w, o) }
+    w.weapons.projectiles.list[at(w, id)].tracer = .None
+}
+
+// The launch.
+
+/// It starts to fly. Whoever launches it has placed it, given it its speed and set its launcher before.
+pub fn activate(mut w: game.World, id: game.objects.ObjectId) {
+    let p = at(w, id)
+    if w.weapons.projectiles.list[p].active { return }
+    w.weapons.projectiles.list[p].active = true
+    w.objects.list[game.objects.at(w, id)].leaving = false
+    w.weapons.projectiles.list[p].hit_effect_tick = 0
+    let set: u32 = 0
+    let clear: u32 = 0
+    let guess = w.weapons.projectiles.list[p].guess
+    let steered = w.weapons.projectiles.list[p].parts.follow.is_some() || w.weapons.projectiles.list[p].parts.seek.is_some()
+    // The server alone says what a steered one hits.
+    if (game.objects.get(w, id).net.is_some() || guess) && steered { clear |= game.objects.COLLIDES } else { set |= game.objects.COLLIDES }
+    w.weapons.projectiles.list[p].launched_exactly = w.weapons.projectiles.exact_time.to_f32()
+    w.weapons.projectiles.list[p].launched_at = w.weapons.projectiles.round_time.to_f32()
+    w.weapons.projectiles.list[p].hidden = false
+    game.weapons.projectiles.parts.activate_detonation(mut w, id)
+    w.weapons.projectiles.list[p].launch_tick = w.tick
+    w.weapons.projectiles.list[p].hit_tick = NEVER_HIT
+    w.weapons.projectiles.list[p].hit_material = 0
+    w.weapons.projectiles.list[p].damage = template_of(w, id).damage
+    w.weapons.projectiles.list[p].hit_normal = UP
+    w.weapons.projectiles.list[p].hit_object = .None
+    w.weapons.projectiles.list[p].hit_place = game.NOWHERE
+    w.weapons.projectiles.list[p].counted_hit_tick = 0
+    w.weapons.projectiles.list[p].counts_hit = false
+    w.weapons.projectiles.list[p].waits_for_rest = false
+    if template_of(w, id).invisible {
+        clear |= game.objects.VISIBLE | game.objects.IN_GRID | 0x1000
+    } else {
+        set |= game.objects.VISIBLE | game.objects.IN_GRID
+        if w.weapons.projectiles.list[p].look != .Nothing { set |= 0x1000 }
+    }
+    reset_bodies(mut w, id)
+    if game.objects.get(w, id).update_frequency == NO_PHYSICS { hold_bodies(mut w, id, false) }
+    game.weapons.projectiles.parts.activate_sound(mut w, id)
+    game.weapons.projectiles.parts.activate_seek(mut w, id)
+    game.weapons.projectiles.parts.activate_follow(mut w, id)
+    let wait = template_of(w, id).start_delay
+    if wait <= 0.0 { start_effects(mut w, id) } else { game.objects.post_message(mut w, id, START, wait) }
+    let life = draw_life(mut w, id)
+    game.objects.post_message(mut w, id, TIME_OVER, if guess { 1.0 } else { life })
+    let t = template_of(w, id)
+    if t.tracer_scale > 0.0 && w.weapons.projectiles.list[p].look != .Nothing {
+        let size = game.Vec3 { x: t.tracer_size, y: t.tracer_size, z: t.min_tracer_scale * t.tracer_size }
+        scale(mut w, id, size)
+        set |= game.objects.UPDATES
+    }
+    if game.weapons.projectiles.parts.collision_updates(w, id) || game.weapons.projectiles.parts.detonation_updates(w, id) { set |= game.objects.UPDATES }
+    if game.weapons.projectiles.parts.seek_updates(w, id) || game.weapons.projectiles.parts.follow_updates(w, id) { set |= game.objects.UPDATES }
+    w.weapons.projectiles.list[p].launches += 1
+    if template_of(w, id).is_listed { list_add(mut w, id) }
+    game.weapons.projectiles.parts.activate_collision(mut w, id)
+    let trail = if under_water(w, id) > 0.0 { template_of(w, id).water_trail_template } else { template_of(w, id).trail_template }
+    if trail is .Some(template) && trail_shows(mut w, template) {
+        let o = game.objects.construct(mut w, template)
+        w.weapons.projectiles.list[p].trail = .Some(o)
+    }
+    start_trail(mut w, id)
+    game.objects.update_flags(mut w, id, set, clear)
+    game.objects.update_flags_below(mut w, id, set, clear)
+}
+
+/// The effect's template draws a number, and -1 means that this one has no trail.
+priv fn trail_shows(mut w: game.World, template: u64) -> bool {
+    let i = w.weapons.projectiles.trail_draws.find(template) ?? return true
+    let s = w.weapons.projectiles.trail_draws.rows[i]
+    w.weapons.projectiles.random.draw(s) != -1.0
+}
+
+/// Told once the weapon has placed it: damage is lost with the way from here.
+pub fn launched(mut w: game.World, id: game.objects.ObjectId) {
+    w.weapons.projectiles.list[at(w, id)].start = game.objects.position(mut w, id)
+    scale_tracer(mut w, id)
+}
+
+/// The server says that this projectile is one its launcher may look through, or one for the map.
+pub fn launched_missile(mut w: game.World, id: game.objects.ObjectId) {
+    if has_player(w, id) && template_of(w, id).has_camera { use_camera(mut w, id) }
+    if template_of(w, id).on_map { mark(mut w, id) }
+}
+
+pub fn has_player(w: game.World, id: game.objects.ObjectId) -> bool {
+    if get(w, id).player is .Some(player) { game.rules.players.is_there(w, player) } else { false }
+}
+
+priv fn draw_life(mut w: game.World, id: game.objects.ObjectId) -> f32 {
+    let life = template_of(w, id).time_to_live
+    w.weapons.projectiles.random.draw(life)
+}
+
+// Its tick.
+
+/// `flight` has moved it already.
+priv fn update(mut w: game.World, id: game.objects.ObjectId, dt: f32) {
+    let p = at(w, id)
+    if w.weapons.projectiles.list[p].hidden { return }
+    let wait = game.weapons.projectiles.parts.detonation_wait(w, id)
+    let here = game.objects.position(mut w, id)
+    if template_of(w, id).ends_at_rest && w.weapons.projectiles.list[p].waits_for_rest && wait <= 0.0 {
+        let b = w.weapons.projectiles.list[p].before
+        let d = game.Vec3 { x: here.x - b.x, y: here.y - b.y, z: here.z - b.z }
+        let way: f32 = d.x * d.x + d.y * d.y + d.z * d.z
+        // The C++ compares a way with the square of one.
+        if template_of(w, id).rest_speed * dt > way && !game.weapons.projectiles.parts.has_detonated(w, id) {
+            game.objects.update_flags(mut w, id, 0, game.objects.UPDATES)
+            w.weapons.projectiles.list[p].waits_for_rest = false
+            detonate(mut w, id, false)
+        }
+    }
+    here = game.objects.position(mut w, id)
+    w.weapons.projectiles.list[p].before = here
+    if w.weapons.projectiles.list[p].trail is .Some(trail) { game.objects.set_position(mut w, trail, here) }
+    if !is_networked(w, id) {
+        game.weapons.projectiles.parts.update_seek(mut w, id, dt)
+        let target = game.weapons.projectiles.parts.sought(w, id)
+        let delay = game.weapons.projectiles.parts.seek_delay(w, id)
+        game.weapons.projectiles.parts.set_follow_from(mut w, id, later(w.weapons.projectiles.list[p].launch_tick, delay))
+        game.weapons.projectiles.parts.set_followed(mut w, id, target)
+        game.weapons.projectiles.parts.update_follow(mut w, id, dt)
+        game.weapons.projectiles.parts.update_collision(mut w, id, dt)
+        if later(w.weapons.projectiles.list[p].launch_tick, template_of(w, id).arming_ticks) <= w.tick {
+            game.weapons.projectiles.parts.set_detonation_target(mut w, id, target)
+            game.weapons.projectiles.parts.update_detonation(mut w, id, dt)
+        }
+    }
+    if w.weapons.projectiles.list[p].guess { game.weapons.projectiles.parts.update_collision(mut w, id, dt) }
+    if still(w, w.weapons.projectiles.list[p].tracer) is .Some(tracer) { lead_tracer(mut w, id, tracer) }
+    push(mut w, id)
+}
+
+/// `tick` and `more` ticks, which may be fewer.
+@overflow(wrap)
+priv fn later(tick: u32, more: i32) -> u32 { tick + more.to_u32() }
+
+/// The visible round flies as fast as the real one, with its nose forward.
+priv fn lead_tracer(mut w: game.World, id: game.objects.ObjectId, tracer: game.objects.ObjectId) {
+    let p = at(w, id)
+    let speed: Option<game.Vec3> = if w.weapons.projectiles.list[p].flight is .Some(f) { .Some(f.speed) } else { .None }
+    let from = w.weapons.projectiles.list[p].start
+    let here = game.objects.position(mut w, id)
+    let name = w.objects.templates[w.weapons.projectiles.list[p].template].name.clone()
+    if !std.text.eq_ignore_ascii_case(name, "AAV_TYPE95guns_Projectile") {
+        if speed is .Some(v) { w.weapons.projectiles.list[p].tracer_speed = v }
+        set_speed(mut w, tracer, w.weapons.projectiles.list[p].tracer_speed)
+    } else if std.f32.sqrt((from.x - here.x) * (from.x - here.x) + (from.y - here.y) * (from.y - here.y) + (from.z - here.z) * (from.z - here.z)) > template_of(w, id).tracer_converges_at {
+        game.objects.set_position(mut w, tracer, here)
+        if speed is .Some(v) { set_speed(mut w, tracer, v) }
+    }
+    let v = speed_of(w, tracer) ?? return ()
+    let s: f32 = v.y * v.y + v.x * v.x + v.z * v.z
+    if !(s > 0.025) { return }
+    let ahead = unit(v)
+    let right = game.Vec3 { x: ahead.z, y: 0.0, z: -ahead.x }
+    let up = cross(ahead, right)
+    if std.f32.abs(ahead.x) < 0.0001 && std.f32.abs(ahead.z) < 0.0001 {
+        let down = ahead.y <= 0.0
+        ahead = game.Vec3 { x: 0.0, y: if down { -1.0 } else { 1.0 }, z: 0.0 }
+        right = game.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+        up = game.Vec3 { x: 0.0, y: 0.0, z: if down { 1.0 } else { -1.0 } }
+    }
+    let place = game.objects.position(mut w, tracer)
+    game.objects.set_placement(mut w, tracer, rows(right, up, ahead).moved(place))
+}
+
+/// A rocket pushes itself forward until it is fast enough.
+priv fn push(mut w: game.World, id: game.objects.ObjectId) {
+    let force = template_of(w, id).acceleration
+    if !(force > 0.0) { return }
+    let m = game.objects.placement(mut w, id).m
+    let forward = game.Vec3 { x: m[8], y: m[9], z: m[10] }
+    let v = speed_of(w, id) ?? return ()
+    let speed = std.f32.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+    let way = unit(v)
+    let along: f32 = speed * (way.x * forward.x + way.y * forward.y + way.z * forward.z)
+    if !(template_of(w, id).max_speed >= along) { return }
+    let p = at(w, id)
+    let f = w.weapons.projectiles.list[p].flight ?? return ()
+    f.set_acceleration(times(forward, force))
+    w.weapons.projectiles.list[p].flight = .Some(f)
+}
+
+/// `v` with a length of 1, or nothing for a `v` of almost nothing.
+priv fn unit(v: game.Vec3) -> game.Vec3 { direction(v) ?? game.NOWHERE }
+
+priv fn scale_tracer(mut w: game.World, id: game.objects.ObjectId) {
+    let t = template_of(w, id)
+    if t.tracer_scale <= 0.0 || get(w, id).look != .Tracer || get(w, id).flight.is_none() { return }
+    let long: f32 = (t.max_tracer_scale + t.min_tracer_scale) * 0.5 * t.tracer_size
+    let size = game.Vec3 { x: t.tracer_size, y: t.tracer_size, z: long }
+    scale(mut w, id, size)
+}
+
+// What it is told.
+
+priv fn tell(mut w: game.World, id: game.objects.ObjectId, message: i32) {
+    let p = at(w, id)
+    let hidden = w.weapons.projectiles.list[p].hidden
+    match message {
+        0 => if !hidden { start_effects(mut w, id) }
+        24 | 29 => time_over(mut w, id)
+        31 => {
+            if hidden { return }
+            if template_of(w, id).ends_at_rest {
+                w.weapons.projectiles.list[p].waits_for_rest = true
+                game.objects.update_flags(mut w, id, game.objects.UPDATES, 0)
+            } else {
+                detonate(mut w, id, false)
+            }
+        }
+        32 => {
+            // A tracer goes with the round it belongs to, one of the server when the server says so.
+            if w.weapons.projectiles.list[p].is_tracer { return }
+            if game.objects.get(w, id).net.is_some() { hide(mut w, id) } else { game.objects.destroy_object(mut w, id) }
+        }
+        _ => ()
+    }
+}
+
+priv fn time_over(mut w: game.World, id: game.objects.ObjectId) {
+    let p = at(w, id)
+    if w.weapons.projectiles.list[p].guess {
+        if w.weapons.projectiles.list[p].guess_is_free { tell(mut w, id, GO_AWAY) }
+        return
+    }
+    if !w.weapons.projectiles.list[p].hidden && game.objects.get(w, id).net.is_none() && speed_of(w, id) is .Some(v) {
+        let moving = std.f32.sqrt(v.x * v.x + v.y * v.y + v.z * v.z) > 1.0
+        if moving && w.weapons.projectiles.list[p].hit_tick + 10 < signed(w.tick) {
+            // It goes off in the air, as if it had hit something ahead.
+            let m = game.objects.placement(mut w, id).m
+            w.weapons.projectiles.list[p].hit_material = 0
+            w.weapons.projectiles.list[p].hit_normal = game.Vec3 { x: -m[8], y: -m[9], z: -m[10] }
+            w.weapons.projectiles.list[p].hit_object = .None
+            w.weapons.projectiles.list[p].hit_place = game.objects.position(mut w, id)
+        }
+    }
+    let off = template_of(w, id).ends_with_effect && !w.weapons.projectiles.list[p].hidden
+    tell(mut w, id, if off { GO_OFF } else { GO_AWAY })
+}
+
+@overflow(wrap)
+priv fn unsigned(n: i32) -> u32 { n.to_u32() }
+@overflow(wrap)
+priv fn signed(tick: u32) -> i32 { tick.to_i32() }
+
+/// It hit something. The answer goes back to the collision response: true stops it there.
+pub fn handle_hit(mut w: game.World, id: game.objects.ObjectId, h: game.weapons.projectiles.parts.Hit) -> bool {
+    let p = at(w, id)
+    if w.weapons.projectiles.list[p].hidden { return true }
+    if w.weapons.projectiles.list[p].is_tracer {
+        game.objects.post_message(mut w, id, GO_AWAY, 0.0)
+        return false
+    }
+    drop_tracer(mut w, id)
+    // Under water it keeps what it hit before, unless it hits water.
+    if under_water(w, id) == 0.0 || w.weapons.projectiles.materials.is_water(unsigned(h.material)) {
+        w.weapons.projectiles.list[p].hit_material = h.material
+    }
+    w.weapons.projectiles.list[p].hit_normal = h.normal
+    w.weapons.projectiles.list[p].hit_tick = signed(w.tick)
+    w.weapons.projectiles.list[p].hit_place = plus(game.objects.position(mut w, id), h.offset)
+    let other: Option<game.objects.WeakId> = if h.other is .Some(o) { .Some(game.objects.weak(w, o)) } else { .None }
+    w.weapons.projectiles.list[p].hit_object = other
+    let steered = w.weapons.projectiles.list[p].parts.follow.is_some() || w.weapons.projectiles.list[p].parts.seek.is_some()
+    if w.weapons.projectiles.list[p].guess && steered { return false }
+    let own = template_of(w, id).material
+    game.weapons.projectiles.parts.hit(mut w, id, h, own)
+}
+
+/// It goes off, unless it is not armed yet. `forced` is the word of the server, without which one of the server waits.
+pub fn detonate(mut w: game.World, id: game.objects.ObjectId, forced: bool) {
+    let p = at(w, id)
+    if !forced && is_networked(w, id) { return }
+    if w.weapons.projectiles.list[p].is_tracer {
+        game.objects.post_message(mut w, id, GO_AWAY, 0.5)
+        return
+    }
+    end_trail(mut w, id)
+    if signed(later(w.weapons.projectiles.list[p].launch_tick, template_of(w, id).arming_ticks)) <= signed(w.tick) {
+        let hit_tick = w.weapons.projectiles.list[p].hit_tick
+        let material = w.weapons.projectiles.list[p].hit_material
+        let normal = w.weapons.projectiles.list[p].hit_normal
+        if game.objects.get(w, id).net.is_some() || hit_tick > signed(w.tick) + 1 {
+            let m = game.objects.placement(mut w, id).m
+            let kind = game.weapons.projectiles.parts.collision_type(w, id, 0)
+            let own = template_of(w, id).material
+            show_impact(mut w, id, own, material, kind, game.objects.position(mut w, id), normal, game.Vec3 { x: m[8], y: m[9], z: m[10] })
+        } else if hit_tick != NEVER_HIT {
+            game.objects.set_position(mut w, id, w.weapons.projectiles.list[p].hit_place)
+        }
+        let target = still(w, w.weapons.projectiles.list[p].hit_object)
+        game.weapons.projectiles.parts.detonate(mut w, id, target, material, game.objects.position(mut w, id), hit_tick, normal)
+    } else if w.weapons.projectiles.list[p].parts.follow.is_none() {
+        return
+    }
+    hide(mut w, id)
+    game.objects.post_message(mut w, id, GO_AWAY, 0.0)
+}
+
+/// It is gone for the players, but its object waits for the end.
+pub fn hide(mut w: game.World, id: game.objects.ObjectId) {
+    w.weapons.projectiles.list[at(w, id)].hidden = true
+    game.objects.update_flags(mut w, id, 0, 0x1502)
+    game.objects.update_flags_below(mut w, id, 0, 0x1402)
+    hold_bodies(mut w, id, true)
+    let p = at(w, id)
+    if w.weapons.projectiles.list[p].flight is .Some(own) {
+        let f = own
+        f.set_speed(game.NOWHERE)
+        f.set_acceleration(game.NOWHERE)
+        w.weapons.projectiles.list[p].flight = .Some(f)
+    }
+    drop_tracer(mut w, id)
+    stop_effects(mut w, id)
+}
+
+// Bouncing off and going through: the collision part asks, the ricochet and pierce parts answer.
+
+/// It hit something at a flat angle. `kept` is the share of its speed that it keeps. The answer is whether it flies on.
+pub fn ricochet(mut w: game.World, id: game.objects.ObjectId, offset: game.Vec3, speed: game.Vec3, normal: game.Vec3, kept: f32) -> bool {
+    if get(w, id).parts.ricochet.is_some() {
+        let s = shot(mut w, id, kept)
+        if game.weapons.projectiles.parts.ricochet(mut w, id, offset, speed, normal, s) { return true }
+    }
+    if game.weapons.projectiles.parts.bounces(w, id) { return true }
+    tell(mut w, id, GO_OFF)
+    false
+}
+
+/// It hit something it may go through. The answer is whether it flies on behind it.
+pub fn pierce(mut w: game.World, id: game.objects.ObjectId, target: Option<game.objects.ObjectId>, offset: game.Vec3, own: i32, material: i32, kept: f32) -> bool {
+    let through = false
+    if get(w, id).parts.pierce.is_some() {
+        let s = shot(mut w, id, kept)
+        through = game.weapons.projectiles.parts.pierce(mut w, id, target, offset, own, material, s)
+    }
+    if !through {
+        tell(mut w, id, GO_OFF)
+        return false
+    }
+    if !w.weapons.projectiles.materials.is_water(unsigned(material)) { return true }
+    let here = game.objects.position(mut w, id)
+    game.objects.set_position(mut w, id, plus(offset, here))
+    end_trail(mut w, id)
+    let falls = if speed_of(w, id) is .Some(v) { v.y < 0.0 } else { false }
+    let t = template_of(w, id)
+    // The C++ takes the trail for the air on the way down and the one for water on the way up.
+    let trail: Option<u64> = if falls && t.trail != "" { t.trail_template } else if t.water_trail != "" { t.water_trail_template } else { .None }
+    if trail is .Some(template) {
+        let o = game.objects.construct(mut w, template)
+        w.weapons.projectiles.list[at(w, id)].trail = .Some(o)
+    }
+    start_trail(mut w, id)
+    if falls && speed_of(w, id) is .Some(v) { set_speed(mut w, id, times(v, template_of(w, id).water_slows)) }
+    true
+}
+
+priv fn shot(mut w: game.World, id: game.objects.ObjectId, kept: f32) -> game.weapons.projectiles.parts.Shot {
+    let life = draw_life(mut w, id)
+    let p = get(w, id)
+    game.weapons.projectiles.parts.Shot {
+        kept, full_damage: template_of(w, id).damage, life, launched: p.launched_exactly, start: p.start, damage: p.damage
+    }
+}
+
+// What others ask.
+
+/// Whether a hit on the own team is a team kill now.
+pub fn can_team_kill(w: game.World, id: game.objects.ObjectId) -> bool {
+    let ends = template_of(w, id).team_kill_ends
+    ends == -1.0 || ends > minus(w.weapons.projectiles.round_time, get(w, id).launched_at.to_f64())
+}
+
+/// The seconds it still has, drawn anew for each question.
+pub fn time_left(mut w: game.World, id: game.objects.ObjectId) -> f32 {
+    let end: f32 = draw_life(mut w, id) + get(w, id).launched_at
+    minus(end.to_f64(), w.weapons.projectiles.round_time)
+}
+
+/// `a - b` rounded once to 32 bits, as the shipped client's processor does it.
+priv fn minus(a: f64, b: f64) -> f32 {
+    let d = a - b
+    let back = a - d
+    let left = (back - b) + (a - (d + back))
+    // An odd last digit keeps the second rounding on the right side.
+    if left != 0.0 && std.f64.to_bits(d) & 1 == 0 {
+        let up = (left > 0.0) == (d > 0.0)
+        d = std.f64.from_bits(if up { std.f64.to_bits(d) + 1 } else { std.f64.to_bits(d) - 1 })
+    }
+    d.to_f32()
+}
+
+/// The damage it does at `point`, less with the way it flew.
+pub fn damage_at(mut w: game.World, id: game.objects.ObjectId, point: game.Vec3) -> f32 {
+    let t = template_of(w, id)
+    let damage = get(w, id).damage
+    let least = t.least_damage()
+    if least >= damage { return least }
+    if !(damage > least) || !(t.loses_damage_from > 0.0) { return damage }
+    let from = get(w, id).start
+    let d = game.Vec3 { x: point.x - from.x, y: point.y - from.y, z: point.z - from.z }
+    let way = std.f32.sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
+    if under_water(w, id) > 0.0 { way = way * 100.0 }
+    if !(way > t.loses_damage_from) { return damage }
+    if way > t.loses_damage_to { return least }
+    damage - (damage - least) / (t.loses_damage_to - t.loses_damage_from) * (way - t.loses_damage_from)
+}
+
+pub fn ProjectileTemplate.least_damage(t: ProjectileTemplate) -> f32 { if t.min_damage == -1.0 { t.damage } else { t.min_damage } }
+
+pub fn set_player(mut w: game.World, id: game.objects.ObjectId, player: Option<game.rules.players.PlayerId>) {
+    w.weapons.projectiles.list[at(w, id)].player = player
+}
+pub fn set_launcher_weapon(mut w: game.World, id: game.objects.ObjectId, weapon: Option<game.objects.ObjectId>) {
+    let o: Option<game.objects.WeakId> = if weapon is .Some(o) { .Some(game.objects.weak(w, o)) } else { .None }
+    w.weapons.projectiles.list[at(w, id)].launcher_weapon = o
+}
+/// Without a vehicle it is the weapon that is forgotten, as shipped.
+pub fn set_launcher_vehicle(mut w: game.World, id: game.objects.ObjectId, vehicle: Option<game.objects.ObjectId>) {
+    if vehicle is .Some(o) {
+        let known = game.objects.weak(w, o)
+        w.weapons.projectiles.list[at(w, id)].launcher_vehicle = .Some(known)
+    } else {
+        w.weapons.projectiles.list[at(w, id)].launcher_weapon = .None
+    }
+}
+
+// The effects that hang on it, and the trail behind it.
+
+priv fn tell_children(mut w: game.World, id: game.objects.ObjectId, first: i32, second: i32) {
+    let child = game.objects.get(w, id).child
+    while child is .Some(c) {
+        game.objects.handle_message(mut w, c, first)
+        game.objects.handle_message(mut w, c, second)
+        child = game.objects.get(w, c).sibling
+    }
+}
+priv fn start_effects(mut w: game.World, id: game.objects.ObjectId) { tell_children(mut w, id, EFFECT_START, START) }
+pub fn stop_effects(mut w: game.World, id: game.objects.ObjectId) { tell_children(mut w, id, STOP, EFFECT_STOP) }
+
+priv fn end_trail(mut w: game.World, id: game.objects.ObjectId) {
+    let trail = get(w, id).trail ?? return ()
+    game.objects.handle_message(mut w, trail, STOP)
+    game.objects.destroy(mut w, trail, true)
+    w.weapons.projectiles.list[at(w, id)].trail = .None
+}
+
+/// Starts the trail, upright and along the flight.
+priv fn start_trail(mut w: game.World, id: game.objects.ObjectId) {
+    let trail = get(w, id).trail ?? return ()
+    game.objects.update_flags(mut w, id, game.objects.UPDATES, 0)
+    game.objects.update_flags_below(mut w, id, game.objects.UPDATES, 0)
+    let place = game.objects.placement(mut w, id)
+    let up = game.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    let right = unit(cross(up, game.Vec3 { x: place.m[8], y: place.m[9], z: place.m[10] }))
+    let ahead = unit(cross(right, up))
+    game.objects.set_placement(mut w, trail, rows(right, up, ahead).moved(place.place()))
+    game.objects.init(mut w, trail)
+    game.objects.handle_message(mut w, trail, START)
+}
+
+// The visible round, and the camera in a missile.
+
+/// Makes it the visible round of another one, drawn as its template says.
+pub fn turn_into_tracer(mut w: game.World, id: game.objects.ObjectId, tracer: bool) {
+    if template_of(w, id).tracer != "" {
+        w.weapons.projectiles.list[at(w, id)].look = .Tracer
+        game.objects.update_flags(mut w, id, 0x1802, 0)
+    }
+    w.weapons.projectiles.list[at(w, id)].is_tracer = tracer
+}
+
+pub fn set_tracer(mut w: game.World, id: game.objects.ObjectId, tracer: game.objects.ObjectId) {
+    let known = game.objects.weak(w, tracer)
+    w.weapons.projectiles.list[at(w, id)].tracer = .Some(known)
+    game.objects.update_flags(mut w, id, game.objects.UPDATES, 0)
+    game.objects.update_flags_below(mut w, id, game.objects.UPDATES, 0)
+}
+
+/// The seat that `id` belongs to, if it is on one.
+priv fn seat_above(w: game.World, id: Option<game.objects.ObjectId>) -> Option<game.objects.ObjectId> {
+    let next = id
+    while next is .Some(o) {
+        if game.objects.class_of(w, o) == .PlayerControlObject { return next }
+        next = game.objects.get(w, o).parent
+    }
+    .None
+}
+
+pub fn use_camera(mut w: game.World, id: game.objects.ObjectId) {
+    if !has_player(w, id) || seat_above(w, still(w, get(w, id).launcher_vehicle)).is_none() { return }
+    let camera = get(w, id).camera ?? return ()
+    if seat_above(w, still(w, get(w, id).launcher_weapon)) is .Some(seat) { watch(mut w, seat, camera) }
+}
+
+priv fn leave_camera(mut w: game.World, id: game.objects.ObjectId) {
+    let camera = get(w, id).camera ?? return ()
+    if seat_above(w, still(w, get(w, id).launcher_weapon)) is .Some(seat) { unwatch(mut w, seat, camera) }
+}
+
+// Its body, and the bodies of what hangs on it: Physics/PhysicsUtil.cpp.
+
+/// What an object's `update_frequency` is while its physics are off.
+const NO_PHYSICS: i32 = 10
+
+pub fn speed_of(w: game.World, id: game.objects.ObjectId) -> Option<game.Vec3> { if get(w, id).flight is .Some(f) { .Some(f.speed) } else { .None } }
+pub fn set_speed(mut w: game.World, id: game.objects.ObjectId, speed: game.Vec3) {
+    let p = at(w, id)
+    let f = w.weapons.projectiles.list[p].flight ?? return ()
+    f.set_speed(speed)
+    w.weapons.projectiles.list[p].flight = .Some(f)
+}
+pub fn under_water(w: game.World, id: game.objects.ObjectId) -> f32 { if get(w, id).flight is .Some(f) { f.under_water } else { 0.0 } }
+pub fn set_under_water(mut w: game.World, id: game.objects.ObjectId, depth: f32) {
+    let p = at(w, id)
+    let f = w.weapons.projectiles.list[p].flight ?? return ()
+    f.under_water = depth
+    w.weapons.projectiles.list[p].flight = .Some(f)
+}
+
+/// Seats keep their own physics.
+priv fn reset_bodies(mut w: game.World, id: game.objects.ObjectId) {
+    if game.objects.get(w, id).node is .Some(node) { game.movement.reset_node(mut w, node) }
+    if game.objects.get(w, id).response is .Some(r) { game.movement.reset_response(mut w, r) }
+    let child = game.objects.get(w, id).child
+    while child is .Some(c) {
+        if game.objects.class_of(w, c) != .PlayerControlObject { reset_bodies(mut w, c) }
+        child = game.objects.get(w, c).sibling
+    }
+}
+
+/// Takes the bodies out of the flight, or puts them back.
+priv fn hold_bodies(mut w: game.World, id: game.objects.ObjectId, held: bool) {
+    if find(w, id) is .Some(p) && w.weapons.projectiles.list[p].flight is .Some(own) {
+        let f = own
+        f.held = held
+        w.weapons.projectiles.list[p].flight = .Some(f)
+    }
+    w.objects.list[game.objects.at(w, id)].update_frequency = if held { NO_PHYSICS } else { 0 }
+    let child = game.objects.get(w, id).child
+    while child is .Some(c) {
+        if game.objects.class_of(w, c) != .PlayerControlObject { hold_bodies(mut w, c, held) }
+        child = game.objects.get(w, c).sibling
+    }
+}

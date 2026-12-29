@@ -1,0 +1,943 @@
+/// Node hierarchy, System world, traversal, update and paint following Code/BF2/External/BFMeme:
+/// Node, TransformNode, SplitNode, PictureNode, TextNode, BfTextNode, CullNode, TranslateNode,
+/// ClipNode, ZoomNode, DisableNode, EffectNode, ShowEffectNode, SliderNode, EditNode, NameNode,
+/// plus ListBox and TransformList containers used by Project Reality display scripts.
+namespace menu
+
+pub enum NodeKind {
+    Base,
+    Transform {
+        child: Id
+        pos_x: f32
+        pos_y: f32
+        size_w: f32
+        size_h: f32
+        offset_x: f32
+        offset_y: f32
+        pos_var_x: Id
+        pos_var_y: Id
+        state: NodeState
+    },
+    Split {
+        child: Id
+    },
+    Picture {
+        texture: str
+        var_texture: str
+        rotation_deg: f32
+        rotate_var: Id
+        center_x: f32
+        center_y: f32
+    },
+    Text {
+        style: Id
+        data: Id
+        literal: str
+        var_name: str
+        outline_x: f32
+        outline_y: f32
+        is_bf_text: bool
+        type_data: Id
+    },
+    Cull {
+        data: Id
+        in_time: f32
+        out_time: f32
+        fade: f32
+    },
+    Translate {
+        x_data: Id
+        y_data: Id
+        state: NodeState
+    },
+    Clip,
+    Zoom {
+        z_data: Id
+    },
+    Disable {
+        data: Id
+        enabled: bool
+        state: NodeState
+    },
+    Effect {
+        effect: Id
+    },
+    ShowEffect {
+        effect: Id
+    },
+    Slider {
+        grab_offset: f32
+        thumb_offset: f32
+        minimum: f32
+        maximum: f32
+        thumb_span: f32
+        step: f32
+        data: Id
+        child: Id
+        state: NodeState
+    },
+    Edit {
+        data: Id
+        style: Id
+        focused: bool
+        max_length: i32
+        state: NodeState
+    },
+    Name {
+        child: Id
+    },
+    List {
+        row_height: i32
+        row_spacing: i32
+        selectable: bool
+        scrollbar_width: i32
+        scrollbar_offset: i32
+        items: Vec<str>
+        selected: i32
+    },
+    TransformList {
+        count: i32
+        children: Vec<Id>
+        offset_x: f32
+        offset_y: f32
+        pos_var_x: Id
+        pos_var_y: Id
+    },
+    Widget {
+        widget_kind: str
+        texture: str
+    },
+}
+
+pub struct NodeObj {
+    id: Id
+    name: str
+    next: Id
+    alive: bool
+    kind: NodeKind
+}
+
+/// Complete BFMeme System state (System.h / System.cpp + NamedObjectRegistry).
+pub struct System {
+    bounds: Rect
+    root: Id
+    interaction_state: NodeState
+    pointer_x: f32
+    pointer_y: f32
+    prev_pointer_x: f32
+    prev_pointer_y: f32
+    lock_count: i32
+    default_style: Id
+    nodes: Vec<NodeObj>
+    datas: Vec<DataObj>
+    effects: Vec<EffectObj>
+    styles: Vec<StyleObj>
+    named_nodes: Map<str, Id>
+    named_nodes_exact: Map<str, Id>
+    vars_float: Map<str, f32>
+    vars_string: Map<str, str>
+    ctx_stack: Vec<RenderContext>
+    draws: Vec<DrawItem>
+    /// When true, TextNode emits one summary item with its full bounds rather than per-glyph quads.
+    emit_text_boxes: bool
+}
+
+pub fn System.new(width: f32, height: f32) -> System {
+    System {
+        bounds: Rect { x: width * -0.5, y: height * -0.5, w: width, h: height, z: 0.0 }
+        root: NONE_ID
+        interaction_state: NodeState.make(2.0, 2.0, true)
+        pointer_x: 0.0
+        pointer_y: 0.0
+        prev_pointer_x: 0.0
+        prev_pointer_y: 0.0
+        lock_count: 0
+        default_style: NONE_ID
+        nodes: []
+        datas: []
+        effects: []
+        styles: []
+        named_nodes: Map.new()
+        named_nodes_exact: Map.new()
+        vars_float: Map.new()
+        vars_string: Map.new()
+        ctx_stack: []
+        draws: []
+        emit_text_boxes: false
+    }
+}
+
+pub fn System.set_size(mut sys: System, width: f32, height: f32) {
+    sys.bounds.x = width * -0.5
+    sys.bounds.y = height * -0.5
+    sys.bounds.w = width
+    sys.bounds.h = height
+}
+
+pub fn System.set_pointer(mut sys: System, x: f32, y: f32) {
+    sys.prev_pointer_x = sys.pointer_x
+    sys.prev_pointer_y = sys.pointer_y
+    sys.pointer_x = x
+    sys.pointer_y = y
+}
+
+pub fn System.set_var_float(mut sys: System, name: str, value: f32) {
+    sys.vars_float.insert(ascii_lower(name), value)
+}
+
+pub fn System.set_var_bool(mut sys: System, name: str, value: bool) {
+    sys.vars_float.insert(ascii_lower(name), if value { 1.0 } else { 0.0 })
+}
+
+pub fn System.set_var_string(mut sys: System, name: str, value: str) {
+    sys.vars_string.insert(ascii_lower(name), value.clone())
+}
+
+pub fn System.get_var_float(sys: System, name: str) -> f32 {
+    let key = ascii_lower(name)
+    match sys.vars_float.get_cloned(key) {
+        Option.Some(v) => v,
+        Option.None => 0.0,
+    }
+}
+
+pub fn System.get_var_string(sys: System, name: str) -> str {
+    let key = ascii_lower(name)
+    match sys.vars_string.get_cloned(key) {
+        Option.Some(v) => v,
+        Option.None => "",
+    }
+}
+
+pub fn System.alloc_node(mut sys: System, name: str, move kind: NodeKind) -> Id {
+    let idx = (sys.nodes.len() + 1).to_u32()
+    let id = Id { idx, gen: 1 }
+    sys.nodes.push(NodeObj { id, name: name.clone(), next: NONE_ID, alive: true, kind: move kind })
+    id
+}
+
+pub fn System.register_node_name(mut sys: System, id: Id) -> bool {
+    if !sys.node_valid(id) { return false }
+    let name = sys.nodes[id.idx.to_u64() - 1].name.clone()
+    if name.len() == 0 { return true }
+    sys.named_nodes_exact.insert(name.clone(), id)
+    sys.named_nodes.insert(ascii_lower(name), id)
+    true
+}
+
+pub fn System.find_node(sys: System, name: str) -> Id {
+    match sys.named_nodes_exact.get_cloned(name.clone()) {
+        Option.Some(id) => {
+            if sys.node_valid(id) { return id }
+        },
+        Option.None => {},
+    }
+    match sys.named_nodes.get_cloned(ascii_lower(name)) {
+        Option.Some(id) => {
+            if sys.node_valid(id) { return id }
+        },
+        Option.None => {},
+    }
+    NONE_ID
+}
+
+pub fn System.node_valid(sys: System, id: Id) -> bool {
+    if id.is_none() { return false }
+    let idx = id.idx.to_u64()
+    if idx == 0 || idx > sys.nodes.len() { return false }
+    let n = sys.nodes[idx - 1]
+    n.alive && n.id.gen == id.gen
+}
+
+pub fn System.alloc_data(mut sys: System, name: str, move kind: DataKind) -> Id {
+    let idx = (sys.datas.len() + 1).to_u32()
+    let id = Id { idx, gen: 1 }
+    sys.datas.push(DataObj { id, name: name.clone(), kind: move kind })
+    id
+}
+
+pub fn System.alloc_effect(mut sys: System, name: str, move kind: EffectKind) -> Id {
+    let idx = (sys.effects.len() + 1).to_u32()
+    let id = Id { idx, gen: 1 }
+    sys.effects.push(EffectObj { id, name: name.clone(), kind: move kind })
+    id
+}
+
+pub fn System.alloc_style(mut sys: System, name: str, font_name: str, kind: StyleKind) -> Id {
+    let idx = (sys.styles.len() + 1).to_u32()
+    let id = Id { idx, gen: 1 }
+    sys.styles.push(StyleObj { id, name: name.clone(), font_name: font_name.clone(), scale: 1.0, has_shadow: false, kind })
+    id
+}
+
+pub fn System.get_child_count(sys: System, id: Id) -> i32 {
+    if !sys.node_valid(id) { return 0 }
+    match sys.nodes[id.idx.to_u64() - 1].kind {
+        NodeKind.Base => 1,
+        NodeKind.Transform { .. } => 2,
+        NodeKind.Split { .. } => 2,
+        NodeKind.Picture { .. } => 1,
+        NodeKind.Text { .. } => 1,
+        NodeKind.Cull { .. } => 1,
+        NodeKind.Translate { .. } => 1,
+        NodeKind.Clip => 1,
+        NodeKind.Zoom { .. } => 1,
+        NodeKind.Disable { .. } => 1,
+        NodeKind.Effect { .. } => 1,
+        NodeKind.ShowEffect { .. } => 1,
+        NodeKind.Slider { .. } => 2,
+        NodeKind.Edit { .. } => 1,
+        NodeKind.Name { .. } => 2,
+        NodeKind.List { .. } => 1,
+        NodeKind.TransformList { .. } => 1,
+        NodeKind.Widget { .. } => 1,
+    }
+}
+
+pub fn System.get_child(sys: System, id: Id, index: i32) -> Id {
+    if !sys.node_valid(id) { return NONE_ID }
+    let slot = id.idx.to_u64() - 1
+    let next = sys.nodes[slot].next
+    if index != 1 { return next }
+    match sys.nodes[slot].kind {
+        NodeKind.Base => next,
+        NodeKind.Transform { child, .. } => child,
+        NodeKind.Split { child } => child,
+        NodeKind.Picture { .. } => next,
+        NodeKind.Text { .. } => next,
+        NodeKind.Cull { .. } => next,
+        NodeKind.Translate { .. } => next,
+        NodeKind.Clip => next,
+        NodeKind.Zoom { .. } => next,
+        NodeKind.Disable { .. } => next,
+        NodeKind.Effect { .. } => next,
+        NodeKind.ShowEffect { .. } => next,
+        NodeKind.Slider { child, .. } => child,
+        NodeKind.Edit { .. } => next,
+        NodeKind.Name { child } => child,
+        NodeKind.List { .. } => next,
+        NodeKind.TransformList { .. } => next,
+        NodeKind.Widget { .. } => next,
+    }
+}
+
+pub fn System.set_child(mut sys: System, id: Id, index: i32, child_id: Id) {
+    if !sys.node_valid(id) { return }
+    let slot = id.idx.to_u64() - 1
+    if index == 0 {
+        sys.nodes[slot].next = child_id
+        return
+    }
+    if index == 1 {
+        let replace = 0i32
+        let tx = 0.0f32; let ty = 0.0f32; let sw = 0.0f32; let sh = 0.0f32
+        let ox = 0.0f32; let oy = 0.0f32; let pvx = NONE_ID; let pvy = NONE_ID
+        let tst = NodeState.default_on()
+        let sg = 0.0f32; let sth = 0.0f32; let smin = 0.0f32; let smax = 1.0f32
+        let sspan = 1.0f32; let sstep = 0.0f32; let sdata = NONE_ID; let sst = NodeState.default_on()
+        match sys.nodes[slot].kind {
+            NodeKind.Transform { pos_x, pos_y, size_w, size_h, offset_x, offset_y, pos_var_x, pos_var_y, state, .. } => {
+                replace = 1; tx = pos_x; ty = pos_y; sw = size_w; sh = size_h
+                ox = offset_x; oy = offset_y; pvx = pos_var_x; pvy = pos_var_y; tst = state
+            },
+            NodeKind.Split { .. } => { replace = 2 },
+            NodeKind.Slider { grab_offset, thumb_offset, minimum, maximum, thumb_span, step, data, state, .. } => {
+                replace = 3; sg = grab_offset; sth = thumb_offset; smin = minimum; smax = maximum
+                sspan = thumb_span; sstep = step; sdata = data; sst = state
+            },
+            NodeKind.Name { .. } => { replace = 4 },
+            _ => { replace = 5 },
+        }
+        if replace == 1 {
+            sys.nodes[slot].kind = NodeKind.Transform {
+                child: child_id, pos_x: tx, pos_y: ty, size_w: sw, size_h: sh,
+                offset_x: ox, offset_y: oy, pos_var_x: pvx, pos_var_y: pvy, state: tst
+            }
+        } else if replace == 2 {
+            sys.nodes[slot].kind = NodeKind.Split { child: child_id }
+        } else if replace == 3 {
+            sys.nodes[slot].kind = NodeKind.Slider {
+                grab_offset: sg, thumb_offset: sth, minimum: smin, maximum: smax,
+                thumb_span: sspan, step: sstep, data: sdata, child: child_id, state: sst
+            }
+        } else if replace == 4 {
+            sys.nodes[slot].kind = NodeKind.Name { child: child_id }
+        } else {
+            sys.nodes[slot].next = child_id
+        }
+    }
+}
+
+pub fn System.emit_draw(
+    mut sys: System,
+    kind: DrawKind,
+    node_name: str,
+    texture_or_text: str,
+    character: i32,
+    bounds: Rect,
+    quad: Quad,
+) {
+    let order = sys.draws.len().to_u32()
+    sys.draws.push(DrawItem {
+        order
+        kind
+        node_name: node_name.clone()
+        texture_or_text: texture_or_text.clone()
+        character
+        bounds
+        quad
+    })
+}
+
+pub fn System.push_ctx(mut sys: System, ctx: RenderContext) -> i32 {
+    let idx = sys.ctx_stack.len().to_i32()
+    sys.ctx_stack.push(ctx)
+    idx
+}
+
+pub fn System.pop_ctx(mut sys: System) {
+    if sys.ctx_stack.len() > 0 {
+        sys.ctx_stack.truncate(sys.ctx_stack.len() - 1)
+    }
+}
+
+/// Updates node interaction state (NodeState.cpp updateNodeState 838FB0).
+pub fn update_node_state(
+    st_in: NodeState,
+    lock_count: i32,
+    delta: f32,
+    pointer_inside: bool,
+    enabled: bool,
+) -> NodeState {
+    let st = st_in
+    let old_val = decoded_state(st.current)
+    let tgt_val = decoded_state(st.target)
+    let rate = if tgt_val < old_val { -3.0f32 } else if tgt_val > old_val { 3.0f32 } else { 0.0f32 }
+    let next_val = (rate.to_f64() * delta.to_f64() + old_val.to_f64()).to_f32()
+    if (rate < 0.0 && next_val <= tgt_val) || (rate > 0.0 && next_val >= tgt_val) {
+        let v = tgt_val.to_f64()
+        if st.current < 0.0 { st.current = (-(v + 1.0)).to_f32() }
+        else { st.current = v.to_f32() }
+    } else {
+        if st.current < 0.0 { st.current = (-(next_val.to_f64() + 1.0)).to_f32() }
+        else { st.current = next_val }
+    }
+
+    if !enabled {
+        if st.current < 0.0 && lock_count == 0 {
+            st.current = (-(st.current.to_f64() + 1.0)).to_f32()
+        }
+        st.target = if pointer_inside { -1.0 } else { 0.0 }
+        return st
+    }
+
+    if decoded_state(st.target) == 0.0 {
+        st.target = if st.target < 0.0 { -2.0 } else { 1.0 }
+    }
+    if lock_count == 0 {
+        if pointer_inside && st.current >= 0.0 {
+            st.current = (-(st.current.to_f64() + 1.0)).to_f32()
+        } else if !pointer_inside && st.current < 0.0 {
+            st.current = (-(st.current.to_f64() + 1.0)).to_f32()
+            if decoded_state(st.target) == 2.0 {
+                st.target = if st.target < 0.0 { -2.0 } else { 1.0 }
+            }
+        }
+    }
+
+    if pointer_inside {
+        if st.target < 0.0 {
+            let v = -(st.target.to_f64() + 1.0)
+            if v != 3.0 { st.target = -3.0 }
+        } else {
+            if st.target == 3.0 { st.target = -4.0 }
+            else { st.target = -3.0 }
+        }
+        return st
+    }
+
+    if st.target < 0.0 {
+        let v = -(st.target.to_f64() + 1.0)
+        if v == 3.0 { st.target = v.to_f32() }
+        else { st.target = 1.0 }
+    } else if st.current < 0.0 {
+        if decoded_state(st.target) != 3.0 {
+            st.target = 1.0
+        }
+    }
+    st
+}
+
+/// Updates the entire scene graph from System.root (System.cpp update 82A1A0).
+pub fn System.update(mut sys: System, delta: f32) -> bool {
+    if sys.root.is_none() { return true }
+    let root = sys.root
+    let b = sys.bounds
+    let st = sys.interaction_state
+    update_node(mut sys, root, st, b, delta)
+}
+
+/// Paints the entire scene graph from System.root, recording every emitted DrawItem.
+pub fn System.paint(mut sys: System) -> bool {
+    sys.draws = []
+    sys.ctx_stack = []
+    if sys.root.is_none() { return true }
+    let ctx_idx = sys.push_ctx(RenderContext.root())
+    let root = sys.root
+    let b = sys.bounds
+    let st = sys.interaction_state
+    paint_node(mut sys, root, st, b, false, b, ctx_idx)
+    sys.pop_ctx()
+    true
+}
+
+pub fn update_node(mut sys: System, id: Id, state: NodeState, bounds: Rect, delta: f32) -> bool {
+    if !sys.node_valid(id) { return true }
+    let slot = id.idx.to_u64() - 1
+    let next = sys.nodes[slot].next
+    let tag = 0i32
+    let ch1 = NONE_ID
+    let f0 = 0.0f32; let f1 = 0.0f32; let f2 = 0.0f32; let f3 = 0.0f32
+    let f4 = 0.0f32; let f5 = 0.0f32
+    let id0 = NONE_ID; let id1 = NONE_ID
+    let st0 = NodeState.default_on()
+    let b0 = false
+    let tl_kids: Vec<Id> = []
+    match sys.nodes[slot].kind {
+        NodeKind.Base => { tag = 0 },
+        NodeKind.Transform { child, pos_x, pos_y, size_w, size_h, offset_x, offset_y, pos_var_x, pos_var_y, state: own_state } => {
+            tag = 1; ch1 = child; f0 = pos_x; f1 = pos_y; f2 = size_w; f3 = size_h
+            f4 = offset_x; f5 = offset_y; id0 = pos_var_x; id1 = pos_var_y; st0 = own_state
+        },
+        NodeKind.Split { child } => { tag = 2; ch1 = child },
+        NodeKind.Picture { .. } => { tag = 0 },
+        NodeKind.Text { .. } => { tag = 0 },
+        NodeKind.Cull { data, in_time, out_time, fade } => {
+            tag = 3; id0 = data; f0 = in_time; f1 = out_time; f2 = fade
+        },
+        NodeKind.Translate { x_data, y_data, state: own_state } => {
+            tag = 4; id0 = x_data; id1 = y_data; st0 = own_state
+        },
+        NodeKind.Clip => { tag = 0 },
+        NodeKind.Zoom { z_data } => { tag = 5; id0 = z_data },
+        NodeKind.Disable { data, enabled, state: own_state } => {
+            tag = 6; id0 = data; b0 = enabled; st0 = own_state
+        },
+        NodeKind.Effect { .. } => { tag = 0 },
+        NodeKind.ShowEffect { .. } => { tag = 0 },
+        NodeKind.Slider { grab_offset, thumb_offset, minimum, maximum, thumb_span, step, data, child, state: own_state } => {
+            tag = 7; f0 = grab_offset; f1 = thumb_offset; f2 = minimum; f3 = maximum
+            f4 = thumb_span; f5 = step; id0 = data; ch1 = child; st0 = own_state
+        },
+        NodeKind.Edit { .. } => { tag = 0 },
+        NodeKind.Name { child } => { tag = 2; ch1 = child },
+        NodeKind.List { .. } => { tag = 0 },
+        NodeKind.TransformList { children, offset_x, offset_y, pos_var_x, pos_var_y, .. } => {
+            tag = 8; f0 = offset_x; f1 = offset_y; id0 = pos_var_x; id1 = pos_var_y
+            let k = 0u64
+            while k < children.len() { tl_kids.push(children[k]); k += 1 }
+        },
+        NodeKind.Widget { .. } => { tag = 0 },
+    }
+
+    if tag == 1 {
+        let eff_x = f0 + f4 + (if id0.is_some() { eval_data_float(sys, id0) } else { 0.0 })
+        let eff_y = f1 + f5 + (if id1.is_some() { eval_data_float(sys, id1) } else { 0.0 })
+        let transformed = layout_transform_bounds(bounds, eff_x, eff_y, f2, f3)
+        let inside = false
+        if state.target < 0.0 {
+            inside = !(sys.pointer_x < transformed.x) && !(sys.pointer_y < transformed.y)
+                && sum_not_less(transformed.w, transformed.x, sys.pointer_x)
+                && sum_not_less(transformed.h, transformed.y, sys.pointer_y)
+        }
+        let enabled = !(decoded_state(state.target) < 1.0)
+        let new_state = update_node_state(st0, sys.lock_count, delta, inside, enabled)
+        sys.nodes[slot].kind = NodeKind.Transform {
+            child: ch1, pos_x: f0, pos_y: f1, size_w: f2, size_h: f3,
+            offset_x: f4, offset_y: f5, pos_var_x: id0, pos_var_y: id1, state: new_state
+        }
+        if ch1.is_some() && !update_node(mut sys, ch1, new_state, transformed, delta) { return false }
+        if next.is_some() { return update_node(mut sys, next, state, bounds, delta) }
+        return true
+    }
+    if tag == 2 {
+        if ch1.is_some() && !update_node(mut sys, ch1, state, bounds, delta) { return false }
+        if next.is_some() { return update_node(mut sys, next, state, bounds, delta) }
+        return true
+    }
+    if tag == 3 {
+        if next.is_none() { return true }
+        let new_fade = f2
+        if id0.is_some() && eval_data_float(sys, id0) == 0.0 {
+            if new_fade > 0.0 {
+                new_fade = if f1 == 0.0 { 0.0 } else { decrease_fade(new_fade, delta, f1) }
+            }
+        } else if new_fade < 1.0 {
+            new_fade = if f0 == 0.0 { 1.0 } else { increase_fade(new_fade, delta, f0) }
+        }
+        sys.nodes[slot].kind = NodeKind.Cull { data: id0, in_time: f0, out_time: f1, fade: new_fade }
+        if new_fade != 0.0 { return update_node(mut sys, next, state, bounds, delta) }
+        return true
+    }
+    if tag == 4 {
+        let tx = if id0.is_some() { eval_data_float(sys, id0) } else { 0.0 }
+        let ty = if id1.is_some() { eval_data_float(sys, id1) } else { 0.0 }
+        let translated = Rect {
+            x: (bounds.x.to_f64() + tx.to_f64()).to_f32()
+            y: (bounds.y.to_f64() + ty.to_f64()).to_f32()
+            w: bounds.w, h: bounds.h, z: bounds.z
+        }
+        let inside = if state.target < 0.0 { point_in_rect(sys.pointer_x, sys.pointer_y, bounds) } else { false }
+        let enabled = !(decoded_state(state.target) < 1.0)
+        let new_state = update_node_state(st0, sys.lock_count, delta, inside, enabled)
+        sys.nodes[slot].kind = NodeKind.Translate { x_data: id0, y_data: id1, state: new_state }
+        if next.is_some() { return update_node(mut sys, next, new_state, translated, delta) }
+        return true
+    }
+    if tag == 5 {
+        if next.is_none() { return true }
+        let dz = if id0.is_some() { eval_data_float(sys, id0) } else { 0.0 }
+        let zoomed = Rect { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h, z: (bounds.z.to_f64() + dz.to_f64()).to_f32() }
+        return update_node(mut sys, next, state, zoomed, delta)
+    }
+    if tag == 6 {
+        let new_enabled = if id0.is_some() { eval_data_float(sys, id0) != 0.0 } else { true }
+        let inside = state.target < 0.0
+        let eff_enabled = new_enabled && !(decoded_state(state.target) < 1.0)
+        let new_state = update_node_state(st0, sys.lock_count, delta, inside, eff_enabled)
+        sys.nodes[slot].kind = NodeKind.Disable { data: id0, enabled: new_enabled, state: new_state }
+        if next.is_some() { return update_node(mut sys, next, new_state, bounds, delta) }
+        return true
+    }
+    if tag == 7 {
+        let span = slider_ordered_span(f2, f3)
+        let new_thumb = f1
+        if id0.is_some() && span != 0.0 {
+            let v = eval_data_float(sys, id0).to_f64()
+            let thumb_w = ((f4.to_f64() / span) * bounds.w.to_f64()).to_f32()
+            let travel = bounds.w.to_f64() - thumb_w.to_f64()
+            let frac = (v - f2.to_f64()) / span
+            new_thumb = (frac * travel).to_f32()
+        }
+        let thumb_w = if span != 0.0 { ((f4.to_f64() / span) * bounds.w.to_f64()).to_f32() } else { bounds.w }
+        let thumb_rect = Rect { x: bounds.x + new_thumb, y: bounds.y, w: thumb_w, h: bounds.h, z: bounds.z }
+        let inside = if state.target < 0.0 { point_in_rect(sys.pointer_x, sys.pointer_y, thumb_rect) } else { false }
+        let enabled = !(decoded_state(state.target) < 1.0)
+        let new_state = update_node_state(st0, sys.lock_count, delta, inside, enabled)
+        sys.nodes[slot].kind = NodeKind.Slider {
+            grab_offset: f0, thumb_offset: new_thumb, minimum: f2, maximum: f3,
+            thumb_span: f4, step: f5, data: id0, child: ch1, state: new_state
+        }
+        if ch1.is_some() && !update_node(mut sys, ch1, new_state, thumb_rect, delta) { return false }
+        if next.is_some() { return update_node(mut sys, next, state, bounds, delta) }
+        return true
+    }
+    if tag == 8 {
+        // Bf2TransformListNode arranges borrowed transform children in update, then traverses next.
+        let i = 0u64
+        let y_cursor = f1
+        while i < tl_kids.len() {
+            let kid = tl_kids[i]
+            if sys.node_valid(kid) {
+                let kslot = kid.idx.to_u64() - 1
+                let ok = false; let kch = NONE_ID; let ksw = 0.0f32; let ksh = 0.0f32
+                let kox = 0.0f32; let koy = 0.0f32; let kpvx = NONE_ID; let kpvy = NONE_ID; let kst = NodeState.default_on()
+                match sys.nodes[kslot].kind {
+                    NodeKind.Transform { child, size_w, size_h, offset_x, offset_y, pos_var_x, pos_var_y, state: ks, .. } => {
+                        ok = true; kch = child; ksw = size_w; ksh = size_h; kox = offset_x; koy = offset_y; kpvx = pos_var_x; kpvy = pos_var_y; kst = ks
+                    },
+                    _ => {},
+                }
+                if ok {
+                    sys.nodes[kslot].kind = NodeKind.Transform {
+                        child: kch, pos_x: f0, pos_y: y_cursor, size_w: ksw, size_h: ksh,
+                        offset_x: kox, offset_y: koy, pos_var_x: kpvx, pos_var_y: kpvy, state: kst
+                    }
+                    y_cursor = y_cursor + ksh
+                }
+            }
+            i += 1
+        }
+        if next.is_some() { return update_node(mut sys, next, state, bounds, delta) }
+        return true
+    }
+    if next.is_some() { return update_node(mut sys, next, state, bounds, delta) }
+    true
+}
+
+pub fn paint_node(
+    mut sys: System,
+    id: Id,
+    state: NodeState,
+    bounds: Rect,
+    has_clip: bool,
+    clip: Rect,
+    ctx_idx: i32,
+) {
+    if !sys.node_valid(id) { return }
+    let slot = id.idx.to_u64() - 1
+    let name = sys.nodes[slot].name.clone()
+    let next = sys.nodes[slot].next
+    let tag = 0i32
+    let ch1 = NONE_ID
+    let f0 = 0.0f32; let f1 = 0.0f32; let f2 = 0.0f32; let f3 = 0.0f32
+    let f4 = 0.0f32; let f5 = 0.0f32
+    let id0 = NONE_ID; let id1 = NONE_ID; let id2 = NONE_ID
+    let st0 = NodeState.default_on()
+    let b0 = false
+    let s0 = ""; let s1 = ""
+    let tl_kids: Vec<Id> = []
+
+    match sys.nodes[slot].kind {
+        NodeKind.Base => { tag = 0 },
+        NodeKind.Transform { child, pos_x, pos_y, size_w, size_h, offset_x, offset_y, pos_var_x, pos_var_y, state: own_state } => {
+            tag = 1; ch1 = child; f0 = pos_x; f1 = pos_y; f2 = size_w; f3 = size_h
+            f4 = offset_x; f5 = offset_y; id0 = pos_var_x; id1 = pos_var_y; st0 = own_state
+        },
+        NodeKind.Split { child } => { tag = 2; ch1 = child },
+        NodeKind.Picture { texture, var_texture, rotation_deg, rotate_var, center_x, center_y } => {
+            tag = 3; s0 = texture.clone(); s1 = var_texture.clone()
+            f0 = rotation_deg; id0 = rotate_var; f1 = center_x; f2 = center_y
+        },
+        NodeKind.Text { style, data, literal, var_name, is_bf_text, type_data, .. } => {
+            tag = 4; id0 = style; id1 = data; s0 = literal.clone(); s1 = var_name.clone()
+            b0 = is_bf_text; id2 = type_data
+        },
+        NodeKind.Cull { data, fade, .. } => { tag = 5; id0 = data; f0 = fade },
+        NodeKind.Translate { x_data, y_data, state: own_state } => {
+            tag = 6; id0 = x_data; id1 = y_data; st0 = own_state
+        },
+        NodeKind.Clip => { tag = 7 },
+        NodeKind.Zoom { z_data } => { tag = 8; id0 = z_data },
+        NodeKind.Disable { state: own_state, .. } => { tag = 9; st0 = own_state },
+        NodeKind.Effect { effect } => { tag = 10; id0 = effect },
+        NodeKind.ShowEffect { effect } => { tag = 11; id0 = effect },
+        NodeKind.Slider { thumb_offset, minimum, maximum, thumb_span, child, state: own_state, .. } => {
+            tag = 12; f0 = thumb_offset; f1 = minimum; f2 = maximum; f3 = thumb_span; ch1 = child; st0 = own_state
+        },
+        NodeKind.Edit { data, style, .. } => { tag = 13; id0 = data; id1 = style },
+        NodeKind.Name { child } => { tag = 2; ch1 = child },
+        NodeKind.List { .. } => { tag = 14 },
+        NodeKind.TransformList { children, offset_x, offset_y, pos_var_x, pos_var_y, .. } => {
+            tag = 15; f0 = offset_x; f1 = offset_y; id0 = pos_var_x; id1 = pos_var_y
+            let k = 0u64
+            while k < children.len() { tl_kids.push(children[k]); k += 1 }
+        },
+        NodeKind.Widget { widget_kind, texture } => {
+            tag = 16; s0 = widget_kind.clone(); s1 = texture.clone()
+        },
+    }
+
+    if tag == 1 {
+        let eff_x = f0 + f4 + (if id0.is_some() { eval_data_float(sys, id0) } else { 0.0 })
+        let eff_y = f1 + f5 + (if id1.is_some() { eval_data_float(sys, id1) } else { 0.0 })
+        let transformed = layout_transform_bounds(bounds, eff_x, eff_y, f2, f3)
+        if ch1.is_some() {
+            let cur_ctx = sys.ctx_stack[ctx_idx.to_u64()]
+            if cur_ctx.effect.is_some() {
+                let child_ctx = RenderContext {
+                    parent: ctx_idx, effect: NONE_ID, field08: cur_ctx.field08, field0c: cur_ctx.field0c,
+                    field10: state_rate(st0), field14: decoded_state(st0.current), field18: 1.0
+                }
+                let cidx = sys.push_ctx(child_ctx)
+                paint_node(mut sys, ch1, st0, transformed, has_clip, clip, cidx)
+                sys.pop_ctx()
+            } else {
+                paint_node(mut sys, ch1, st0, transformed, has_clip, clip, ctx_idx)
+            }
+        }
+        if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 2 {
+        if ch1.is_some() { paint_node(mut sys, ch1, state, bounds, has_clip, clip, ctx_idx) }
+        if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 3 {
+        let tex = if s1.len() > 0 {
+            let v = sys.get_var_string(s1)
+            if v.len() > 0 { v } else { s0 }
+        } else { s0 }
+        let q = quad_from_rect(bounds, has_clip, clip, Color.white())
+        let rot = f0 + (if id0.is_some() { eval_data_float(sys, id0) } else { 0.0 })
+        if rot != 0.0 {
+            let rad = (rot.to_f64() * 0.017453292519943295).to_f32()
+            rotate_quad(mut q, bounds.x + f1, bounds.y + f2, rad)
+        }
+        draw_context_texture(mut sys, ctx_idx, name, tex, bounds, mut q)
+        if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 4 {
+        let draw_it = true
+        let b = bounds
+        if b0 {
+            if id1.is_none() || id2.is_none() { draw_it = false }
+            else if eval_data_float(sys, id2).to_i32() != 0 { draw_it = false }
+            else { b.y = b.y + 1.0 }
+        }
+        if draw_it {
+            let txt = if id1.is_some() { eval_data_string(sys, id1) }
+                else if s1.len() > 0 { sys.get_var_string(s1) }
+                else { s0 }
+            if sys.emit_text_boxes {
+                let q = quad_from_rect(b, has_clip, clip, Color.white())
+                draw_context_texture(mut sys, ctx_idx, name, txt, b, mut q)
+            } else if txt.len() > 0 {
+                let st = if id0.is_some() { id0 } else { sys.default_style }
+                draw_styled_text(mut sys, st, name, txt, b, has_clip, clip, ctx_idx)
+            }
+        }
+        if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 5 {
+        if next.is_none() { return }
+        if f0 >= 1.0 {
+            paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx)
+            return
+        }
+        if f0 > 0.0 {
+            let cur_ctx = sys.ctx_stack[ctx_idx.to_u64()]
+            let dir = if id0.is_some() && eval_data_float(sys, id0) == 0.0 { -1.0f32 } else { 1.0f32 }
+            let faded = RenderContext {
+                parent: ctx_idx, effect: NONE_ID, field08: cur_ctx.field08, field0c: cur_ctx.field0c * f0,
+                field10: dir, field14: cur_ctx.field14, field18: 1.0
+            }
+            let fidx = sys.push_ctx(faded)
+            paint_node(mut sys, next, state, bounds, has_clip, clip, fidx)
+            sys.pop_ctx()
+        }
+        return
+    }
+    if tag == 6 {
+        let tx = if id0.is_some() { eval_data_float(sys, id0) } else { 0.0 }
+        let ty = if id1.is_some() { eval_data_float(sys, id1) } else { 0.0 }
+        let translated = Rect {
+            x: (bounds.x.to_f64() + tx.to_f64()).to_f32()
+            y: (bounds.y.to_f64() + ty.to_f64()).to_f32()
+            w: bounds.w, h: bounds.h, z: bounds.z
+        }
+        let cur_ctx = sys.ctx_stack[ctx_idx.to_u64()]
+        if cur_ctx.effect.is_some() {
+            let child_ctx = RenderContext {
+                parent: ctx_idx, effect: NONE_ID, field08: cur_ctx.field08, field0c: cur_ctx.field0c,
+                field10: state_rate(st0), field14: decoded_state(st0.current), field18: 1.0
+            }
+            let cidx = sys.push_ctx(child_ctx)
+            if next.is_some() { paint_node(mut sys, next, st0, translated, has_clip, clip, cidx) }
+            sys.pop_ctx()
+        } else {
+            if next.is_some() { paint_node(mut sys, next, st0, translated, has_clip, clip, ctx_idx) }
+        }
+        return
+    }
+    if tag == 7 {
+        if next.is_some() { paint_node(mut sys, next, state, bounds, true, bounds, ctx_idx) }
+        return
+    }
+    if tag == 8 {
+        if next.is_some() {
+            let dz = if id0.is_some() { eval_data_float(sys, id0) } else { 0.0 }
+            let zoomed = Rect { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h, z: (bounds.z.to_f64() + dz.to_f64()).to_f32() }
+            paint_node(mut sys, next, state, zoomed, has_clip, clip, ctx_idx)
+        }
+        return
+    }
+    if tag == 9 {
+        let cur_ctx = sys.ctx_stack[ctx_idx.to_u64()]
+        if cur_ctx.effect.is_some() {
+            let nested = RenderContext {
+                parent: ctx_idx, effect: NONE_ID, field08: cur_ctx.field08, field0c: cur_ctx.field0c,
+                field10: state_rate(st0), field14: decoded_state(st0.current), field18: 1.0
+            }
+            let nidx = sys.push_ctx(nested)
+            if next.is_some() { paint_node(mut sys, next, st0, bounds, has_clip, clip, nidx) }
+            sys.pop_ctx()
+        } else {
+            if next.is_some() { paint_node(mut sys, next, st0, bounds, has_clip, clip, ctx_idx) }
+        }
+        return
+    }
+    if tag == 10 {
+        if id0.is_none() {
+            if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx) }
+            return
+        }
+        let cur_ctx = sys.ctx_stack[ctx_idx.to_u64()]
+        if cur_ctx.effect.is_some() {
+            let nested = RenderContext {
+                parent: ctx_idx, effect: id0, field08: cur_ctx.field08, field0c: cur_ctx.field0c,
+                field10: cur_ctx.field10, field14: cur_ctx.field14, field18: 1.0
+            }
+            let nidx = sys.push_ctx(nested)
+            if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, nidx) }
+            sys.pop_ctx()
+        } else {
+            sys.ctx_stack[ctx_idx.to_u64()].effect = id0
+            sys.ctx_stack[ctx_idx.to_u64()].field18 = 1.0
+            if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx) }
+            sys.ctx_stack[ctx_idx.to_u64()].effect = NONE_ID
+        }
+        return
+    }
+    if tag == 11 {
+        if id0.is_some() {
+            let cur_ctx = sys.ctx_stack[ctx_idx.to_u64()]
+            if cur_ctx.field0c != 1.0 {
+                let shown = RenderContext {
+                    parent: ctx_idx, effect: id0, field08: cur_ctx.field08, field0c: cur_ctx.field0c,
+                    field10: cur_ctx.field10, field14: cur_ctx.field14, field18: cur_ctx.field0c
+                }
+                let sidx = sys.push_ctx(shown)
+                if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, sidx) }
+                sys.pop_ctx()
+                return
+            }
+        }
+        if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 12 {
+        if ch1.is_some() {
+            let span = slider_ordered_span(f1, f2)
+            let thumb_w = if span != 0.0 { ((f3.to_f64() / span) * bounds.w.to_f64()).to_f32() } else { bounds.w }
+            let thumb_rect = Rect { x: bounds.x + f0, y: bounds.y, w: thumb_w, h: bounds.h, z: bounds.z }
+            paint_node(mut sys, ch1, st0, thumb_rect, has_clip, clip, ctx_idx)
+        }
+        if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 13 {
+        let txt = if id0.is_some() { eval_data_string(sys, id0) } else { "" }
+        if sys.emit_text_boxes {
+            let q = quad_from_rect(bounds, has_clip, clip, Color.white())
+            draw_context_texture(mut sys, ctx_idx, name, txt, bounds, mut q)
+        } else if txt.len() > 0 {
+            let st = if id1.is_some() { id1 } else { sys.default_style }
+            draw_styled_text(mut sys, st, name, txt, bounds, has_clip, clip, ctx_idx)
+        }
+        if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 14 {
+        let q = quad_from_rect(bounds, has_clip, clip, Color.white())
+        sys.emit_draw(DrawKind.List, name, "", 0, bounds, q)
+        if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 15 {
+        // Bf2TransformListNode does not override paint; borrowed children paint under their own parents.
+        if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if tag == 16 {
+        let q = quad_from_rect(bounds, has_clip, clip, Color.white())
+        let label = if s1.len() > 0 { s1 } else { s0 }
+        draw_context_texture(mut sys, ctx_idx, name, label, bounds, mut q)
+        if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx) }
+        return
+    }
+    if next.is_some() { paint_node(mut sys, next, state, bounds, has_clip, clip, ctx_idx) }
+}

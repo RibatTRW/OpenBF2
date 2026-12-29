@@ -213,6 +213,66 @@ test "a skinned corner follows its bones by their weights" {
     assert v[22] == 0.1f32 && v[23] == 0.5 && v[24] == 4.0
 }
 
+// The ask: load the skinned meshes of version 4 and the weapons of version 6 that the reader refused.
+test "an older mesh file, which bounds each detail with one more point, gives the same corners" {
+    let d = small("small/cloth.skinnedmesh")
+    let new = read_skinned(d)?
+    // The bounds follow the count of three indices and the indices themselves.
+    let after: u64 = 0
+    for i in 0..d.len() - 10 {
+        if std.bytes.load_u32_le(d, i) == 3 && std.bytes.load_u32_le(d, i + 4) == 0x10000 && std.bytes.load_u16_le(d, i + 8) == 2 { after = i + 10 + 24 }
+    }
+    assert after > 0 && d[4] == 11
+    let old = d[0..after].to_vec()
+    for _ in 0..12u32 { old.push(7) }
+    for i in after..d.len() { old.push(d[i]) }
+    old[4] = 4
+    let read = read_skinned(old)?
+    assert read.vertices == new.vertices && read.indices == new.indices
+    assert read.geometries[0].details[0].draws[0].textures == new.geometries[0].details[0].draws[0].textures
+}
+
+// The ask: the upper body of other soldiers follows their aim. The limits are the engine's own: 70 degrees
+// either way, and lying down 30 up and 5 down, a quarter of it in each bone.
+test "the spine follows the aim, and less far lying down" {
+    let ske = Skeleton { names: [], parent: Vec.filled(80, 0), rest: Vec.filled(80, identity()) }
+    ske.parent[0] = -1
+    let p = new_pose(ske)
+    for (pitch, lying, bent) in [(20.0f32, false, 5.0f32), (-80.0, false, -17.5), (20.0, true, 1.25), (-80.0, true, -7.5)] {
+        p.place_aiming(ske, pitch, lying)
+        for (bone, share) in [(11u64, 1.0f32), (12, 1.0), (13, 1.0), (47, 1.0), (74, -1.0), (14, 0.0)] {
+            assert near(std.f32.atan2(p.world[bone].m[6], p.world[bone].m[5]) * 57.29578f32, bent * share)
+        }
+        assert near(p.world[11].m[13], -1.0)
+    }
+}
+
+// The ask: each soldier shows the weapon he holds, and the server says when it changes.
+test "a soldier moves with empty hands, and a weapon taken up does not go on with the last one's reload" {
+    provide { std.sys.MemFs } {
+        lay_out()?
+        let lib = new_library()
+        let armed = small_set(mut lib)?
+        let bare = small_set(mut lib)?
+        bare.item = lib.read_moves("")
+        bare.item.settle_lengths(lib)
+        let s = new_soldier(bare, false, 1)
+        let r = Report { place: ZERO, turn: ZERO, health: 1.0, flags: FIRING }
+        for _ in 0..20u32 { s.report(r, 0.1); s.step(bare, lib, 0.1) }
+        assert near(s.pose.local[1].m[13], 0.95) && !near(s.pose.local[4].m[13], 0.45)
+        r.flags = 0
+        s.take_weapon(armed.item)
+        for _ in 0..20u32 { s.report(r, 0.1); s.step(armed, lib, 0.1) }
+        assert near(s.pose.local[4].m[13], 0.45)
+        r.flags = RELOADING
+        for _ in 0..10u32 { s.report(r, 0.1); s.step(armed, lib, 0.1) }
+        assert near(s.pose.local[4].m[13], 0.3)
+        s.take_weapon(armed.item)
+        for _ in 0..3u32 { s.report(r, 0.1); s.step(armed, lib, 0.1) }
+        assert near(s.pose.local[4].m[13], 0.45)
+    }
+}
+
 test "a skinned mesh cut short or pointing past its bones is refused" {
     let whole = small("small/cloth.skinnedmesh")
     for n in 0..whole.len() {

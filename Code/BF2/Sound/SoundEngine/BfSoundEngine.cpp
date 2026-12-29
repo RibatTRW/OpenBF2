@@ -19,6 +19,7 @@
 #include "SoundTrace.h"
 #include "Win32System.h"
 #include "SoundEngineMath.h"
+#include "../../../ClientRecord/Hooks.h"
 #include "../../Platform/MsvcRand.h"   // [CHOSEN, not recovered] MSVCR71 rand range (RAND_MAX 0x7FFF)
 #include "../../Platform/X87Compat.h"
 
@@ -770,6 +771,7 @@ Sample* BfSoundEngine::playSample(Sound* sound, int index, const Vec3* position)
     }
     m_newSamples.push_back(sample);
     sample->m_pending = false;
+    CLIENT_RECORD(Sound, sample->getSoundFile()->m_name.c_str(), index, position ? &position->x : 0);   // [CHOSEN, not recovered] Code/ClientRecord/README.md
     return m_newSamples.back();
 }
 

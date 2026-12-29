@@ -1,0 +1,101 @@
+/// PenetrateComponents/DefaultPenetrateComp.cpp, client arm (DEDICATED=0).
+namespace game.weapons.projectiles.parts
+
+priv fn p_normalise(v: game.Vec3) -> game.Vec3 {
+    let length = v.x * v.x + v.y * v.y + v.z * v.z
+    if std.f32.abs(length - 1.0) < 1.1920929e-7 { return v }
+    if std.f32.abs(length) < 1.1920929e-7 { return game.NOWHERE }
+    let inverse = 1.0f32 / std.f32.sqrt(length)
+    game.Vec3 { x: v.x * inverse, y: v.y * inverse, z: v.z * inverse }
+}
+
+pub fn penetrate_apply(mut w: game.World, id: game.objects.ObjectId, target: Option<game.objects.ObjectId>,
+                       direction: game.Vec3, own: i32, material_id: i32, s: Shot) -> bool {
+    let comp = match game.weapons.projectiles.get(w, id).parts.pierce.clone() {
+        .Some(.Default(c)) => c
+        _ => return false
+    }
+    let mat = if w.weapons.projectiles.materials.place(material_id.to_u32()) is .Some(i) { w.weapons.projectiles.materials.list.rows[i].clone() } else { game.weapons.projectiles.Material {} }
+    if target is .None && !mat.is_water { return false }
+    if !mat.never_pierced {
+        if mat.is_water && !comp.can_penetrate_water { return false }
+        if mat.is_water && comp.can_penetrate_water { return true }
+        if !mat.is_water && !comp.can_penetrate_solid { return false }
+    }
+    if mat.damage_loss == -1.0 { return false }
+    let current = game.objects.position(mut w, id)
+    let out_damage = projectile_damage_at(mut w, id, current) * s.kept
+    if out_damage < s.full_damage * 0.1 { return false }
+    let entry = game.Vec3 { x: direction.x + current.x, y: direction.y + current.y, z: direction.z + current.z }
+    let transform = game.objects.placement(mut w, id)
+    let speed = if game.weapons.projectiles.get(w, id).flight is .Some(f) {
+        let v = f.speed
+        std.f32.sqrt((v.x * v.x + v.z * v.z) + v.y * v.y)
+    } else { 0.0 }
+    let deviation = mat.deviation
+    let first = random_step((w.tick % 0x3FF).to_i32())
+    let second = random_step(first)
+    comp.random_state = second
+    let da = random_deviation_scaled(first, deviation)
+    let db = random_deviation_scaled(second, deviation)
+    let forward = game.Vec3 {
+        x: (transform.m[8] + transform.m[0] * da) + transform.m[4] * db
+        y: (transform.m[9] + transform.m[1] * da) + transform.m[5] * db
+        z: (transform.m[10] + transform.m[2] * da) + transform.m[6] * db
+    }
+    forward = p_normalise(forward)
+    let up = game.Vec3 { x: transform.m[4], y: transform.m[5], z: transform.m[6] }
+    // rebuild: right = normalize(cross(up, forward)); up = normalize(cross(forward, right))
+    let cross0 = game.Vec3 { x: up.y * forward.z - up.z * forward.y, y: up.z * forward.x - up.x * forward.z, z: up.x * forward.y - up.y * forward.x }
+    let right = p_normalise(cross0)
+    let cross1 = game.Vec3 { x: forward.y * right.z - forward.z * right.y, y: forward.z * right.x - forward.x * right.z, z: forward.x * right.y - forward.y * right.x }
+    up = p_normalise(cross1)
+    transform.m[0] = right.x; transform.m[1] = right.y; transform.m[2] = right.z
+    transform.m[4] = up.x; transform.m[5] = up.y; transform.m[6] = up.z
+    transform.m[8] = forward.x; transform.m[9] = forward.y; transform.m[10] = forward.z
+    let exit_velocity = game.Vec3 { x: forward.x * speed, y: forward.y * speed, z: forward.z * speed }
+    game.objects.set_placement(mut w, id, transform)
+    game.weapons.projectiles.set_speed(mut w, id, exit_velocity)
+    let probed = false
+    let has_geometry = false
+    let exit = game.NOWHERE
+    if target is .None {
+        exit = game.Vec3 { x: forward.x * 0.1 + entry.x, y: forward.y * 0.1 + entry.y, z: forward.z * 0.1 + entry.z }
+    } else {
+        let target_id = target ?? id
+        let obj = game.objects.get(w, target_id)
+        let has_lod = obj.mesh.is_some()
+        if !has_lod {
+            put_pierce(mut w, id, .Default(comp))
+            return false
+        }
+        has_geometry = true
+        if mat.is_one_sided {
+            let cost = mat.least_damage_loss
+            exit = game.Vec3 { x: forward.x * 0.050000001 + entry.x, y: forward.y * 0.050000001 + entry.y, z: forward.z * 0.050000001 + entry.z }
+            out_damage -= cost
+        } else {
+            // The blood world has no mesh sweep yet: a failed probe pays the maximum loss.
+            let cost = mat.most_damage_loss
+            exit = game.Vec3 { x: forward.x * 0.050000001 + entry.x, y: forward.y * 0.050000001 + entry.y, z: forward.z * 0.050000001 + entry.z }
+            out_damage -= cost
+        }
+    }
+    if s.full_damage * 0.1 > out_damage {
+        put_pierce(mut w, id, .Default(comp))
+        return false
+    }
+    transform.m[12] = exit.x; transform.m[13] = exit.y; transform.m[14] = exit.z
+    game.objects.set_placement(mut w, id, transform)
+    collision_say(mut w, "postMessage 29")
+    set_start(mut w, id, exit)
+    set_damage(mut w, id, out_damage)
+    set_launched_exactly(mut w, id, w.weapons.projectiles.exact_time.to_f32())
+    put_pierce(mut w, id, .Default(comp))
+    if probed && has_geometry {
+        let _ = own
+        let _ = material_id
+        collision_say(mut w, "gameLogic impact")
+    }
+    true
+}

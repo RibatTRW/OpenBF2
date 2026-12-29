@@ -66,7 +66,7 @@ def turn(r):
     v = [r.gauss(0, 1) for _ in range(4)]
     if r.random() < 0.1:
         v = r.choice([[0, 0, 0, 1], [1, 0, 0, 0], [0, 0, 0, -1], [0, -1, 0, 0], [0.5, 0.5, 0.5, 0.5]])
-    length = sum(c * c for c in v) ** 0.5
+    length = sum(c * c for c in v) ** 0.5 * (1 if r.random() < 0.9 else r.uniform(0.3, 2))
     return " ".join(bits_of(c / length) for c in v)
 
 
@@ -84,7 +84,7 @@ def bit_script(r, lines):
             k = r.randrange(9)
             n = r.randint(1, 32)
             packing = f"{r.randrange(3)} {bits_of(r.choice([0.001, 0.01, 0.1, 1.0, 1 / 3]))} {vector(r)}"
-            wide = r.randint(4, 16)
+            wide = r.randint(2, 32) if r.random() < 0.5 else r.randint(6, 12)
             if k < 3:
                 out.append(f"b put {r.getrandbits(32)} {n}")
                 fields.append(f"b take {n}")
@@ -120,7 +120,7 @@ def bit_script(r, lines):
         if r.random() < 0.3:
             out.append(r.choice([f"b open {some_bytes(r, 60)}", f"b data {some_bytes(r, 60)}", "b clear"]))
             for _ in range(8):
-                out.append(r.choice([f"b take {r.randint(1, 32)}", f"b takes {r.randint(0, 200)}", f"b getdir {r.randint(4, 16)}"]))
+                out.append(r.choice([f"b take {r.randint(1, 32)}", f"b takes {r.randint(0, 200)}", f"b getdir {r.randint(2, 32)}", f"b getturn {r.randint(2, 32)}", f"b getturn3 {r.randint(2, 32)}"]))
     return out
 
 
@@ -136,20 +136,24 @@ def input_line(r):
 
 
 def action_script(r, lines):
-    out = ["a player 1"]
+    out = []
     index = 0
     while len(out) < lines:
+        if not out or r.random() < 0.05:
+            # A damaged message can bring an index that every later action stays below.
+            out.append("a new")
+            index = r.choice([0, 0, 0, r.randint(-(1 << 30), 1 << 30)])
         for _ in range(r.randint(1, 3)):
-            index = index + 1 if r.random() < 0.97 else r.randint(-(1 << 30), 1 << 30)
+            index += 1 if r.random() < 0.99 else r.randint(-9, 9)
             out += [input_line(r), f"a set {index}", "a add"]
         out.append("a get")
         if r.random() < 0.3:
             out.append(f"a behind {r.randint(0, 600)}")
         if r.random() < 0.1:
-            out.append(f"a player {r.randrange(2)}")
-        size = r.choice([8, 40, 60, 200])
+            out.append(f"a player {r.choice([0, 1, 1, 1])}")
+        size = r.choice([8, 40, 60, 60, 200, 200, 200])
         out.append(f"b start {size} {r.choice([0, size * 8, size * 8 - 3])}")
-        out.append(r.choice(["a write 0", "a write 0", f"a write {r.randint(1, 600)}", "a send"]))
+        out.append(r.choice(["a write 0"] * 5 + [f"a write {r.randint(1, 600)}", "a send"]))
         kind = r.random()
         if kind < 0.3:
             for _ in range(r.randint(1, 4)):
@@ -160,8 +164,8 @@ def action_script(r, lines):
             out.append(f"b open {some_bytes(r, 60)}")
         out.append("b go 0 0")
         out.append(r.choice(["a read", "a read", "a read", "a take"]))
-        if r.random() < 0.05:
-            out.append("a read")
+        if r.random() < 0.1:
+            out += [r.choice(["b go 0 0", "b read"]), "a read"]
     return out
 
 
@@ -313,6 +317,17 @@ class Server:
         self.start()
         self.join()
         busy = r.random() < 0.15
+        if r.random() < 0.3:
+            # Enough quick answers to our pings for the clock to be set by them.
+            for _ in range(40):
+                self.time(r.randint(1000, 60000))
+                self.deliver(self.pong())
+                out.append("c pump")
+        if r.random() < 0.3:
+            # A server silent for long enough that our next ping is due, in steps that show when it goes out.
+            for _ in range(70):
+                self.time(50000)
+                out.append("c update")
         for _ in range(r.randint(20, 400)):
             k = r.random()
             if k < 0.2:
@@ -355,7 +370,7 @@ class Server:
 
 
 FIELDS = {
-    "stream": "size limit read_at write_at high error code saved.position saved.mode mode can_reset has_origin x y z bytes".split(),
+    "stream": "size limit read_at write_at high error code saved.position saved.mode mode can_reset has_origin room x y z bytes".split(),
 }
 CLIENT = ("stage id peer next remote arrived seen local sent answered received kept bytes_sent bytes_received lost_in lost_out "
           "stalls heard_ms pinged_ms ping least_ping ping_sum pings most_ping measure sampled_ms sample answers answers#").split()
@@ -365,13 +380,13 @@ def name(line, k, fields):
     """Which field number `k` is, counted from the end where the parts are fixed."""
     from_end = fields - k
     if line[0] == "b" or line[0] == "a":
-        if from_end <= 16:
-            return "stream." + FIELDS["stream"][16 - from_end]
+        if from_end <= 17:
+            return "stream." + FIELDS["stream"][17 - from_end]
     if line[0] == "c":
         rings = (line[2] % 256 == 0) + (line[2] % 32 == 0)
-        first = fields - (16 + 10 + 28 + 8 + rings + len(CLIENT))
-        if from_end <= 16:
-            return "sender.stream." + FIELDS["stream"][16 - from_end]
+        first = fields - (17 + 10 + 28 + 8 + rings + len(CLIENT))
+        if from_end <= 17:
+            return "sender.stream." + FIELDS["stream"][17 - from_end]
         if first <= k < first + len(CLIENT):
             return "link." + CLIENT[k - first]
     return f"field {k} of {fields}"

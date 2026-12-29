@@ -59,7 +59,7 @@ or set `BF2_BLOOD_DATA` to the `game/pr-gaza2` folder. The check:
    missing or damaged archives are passed over, `.con` if/else,
    DDS BC1 with mip levels and 565, TGA
    bottom-up and RLE, cut-off archives and pictures rejected as errors;
-2. builds `archives.main` outside the repository;
+2. builds `archives_check.main` outside the repository;
 3. runs `oracle.py`, an independent Python reference using `zipfile` and its own DDS/TGA
    readers, over the PR gaza_2 view (mod archives + level archives + loose files, using the
    FileManager order above, archives before loose);
@@ -70,7 +70,7 @@ or set `BF2_BLOOD_DATA` to the `game/pr-gaza2` folder. The check:
 6. copies a real gaza_2 archive, truncates it and corrupts a compressed byte, and checks that
    Blood reports a clean error for both; an intact copy must read cleanly.
 
-The checker program is built with `blood build archives.main -o <tmp>/check` and has modes
+The checker program is built with `blood build archives_check.main -o <tmp>/check` and has modes
 `manifest ROOT`, `textures ROOT LIST` and `damage ARCHIVE`.
 
 ## Recorded numbers

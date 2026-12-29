@@ -1,0 +1,104 @@
+/// Group 4 of the recording: objects. J2 fills the group, and J4 the vehicle part of it. Until J3
+/// drops the bridge, the recorded object rows are put into the Blood world directly here, so the
+/// world holds what the recording says until the real network feed exists.
+namespace replay
+
+pub fn objects_owner() -> str { "J2, J4" }
+pub fn objects_built() -> bool { false }
+
+pub fn objects_write(mut tick: recorded.Tick) {
+    tick.objects = recorded.ObjectChanges { changed: [], gone: [] }
+}
+
+fn class_for(kind: u8) -> game.objects.Class {
+    match kind {
+        0 => .Soldier
+        1 => .PlayerControlObject
+        2 => .Plain
+        _ => .Simple
+    }
+}
+
+fn kind_for(kind: u8) -> game.objects.TemplateKind {
+    match kind {
+        2 => .Plain
+        _ => .Simple
+    }
+}
+
+/// The recorded twelve floats (the matrix's first three columns) as the world's matrix.
+pub fn mat_from_place(p: [f32; 12]) -> game.Mat4 {
+    let m: [f32; 16] = [0.0; 16]
+    for row in 0..4u64 {
+        for col in 0..3u64 { m[row * 4 + col] = p[row * 3 + col] }
+        m[row * 4 + 3] = if row == 3 { 1.0 } else { 0.0 }
+    }
+    game.Mat4 { m }
+}
+
+fn template_for(mut r: Replay, rec: recorded.Recording, row: recorded.ObjectRow) -> u64 {
+    let name = recorded.name_text(rec, row.name)
+    if r.templates.lookup(name.clone()) is .Some(found) { return found }
+    r.template_numbers += 1
+    let index = game.objects.add_template(mut r.world, game.objects.Template {
+        name: name.clone(),
+        number: r.template_numbers,
+        class: class_for(row.kind),
+        kind: kind_for(row.kind),
+    })
+    r.templates.insert(name.clone(), index)
+    index
+}
+
+/// Keeps an object's place exactly as the recording gives it, whether or not it hangs on a parent.
+/// A recorded place is absolute, so the object keeps its own place in the world as well as the link.
+pub fn place_exact(mut r: Replay, id: game.objects.ObjectId, place: game.Mat4) {
+    let parent = game.objects.get(r.world, id).parent
+    if parent is .Some(above) {
+        game.objects.remove_child(mut r.world, above, id)
+        game.objects.set_placement(mut r.world, id, place)
+        game.objects.add_child(mut r.world, above, id)
+        game.objects.update_flags(mut r.world, id, game.objects.OWN_PLACE, 0)
+    } else {
+        game.objects.set_placement(mut r.world, id, place)
+    }
+}
+
+fn net_of(row: recorded.ObjectRow) -> Option<u32> {
+    if row.network == recorded.NO_NAME { .None } else { .Some(row.network.to_u32()) }
+}
+
+pub fn objects_feed(mut r: Replay, rec: recorded.Recording, tick: recorded.Tick) {
+    for key in tick.objects.gone {
+        if r.ids.lookup(key) is .Some(id) {
+            if game.objects.is_there(r.world, id) { game.objects.destroy_object(mut r.world, id) }
+            let _ = r.ids.remove(key)
+        }
+    }
+    for change in tick.objects.changed {
+        if r.ids.lookup(change.key).is_none() {
+            let template = template_for(mut r, rec, change.row)
+            let place = mat_from_place(change.row.place)
+            let id = game.objects.create(mut r.world, template, 0, .Some(place))
+            game.objects.set_net(mut r.world, id, net_of(change.row))
+            r.ids.insert(change.key, id)
+        }
+    }
+    for change in tick.objects.changed {
+        let .Some(id) = r.ids.lookup(change.key) else { continue }
+        if !game.objects.is_there(r.world, id) { continue }
+        game.objects.set_net(mut r.world, id, net_of(change.row))
+        let wanted: Option<game.objects.ObjectId> = if change.row.parent == recorded.NOBODY {
+            .None
+        } else {
+            r.ids.lookup(change.row.parent)
+        }
+        let current = game.objects.get(r.world, id).parent
+        if current != wanted {
+            if current is .Some(old) { game.objects.remove_child(mut r.world, old, id) }
+            if wanted is .Some(above) { game.objects.add_child(mut r.world, above, id) }
+        }
+        place_exact(mut r, id, mat_from_place(change.row.place))
+        if wanted is .Some(_) { game.objects.update_flags(mut r.world, id, game.objects.OWN_PLACE, 0) }
+    }
+}

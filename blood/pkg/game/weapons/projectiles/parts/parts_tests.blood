@@ -1,0 +1,195 @@
+// The projectile parts on their own, through the `calls.blood` entry points.
+namespace game
+
+priv fn part_world() -> World {
+    let w = World.new()
+    w.objects.use_pool = false
+    w.tick = 100
+    w
+}
+
+priv fn shell(mut w: World) -> (u64, game.objects.ObjectId) {
+    let t = game.objects.add_template(mut w, game.objects.Template { name: "test_shell", number: 1, class: .GenericProjectile, kind: .Bundle })
+    let id = game.objects.construct(mut w, t)
+    let row = game.weapons.projectiles.row(mut w, t)
+    w.weapons.projectiles.templates.rows[row].damage = 10.0
+    w.weapons.projectiles.templates.rows[row].min_damage = 0.0
+    w.weapons.projectiles.list[game.weapons.projectiles.at(w, id)].flight = .Some(
+        game.weapons.projectiles.Flight { speed: game.Vec3 { x: 0.0, y: 0.0, z: 10.0 }, enabled: true })
+    (t, id)
+}
+
+test "FixedTarget drops an inactive target after launch tick plus delay" {
+    let w = part_world()
+    let (_, id) = shell(mut w)
+    let other = game.objects.create(mut w, 0, 0, .None)
+    game.weapons.projectiles.parts.put_seek(mut w, id, .Fixed(game.weapons.projectiles.parts.FixedTarget {
+        tracking_delay: 0.2, tracking_delay_tick: 6, target: .Some(game.objects.weak(w, other)) }))
+    let p = game.weapons.projectiles.at(w, id)
+    w.weapons.projectiles.list[p].launch_tick = 10
+    w.tick = 15
+    game.weapons.projectiles.parts.update_seek(mut w, id, 0.033)
+    assert game.weapons.projectiles.parts.sought(w, id) == .Some(other)
+    game.objects.destroy(mut w, other, true)
+    game.objects.delete_leaving(mut w)
+    w.tick = 16
+    game.weapons.projectiles.parts.update_seek(mut w, id, 0.033)
+    assert game.weapons.projectiles.parts.sought(w, id).is_none()
+}
+
+test "ricochet refuses a weak hit but still writes the reduced damage" {
+    let w = part_world()
+    let (_, id) = shell(mut w)
+    let p = game.weapons.projectiles.at(w, id)
+    w.weapons.projectiles.list[p].damage = 0.5
+    game.weapons.projectiles.parts.put_ricochet(mut w, id, .Default(game.weapons.projectiles.parts.DefaultRicochet {}))
+    let shot = game.weapons.projectiles.parts.Shot {
+        kept: 0.5, full_damage: 10.0, life: 3.0, launched: 0.0
+        start: game.NOWHERE, damage: 0.5
+    }
+    let yes = game.weapons.projectiles.parts.ricochet(mut w, id, game.NOWHERE,
+        game.Vec3 { x: 0.0, y: 0.0, z: 10.0 }, game.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, shot)
+    assert !yes
+    assert game.weapons.projectiles.get(w, id).damage == 0.25
+}
+
+test "ricochet keeps the speed length, starts at the impact point and steps its random state" {
+    let w = part_world()
+    let (_, id) = shell(mut w)
+    let p = game.weapons.projectiles.at(w, id)
+    w.weapons.projectiles.list[p].flight = .Some(
+        game.weapons.projectiles.Flight { speed: game.Vec3 { x: 0.0, y: -3.0, z: 4.0 }, enabled: true })
+    w.weapons.projectiles.list[p].damage = 100.0
+    w.weapons.projectiles.list[p].launched_at = 2.0
+    w.weapons.projectiles.list[p].launched_exactly = 2.0
+    w.tick = 123
+    game.objects.set_position(mut w, id, game.Vec3 { x: 2.0, y: 0.0, z: 4.0 })
+    game.weapons.projectiles.parts.put_ricochet(mut w, id, .Default(game.weapons.projectiles.parts.DefaultRicochet {}))
+    let shot = game.weapons.projectiles.parts.Shot {
+        kept: 0.5, full_damage: 10.0, life: 4.0, launched: 2.0
+        start: game.NOWHERE, damage: 100.0
+    }
+    let yes = game.weapons.projectiles.parts.ricochet(mut w, id, game.Vec3 { x: 0.0, y: 0.0, z: -0.5 },
+        game.Vec3 { x: 0.0, y: -3.0, z: 4.0 }, game.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, shot)
+    assert yes
+    let here = game.objects.position(mut w, id)
+    assert here.z == 3.5
+    let speed = game.weapons.projectiles.speed_of(w, id) ?? game.NOWHERE
+    assert std.f32.abs(speed.x * speed.x + speed.y * speed.y + speed.z * speed.z - 25.0) < 0.001
+    let state = match game.weapons.projectiles.get(w, id).parts.ricochet {
+        .Some(.Default(c)) => c.random_state
+        _ => 0
+    }
+    assert state != 0
+}
+
+test "pierce refuses water by component and lets it through by template" {
+    let w = part_world()
+    let (_, id) = shell(mut w)
+    let water = match w.weapons.projectiles.materials.create("test_water") { .Some(n) => n, _ => 0 }
+    let wi = w.weapons.projectiles.materials.place(water) ?? 0
+    w.weapons.projectiles.materials.list.rows[wi].is_water = true
+    let shot = game.weapons.projectiles.parts.Shot {
+        kept: 1.0, full_damage: 10.0, life: 3.0, launched: 0.0
+        start: game.NOWHERE, damage: 10.0
+    }
+    game.weapons.projectiles.parts.put_pierce(mut w, id, .Default(
+        game.weapons.projectiles.parts.DefaultPenetrate { can_penetrate_solid: true, can_penetrate_water: false }))
+    let no = game.weapons.projectiles.parts.pierce(mut w, id, .None, game.NOWHERE, 0, water.to_i32(), shot)
+    assert !no
+    game.weapons.projectiles.parts.put_pierce(mut w, id, .Default(game.weapons.projectiles.parts.DefaultPenetrate {}))
+    let yes = game.weapons.projectiles.parts.pierce(mut w, id, .None, game.NOWHERE, 0, water.to_i32(), shot)
+    assert yes
+}
+
+test "default collision lets a window answer and refuses a fresh hit on the firing root" {
+    let w = part_world()
+    let (_, id) = shell(mut w)
+    game.weapons.projectiles.parts.put_collision(mut w, id, .Default(
+        game.weapons.projectiles.parts.DefaultCollision { is_bouncing: true }))
+    assert game.weapons.projectiles.parts.collision_type(w, id, 0) == 1
+    let window = game.objects.add_template(mut w, game.objects.Template { name: "window", number: 38275, class: .DestroyableWindow, kind: .Simple })
+    let win = game.objects.construct(mut w, window)
+    let hit = game.weapons.projectiles.parts.Hit {
+        other: .Some(win), speed: game.NOWHERE, normal: game.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+        offset: game.NOWHERE, number: 0, material: 0
+    }
+    assert game.weapons.projectiles.parts.hit(mut w, id, hit, 0)
+    let tank = game.objects.add_template(mut w, game.objects.Template { name: "tank", number: 2, class: .PlayerControlObject, kind: .Bundle })
+    let vehicle = game.objects.construct(mut w, tank)
+    game.weapons.projectiles.set_launcher_vehicle(mut w, id, .Some(vehicle))
+    let p = game.weapons.projectiles.at(w, id)
+    w.weapons.projectiles.list[p].launched_at = 2.5
+    let hit_root = game.weapons.projectiles.parts.Hit {
+        other: .Some(vehicle), speed: game.NOWHERE, normal: game.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+        offset: game.NOWHERE, number: 0, material: 0
+    }
+    assert !game.weapons.projectiles.parts.hit(mut w, id, hit_root, 0)
+    w.tick = 111
+    assert game.weapons.projectiles.parts.hit(mut w, id, hit_root, 0)
+}
+
+test "sticky collision sticks to a host and resets its physics" {
+    let w = part_world()
+    let (_, id) = shell(mut w)
+    let ht = game.objects.add_template(mut w, game.objects.Template { name: "host", number: 2, class: .Simple, kind: .Simple })
+    let host = game.objects.construct(mut w, ht)
+    let c = game.weapons.projectiles.parts.StickyCollision { stick_to_static_objects: true, max_stick_angle: 0.5 }
+    game.weapons.projectiles.parts.put_collision(mut w, id, .Sticky(c))
+    game.weapons.projectiles.parts.stick(mut w, id, .Some(host), game.IDENTITY)
+    let c2 = match game.weapons.projectiles.get(w, id).parts.collision {
+        .Some(.Sticky(c)) => c
+        _ => game.weapons.projectiles.parts.StickyCollision {}
+    }
+    assert c2.host is .Some(_)
+    assert c2.physics_disabled
+    assert game.objects.get(w, id).parent == .Some(host)
+    game.weapons.projectiles.parts.reset_collision(mut w, id, true)
+    let c3 = match game.weapons.projectiles.get(w, id).parts.collision {
+        .Some(.Sticky(c)) => c
+        _ => game.weapons.projectiles.parts.StickyCollision {}
+    }
+    assert !c3.physics_disabled
+}
+
+test "detonation counts down, goes off by target distance and keeps failed trigger objects" {
+    let w = part_world()
+    let (_, id) = shell(mut w)
+    game.weapons.projectiles.parts.put_detonation(mut w, id, .Default(game.weapons.projectiles.parts.DefaultDetonation {
+        time_left: 0.5, poll_timer: 0.25, detonate_distance_to_target: 2.0
+    }))
+    let target = game.objects.create(mut w, 0, 0, .None)
+    game.objects.set_position(mut w, id, game.NOWHERE)
+    game.objects.set_position(mut w, target, game.Vec3 { x: 1.0, y: 0.0, z: 0.0 })
+    game.weapons.projectiles.parts.set_detonation_target(mut w, id, .Some(target))
+    assert game.weapons.projectiles.parts.detonation_wait(w, id) == 0.5
+    game.weapons.projectiles.parts.update_detonation(mut w, id, 0.3)
+    assert std.f32.abs(game.weapons.projectiles.parts.detonation_wait(w, id) - 0.2) < 0.00001
+    game.weapons.projectiles.parts.update_detonation(mut w, id, 0.3)
+    assert game.weapons.projectiles.parts.has_detonated(w, id)
+}
+
+test "PreDestined follow keeps its launch speed on the first update" {
+    let w = part_world()
+    let (_, id) = shell(mut w)
+    let p = game.weapons.projectiles.at(w, id)
+    w.weapons.projectiles.list[p].flight = .Some(
+        game.weapons.projectiles.Flight { speed: game.Vec3 { x: 1.0, y: 2.0, z: 3.0 }, enabled: true })
+    game.weapons.projectiles.parts.put_follow(mut w, id, .PreDestined(game.weapons.projectiles.parts.PreDestinedFollow {}))
+    game.weapons.projectiles.parts.set_follow_from(mut w, id, 3)
+    let f = match game.weapons.projectiles.get(w, id).parts.follow {
+        .Some(.PreDestined(f)) => f
+        _ => game.weapons.projectiles.parts.PreDestinedFollow {}
+    }
+    assert f.first_follow
+    let target = game.objects.create(mut w, 0, 0, .None)
+    game.weapons.projectiles.parts.set_followed(mut w, id, .Some(target))
+    w.tick = 4
+    game.weapons.projectiles.parts.update_follow(mut w, id, 0.033)
+    let f2 = match game.weapons.projectiles.get(w, id).parts.follow {
+        .Some(.PreDestined(f)) => f
+        _ => game.weapons.projectiles.parts.PreDestinedFollow {}
+    }
+    assert !f2.first_follow
+    assert f2.launch_speed.z == 3.0
+}

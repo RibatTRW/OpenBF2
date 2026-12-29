@@ -174,7 +174,7 @@ void showStream(io::BitStream* s, u32 bytes)
 {
     out(s->m_sizeBytes); out(s->m_bitLimit); out(s->m_readBitPos); out(s->m_bitPos); out(s->m_highWaterBits);
     out(u32(s->m_error)); out(u32(s->m_errorCode)); out(s->m_writePosition); out(u32(s->m_readWriteSwitch2));
-    out(u32(s->m_readWriteSwitch)); out(u32(s->m_canResetWritePosition)); out(u32(s->m_hasCompressionVector));
+    out(u32(s->m_readWriteSwitch)); out(u32(s->m_canResetWritePosition)); out(u32(s->m_hasCompressionVector)); out(s->getRemainingBitCapacity());
     for (int i = 0; i < 3; ++i) out(s->m_compressionVector[i]);
     outh(fnv(kStart, s->m_buffer, bytes));
 }
@@ -254,12 +254,21 @@ PlayerActionManager* manager;
 io::PlayerInput input;
 PlayerAction action;
 
+void newManager()
+{
+    // Room behind it for the actions it writes past its six when a message brings more.
+    manager = new (calloc(1, sizeof(PlayerActionManager) + 9 * sizeof(PlayerAction))) PlayerActionManager;
+    manager->setStreamManagerId(0);
+    manager->m_player = reinterpret_cast<world::IPlayer*>(&player);
+}
+
 void doActions(std::istream& in)
 {
     std::string op;
     in >> op;
     u32 r = 0;
-    if (op == "input") {
+    if (op == "new") { newManager();
+    } else if (op == "input") {
         std::string mapped; u32 flag, n; in >> mapped >> flag >> n;
         input.mappingFlags = strtoull(mapped.c_str(), 0, 16); input.flag = flag;
         while (n--) { u32 i; in >> i; input.inputs[i] = number(in); }
@@ -480,9 +489,7 @@ void setUp()
     actionQueue = new (queueMemory + 8) ActionBuffer;
     for (int i = 0; i < 256; ++i) table[i] = reinterpret_cast<void*>(&anyCall);
     player.table = table;
-    // Room behind it for the actions it writes past its six when a message brings more.
-    manager = new (calloc(1, sizeof(PlayerActionManager) + 9 * sizeof(PlayerAction))) PlayerActionManager;
-    manager->setStreamManagerId(0);
+    newManager();
     memset(&input, 0, sizeof input);
     memset(&action, 0, sizeof action);
     memory = new io::MemStream;

@@ -521,6 +521,13 @@ that a run measured steady-state gameplay. Human observations should cite the ru
 capture filename. A timed diagnostic exit, normal quit and user interruption are distinct
 fields in `run.json`.
 
+## Recording what the client does
+
+`BF2_CLIENT_RECORD=<file>` makes a joined client write down each tick: the packets, the player's
+actions and what the client then holds, plays and draws. The file is the measure for another client.
+[Its page](../Code/ClientRecord/README.md) describes the form, the reader and the script that records
+a session.
+
 ## Linux ARM64
 
 The graphics boundary has no x86 calling-convention or pointer-width assumptions; it requires

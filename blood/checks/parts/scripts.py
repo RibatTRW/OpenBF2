@@ -45,7 +45,7 @@ def check(ctx, damaged):
                                   str(theirs.ENGINE / "Core/BuildConfig.h")], reader, link=["-Wl,--gc-sections"])
     ws = ctx.workspace("scripts-damaged" if damaged else "scripts", mutations=[DAMAGE] if damaged else [])
     blood = ws / "blood-reader"
-    ctx.blood_build(ws, "scripts.main", blood)
+    ctx.blood_build(ws, "scripts_check.main", blood)
 
     seconds = {}
     for side, program in (("engine", reader), ("blood", blood)):

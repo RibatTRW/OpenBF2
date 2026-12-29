@@ -1,0 +1,47 @@
+/// The Blood side of parts/overgrowth.py: builds a level's static overgrowth patches exactly as
+/// OverGrowth::preLoadResources and addStaticObjects do and writes the same bytes as checks/cpp/overgrowth.cpp.
+/// usage: check_overgrowth LEVEL_DIR CELLS_FILE OUT_BIN
+namespace check_overgrowth
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 3 { return 2 }
+    try {
+        run(args[0], args[1], args[2])?
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("check_overgrowth: a file is missing or damaged")
+            return 2
+        }
+    }
+    0
+}
+
+fn run(dir: str, cells_path: str, out_path: str) -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, scene.Error } {
+    let con = std.sys.Fs.read(std.path.join(dir, "overgrowth/overgrowth.con"))?
+    let density = std.sys.Fs.read(std.path.join(dir, "overgrowth/overgrowth.raw"))?
+    let shadow = std.sys.Fs.read(std.path.join(dir, "overgrowth/overgrowthshadowmap.raw"))?
+    let static_text = std.sys.Fs.read(std.path.join(dir, "staticobjects.con"))?
+    let cfg = scene.read_overgrowth_con(con)?
+    let maps = scene.og_raw_maps(513, 513, density, shadow)?
+    let grid = scene.og_grid(cfg.view_distance, 1026.0, 1026.0, 10)
+    let objects = scene.read_static_overgrowth(static_text)?
+    let built = scene.og_build(maps, grid, 2.0, 2.0, objects)
+    let text = std.sys.Fs.read_text(cells_path)?
+    let out: Vec<u8> = []
+    let total: u64 = 0
+    let patches: u64 = 0
+    for line in text.split("\n") {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let index: u64 = std.num.parse_u64(trimmed) ?? 0
+        let bytes = scene.og_patch_bytes(built, index)
+        for b in bytes { out.push(b) }
+        let count: u64 = if index < built.patches.len() { built.patches[index].instances.len() } else { 0 }
+        std.sys.Stdio.write_out(std.bytes.of_str("PATCH $index instances=$count\n"))?
+        total += count
+        patches += 1
+    }
+    std.sys.Fs.write(out_path, out)?
+    std.sys.Stdio.write_out(std.bytes.of_str("TOTAL patches=$patches instances=$total\n"))?
+}

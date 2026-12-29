@@ -23,21 +23,21 @@ client's input before the step and sends the result after it.
 ```sh
 export BF2_BLOOD_BRIDGE=/tmp/openbf2-bridge.sock   # the same path for both
 ./bf2 +modPath mods/pr +ai 1 +config <settings> +mapList <map list>
-bridge play 90 --record gaza.bin                   # blood build bridge.main -o bridge
+bridge play 90 --record gaza.bin                   # blood build bridge_check.main -o bridge
 ```
 
 | Variable of the server | Meaning |
 |---|---|
 | `BF2_BLOOD_BRIDGE` | Socket path, at most 107 bytes. The bridge is off without it. |
 | `BF2_BLOOD_BRIDGE_NAME` | The player's name; `Player` by default. |
-| `BF2_BLOOD_BRIDGE_LOG` | A file for every soldier's position on every tick, bodies too, for the checks. |
+| `BF2_BLOOD_BRIDGE_LOG` | A file for every soldier's place, kit, weapon, aim and zoom on every tick, bodies too, for the checks. |
 
 The socket has no password: whoever can write to its path can play as the local player. Put it in a
 folder only you can open.
 
 ## Rules of the link
 
-- One Unix datagram socket, little-endian. The first byte is the version (1), the second the type.
+- One Unix datagram socket, little-endian. The first byte is the version (2), the second the type.
 - The client binds a socket file of its own and connects to the server's path. Its first input
   message joins the player, on the highest free id below 255. The player stays when the client goes,
   and a second client takes them over.
@@ -86,6 +86,19 @@ team that holds each flag `u8`; then the player's own part, the entity count `u1
 | position | 3 `f32` | |
 | rotation | 3 `f32` | For a soldier with a player, where they look |
 | health | `f32` | |
+
+A soldier, kind 0, has five more fields. They end the entity, and no other kind has them. That he reloads
+is flag 8.
+
+| Soldier | Type | |
+|---|---|---|
+| kit | `u16` | Index of its template's name |
+| kit number | `u8` | Which part of the kit's mesh he wears: one mesh holds the parts of many kits |
+| weapon | `u16` | Index of the name of the weapon in his hands |
+| aim | `f32` | Degrees between level and his view, positive looking down, which the engine bends his upper body by, before its limits |
+| zoom | `u8` | 0, or the step of aiming his weapon is at |
+
+The dead have dropped both, so their kit and weapon are 65535.
 
 The other messages come when the client joins, when they change, and when it asks with button 2048.
 Each replaces what came before, except names, which only grow.
@@ -146,10 +159,13 @@ One more comes only to a client that holds button 8192.
 ## Recordings
 
 The eight bytes `BF2REC01`, then for each message: microseconds since the start `u64`, size `u32`,
-and the message as the server sent it. `bridge check FILE` says what a recording holds.
+and the message as the server sent it. `bridge check FILE` says what a recording holds, and
+`bridge soldiers FILE OUT` writes its soldiers as lines. A recording of another version is refused.
 
 ## Not there yet
 
+- How far a soldier's body is turned away from his view. The engine twists the spine by it; the message
+  has only the view.
 - Flying: the mouse turns a soldier or a turret, but does not reach an aircraft's roll and pitch.
 - The player has no voice session.
 - Changing seats, radio, squads and commander orders have no button.
