@@ -182,6 +182,25 @@ pub struct Vehicle {
     hud_commander_mode: bool
     hud_player_alive: bool
     cross_hair_mode: i32
+    player_overhead_cam: bool
+    map_present: bool
+    overhead_zoom_active: bool
+    framework_present: bool
+    post_present: bool
+    cam_present: bool
+    cam_hud_present: bool
+    game_present: bool
+    game_demo: bool
+    use_selection_icons: bool
+    weapon_display_select: bool
+    post_freq: f32
+    post_roll: f32
+    post_scale: f32
+    post_interference: f32
+    framework_freq: f32
+    framework_roll: f32
+    framework_scale: f32
+    framework_interference: f32
     trace: str
 }
 
@@ -237,6 +256,11 @@ pub fn Vehicle.new() -> Vehicle {
         weapon_present: false, weapon_flags: 0, weapon_hud_present: false,
         wgui_true: 0, wgui_false: 0, ducking: false,
         hud_mode: 0, hud_commander_mode: false, hud_player_alive: false, cross_hair_mode: 0,
+        player_overhead_cam: false, map_present: false, overhead_zoom_active: false,
+        framework_present: false, post_present: false, cam_present: false, cam_hud_present: false,
+        game_present: false, game_demo: false, use_selection_icons: false, weapon_display_select: false,
+        post_freq: 0.0, post_roll: 0.0, post_scale: 0.0, post_interference: 0.0,
+        framework_freq: 0.0, framework_roll: 0.0, framework_scale: 0.0, framework_interference: 0.0,
         trace: "",
     }
 }
@@ -389,6 +413,7 @@ pub fn update_layout(mut v: Vehicle) {
     let menu_alpha = 1.0
     if v.adapter_present && v.field174 != 0 {
         v.trace = "${v.trace}f"
+        v.adapter_float_key = "MenuBackgroundAlpha".clone()
         menu_alpha = v.adapter_menu_alpha
     }
     let dim = 1.0 - menu_alpha
@@ -929,4 +954,103 @@ pub fn apply_hud_state(mut v: Vehicle, mode: i32) {
     if v.field170 != 0 { return }
     if commander_mode { return }
     update_hud_mode(mut v)
+}
+
+pub fn refresh_vehicle(mut v: Vehicle) {
+    v.trace = "${v.trace}P"
+    if v.has_player {
+        v.trace = "${v.trace}v"
+        if v.has_vehicle {
+            v.trace = "${v.trace}d"
+            v.trace = "${v.trace}v"
+            if !v.is_default_vehicle {
+                v.trace = "${v.trace}v"
+                setup_vehicle(mut v)
+            }
+        }
+    }
+}
+
+pub fn can_select_weapon(mut v: Vehicle, check_vehicle: bool) -> bool {
+    v.trace = "${v.trace}P"
+    if !v.has_player { return false }
+    v.trace = "${v.trace}v"
+    if !v.has_vehicle { return false }
+    if v.game_present {
+        v.trace = "${v.trace}z"
+        if v.game_demo { return false }
+    }
+    if v.vehicle_hud_present && check_vehicle {
+        v.trace = "${v.trace}d"
+        if v.use_selection_icons { return true }
+    }
+    let control_found = v.root_pco_present || (v.parent_present && v.parent_pco_present)
+    if !control_found { return false }
+    let it: i32 = 0
+    while it < 2 {
+        v.trace = "${v.trace}w"
+        if v.weapon_present && v.weapon_hud_present {
+            v.trace = "${v.trace}d"
+            if v.weapon_display_select { return true }
+        }
+        it += 1
+    }
+    false
+}
+
+pub fn update_post_processing(mut v: Vehicle) -> bool {
+    v.trace = "${v.trace}P"
+    if !v.has_player { return false }
+    let object_kind: i32 = 0
+    v.trace = "${v.trace}K"
+    if v.kit_present { object_kind = 1 }
+    v.trace = "${v.trace}d"
+    v.trace = "${v.trace}v"
+    if v.has_vehicle != v.is_default_vehicle {
+        v.trace = "${v.trace}v"
+        object_kind = 2
+    }
+    v.trace = "${v.trace}O"
+    if v.player_overhead_cam {
+        v.trace = "${v.trace}y"
+        if v.map_present {
+            v.trace = "${v.trace}y"
+            if v.overhead_zoom_active {
+                v.trace = "${v.trace}T"
+                v.trace = "${v.trace}C"
+                object_kind = if v.cam_present { 3 } else { 0 }
+            }
+        }
+    }
+    let obj_ok = false
+    let obj_hud = false
+    if object_kind == 1 {
+        obj_ok = v.kit_present
+        obj_hud = v.kit_hud_present
+    } else if object_kind == 2 {
+        obj_ok = v.has_vehicle
+        obj_hud = v.vehicle_hud_present
+    } else if object_kind == 3 {
+        obj_ok = v.cam_present
+        obj_hud = v.cam_hud_present
+    }
+    if !obj_ok || !obj_hud { return false }
+    v.trace = "${v.trace}e"
+    if !v.post_present { return false }
+    v.trace = "${v.trace}s"
+    if v.framework_present {
+        v.trace = "${v.trace}i"
+        v.trace = "${v.trace}F"
+        v.framework_freq = v.post_freq
+        v.trace = "${v.trace}i"
+        v.trace = "${v.trace}R"
+        v.framework_roll = v.post_roll
+        v.trace = "${v.trace}i"
+        v.trace = "${v.trace}S"
+        v.framework_scale = v.post_scale
+        v.trace = "${v.trace}i"
+        v.trace = "${v.trace}I"
+        v.framework_interference = v.post_interference
+    }
+    true
 }

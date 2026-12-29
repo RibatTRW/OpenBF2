@@ -348,6 +348,30 @@ def display_set(r):
     return [f"set {key} {r.randrange(2)}"]
 
 
+def post_set(r):
+    key = r.choice(["has_player", "has_vehicle", "is_default_vehicle", "kit_present",
+                    "kit_hud_present", "vehicle_hud_present", "show_info", "root_pco_present",
+                    "parent_present", "parent_pco_present", "weapon_present", "weapon_hud_present",
+                    "cam_present", "cam_hud_present", "map_present", "overhead_zoom_active",
+                    "framework_present", "post_present", "game_present", "game_demo",
+                    "use_selection_icons", "weapon_display_select", "player_overhead_cam",
+                    "field244", "field2ac"])
+    if key == "has_vehicle" and r.randrange(2):
+        return ["set has_vehicle 1", "set template_present 1", "set vehicle_cid 12345"]
+    if key == "kit_present" and r.randrange(2):
+        return ["set kit_present 1"]
+    if key == "vehicle_hud_present" and r.randrange(2):
+        return ["set vehicle_hud_present 1", "set show_info 1"]
+    if key == "post_present" and r.randrange(2):
+        return ["set post_present 1"]
+    if key == "has_player" and r.randrange(2):
+        return ["set has_player 1"]
+    if r.random() < 0.22:
+        k = r.choice(["post_freq", "post_roll", "post_scale", "post_interference"])
+        return [f"set {k} {number(r)}"]
+    return [f"set {key} {r.randrange(2)}"]
+
+
 def vehicle_script(seed, scenarios, steps):
     r = random.Random(seed)
     lines = []
@@ -385,7 +409,27 @@ def vehicle_script(seed, scenarios, steps):
                 else:
                     lines.extend(vehicle_set(r, near))
             continue
-        if kind < 0.90:
+        if kind < 0.80:
+            lines.append("set template_present 1")
+            lines.append("set vinfo_present 1")
+            lines.append("set root_pco_present 1")
+            lines.append("set kit_present 0")
+            lines.append("set has_vehicle 0")
+            lines.extend(vinfo_seats(r, near)[:3])
+            for _ in range(r.randint(5, 12)):
+                lines.extend(post_set(r))
+            for _ in range(steps):
+                x = r.random()
+                if x < 0.28:
+                    lines.append("refresh")
+                elif x < 0.62:
+                    lines.append("postproc")
+                elif x < 0.82:
+                    lines.append("canselect {}".format(r.randrange(2)))
+                else:
+                    lines.extend(post_set(r))
+            continue
+        if kind < 0.95:
             lines.append("set template_present 1")
             lines.append("set kit_present 0")
             for _ in range(r.randint(5, 12)):
