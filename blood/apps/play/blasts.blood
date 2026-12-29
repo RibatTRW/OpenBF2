@@ -26,9 +26,10 @@ struct Blasts {
     /// Effects and marks still to load.
     to_load: Vec<str>
     marks_to_load: Vec<str>
-    /// The tracers of `Actors.weapons`, by the same index, and how many shots of such weapons everybody has fired.
+    /// The tracers of `Actors.weapons`, by the same index.
     tracers: Vec<Option<Shine>>
-    fired: Map<u16, u32>
+    /// The shots until the next one that shows, by `gun`. Whoever is not here shows the next one.
+    until_tracer: Map<u64, u32>
     /// How many of `Actors.weapons` have named what they need.
     weapons_seen: u64
     shots: u64
@@ -104,7 +105,7 @@ fn Blasts.round(mut b: Blasts, mut a: Actors, name: str) -> Round needs { std.sy
 
 fn Blasts.new(a: Actors) -> Blasts needs { std.sys.Fs } {
     Blasts {
-        effects: scene.Effects.new(a.files), world: [], hands: [], rounds: Map.new(), to_load: [], marks_to_load: [], tracers: [], fired: Map.new(), weapons_seen: 0,
+        effects: scene.Effects.new(a.files), world: [], hands: [], rounds: Map.new(), to_load: [], marks_to_load: [], tracers: [], until_tracer: Map.new(), weapons_seen: 0,
         shots: 0, impacts: 0, explosions: 0,
     }
 }
@@ -157,14 +158,25 @@ priv fn sweep(mut plumes: Vec<scene.Plume>) {
 /// Who fired: the soldier's number, the height of the ground below, and from where and which way the soldier looks.
 struct Shooter { id: u16, floor: f32, eye: scene.V3, ahead: scene.V3, own_hands: bool }
 
-/// Where a tracer and the player's line of sight meet.
+/// [CHOSEN, not recovered] Where a tracer and the shooter's line of sight meet. The engine starts a tracer where its
+/// round starts; here it leaves the muzzle, which is beside that line.
 const MEETING: f32 = 20.0
 
-/// Counts a shot of the soldier `id`, and says whether its round shows: every `interval`-th does.
-fn shines(mut fired: Map<u16, u32>, id: u16, interval: u32) -> bool {
-    let count = (fired.get_cloned(id) ?? 0) + 1
-    fired.insert(id, count)
-    count % std.num.max(interval, 1) == 0
+/// The weapon `weapon` of `Actors.weapons` in the hands of the soldier `id`.
+fn gun(id: u16, weapon: u64) -> u64 { id.to_u64() * 65536 + weapon }
+
+/// Counts a shot of `gun`, and says whether its round shows: the first does and then every `interval`-th, as
+/// FireComp.cpp counts them.
+fn shines(mut until_tracer: Map<u64, u32>, gun: u64, interval: u32) -> bool {
+    let left = until_tracer.get_cloned(gun) ?? 0
+    if left > 1 { until_tracer.insert(gun, left - 1); return false }
+    until_tracer.insert(gun, interval)
+    true
+}
+
+/// Lets the count of `gun` start over when its soldier reloads.
+fn recount(mut until_tracer: Map<u64, u32>, gun: u64, flags: u16) {
+    if flags & bridge.RELOADING != 0 { let _ = until_tracer.remove(gun) }
 }
 
 /// Starts the effects of one shot of `weapon`, whose first part stands at `place`.
@@ -179,7 +191,7 @@ priv fn Blasts.flash(mut b: Blasts, mut painter: scene.Renderer, a: Actors, weap
     }
     if weapon >= b.tracers.len() { return }
     let .Some(t) = b.tracers[weapon] else { return }
-    if !shines(mut b.fired, by.id, t.tracer.interval) { return }
+    if !shines(mut b.until_tracer, gun(by.id, weapon), t.tracer.interval) { return }
     let from = scene.v3(muzzle[12], muzzle[13], muzzle[14])
     let to = scene.v3(by.eye.x + by.ahead.x * MEETING - from.x, by.eye.y + by.ahead.y * MEETING - from.y, by.eye.z + by.ahead.z * MEETING - from.z)
     let far = std.num.max(std.f32.sqrt(to.x * to.x + to.y * to.y + to.z * to.z), 0.001)
@@ -191,6 +203,7 @@ priv fn Blasts.flash(mut b: Blasts, mut painter: scene.Renderer, a: Actors, weap
 fn Blasts.fire(mut b: Blasts, mut painter: scene.Renderer, mut a: Actors, p: Playback, own: u32, own_id: u16, view: View) {
     sweep(mut b.world)
     sweep(mut b.hands)
+    for i in 0..a.bodies.len() { recount(mut b.until_tracer, gun(a.bodies[i].id, a.bodies[i].weapon), a.bodies[i].trail.flags) }
     for id in std.mem.take(mut a.shots) {
         for i in 0..a.bodies.len() {
             if a.bodies[i].id != id || b.world.len() >= MOST_PLUMES { continue }
