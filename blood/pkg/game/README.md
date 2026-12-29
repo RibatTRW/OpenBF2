@@ -67,12 +67,13 @@ match s.receive(mut w) {
     .Go => ()
 }
 let steps = s.steps_now(due)                      // then the world's steps
-s.send(mut w, due, seconds)
+s.send(mut w, due, seconds)                       // also lets the time of a vote pass
 s.leave(mut w)
 ```
 
 What the player chooses goes through `ask_team`, `ask_kit`, `ask_spawn_group`, `ask_suicide`, `ask_name`, the votes in `votes.blood`
-and `Session.say`. Each only asks; the answer comes as an event.
+and `Session.say`. Each only asks; the answer comes as an event. What is asked between two servers goes to the next one, so ask
+only on a server.
 
 - Another part tells the server something by pushing an `Event` to `w.network.join.outbox`.
 - What an event does to things that are not here yet is one function each in `network/events/missing.blood`. It counts itself in
