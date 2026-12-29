@@ -1,0 +1,106 @@
+// What a stay on a server does to the world, which the comparison with the C++ (checks/parts/events.py) does not ask: it only
+// plays the bytes. The rules come from the plan for the client's parts (join, map load, leaving, map change) and from
+// GameClient.cpp and GameLogic.cpp. The tests are here and not beside the code, because only a program may open sockets.
+namespace check_joining
+
+/// The server's word about its map, as MapInfo.cpp writes it.
+priv fn name_map(mut s: game.network.join.Session, mut w: game.World, mode: str, name: str) needs { net.Os } {
+    let b = net.stream(200)
+    for t in [mode.clone(), "Levels/$name", name.clone()] {
+        let _ = b.put(t.len().to_u32(), 16)
+        for c in std.bytes.of_str(t) { let _ = b.put(c.to_u32(), 8) }
+    }
+    // Sixteen players, no commander, files checked from the start.
+    let _ = b.put(0, 1)
+    let _ = b.put(16, 31)
+    for _ in 0..35 { let _ = b.put(0, 1) }
+    let bytes = b.bytes.slice(0, b.byte_count().to_u64())
+    s.hear(mut w, .DataBlock { is_new: true, block: game.network.join.MAP, length: bytes.len().to_u32() })
+    s.hear(mut w, .DataBlock { is_new: false, data: bytes })
+}
+
+priv fn fresh() -> game.network.join.Session needs { net.Os } {
+    game.network.join.session(net.client(net.played([])), game.network.join.ClientInfo { name: "Walker" }, game.network.join.Keys {}, 5)
+}
+
+/// Loaded and running, with a local and another player, and a crate that the server made.
+priv fn in_game(mut s: game.network.join.Session, mut w: game.World) needs { net.Os } {
+    name_map(mut s, mut w, "gpm_skirmish", "gaza_2")
+    s.loaded(mut w, true, .None)
+    s.hear(mut w, game.network.join.network(4, .None))
+    s.hear(mut w, game.network.join.network(3, .None))
+    s.hear(mut w, .CreatePlayer { team: 1, player: 0, net: 700, name: "Walker" })
+    s.hear(mut w, .CreatePlayer { team: 2, player: 1, net: 701, remote: true, name: "Bo" })
+    let crate = game.objects.add_template(mut w, game.objects.Template { name: "crate", number: 1, class: .Simple, kind: .Simple })
+    let id = game.objects.create(mut w, crate, 0, .None)
+    game.objects.set_net(mut w, id, .Some(0))
+    let _ = game.network.add_object(mut w, id, 702)
+}
+
+priv fn asked_for(q: game.network.join.Queue) -> Vec<u32> {
+    let ids: Vec<u32> = []
+    for e in q.waiting { if e is .Post { category: 6, id, .. } { ids.push(id) } }
+    ids
+}
+
+test "the server hears that a map is loaded, and only then that we are ready" {
+    provide { net.Os } {
+        let w = game.World.new()
+        let s = fresh()
+        name_map(mut s, mut w, "gpm_skirmish", "gaza_2")
+        assert s.is_loading
+        assert w.network.join.map.name == "gaza_2"
+        assert w.network.join.map.players == 16
+        assert asked_for(s.queue).is_empty()
+        s.loaded(mut w, true, .None)
+        assert !s.is_loading && w.rules.level_loaded
+        s.hear(mut w, game.network.join.network(4, .None))
+        assert asked_for(s.queue) == [2, 4]
+    }
+}
+
+test "a new map takes the objects away and keeps the players" {
+    provide { net.Os } {
+        let w = game.World.new()
+        let s = fresh()
+        in_game(mut s, mut w)
+        assert game.network.object_of(w, 702).is_some()
+        assert s.steps_now(1) == 1
+        // Between two maps the server names none.
+        name_map(mut s, mut w, "", "")
+        assert !w.rules.level_loaded
+        assert game.network.object_of(w, 702) is .None
+        assert w.players.playing.len() == 2
+        assert s.steps_now(1) == 0
+        name_map(mut s, mut w, "gpm_skirmish", "asad_khal")
+        assert s.is_loading
+        assert w.network.join.map.name == "asad_khal"
+    }
+}
+
+test "leaving empties the world, and the next stay starts like the first" {
+    provide { net.Os } {
+        let w = game.World.new()
+        let s = fresh()
+        in_game(mut s, mut w)
+        s.leave(mut w)
+        assert w.players.playing.is_empty() && w.players.local is .None
+        assert w.network.known.is_empty()
+        assert w.network.next == 642
+        assert s.receive(mut w) is .Over
+        in_game(mut s, mut w)
+        assert w.players.playing.len() == 2
+        assert game.network.object_of(w, 702).is_some()
+    }
+}
+
+test "after a long wait the world takes one step, then more again" {
+    provide { net.Os } {
+        let s = fresh()
+        s.is_running = true
+        assert s.steps_now(9) == 1
+        assert s.steps_now(2) == 1
+        assert s.steps_now(1) == 1
+        assert s.steps_now(2) == 2
+    }
+}

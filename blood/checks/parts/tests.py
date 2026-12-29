@@ -5,8 +5,8 @@ import time
 import common
 
 
-def run(ctx, name, package, damage, note, data=False, kind="own tests", extra=None):
-    ws = ctx.workspace(f"{name}-damaged" if damage else name, mutations=[damage] if damage else [])
+def run(ctx, name, package, damage, note, data=False, kind="own tests", extra=None, programs=()):
+    ws = ctx.workspace(f"{name}-damaged" if damage else name, mutations=[damage] if damage else [], programs=programs)
     env = dict(ctx.data_env(), **(extra or {}))
     if not data:
         env.pop("BF2_BLOOD_DATA", None)

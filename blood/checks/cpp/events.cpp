@@ -5,6 +5,8 @@
 // the digits of its bytes.
 //
 // Usage: events <script>
+#include <csetjmp>
+#include <csignal>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -15,8 +17,10 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <strings.h>
 #include <unistd.h>
 
+#include "Core/Debug.h"
 #include "Core/EventManager.h"
 #include "Core/System.h"
 #include "Game/Common/ClientConnection.h"
@@ -27,6 +31,7 @@
 #include "Game/Common/SpawnGroupEvents.h"
 #include "Game/Common/StringManager.h"
 #include "Game/Common/VoteEvent.h"
+#include "Game/Objects/Game/AmbientEffectAreaManager.h"
 #include "Game/GameEvents/AmbientEffectAreaEvent.h"
 #include "Game/GameEvents/ArtilleryEvent.h"
 #include "Game/GameEvents/BeginRoundEvent.h"
@@ -182,7 +187,7 @@ static Vec3 row(const Mat4& t, int at) { Vec3 v; v.x = t.m[at]; v.y = t.m[at + 1
 static string show_event(GameEvent* event)
 {
 #define EVENT(Class) if (Class* e = dynamic_cast<Class*>(event)) return Shown
-    EVENT(ChallengeEvent)("Challenge").of("question", part(reinterpret_cast<unsigned char*>(e->m_challengeString), 10)).of("mod_name", string(e->m_modName));
+    EVENT(ChallengeEvent)("Challenge").of("question", part(reinterpret_cast<unsigned char*>(e->m_challengeString), 10)).of("mod_name", string(e->m_modName, e->m_modNameLength));
     EVENT(ChallengeResponseEvent)("ChallengeResponse").of("answer", e->m_response).of("check", e->m_field58).of("version", e->m_netVersion).of("game", e->m_gameId);
     EVENT(ConnectionTypeEvent)("ConnectionType").of("speed", e->m_connectionType);
     EVENT(DataBlockEvent)("DataBlock").of("is_new", e->m_isNewBlock).of("block", e->m_isNewBlock ? e->m_blockEventId : 0u)
@@ -201,7 +206,6 @@ static string show_event(GameEvent* event)
     EVENT(HandlePickupEvent)("HandlePickup").of("player", e->m_playerId).of("kit", e->m_kitNetId).of("vehicle", e->m_vehicleNetId);
     EVENT(StringBlockEvent)("StringBlock").of("is_new", e->m_newString).of("length", e->m_newString ? unsigned(e->m_stringSize) : 0u)
         .of("data", part(e->m_dataBuffer, e->m_newString ? 0 : e->m_dataSize));
-    EVENT(JoinSquadEvent)("JoinSquad").of("team", e->m_team).of("player", e->m_playerId).of("squad", e->m_squadId);
     EVENT(LeaveSquadEvent)("LeaveSquad").of("team", e->m_team).of("player", e->m_playerId).of("squad", e->m_squadId).of("forget_invitation", e->m_clearInvite);
     EVENT(CommanderEvent)("Commander").of("what", e->m_commanderEventId).of("team", e->m_teamId).of("player", e->m_playerId);
     EVENT(RadioMessageEvent)("RadioMessage").of("message", e->m_messageId).of("sender", e->m_senderId).of("team", e->m_team).of("flags", e->m_field0F)
@@ -212,7 +216,7 @@ static string show_event(GameEvent* event)
         return Shown("KilledBy").of("killer", d.killerPlayerId).of("victim", d.victimPlayerId).of("killer_lives", d.isKillerPlayerAlive).of("weapon", d.field04)
             .of("template", d.someObjTemplateId).of("vehicle", d.vehicleTemplateId).of("bone", d.lastHitBoneIndex).of("direction", d.lastHitDirection);
     }
-    EVENT(ChangeSquadNameEvent)("ChangeSquadName").of("squad", e->m_squadId).of("team", e->m_team).of("player", e->m_playerId).of("name", string(e->m_name));
+    EVENT(ChangeSquadNameEvent)("ChangeSquadName").of("squad", e->m_squadId).of("team", e->m_team).of("player", e->m_playerId).of("name", string(e->m_name, e->m_nameLength));
     EVENT(SetPrivateSquadEvent)("SetPrivateSquad").of("squad", e->m_squadId).of("team", e->m_team).of("private", e->m_isPrivate);
     EVENT(IssueSquadOrderEvent)("IssueSquadOrder").of("squad", e->m_squadId).of("team", e->m_teamId).of("order", e->m_orderId).of("target", e->m_targetNetId)
         .of("points", e->m_points).of("from", e->m_orderType).of("accepted", e->m_flag37);
@@ -221,6 +225,8 @@ static string show_event(GameEvent* event)
     EVENT(SetAcceptOrderEvent)("SetAcceptOrder").of("squad", e->m_squadId).of("team", e->m_team).of("accepted", e->m_isAccepted).of("from", e->m_orderType)
         .of("order", e->m_squadOrderType);
     EVENT(SetSquadLeaderEvent)("SetSquadLeader").of("team", e->m_team).of("player", e->m_playerId).of("squad", e->m_squadId);
+    // The two events above are kinds of this one.
+    EVENT(JoinSquadEvent)("JoinSquad").of("team", e->m_team).of("player", e->m_playerId).of("squad", e->m_squadId);
     EVENT(SpottedEvent)("Spotted").of("spotter", e->m_spotterVehicleNetId).of("target", e->m_targetNetId).of("x", e->m_position.x).of("z", e->m_position.y)
         .of("team", e->m_team).of("vehicle", unsigned(e->m_vehicleType)).of("message", unsigned(e->m_hudEventId));
     EVENT(ArtilleryEvent)("Artillery").of("kind", e->m_artilleryType).of("team", e->m_team).of("x", e->m_target.x).of("z", e->m_target.y)
@@ -236,12 +242,12 @@ static string show_event(GameEvent* event)
     EVENT(SupplyDropEvent)("SupplyDrop").of("team", e->m_team).of("x", e->m_position.x).of("z", e->m_position.y);
     EVENT(VoipPlayerMuteEvent)("VoipPlayerMute").of("muted", e->m_muted).of("player", e->m_mutedPlayerId).of("by", e->m_targetPlayerId);
     // The C++ keeps only the second of the two items.
-    EVENT(VoteEvent)("Vote").put("item", "?").of("option", e->m_voteOption).of("votes_for", e->m_votesFor).of("item_again", e->m_voteItem)
+    EVENT(VoteEvent)("Vote").of("item", e->m_voteItem).of("option", e->m_voteOption).of("votes_for", e->m_votesFor)
         .of("votes_against", e->m_votesAgainst).of("needed", e->m_votesNeeded).of("caster", e->m_voteCaster).of("status", e->m_voteStatus)
         .of("kind", e->m_voteType).of("time", e->m_time);
     EVENT(ToggleFreeCameraEvent)("ToggleFreeCamera");
     EVENT(MedalEvent)("Medal").of("medal", e->m_medal).of("player", e->m_field14).of("grade", e->m_field10);
-    EVENT(UnlockEvent)("Unlock").of("kind", e->m_unlockType).of("player", e->m_playerId).of("levels", e->m_unlocks);
+    EVENT(UnlockEvent)("Unlock").of("kind", e->m_unlockType).of("player", e->m_playerId).put("levels", "[" + many(e->m_unlocks[0], 7) + ", " + many(e->m_unlocks[1], 7) + "]");
     EVENT(MissileInitEvent)("MissileInit").of("projectile", e->m_projectileNetId).of("player", e->m_playerId).of("slot", e->m_weaponSlot)
         .of("from_soldier", e->m_useDefaultVehicle);
     EVENT(UAVEvent)("UAV").of("x", e->m_positionX).of("z", e->m_positionZ).of("team", e->m_team).of("scan", e->m_isScan);
@@ -273,6 +279,25 @@ static string show_event(GameEvent* event)
 }
 
 /// An event and what is left of the message; then the message that is written from it.
+// There are no areas here.
+world::AmbientEffectArea* world::AmbientEffectAreaManager::getAreaFromId(int) { return 0; }
+
+// Bytes that name something outside its range end the game with an assertion
+// while they are read or written. Blood refuses them, so here the stop is caught
+// and `f` answers no.
+static sigjmp_buf stopped;
+static volatile bool stoppable = false;
+
+template <class F>
+static bool goes_on(F f)
+{
+    if (sigsetjmp(stopped, 1)) { stoppable = false; return false; }
+    stoppable = true;
+    const bool ok = f();
+    stoppable = false;
+    return ok;
+}
+
 static void event(vector<string>& out, const vector<string>& v)
 {
     static GameEventManager* const manager = new GameEventManager(false);
@@ -286,13 +311,13 @@ static void event(vector<string>& out, const vector<string>& v)
     s.setBitSize((b.size() - 8) * 8);
     s.setReadMode();
     s.setCompressionVector(origin);
-    GameEvent* const e = manager->readGameEvent(&s);
-    if (!e) { out.push_back("refused"); return; }
+    GameEvent* volatile e = nullptr;
+    if (!goes_on([&] { e = manager->readGameEvent(&s); return e != nullptr; })) { out.push_back("refused"); return; }
     out.push_back(show_event(e) + text(" at %u", s.getBitPosition()));
     io::BitStream back(400u);
     memset(back.m_buffer, 0, 400);
     back.setCompressionVector(origin);
-    if (manager->writeGameEvent(&back, SmartPtr<GameEvent>(e)))
+    if (goes_on([&] { return manager->writeGameEvent(&back, SmartPtr<GameEvent>(e)); }))
         out.push_back(text("again %u ", back.m_highWaterBits) + hex(back.m_buffer, (back.m_highWaterBits + 7) / 8));
     else out.push_back("not written");
     e->release();
@@ -318,7 +343,8 @@ struct Posts : EventManager
         if (DataBlockReadyEvent* e = dynamic_cast<DataBlockReadyEvent*>(node)) told->push_back(text("block %u ", e->m_blockEventId) + hex(e->m_data, e->m_size));
         else if (StringReceivedEvent* e = dynamic_cast<StringReceivedEvent*>(node))
             told->push_back(text("chat %d %d %d %d %d ", e->m_channel, e->m_type, e->m_senderId, e->m_targetId, e->m_flags) + hex(e->m_message, e->m_messageLength));
-        else abort();
+        // Only a server is told that its last word before a restart arrived.
+        else if (dynamic_cast<RemoteEvent*>(node) == nullptr) abort();
         return 0;
     }
 };
@@ -331,7 +357,8 @@ static void step(vector<string>& out, End& e, End& other, const vector<string>& 
         io::BitStream s(b.data(), b.size());
         s.setBitSize(b.size() * 8);
         s.setReadMode();
-        if (GameEvent* const event = e.queue->readGameEvent(&s))
+        GameEvent* volatile event = nullptr;
+        if (goes_on([&] { event = e.queue->readGameEvent(&s); return event != nullptr; }))
         {
             event->addRef();
             e.queue->addEvent(event);
@@ -390,7 +417,7 @@ static void step(vector<string>& out, End& e, End& other, const vector<string>& 
 static int64_t nothing() { return 0; }
 struct Table
 {
-    void* slots[120];
+    void* slots[300];
     Table() { for (void*& s : slots) s = reinterpret_cast<void*>(&nothing); }
     template <class M, class F> Table& on(M method, F* function)
     {
@@ -398,7 +425,7 @@ struct Table
         static_assert(sizeof method == sizeof raw, "a pointer to a virtual method is two words");
         memcpy(raw, &method, sizeof raw);
         const ptrdiff_t slot = (raw[0] - 1) / 8;
-        if (slot < 0 || slot >= 120) abort();  // not a virtual method
+        if (slot < 0 || slot >= 300) abort();  // not a virtual method
         slots[slot] = reinterpret_cast<void*>(function);
         return *this;
     }
@@ -412,7 +439,13 @@ static void sums(vector<string>& out, const vector<string>& v)
     static Table files, archive, stream, clock;
     files.on(&io::FileManager::getAllArchives, +[](void*, vector<io::IArchive*>& all) { all = archives; })
         .on(&io::FileManager::open, +[](void*, const string& name, int, int, int) -> File* {
-            const string path = name.find('/') == string::npos ? scripts + "/" + name : name;
+            string path = scripts + "/" + name;
+            // An archive is asked for in small letters, and found, because the game's file system does not tell them apart.
+            for (io::IArchive* a : archives)
+            {
+                const string& real = reinterpret_cast<File*>(a)->name;
+                if (real.size() == name.size() && strcasecmp(real.c_str(), name.c_str()) == 0) path = real;
+            }
             FILE* const file = fopen(path.c_str(), "rb");
             if (!file) return 0;
             fseek(file, 0, SEEK_END);
@@ -511,16 +544,38 @@ static void know_all()
     known<VerifyPlayerTeamEvent>(68); known<FixPlayerTeamEvent>(69);
 }
 
+// Where the game's own code stopped, if it did.
+static string line;
+static void say_where(int signal)
+{
+    if (signal == SIGABRT && stoppable) siglongjmp(stopped, 1);
+    fprintf(stderr, "signal %d at: %s\n", signal, line.c_str());
+    _exit(1);
+}
+
+static void say_what(DebugType, const string&, const string& file, int at, const string&, const string& words, const string&, void*)
+{
+    if (!stoppable) fprintf(stderr, "%s %d: %s\n", file.c_str(), at, words.c_str());
+}
+
 int main(int, char** args)
 {
+    for (int type = 0; type < DebugTypeCount; ++type) setDebugCallback(DebugType(type), say_what, nullptr);
+    signal(SIGABRT, say_where);
+    signal(SIGSEGV, say_where);
     std::ifstream script(args[1]);
     vector<string> out;
     told = &out;
     eventManager = new Posts;
+    // A server marks an object as known to a client once the event that makes it arrived. A client has nobody to mark it for.
+    static Table running;
+    static void** const slots = running.slots;
+    game = reinterpret_cast<decltype(game)>(const_cast<void***>(&slots));
+    // An area is looked up while its event is read.
+    world::ambientEffectAreaManager = reinterpret_cast<world::AmbientEffectAreaManager*>(const_cast<void***>(&slots));
     know_all();
     End* a = new End;
     End* b = new End;
-    string line;
     while (std::getline(script, line))
     {
         if (line.empty()) continue;

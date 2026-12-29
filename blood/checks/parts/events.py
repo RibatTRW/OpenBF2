@@ -26,10 +26,12 @@ KEYS = ["External/GameSpy/md5c.c", "External/GameSpy/gcdkey/gcdkeyc.c", "Externa
 # The first point of an order is read as x, y and z together.
 DAMAGE = ("pkg/game/network/events/wire.blood", "for i in 0..3 { points[i].x = real(mut s, points[i].x) }\n                for i in 0..3 { points[i].y",
           "for i in 0..3 { points[i].y = real(mut s, points[i].y) }\n                for i in 0..3 { points[i].x")
-# A block that got lost is not sent again.
-TEST_DAMAGE = ("pkg/game/network/join/queue.blood", "q.again.push(move block)", "")
+# A new map leaves the objects of the last one where they are.
+TEST_DAMAGE = ("pkg/game/network/join/session.blood", "    game.objects.delete_all(mut w)\n", "")
 
 NUMBERS = [n for n in range(1, 70) if n not in (18, 33, 44, 52, 53, 67)]
+# The kind of a line and a rank can be read and then not written, where the C++ game ends itself.
+SENT = [n for n in NUMBERS if n not in (3, 26)]
 WORDS = ["gravel", "Harbour", "north_gate", "42", "Zoë", "a b", "", "ridge+line/one=two"]
 bits = objects.bits
 
@@ -65,7 +67,14 @@ class Script:
         n = 8 * size
         value = r.choice([r.getrandbits, r.getrandbits, r.getrandbits, lambda n: r.getrandbits(n) & r.getrandbits(n) & r.getrandbits(n),
                           lambda n: r.getrandbits(n) | r.getrandbits(n) | r.getrandbits(n), lambda n: 0, lambda n: (1 << n) - 1])(n) if n else 0
-        return ((value << 7 | number) & (1 << n + 8) - 1).to_bytes(size + 1, "little").hex()
+        value = (value << 7 | number) & (1 << n + 8) - 1
+        # A player's name always takes 32 bytes. Blood does not keep what follows its end, and nobody but its writer sends it.
+        if number in (5, 12):
+            for at in range(56 if number == 5 else 15, 8 * size, 8):
+                if at >= (56 if number == 5 else 15) + 31 * 8 or value >> at & 255 == 0:
+                    value &= (1 << at) - 1
+                    break
+        return value.to_bytes(size + 1, "little").hex()
 
     def events(self, each):
         r = self.r
@@ -83,7 +92,7 @@ class Script:
             e = r.choice("aaab")
             what = r.random()
             if what < 0.25:
-                self.lines += [f"push {e} {self.event(r.choice(NUMBERS), 0)}" for _ in range(r.choice([1, 1, 3, 40]))]
+                self.lines += [f"push {e} {self.event(r.choice(SENT), 0)}" for _ in range(r.choice([1, 1, 3, 40]))]
             elif what < 0.33:
                 size = r.choice([1, 62, 63, 64, 189, 190, r.randint(1, 900)])
                 self.lines.append(f"block {e} {r.choice([0, 2, 5, 7, r.getrandbits(32)])} {r.randbytes(size).hex()}")
@@ -203,11 +212,13 @@ def build(ctx):
     engine = folder / "events"
     if not engine.exists():
         together = folder / "all_events.cpp"
-        # Two of the files have a helper of the same name for themselves.
-        together.write_text("#include <cstdio>\n" + "".join(f'#define bitsToHold bitsToHold{i}\n#include "{f}"\n#undef bitsToHold\n' for i, f in enumerate(EVENTS)))
+        # Several files keep a helper of the same name for themselves.
+        own = ("bitsToHold", "writeRangedBits", "squadManagerIface", "riddenRopeContainer", "manager")
+        together.write_text("#include <cstdio>\n" + "".join(
+            "".join(f"#define {n} {n}{i}\n" for n in own) + f'#include "{f}"\n' + "".join(f"#undef {n}\n" for n in own) for i, f in enumerate(EVENTS)))
         # The key library is C: its files are read as C++ with C names.
         keys = folder / "keys.cpp"
-        keys.write_text('#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n#include <ctime>\n' + "".join(f'extern "C" {{\n#include "{ENGINE / f}"\n}}\n' for f in KEYS))
+        keys.write_text('#include <algorithm>\n#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n#include <ctime>\nusing std::max;\nusing std::min;\n' + "".join(f'extern "C" {{\n#include "{ENGINE / f}"\n}}\n' for f in KEYS))
         ctx.cxx_compile([common.CHECKS / "cpp/events.cpp", together, keys, *(ENGINE / s for s in SOURCES)], objects.FLAGS, engine,
                         includes=objects.INCLUDES, link=players.LINK)
     return folder
@@ -217,4 +228,5 @@ def check(ctx, damaged):
     folder = build(ctx)
     return [objects.compare(ctx, NAME, "events", SOURCES, "check_events", [DAMAGE] if damaged else [], [()], script(6700, folder / "files"),
                             "all 60 events, blocks and chat over lossy connections, server and map descriptions, and proofs"),
-            tests.run(ctx, NAME, "pkg/game", TEST_DAMAGE if damaged else None, "the tests of events and joining")]
+            tests.run(ctx, NAME, "check_joining", TEST_DAMAGE if damaged else None, "a stay on a server: loading, a new map, leaving",
+                      programs=["check_joining"])]

@@ -181,10 +181,14 @@ priv fn carry(mut s: net.BitStream, e: Event) -> Event {
         .VoipPlayerMute { muted, player, by } => .VoipPlayerMute {
             muted: flag(mut s, muted), player: int(mut s, player, 8), by: int(mut s, by, 8)
         }
-        .Vote { item, option, votes_for, item_again, votes_against, needed, caster, status, kind, time } => .Vote {
-            item: int(mut s, item, 8), option: int(mut s, option, 8), votes_for: int(mut s, votes_for, 8)
-            item_again: int(mut s, item_again, 8), votes_against: int(mut s, votes_against, 8), needed: int(mut s, needed, 8)
-            caster: int(mut s, caster, 8), status: int(mut s, status, 8), kind: int(mut s, kind, 8), time: real(mut s, time)
+        .Vote { item, option, votes_for, votes_against, needed, caster, status, kind, time } => {
+            // The item is sent twice, and the second one counts.
+            let _ = int(mut s, item, 8)
+            .Vote {
+                option: int(mut s, option, 8), votes_for: int(mut s, votes_for, 8), item: int(mut s, item, 8)
+                votes_against: int(mut s, votes_against, 8), needed: int(mut s, needed, 8), caster: int(mut s, caster, 8)
+                status: int(mut s, status, 8), kind: int(mut s, kind, 8), time: real(mut s, time)
+            }
         }
         .ToggleFreeCamera => .ToggleFreeCamera
         .Medal { medal, player, grade } => .Medal { medal: int(mut s, medal, 32), player: int(mut s, player, 8), grade: int(mut s, grade, 4) }
@@ -339,6 +343,9 @@ priv fn fixed_text(mut s: net.BitStream, v: str, count: u32) -> str {
     let all = bytes(mut s, kept(bytes_of(v), count - 1), count)
     letters(kept(all, count - 1))
 }
+
+/// What the C++ game takes a text for that has a zero in it, though more was sent.
+pub fn before_zero(v: str) -> str { letters(kept(bytes_of(v), 255)) }
 
 /// Up to the first zero and no more than `most`.
 priv fn kept(v: Vec<u8>, most: u32) -> Vec<u8> {

@@ -1,0 +1,114 @@
+/// Joins the unchanged C++ server on this computer again and again, chooses a team, a kit and a place to spawn, says
+/// something, and leaves; then stays while the server changes the map. checks/live/joining.py starts the server and reads what
+/// this prints. It cannot join any other computer.
+///
+///     check_joining <port> <mod folder> <times>
+namespace check_joining
+
+const FRAME: f64 = 1.0 / 30.0
+
+struct Seen { packets: u32 = 0, maps: Vec<str> = [], over: Option<game.network.join.Over> = .None }
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) catch { _ => () } }
+
+/// One frame of the client. True while the connection stands.
+priv fn frame(mut s: game.network.join.Session, mut w: game.World, mut seen: Seen) -> bool needs { net.Os } {
+    s.client.line.wait(33)
+    match s.receive(mut w) {
+        .Go => ()
+        .Load => {
+            seen.maps.push("${w.network.join.map.name} ${w.network.join.map.game_mode} ${w.network.join.map.players}")
+            // As long as a small map takes.
+            for _ in 0..60 {
+                s.client.line.wait(33)
+                s.hold()
+            }
+            s.loaded(mut w, true, .None)
+        }
+        .Over => {
+            seen.over = std.mem.replace(mut s.over, .Some(game.network.join.Over {}))
+            return false
+        }
+    }
+    let steps = s.steps_now(1)
+    for _ in 0..steps { game.rules.players.update_all(mut w, FRAME.to_f32(), true) }
+    game.events.update(mut w, FRAME.to_f32())
+    s.send(mut w, 1, FRAME)
+    seen.packets = s.client.link.received
+    true
+}
+
+priv fn living(w: game.World) -> bool { if w.players.local is .Some(id) { game.rules.players.get(w, id).living } else { false } }
+
+/// Plays frames until `done` or for so many seconds.
+priv fn until(
+    mut s: game.network.join.Session, mut w: game.World, mut seen: Seen, seconds: i32, done: fn(game.World, Seen) -> bool
+) -> bool needs { net.Os } {
+    for _ in 0..seconds * 30 {
+        if !frame(mut s, mut w, mut seen) { return false }
+        if done(w, seen) { return true }
+    }
+    false
+}
+
+/// From being in the game to being alive in it, on the given team.
+priv fn play(mut s: game.network.join.Session, mut w: game.World, mut seen: Seen, team: i32) needs { net.Os, std.sys.Stdio } {
+    let there = until(mut s, mut w, mut seen, 60, |w, _| w.players.local.is_some())
+    let who = if w.players.local is .Some(id) { game.rules.players.get(w, id).name.clone() } else { "nobody" }
+    say("  player $there as $who among ${w.players.playing.len()}, server '${w.network.join.server.name}', maps ${std.text.join(seen.maps, ", ")}")
+    game.network.join.ask_team(mut w, team)
+    game.network.join.ask_kit(mut w, 1, 0)
+    let _ = s.say(w, "hello from team $team", 0, 0)
+    // Which groups belong to the team is only in the map's scripts, so each is asked for until one lets the player in.
+    let group: i32 = 0
+    while group < 32 && !living(w) && s.over.is_none() {
+        group += 1
+        game.network.join.ask_spawn_group(mut w, group)
+        let _ = until(mut s, mut w, mut seen, 2, |w, _| living(w))
+    }
+    let p = if w.players.local is .Some(id) { game.rules.players.get(w, id) } else { return }
+    say("  team ${p.team} kit ${p.kit} living ${p.living} with group $group; chats ${w.network.join.chats.len()}, objects ${w.network.known.len()}")
+}
+
+priv fn report(w: game.World, seen: Seen) needs { std.sys.Stdio } {
+    say("  missing ${std.text.join(["${m.what} ${m.times}" for m in w.network.events.missing], ", ")}")
+    if seen.over is .Some(o) { say("  over: reason ${o.reason}, message ${o.message}, ${game.network.events.letters(o.words)}") }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let port = (std.num.parse_i64(args[0]) ?? 0).to_u16()
+    let times = (std.num.parse_i64(args[2]) ?? 0).to_i32()
+    let here = net.Address { ip: [127, 0, 0, 1], port }
+    let me = game.network.join.ClientInfo { name: "Walker", clan_tag: "", name_hash: 0, profile: 0, account: "", voice: false }
+    provide { net.Os } {
+        let w = game.World.new()
+        let s = game.network.join.session(net.client(net.udp(false)), me, game.network.join.Keys { game: "TEST-TEST-TEST-TEST" }, 5)
+        let good: i32 = 0
+        for n in 1..=times {
+            let seen = Seen {}
+            let answer = net.WAITING
+            for _ in 0..20 {
+                answer = s.join(here, net.Join { version: net.NETWORK_VERSION, mod_folder: args[1].clone() }, 3000)
+                if answer != net.WAITING { break }
+            }
+            say("$n: join answered $answer")
+            if answer != net.OK { continue }
+            let team = 1 + n % 2
+            play(mut s, mut w, mut seen, team)
+            if living(w) { good += 1 }
+            if n == times {
+                say("change the map")
+                let changed = until(mut s, mut w, mut seen, 240, |_, seen| seen.maps.len() > 1)
+                say("  map changed $changed: ${std.text.join(seen.maps, ", ")}")
+                if changed { play(mut s, mut w, mut seen, team) }
+            }
+            report(w, seen)
+            s.leave(mut w)
+            say("  left; players ${w.players.playing.len()}, objects ${w.network.known.len()}")
+            for _ in 0..30 { s.client.line.wait(33) }
+        }
+        say("$good of $times were in the game")
+        if good == times { 0 } else { 1 }
+    }
+}
