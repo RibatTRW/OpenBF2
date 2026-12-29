@@ -896,6 +896,8 @@ static void message(unsigned tick, bool recording, int damage)
                     chosen.push_back(c->getNetworkable()->m_networkableId);
     }
     if (one_in(9)) chosen.push_back(900 + below(5));
+    // A wrong length has to be noticed by itself, not by the objects that are then read a bit too late.
+    if (damage == 4) chosen.clear();
     w.put(chosen.size(), 8);
     const Vec3 origin = near(last_place, 5);
     unsigned own = 0, chute = 0;
@@ -933,14 +935,14 @@ static void message(unsigned tick, bool recording, int damage)
     say("message " + w.words());
 }
 
-// How far a turning part goes: often the same, so that parts of different templates share records. The smallest change
-// here still counts as the same.
+// How far a turning part goes: the same or with one difference, as each of them alone has to keep two parts from sharing
+// a record. The smallest change here still counts as the same.
 static string some_limits()
 {
-    const bool usual = one_in(2);
-    string s = text(" %d", one_in(4));
-    for (int axis = 0; axis < 3; ++axis) s += text(" %d", !usual && one_in(9) ? 7 : axis);
-    for (int i = 0; i < 12; ++i) s += text(" %u", bits((i % 3 ? 0 : 30.0f * (i / 3)) + (!usual && one_in(12) ? 0.001f : one_in(9) ? 1e-8f : 0)));
+    const int other = one_in(2) ? -1 : below(16);
+    string s = text(" %d", other == 0);
+    for (int axis = 0; axis < 3; ++axis) s += text(" %d", other == 1 + axis ? 7 : axis);
+    for (int i = 0; i < 12; ++i) s += text(" %u", bits((i % 3 ? 0 : 30.0f * (i / 3)) + (other == 4 + i ? 0.001f : one_in(9) ? 1e-8f : 0)));
     return s;
 }
 static void kind_line(const char* name, unsigned id, const char* class_name, char base, char net, int items, bool own_id = one_in(6))
@@ -986,6 +988,7 @@ static void scenario()
     if (!lonely) for (int i = below(3); i--; ) entry(below(6));
     kind_line("cart", CID_PlayerControlObjectTemplate, "PlayerControlObject", 'B', 'O', 0); // 11
     for (int i = 1 + below(4); i--; ) entry(one_in(3) ? 10 : below(6));
+    if (one_in(2)) { entry(3); entry(4); }
     // So many equal parts that what is kept of them does not fit into one baseline.
     if (one_in(5) && !kinds[templates[0]].info->getIsUnique()) for (int i = 13 + below(9); i--; ) entry(0);
     kind_line("raft", CID_BundleTemplate, "Bundle", 'B', 'O', 0);                           // 12
