@@ -1,0 +1,431 @@
+/// Plays a script of steps against the projectiles of game.World and prints every field after every step.
+/// checks/cpp/projectiles.cpp plays the same script with the C++ classes and must print the same.
+///
+/// Usage: check_projectiles <pool|no-pool> <script>
+namespace check_projectiles
+
+/// When a projectile of the server was first predicted. The network part keeps it in the game.
+struct Since { id: game.objects.ObjectId, since: f32 }
+
+struct Play {
+    since: Vec<Since> = []
+    player: Option<game.rules.players.PlayerId> = .None
+}
+
+priv fn number(s: str) -> i32 { (std.num.parse_i64(s) ?? 0).to_i32() }
+priv fn word(s: str) -> u32 { (std.num.parse_i64(s) ?? 0).to_u32() }
+priv fn place_of(s: str) -> u64 { (std.num.parse_i64(s) ?? 0).to_u64() }
+priv fn real(s: str) -> f32 { std.f32.from_bits(word(s)) }
+priv fn bits(f: f32) -> u32 { std.f32.to_bits(f) }
+priv fn vec_at(v: Vec<str>, i: u64) -> game.Vec3 { game.Vec3 { x: real(v[i]), y: real(v[i + 1]), z: real(v[i + 2]) } }
+priv fn mat_at(v: Vec<str>, i: u64) -> game.Mat4 {
+    let t = game.IDENTITY
+    for k in 0..12 { t.m[k / 3 * 4 + k % 3] = real(v[i + k]) }
+    t
+}
+priv fn show(v: game.Vec3) -> str { "${bits(v.x)},${bits(v.y)},${bits(v.z)}" }
+priv fn show_place(t: game.Mat4) -> str {
+    let cells: Vec<str> = []
+    for row in 0..4 { for col in 0..3 { cells.push("${bits(t.m[row * 4 + col])}") } }
+    std.text.join(cells, ",")
+}
+priv fn yes(b: bool) -> u32 { if b { 1 } else { 0 } }
+priv fn say(mut w: game.World, text: str) { w.check.notes.push(text.clone()) }
+priv fn known(w: game.World, id: Option<game.objects.ObjectId>) -> u32 { if id is .Some(o) { game.objects.number_of(w, o) } else { 0 } }
+priv fn known_weak(w: game.World, id: Option<game.objects.WeakId>) -> u32 { known(w, game.weapons.projectiles.still(w, id)) }
+
+priv fn pooled(w: game.World, id: game.objects.ObjectId) -> bool { game.objects.has(w, id, game.objects.POOLED) }
+/// The object that a step means: the place in the list of all, counted round, or none for "-".
+priv fn pick(w: game.World, s: str) -> Option<game.objects.ObjectId> {
+    let count = w.objects.registered.len()
+    if s == "-" || count == 0 { return .None }
+    .Some(w.objects.registered[place_of(s) % count].id)
+}
+/// The projectiles that a step may mean.
+priv fn shots(w: game.World) -> Vec<game.objects.ObjectId> {
+    let found: Vec<game.objects.ObjectId> = []
+    for o in w.objects.registered {
+        if game.weapons.projectiles.is_projectile(w, o.id) && !pooled(w, o.id) { found.push(o.id) }
+    }
+    found
+}
+
+// Making things.
+
+priv fn class_named(name: str) -> game.objects.Class {
+    match name {
+        "GenericProjectile" => .GenericProjectile
+        "GenericFireArm" => .GenericFireArm
+        "Camera" => .Camera
+        "PlayerControlObject" => .PlayerControlObject
+        "EffectBundle" => .EffectBundle
+        _ => .Bundle
+    }
+}
+
+priv fn put_part(mut p: game.weapons.projectiles.parts.Parts, name: str, a: game.weapons.projectiles.parts.Answers) {
+    match name {
+        "collision" => p.collision = .Some(.Check(a))
+        "detonation" => p.detonation = .Some(.Check(a))
+        "seek" => p.seek = .Some(.Check(a))
+        "follow" => p.follow = .Some(.Check(a))
+        "ricochet" => p.ricochet = .Some(.Check(a))
+        "pierce" => p.pierce = .Some(.Check(a))
+        _ => p.sound = .Some(.Check(a))
+    }
+}
+
+priv fn declare(mut w: game.World, v: Vec<str>) {
+    let last = w.objects.templates.len()
+    if v[0] == "material" {
+        let made = w.weapons.projectiles.materials.create(v[1]) ?? 0
+        let i = w.weapons.projectiles.materials.place(made) ?? 0
+        w.weapons.projectiles.materials.list.rows[i].is_water = v[2] == "1"
+        return
+    }
+    if v[0] == "template" {
+        let _ = game.objects.add_template(mut w, game.objects.Template {
+            name: v[2].clone(), number: last.to_u32() + 1, class: class_named(v[1]), kind: .Bundle, flags: word(v[3])
+            physics_flags: number(v[4]).to_u8(), mesh: if v[6] == "-" { .None } else { .Some(real(v[6])) }, net: if v[7] == "1" { "ShotInfo" } else { "" }
+        })
+        if v[1] == "GenericProjectile" {
+            let row = game.weapons.projectiles.row(mut w, last)
+            w.weapons.projectiles.templates.rows[row].has_geometry = v[5] == "1"
+        }
+        return
+    }
+    let t = last - 1
+    if v[0] == "tpart" {
+        let part = game.objects.Part { id: word(v[1]), what: .Check { updates: v[2] == "1" } }
+        w.objects.templates[t].parts.push(part)
+        return
+    }
+    if v[0] == "entry" {
+        let i = game.objects.add_entry(mut w.objects.templates[t], v[1])
+        w.objects.templates[t].entries[i].input_id = number(v[2])
+        w.objects.templates[t].entries[i].place = mat_at(v, 3)
+        return
+    }
+    if v[0] == "draw" {
+        // The reader of a projectile's life reads the same words, so a projectile in a world of its own takes them.
+        let spare = game.World.new()
+        let _ = game.objects.add_template(mut spare, game.objects.Template { name: "spare", number: 1, class: .GenericProjectile, kind: .Bundle })
+        let _ = game.weapons.projectiles.set(mut spare, 0, "timetolive", [v[1].clone()])
+        let drawn = spare.weapons.projectiles.templates.rows[0].time_to_live
+        let _ = w.weapons.projectiles.trail_draws.row(t, drawn)
+        return
+    }
+    let row = game.weapons.projectiles.row(mut w, t)
+    match v[0] {
+        "air" => w.weapons.projectiles.templates.rows[row].trail = v[1].clone()
+        "wet" => w.weapons.projectiles.templates.rows[row].water_slows = real(v[1])
+        "slot" => put_part(mut w.weapons.projectiles.templates.rows[row].parts, v[1], game.weapons.projectiles.parts.Answers {
+            updates: v[2] == "1", yes: v[3] == "1", state: v[4] == "1", number: number(v[5]), wait: real(v[6])
+        })
+        _ => {
+            let _ = game.weapons.projectiles.set(mut w, t, v[1], [v[2].clone()])
+            if v[1] == "physicstype" {
+                let moves = w.objects.templates[t].physics_flags & 6 == 6
+                w.objects.templates[t].has_node = moves && w.weapons.projectiles.templates.rows[row].body.is_some()
+            }
+        }
+    }
+}
+
+priv fn make(mut w: game.World, template: u64, guess: bool, v: Vec<str>, at: u64) -> game.objects.ObjectId {
+    let id = game.objects.construct(mut w, template)
+    game.weapons.projectiles.set_guess(mut w, id, guess)
+    game.objects.set_placement(mut w, id, mat_at(v, at))
+    game.objects.init(mut w, id)
+    let p = game.weapons.projectiles.at(w, id)
+    if w.weapons.projectiles.list[p].flight is .Some(own) {
+        let f = own
+        f.set_speed(vec_at(v, at + 12))
+        f.wake()
+        w.weapons.projectiles.list[p].flight = .Some(f)
+    }
+    id
+}
+
+/// The clocks move and everything has its turn, in the order of the client: updates, bodies, messages, deletions, pictures.
+priv fn pass(mut w: game.World, tick: u32, round_time: f64, exact_time: f64, dt: f32) {
+    w.tick = tick
+    w.weapons.projectiles.round_time = round_time
+    w.weapons.projectiles.exact_time = exact_time
+    game.objects.update_objects(mut w, dt, 0)
+    let bodies: Vec<game.objects.ObjectId> = []
+    for o in w.objects.registered { if game.weapons.projectiles.is_projectile(w, o.id) && game.weapons.projectiles.get(w, o.id).flight.is_some() { bodies.push(o.id) } }
+    let i = bodies.len()
+    // The latest body comes first in the list of the C++.
+    while i > 0 {
+        i -= 1
+        game.weapons.projectiles.fly(mut w, bodies[i], dt)
+    }
+    i = bodies.len()
+    while i > 0 {
+        i -= 1
+        game.weapons.projectiles.flown(mut w, bodies[i])
+    }
+    game.events.update(mut w, dt)
+    game.objects.delete_leaving(mut w)
+    for id in shots(w) { game.weapons.projectiles.handle_frame(mut w, id, dt) }
+}
+
+/// One shot from its launch until it is over: a flat ground of stripes of materials, on which it bounces or ends.
+priv fn shoot(mut w: game.World, v: Vec<str>) {
+    let id = make(mut w, place_of(v[1]), false, v, 5)
+    let ground = real(v[2])
+    let keeps = real(v[3])
+    let bounces = number(v[4])
+    let mine = game.objects.number_of(w, id)
+    game.weapons.projectiles.activate(mut w, id)
+    game.weapons.projectiles.launched(mut w, id)
+    let hits: i32 = 0
+    for tick in 0..240 {
+        if game.objects.number_of(w, id) != mine { return say(mut w, "over after $tick") }
+        let p = game.objects.position(mut w, id)
+        let speed = game.weapons.projectiles.speed_of(w, id) ?? game.NOWHERE
+        say(mut w, "$tick ${show(p)} ${show(speed)}")
+        if p.y < ground && !game.weapons.projectiles.get(w, id).hidden {
+            let material = std.f32.floor(p.x / 40.0).to_i32() & 3
+            let up = game.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+            let offset = game.Vec3 { x: 0.0, y: ground - p.y, z: 0.0 }
+            let _ = game.weapons.projectiles.handle_hit(mut w, id, game.weapons.projectiles.parts.Hit { other: .None, speed, normal: up, offset, number: 0, material })
+            hits += 1
+            if hits > bounces {
+                game.objects.handle_message(mut w, id, 31)
+                let end = game.weapons.projectiles.get(w, id).clone()
+                say(mut w, "ends on ${end.hit_material} ${show(end.hit_place)}")
+            } else {
+                game.objects.set_position(mut w, id, game.Vec3 { x: p.x, y: ground, z: p.z })
+                game.weapons.projectiles.set_speed(mut w, id, game.Vec3 { x: speed.x * keeps, y: -speed.y * keeps, z: speed.z * keeps })
+            }
+        }
+        let s = w.weapons.projectiles
+        let round_time = s.round_time + 1.0 / 30.0
+        let exact_time = s.exact_time + 1.0 / 30.0
+        pass(mut w, w.tick + 1, round_time, exact_time, 1.0 / 30.0)
+    }
+    say(mut w, "flies on")
+    game.objects.destroy_object(mut w, id)
+}
+
+// The steps.
+
+priv fn run(mut w: game.World, mut play: Play, v: Vec<str>) {
+    let op = v[0]
+    match op {
+        "new" => return
+        "pass" => return pass(mut w, word(v[1]), std.num.parse_f64(v[2]) ?? 0.0, std.num.parse_f64(v[3]) ?? 0.0, real(v[4]))
+        "shoot" => return shoot(mut w, v)
+        "make" => {
+            let t = place_of(v[1]) % w.objects.templates.len()
+            if w.objects.registered.len() > 40 { return say(mut w, "skip") }
+            let made = if w.objects.templates[t].class == .GenericProjectile {
+                make(mut w, t, v[2] == "1", v, 3)
+            } else {
+                let o = game.objects.construct(mut w, t)
+                game.objects.set_placement(mut w, o, mat_at(v, 3))
+                game.objects.init(mut w, o)
+                o
+            }
+            let n = game.objects.number_of(w, made)
+            return say(mut w, "= made $n")
+        }
+        "create" => {
+            if w.objects.registered.len() > 40 { return say(mut w, "skip") }
+            let t = place_of(v[1]) % w.objects.templates.len()
+            let made = game.objects.create(mut w, t, word(v[2]), .Some(mat_at(v, 3)))
+            let n = game.objects.number_of(w, made)
+            return say(mut w, "= made $n")
+        }
+        "hang" => {
+            let .Some(above) = pick(w, v[1]) else { return say(mut w, "skip") }
+            let .Some(below) = pick(w, v[2]) else { return say(mut w, "skip") }
+            let a = game.objects.get(w, above).clone()
+            let b = game.objects.get(w, below).clone()
+            if a.parent.is_some() || b.parent.is_some() || a.template == b.template || pooled(w, above) || pooled(w, below) || a.cache_id != 0 || b.cache_id != 0 || a.destroyed || b.destroyed { return say(mut w, "skip") }
+            return game.objects.add_child(mut w, above, below)
+        }
+        "kill" => {
+            let .Some(id) = pick(w, v[1]) else { return say(mut w, "skip") }
+            if pooled(w, id) { return say(mut w, "skip") }
+            return game.objects.destroy_object(mut w, id)
+        }
+        _ => ()
+    }
+    let all: Vec<game.objects.ObjectId> = []
+    for id in shots(w) { if !game.objects.get(w, id).destroyed { all.push(id) } }
+    if all.is_empty() { return say(mut w, "skip") }
+    let id = all[place_of(v[1]) % all.len()]
+    let p = game.weapons.projectiles.at(w, id)
+    match op {
+        "launch" => {
+            let weapon = pick(w, v[2])
+            let vehicle = pick(w, v[3])
+            game.weapons.projectiles.set_launcher_weapon(mut w, id, weapon)
+            game.weapons.projectiles.set_launcher_vehicle(mut w, id, vehicle)
+            game.weapons.projectiles.set_player(mut w, id, if v[4] == "1" { play.player } else { .None })
+            game.weapons.projectiles.set_team(mut w, id, number(v[5]))
+            game.weapons.projectiles.activate(mut w, id)
+            game.weapons.projectiles.launched(mut w, id)
+            game.weapons.projectiles.launched_missile(mut w, id)
+        }
+        "hit" => {
+            let other = pick(w, v[2])
+            let stops = game.weapons.projectiles.handle_hit(mut w, id, game.weapons.projectiles.parts.Hit {
+                other, speed: vec_at(v, 3), normal: vec_at(v, 6), offset: vec_at(v, 9), number: number(v[12]), material: number(v[13])
+            })
+            say(mut w, "= $stops")
+        }
+        "tell" => game.objects.handle_message(mut w, id, number(v[2]))
+        "go" => game.weapons.projectiles.detonate(mut w, id, v[2] == "1")
+        "bounce" => {
+            let on = game.weapons.projectiles.ricochet(mut w, id, vec_at(v, 2), vec_at(v, 5), vec_at(v, 8), real(v[11]))
+            say(mut w, "= $on")
+        }
+        "through" => {
+            let target = pick(w, v[2])
+            let on = game.weapons.projectiles.pierce(mut w, id, target, vec_at(v, 3), number(v[6]), number(v[7]), real(v[8]))
+            say(mut w, "= $on")
+        }
+        "damage" => {
+            let d = game.weapons.projectiles.damage_at(mut w, id, vec_at(v, 2))
+            say(mut w, "= ${bits(d)}")
+        }
+        "ask" => {
+            let left = game.weapons.projectiles.time_left(mut w, id)
+            let counts = game.weapons.projectiles.can_team_kill(w, id)
+            say(mut w, "= ${yes(counts)} ${bits(left)}")
+        }
+        "water" => game.weapons.projectiles.set_under_water(mut w, id, real(v[2]))
+        "aim" => {
+            let target: Option<game.objects.WeakId> = if pick(w, v[2]) is .Some(o) { .Some(game.objects.weak(w, o)) } else { .None }
+            if w.weapons.projectiles.list[p].parts.seek is .Some(.Check(a)) {
+                let b = a
+                b.target = target
+                w.weapons.projectiles.list[p].parts.seek = .Some(.Check(b))
+            }
+        }
+        "round" => {
+            let o = all[place_of(v[2]) % all.len()]
+            if o == id { return say(mut w, "skip") }
+            game.weapons.projectiles.turn_into_tracer(mut w, o, v[3] == "1")
+            game.weapons.projectiles.set_tracer(mut w, id, o)
+        }
+        "guess" => {
+            let o = all[place_of(v[2]) % all.len()]
+            if o == id || game.weapons.projectiles.get(w, o).stand_in.is_some() || game.weapons.projectiles.get(w, o).lead.is_some() { return say(mut w, "skip") }
+            game.weapons.projectiles.set_stand_in(mut w, id, if v[3] == "1" { .Some(o) } else { .None })
+        }
+        "predict" => predict(mut w, mut play, id, v)
+        _ => change(mut w, id, v)
+    }
+}
+
+/// What the network part does with what the server sent: GenericProjectileNetworkable::predict.
+priv fn predict(mut w: game.World, mut play: Play, id: game.objects.ObjectId, v: Vec<str>) {
+    if game.objects.get(w, id).net.is_none() { return say(mut w, "skip") }
+    if !game.weapons.projectiles.may_predict(mut w, id, v[2] == "1") { return }
+    let i: u64 = 0
+    while i < play.since.len() && play.since[i].id != id { i += 1 }
+    if i == play.since.len() { play.since.push(Since { id, since: -1.0 }) }
+    let share = game.weapons.projectiles.lead_share(mut w, id, real(v[3]), mut play.since[i].since)
+    let turn = game.weapons.projectiles.Quat { x: real(v[4]), y: real(v[5]), z: real(v[6]), w: real(v[7]) }
+    game.weapons.projectiles.put(mut w, id, turn, vec_at(v, 8))
+    game.weapons.projectiles.stop_flight(mut w, id)
+    game.weapons.projectiles.lead_on(mut w, id, share)
+}
+
+priv fn change(mut w: game.World, id: game.objects.ObjectId, v: Vec<str>) {
+    let p = game.weapons.projectiles.at(w, id)
+    let .Some(own) = w.weapons.projectiles.list[p].flight else { return say(mut w, "skip") }
+    let f = own
+    if v[0] == "speed" {
+        f.set_speed(vec_at(v, 2))
+        f.set_turning(vec_at(v, 5))
+        f.set_acceleration(vec_at(v, 8))
+        f.wake()
+    } else {
+        f.held = v[2] == "1"
+        f.enabled = v[3] == "1"
+    }
+    w.weapons.projectiles.list[p].flight = .Some(f)
+}
+
+// What is printed after a step.
+
+/// Without the flag for a size that was not measured: the size of a mesh is not a matter of projectiles.
+priv fn flags_of(o: game.objects.Object) -> u32 { o.flags & 0xbfffffff }
+
+priv fn print_all(mut w: game.World, mut out: Vec<str>) {
+    for r in w.objects.registered.clone() {
+        let place = game.objects.placement(mut w, r.id)
+        let o = game.objects.get(w, r.id)
+        if !game.weapons.projectiles.is_projectile(w, r.id) {
+            out.push("o ${r.number} ${flags_of(o)} ${yes(o.destroyed)} ${show_place(place)}")
+            continue
+        }
+        out.push("p ${r.number} ${flags_of(o)} ${yes(o.destroyed)} ${o.update_group} ${show_place(place)}")
+        let p = game.weapons.projectiles.get(w, r.id)
+        let blast: u32 = match p.blast { .Plain => 0, .Flash => 1, .Fire => 2, .Gas => 3 }
+        let is = "${yes(p.active)}${yes(p.hidden)}${yes(p.is_tracer)}${yes(p.guess)}${yes(p.guess_is_free)}${yes(p.waits_for_rest)}${yes(p.counts_hit)}"
+        let hit = "hit ${p.hit_material} ${p.hit_tick} ${known_weak(w, p.hit_object)} ${show(p.hit_normal)} ${show(p.hit_place)}"
+        let launch = "launch ${bits(p.launched_exactly)} ${bits(p.launched_at)} ${p.launch_tick} ${p.launches} ${show(p.start)}"
+        out.push("  $is type $blast damage ${bits(p.damage)} $hit $launch shown ${p.hit_effect_tick}")
+        let with = "${known_weak(w, p.tracer)} ${known_weak(w, p.stand_in)} ${known_weak(w, p.lead)} ${known(w, p.trail)}"
+        let from = "${known_weak(w, p.launcher_weapon)} ${known_weak(w, p.launcher_vehicle)} team ${p.team}"
+        out.push("  with $with $from before ${show(p.before)} ${show(p.tracer_speed)}")
+        let .Some(f) = p.flight else { continue }
+        let body = "${yes(f.enabled)}${yes(f.held)} ${yes(f.sleeps())} lod ${f.other_collision_lod} water ${bits(f.under_water)}"
+        let speeds = "${show(f.speed)} ${show(f.acceleration)} ${show(f.impulse)} ${show(f.mean_speed)} ${show(f.real_speed)}"
+        out.push("  body $body $speeds turns ${show(f.turning)} ${show(f.turning_acceleration)}")
+    }
+}
+
+priv fn write(out: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.text.join(out, "\n")
+    std.sys.Stdio.write_out(std.bytes.of_str("$text\n"))?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    let script = std.sys.Fs.read_text(args[1]) catch { _ => return 2 }
+    let w = game.World.new()
+    let play = Play {}
+    let out: Vec<str> = []
+    for line in std.text.split(script, "\n") {
+        if line.is_empty() { continue }
+        if line == "new" {
+            w = game.World.new()
+            w.objects.use_pool = args[0] == "pool"
+            w.check.on = true
+            w.weapons.projectiles.gravity = -9.81
+            w.objects.view_distance = 1000.0
+            play = Play {}
+            let shooter = game.rules.players.make(mut w, 1, "Shooter")
+            play.player = .Some(shooter)
+        }
+        let v = std.text.split(line, " ")
+        match v[0] {
+            "template" | "prop" | "air" | "wet" | "draw" | "slot" | "tpart" | "entry" | "material" => {
+                declare(mut w, v)
+                continue
+            }
+            _ => ()
+        }
+        say(mut w, "> $line")
+        run(mut w, mut play, v)
+        for n in w.check.notes { if !n.starts_with("node ") && !n.starts_with("net ") { out.push(n.clone()) } }
+        w.check.notes.clear()
+        if v[0] != "shoot" { print_all(mut w, mut out) }
+        if out.len() > 4000 {
+            write(out) catch { _ => return 2 }
+            out.clear()
+        }
+    }
+    if !out.is_empty() {
+        write(out) catch { _ => return 2 }
+    }
+    0
+}
