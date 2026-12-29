@@ -163,6 +163,25 @@ pub struct Vehicle {
     adapter_mine_value: bool
     adapter_mine_set: bool
     adapter_mine_key: str
+    adapter_float_key: str
+    adapter_float_value: f32
+    has_vehicle: bool
+    parent_present: bool
+    parent_pco_present: bool
+    vehicle_cid: i32
+    show_info: bool
+    gui_true: i32
+    gui_false: i32
+    weapon_present: bool
+    weapon_flags: u64
+    weapon_hud_present: bool
+    wgui_true: i32
+    wgui_false: i32
+    ducking: bool
+    hud_mode: i32
+    hud_commander_mode: bool
+    hud_player_alive: bool
+    cross_hair_mode: i32
     trace: str
 }
 
@@ -211,7 +230,14 @@ pub fn Vehicle.new() -> Vehicle {
         has_player: false, game_status: 4, kit_present: false,
         ability_present: false, heal_sound: false, repair_sound: false, ammo_sound: false,
         ability_heal_active: false, ability_repair_active: false, ability_ammo_active: false,
-        adapter_mine_value: false, adapter_mine_set: false, adapter_mine_key: "", trace: "",
+        adapter_mine_value: false, adapter_mine_set: false, adapter_mine_key: "",
+        adapter_float_key: "", adapter_float_value: 1.0,
+        has_vehicle: false, parent_present: false, parent_pco_present: false,
+        vehicle_cid: 12345, show_info: false, gui_true: 0, gui_false: 0,
+        weapon_present: false, weapon_flags: 0, weapon_hud_present: false,
+        wgui_true: 0, wgui_false: 0, ducking: false,
+        hud_mode: 0, hud_commander_mode: false, hud_player_alive: false, cross_hair_mode: 0,
+        trace: "",
     }
 }
 
@@ -664,9 +690,12 @@ pub fn setup_vehicle(mut v: Vehicle) {
         let color_r: f32 = 0.0
         let color_g: f32 = 0.0
         let color_b: f32 = 0.0
+        v.trace = "${v.trace}o"
+        if occupied { v.trace = "${v.trace}q" }
         if occupied && has_player {
             let text = "${label}. ${occupant_name}"
             names.push(text)
+            v.trace = "${v.trace}N"
             v.trace = "${v.trace}P"
             if v.has_player {
                 v.trace = "${v.trace}TT"
@@ -789,4 +818,115 @@ pub fn update_vehicle_information(mut v: Vehicle, delta: f32) {
     let stamina = if v.field293 { v.trace = "${v.trace}n"; v.sprint_stamina } else { 1.0 }
     v.vehicle_stamina = stamina
     v.vehicle_stamina_show = v.field244 || stamina < 1.0
+}
+
+pub fn update_gui_index(mut v: Vehicle) {
+    v.trace = "${v.trace}P"
+    let zero_on_exit = true
+    if v.field170 != 0 && v.has_player {
+        v.trace = "${v.trace}A"
+        if v.player_alive {
+            v.trace = "${v.trace}v"
+            if v.has_vehicle {
+                v.trace = "${v.trace}v"
+                let selected_vehicle = true
+                v.trace = "${v.trace}v"
+                v.trace = "${v.trace}d"
+                if v.is_default_vehicle {
+                    v.trace = "${v.trace}K"
+                    if v.kit_present { selected_vehicle = false }
+                }
+                let control_found = false
+                if selected_vehicle {
+                    control_found = v.root_pco_present || (v.parent_present && v.parent_pco_present)
+                }
+                let gui_bool = v.field244 || !v.field2ac
+                if !control_found {
+                    zero_on_exit = false
+                } else if selected_vehicle && v.vehicle_hud_present {
+                    v.trace = "${v.trace}u"
+                    if !v.ducking {
+                        zero_on_exit = false
+                        v.trace = "${v.trace}g"
+                        v.gui_index = if gui_bool { v.gui_true } else { v.gui_false }
+                    }
+                } else {
+                    zero_on_exit = false
+                    v.trace = "${v.trace}w"
+                    if v.weapon_present && (v.weapon_flags & 1u64) == 0u64 {
+                        v.trace = "${v.trace}w"
+                        if v.weapon_hud_present {
+                            v.trace = "${v.trace}G"
+                            v.gui_index = if gui_bool { v.wgui_true } else { v.wgui_false }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if zero_on_exit { v.gui_index = 0 }
+    v.field0a4 = v.gui_index
+    if v.cross_hair_mode == 1 || v.cross_hair_mode == 2 {
+        v.trace = "${v.trace}F"
+        v.adapter_float_key = "CrossHairColorAlpha".clone()
+        v.adapter_float_value = 1.0
+        v.cross_hair_mode = 0
+    }
+}
+
+pub fn update_hud_mode(mut v: Vehicle) {
+    v.trace = "${v.trace}Q"
+    if v.hud_commander_shown {
+        v.trace = "${v.trace}g"
+        v.trace = "${v.trace}m"
+        if v.hud_commander_mode { return }
+    }
+    v.trace = "${v.trace}P"
+    if v.has_player {
+        v.field170 = 1
+        v.killed_state = false
+        v.field294 = false
+        v.trace = "${v.trace}v"
+        if v.has_vehicle {
+            if v.vehicle_hud_present {
+                v.trace = "${v.trace}d"
+                if v.show_info {
+                    v.trace = "${v.trace}d"
+                    if !v.is_default_vehicle {
+                        v.trace = "${v.trace}D"
+                        if v.vehicle_cid != 40006 {
+                            if v.vehicle_hud_present {
+                                v.trace = "${v.trace}d"
+                                if v.show_info { v.field170 = 2 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    update_gui_index(mut v)
+}
+
+pub fn apply_hud_state(mut v: Vehicle, mode: i32) {
+    v.trace = "${v.trace}P"
+    if mode == 15 {
+        reset_vehicle(mut v, true)
+        return
+    }
+    let commander_mode = false
+    v.trace = "${v.trace}Q"
+    if v.hud_commander_shown {
+        v.trace = "${v.trace}g"
+        v.trace = "${v.trace}m"
+        commander_mode = v.hud_commander_mode
+    }
+    if !v.has_player { return }
+    v.trace = "${v.trace}a"
+    if v.hud_player_alive { return }
+    v.trace = "${v.trace}A"
+    if !v.player_alive { return }
+    if v.field170 != 0 { return }
+    if commander_mode { return }
+    update_hud_mode(mut v)
 }

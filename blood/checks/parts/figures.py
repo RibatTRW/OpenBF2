@@ -37,7 +37,7 @@ DAMAGES = {
     "occupied": ("pkg/menu/figures/occupied.blood", "if icon > 7 { icon = 7 }", "if icon > 7 { icon = 6 }"),
     "kit": ("pkg/menu/figures/kit.blood", "k.selected_kit[1] = kit", "k.selected_kit[1] = kit + 1"),
     "ammo": ("pkg/menu/figures/ammo.blood", "a.field132 = clips > 1", "a.field132 = clips > 2"),
-    "vehicle": ("pkg/menu/figures/vehicle.blood", "v.killed_state = v.game_status != 4", "v.killed_state = v.game_status == 4"),
+    "vehicle": ("pkg/menu/figures/vehicle.blood", "if v.show_info { v.field170 = 2 }", "if v.show_info { v.field170 = 1 }"),
 }
 
 
@@ -322,6 +322,32 @@ def vinfo_seats(r, near):
     return lines
 
 
+def display_set(r):
+    key = r.choice(["field170", "has_player", "player_alive", "hud_commander_shown",
+                    "hud_commander_mode", "hud_player_alive", "has_vehicle", "is_default_vehicle",
+                    "vehicle_hud_present", "show_info", "vehicle_cid", "root_pco_present",
+                    "parent_present", "parent_pco_present", "weapon_present", "weapon_flags",
+                    "weapon_hud_present", "ducking", "field244", "field2ac", "cross_hair_mode",
+                    "gui_true", "gui_false", "wgui_true", "wgui_false", "sprinting", "pco_present"])
+    if key == "field170":
+        return [f"set field170 {r.choice([0, 0, 1, 2, 3])}"]
+    if key == "vehicle_cid":
+        return [f"set vehicle_cid {r.choice([12345, 12345, 40006, 0])}"]
+    if key == "weapon_flags":
+        return [f"set weapon_flags {r.choice([0, 1, 2, 3])}"]
+    if key == "cross_hair_mode":
+        return [f"set cross_hair_mode {r.choice([0, 1, 2, 3])}"]
+    if key in ("gui_true", "gui_false", "wgui_true", "wgui_false"):
+        return [f"set {key} {r.choice([0, 1, 7, 9])}"]
+    if key == "pco_present" and r.randrange(2):
+        return ["set pco_present 1", "set face_present 1"]
+    if key == "has_vehicle" and r.randrange(2):
+        return ["set has_vehicle 1", "set template_present 1", "set kit_present 0", "set vehicle_cid 12345"]
+    if key == "is_default_vehicle" and r.randrange(2):
+        return ["set is_default_vehicle 1", "set kit_present 0"]
+    return [f"set {key} {r.randrange(2)}"]
+
+
 def vehicle_script(seed, scenarios, steps):
     r = random.Random(seed)
     lines = []
@@ -358,6 +384,22 @@ def vehicle_script(seed, scenarios, steps):
                     lines.append("pinfo")
                 else:
                     lines.extend(vehicle_set(r, near))
+            continue
+        if kind < 0.90:
+            lines.append("set template_present 1")
+            lines.append("set kit_present 0")
+            for _ in range(r.randint(5, 12)):
+                lines.extend(display_set(r))
+            for _ in range(steps):
+                x = r.random()
+                if x < 0.32:
+                    lines.append("hudmode")
+                elif x < 0.64:
+                    lines.append("guiindex")
+                elif x < 0.80:
+                    lines.append("applystate {}".format(r.choice([0, 1, 15, 2, 3])))
+                else:
+                    lines.extend(display_set(r))
             continue
         for _ in range(steps):
             op = r.random()
