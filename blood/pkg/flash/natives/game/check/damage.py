@@ -109,9 +109,12 @@ def candidate_mutations(src, span):
         if len(out) >= 24:
             break
     if not out:
-        m = re.search(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(", body)
-        if m and m.group(1) not in ("if", "while", "return", "match", "let", "for"):
-            add(m.start(1), m.end(1), "audiosettings_reset", "delegated call line 1")
+        offset = 0
+        for line in body.splitlines(keepends=True):
+            if line.strip() and not line.strip().startswith("//"):
+                add(offset, offset + len(line), "\n", "removed delegated line 1")
+                break
+            offset += len(line)
     return out
 
 
