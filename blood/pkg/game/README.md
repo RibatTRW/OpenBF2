@@ -13,7 +13,9 @@ others in the order the C++ client does. It follows the client build only; what 
 | `rules/`, `rules/players/` | the round; players and the lists of them |
 | `weapons/` | ammunition: the example of a class with virtual functions |
 | `movement/`, `damage/`, `vehicles/`, `camera/`, `recordings/` | to be filled |
-| `rules/{voices,rounds,commander}/`, `network/*/`, `weapons/*/`, `objects/templates/` | to be filled; the first lines of each `state.blood` say with what |
+| `objects/templates/reader/` | the script lines about templates: `read_trace` makes the templates, their children and components |
+| `objects/templates/order/` | the networking descriptions, numbered as the server numbers them; `of` finds a template's |
+| `rules/{voices,rounds,commander}/`, `network/*/`, `weapons/*/`, `objects/templates/families/` | to be filled; the first lines of each `state.blood` say with what |
 | `check.blood` | what the comparison with the C++ looks at; off in play |
 
 ## Shapes
@@ -69,11 +71,18 @@ May still change:
 - The functions that only the object core calls: `sleep`, `wake`, `renumber`, `take_apart`, `unregister`, `set_cache_id`.
 - `damage/state.blood` and `vehicles/state.blood`: one stand-in function each. `game.check`.
 
+## Properties of templates
+
+A part whose objects need a property from the scripts writes a `set(mut w, template, property, words)` in its own folder and
+adds one line for it to `objects/templates/reader/families.blood`, which says what the arguments mean. The fields go into a
+`game.objects.templates.reader.Table` in the part's `State`. Until then a property is refused and counted in
+`w.objects.reader.unknown`; its line changes nothing.
+
 ## Check
 
 ```
 blood test pkg/game                                     # from blood/; needs no game files
-BLOOD=<blood tool> checks/parity.py --only objects,ammunition
+BLOOD=<blood tool> checks/parity.py --only objects,ammunition,templates
 ```
 
 The second one plays the same random scripts on the C++ classes and on this folder. After every step both print each call that
