@@ -56,6 +56,6 @@ Reality's `menu_client.zip` (2 movies):
 - `button.blood` — `DefineButton2` layer-sorted records
 - `movie.blood` — `MovieDef`, `SpriteDef`, `DisplayList`, `CharInst`, `MoviePlayer`
 - `draw.blood` — `DrawCmd` stream matching `gameswf::render_handler`
-- `check.blood` — CLI harness (`flash.main`) for comparing draw commands against `tools/oracle.cpp`
+- `check.blood` — CLI harness (`flash_check.main` in `blood/apps/flash_check`) for comparing draw commands against `tools/oracle.cpp`
 - `flash_tests.blood` — unit tests for all modules and malformed SWF handling
 - `tools/oracle.cpp` & `tools/check_flash.py` — C++ `gameswf` oracle and 20-frame parity checker
